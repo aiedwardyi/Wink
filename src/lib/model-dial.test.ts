@@ -74,13 +74,13 @@ describe("picker scores stay in sync with the Model Index", () => {
 });
 
 describe("dialRunCost", () => {
-  it.each([["low", 1.16], ["medium", 2.91], ["high", 4.17], ["xhigh", 7.40]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
-    expect(dialRunCost("claude-opus-5-5", effort)).toBeCloseTo(cost, 2);
+  it.each([["low", 1.44], ["medium", 1.62], ["high", 2.20], ["xhigh", 3.48], ["max", 11.56]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
+    expect(dialRunCost("claude-opus-5-6", effort)).toBeCloseTo(cost, 2);
   });
 
   it.each([
     ["gemini-3.8-flash-low", undefined],
-    ["claude-opus-5-5", "none"],
+    ["claude-opus-5-6", "none"],
     ["unlisted-model", "high"],
     ["grok-4.7", "medium"],
   ])("has no run cost for %s at %s", (model, effort) => {

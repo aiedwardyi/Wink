@@ -5,12 +5,16 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 ## [1.0.350] - 2026-12-22
 
 ### Added
+- Claude Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5 in the Claude picker, and saved picks move over.
+- Sky Palace, a new animated light theme.
 - You can ask your bot to attach files to a group message, even from another PC.
 - You can remove your own bots from a group on any of your PCs.
 - Drag a pinned bot or group into a sidebar section to unpin it.
 - The sidebar scrolls when you drag a bot or group near the top or bottom.
 
 ### Changed
+- Night Rain is repainted as a neon reactor city in the rain.
+- The AI update card shows each AI as a round icon with its own progress, so it takes less room.
 - Group bots attach files only when their owner asks.
 - A group post doesn’t go out if one of its files looks like a secret or holds Wink’s private data.
 - Wink shows at most one update or storage card when it opens, with updates first.
@@ -38,6 +42,9 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - If a chat stops syncing partway through, retrying brings each message in once.
 - Queued messages go to the model you sent them to, even if you switch models.
 - While Gemini or Muse is working, Enter queues your message and Send now interrupts the reply.
+- Send now keeps the handoffs your bot queued for other bots, and they run once, in order, after your message.
+- One chat that fails to sync no longer holds up your other chats on your other PCs.
+- A chat moves to another account only after a sign-out is confirmed, and the message that was waiting is answered once.
 - Send now works on your phone while you wait for the model and interrupts only the reply you see.
 - After a reconnect, a bot that finished replying no longer looks busy.
 - Usage keeps the Main label beside Sign In until another account takes over.

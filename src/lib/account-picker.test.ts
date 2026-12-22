@@ -55,7 +55,7 @@ it.each([1, 2])("keeps Claude and Codex base picker rows after server transforms
   mkdirSync(dir, { recursive: true });
   const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" } };
   const accounts = new AccountService(dir, () => bases);
-  const models = { claudeAgent: "claude-opus-5-5", codex: "gpt-6.2-sol" };
+  const models = { claudeAgent: "claude-opus-5-6", codex: "gpt-6.2-sol" };
   const drivers = (["claudeAgent", "codex"] as const).map((kind) => {
     const fake = makeFakeDriver({ kind }).driver;
     const create = fake.create;

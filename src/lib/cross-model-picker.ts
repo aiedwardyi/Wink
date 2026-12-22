@@ -1,7 +1,7 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
-import { currentModel } from "../../shared/replaced-models.ts";
+import { currentModel, currentPinnedModel } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
@@ -16,7 +16,7 @@ const ENGINES = [
 ] as const;
 
 const MODELS = new Map<string, string[]>(Object.entries({
-  claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+  claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-ember-1.1"],
@@ -89,7 +89,7 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
     }
     for (const selection of [current, preview]) {
       if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
-      if (instance.driverKind === "museAgent" && currentModel(instance.driverKind, selection.model) !== selection.model) continue;
+      if (currentPinnedModel(instance.driverKind, selection.model) !== selection.model) continue;
       const option = instance.models.options.find((option) => option.id === selection.model) ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
       const variants = family ? catalog.filter((model) => model.id.replace(/-(xhigh|high|medium|low)$/, "") === family) : [];
@@ -126,7 +126,7 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
   if (!instance) return selection;
-  const model = instance.driverKind === "museAgent" ? currentModel(instance.driverKind, selection.model) : selection.model;
+  const model = currentPinnedModel(instance.driverKind, selection.model);
   const effort = currentModelEffort(instance.driverKind, selection.effort)
     ?? defaultModelEffort(instance.driverKind, model, instance.capabilities?.effortLevels);
   return model === selection.model && effort === selection.effort ? selection : { ...selection, model, effort };

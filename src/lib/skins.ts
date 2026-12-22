@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import monoHudCss from "@/skins/mono-hud.css?inline";
 import toolSkinsCss from "@/skins/tool-skins.css?inline";
-import type { MessageKey } from "./i18n-catalog";
+import { en, type MessageKey } from "./i18n-catalog";
 import { sendDesktopSkin } from "./desktop-skin";
 import { trackSetting } from "./usage-stats";
 
@@ -92,6 +92,7 @@ export const SKIN_IDS = [
   "glass-waves",
   "astra-dark",
   "event-horizon",
+  "sky-palace",
 ] as const;
 export type SkinId = (typeof SKIN_IDS)[number];
 
@@ -186,6 +187,7 @@ export const SKINS: readonly Skin[] = [
   { id: "glass-waves", name: "Glass Waves", nameKey: "settings.skin.glassWaves", animated: true },
   { id: "astra-dark", name: "Astra Dark", animated: true },
   { id: "event-horizon", name: "Event Horizon", nameKey: "settings.skin.eventHorizon", animated: true },
+  { id: "sky-palace", name: en["settings.skin.skyPalace"], nameKey: "settings.skin.skyPalace", animated: true },
 ];
 
 /** Must match electron/skin-overlay.cjs; skins.test.ts pins it. */
@@ -204,6 +206,7 @@ export const LIGHT_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>([
   "paper-tape",
   "dim-sand",
   "snow",
+  "sky-palace",
 ]);
 
 const TERMINAL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"]);

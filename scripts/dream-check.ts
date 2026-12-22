@@ -18,7 +18,7 @@ import { type CallKind, Ledger, nightDate } from "./dream-ledger.ts";
 // the note helper's model (server/drivers/claude.ts runHelper)
 const MODEL = "claude-haiku-5-5";
 // grouping notes across many overlapping side files needs more than Haiku; the quiz stays on Haiku
-const FILER_MODEL = "claude-sonnet-5-5";
+const FILER_MODEL = "claude-sonnet-5-6";
 // a cleaner call starts only if its prompt estimate and this output cap are left in the night ledger
 const OUTPUT_CAP = 8_000;
 // both true, so a tidy must move neither: rule and exception, two people, two things, a passing state

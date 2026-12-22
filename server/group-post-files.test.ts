@@ -1,10 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { requestStartFresh, resetMarkerPath } from "../electron/start-fresh.mjs";
 import { looksSensitive } from "./auto-approve.ts";
 import { latestBackup, writeBackup } from "./backup.ts";
 import { CommsCallers } from "./comms-caller.ts";
@@ -12,10 +15,11 @@ import { backupSettings, DATA_DIR } from "./config.ts";
 import { fileRefusal } from "./group-post-files.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
-import { createRoomFixes, groupPostSchema } from "./room-fixes.ts";
-import { roomWorkerWake } from "./room-worker.ts";
+import { createPaneOwners, paneAsk, paneOrigin } from "./pane-owners.ts";
+import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
+import { roomWorkerDelivery, roomWorkerWake } from "./room-worker.ts";
 import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks } from "./rooms/db.ts";
+import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomFile } from "./rooms/db.ts";
 import { discardUnpostedRoomFile, listRoomFiles, MAX_MESSAGE_FILES, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
 import { roomFilesRoot } from "./rooms/files-folder.ts";
 import type { GuestClient } from "./rooms/guest-client.ts";
@@ -47,7 +51,7 @@ afterEach(() => {
   closeRoomsDb();
 });
 
-function setup() {
+function setup(fixes: Partial<RoomFixDeps> = {}) {
   const store = new Store(() => ({ instanceId: "fake", model: "m" }));
   const bot = store.createBot({ name: "Helper", autoApprove: true }, { seedMessages: false });
   const roomId = createRoom("Crew").id;
@@ -60,29 +64,30 @@ function setup() {
   const joinedGuestThreads = new Set<string>();
   const guestStartedTurns = new Set<string>();
   const guards = load(functions(section("function readOnlyRoomTurn(", "/** The caller's live reply")), { store, readOnlyTurnThreads: new Set(), joinedGuestThreads, guestStartedTurns, readOnlyAskTurn, teammateAskTurn });
-  const roomFixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), gh: vi.fn(), git: vi.fn() });
+  const roomFixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), gh: vi.fn(), git: vi.fn(), ...fixes });
   const post = load('return async (req,res) => { const method="POST", path="/api/internal/post-to-group";\n' +
     section('if (method === "POST" && path === "/api/internal/post-to-group")', "// terminal_spawn, before") + "\n};", {
     ...guards, commsCallers, groupPostSchema, fileRefusal, json, readBody, roomFixes,
     roomReplies: { slot: () => threadId }, turnRegistry: { current: () => ({ turnId: "fixture" }), get: () => ({ botId: bot.id, threadId }) },
     staleTurnEvent: () => false, roomTurnRoots: new Map(), routeGroupPost: vi.fn(),
   });
-  const run = async (handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>, body: object, thread = threadId) => {
+  const run = async (handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>, body: object, thread = threadId, opened?: (res: EventEmitter) => void) => {
     const req = Readable.from([JSON.stringify(body)]) as IncomingMessage;
     req.headers = { authorization: "Bearer " + commsCallers.token(bot.id, thread) };
     let status = 0, reply = "";
-    const res = { writeHead: (s: number) => { status = s; }, getHeader: vi.fn(), setHeader: vi.fn(), end: (data: string) => { reply = String(data); } };
+    const res = Object.assign(new EventEmitter(), { writeHead: (s: number) => { status = s; }, getHeader: vi.fn(), setHeader: vi.fn(), end: (data: string) => { reply = String(data); } });
+    opened?.(res);
     await handler(req, res as unknown as ServerResponse);
     return { status, ...JSON.parse(reply) };
   };
   const path = join(testHome(), "checklist.md");
   writeFileSync(path, "# Fixture");
   const attach = (thread = threadId) => run(post, { group: group.name, text: "Checklist", files: [path] }, thread);
-  const permission = (chainAsk?: string, authority?: string, guest = false) => load([
+  const permission = (chainAsk?: string, authority?: string, guest = false, workers = { guest: false }) => load([
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
     section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, limitClaim: undefined, bot, botId: bot.id, threadId, guestStartedTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
+  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, bot, botId: bot.id, threadId, guestStartedTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
   const request = () => {
     const ask = hostedSend(group, { kind: "person", id: person.id }, "@Helper share the checklist in two minutes").ask!;
     expect(permission(undefined, ask.id)).toEqual({ works: true, guestAsked: true, guestReadOnly: false });
@@ -95,7 +100,7 @@ function setup() {
     expect(publishTurnAnswer(store, group, threadId, bot, since, id)).toBe(true);
     expect(askById(id)?.state).toBe("done");
   };
-  return { store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, request, finish, attach, run, commsCallers };
+  return { store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, request, finish, attach, run, post, commsCallers };
 }
 
 it("allows an owner request and direct chat but refuses an active hosted guest or joined guest", async () => {
@@ -172,6 +177,41 @@ it.each([
   expect({ status: response.status, posted }).toEqual({ status, posted: status === 200 ? ["checklist.md"] : [] });
   f.permission();
   expect(await f.attach()).toMatchObject({ status: 200 });
+});
+
+it("refuses files on a worker's report when a teammate's ask gave the owner's open worker a job", async () => {
+  const f = setup();
+  const { bot, threadId, store } = f;
+  const pane = randomUUID();
+  const panes = createPaneOwners({
+    caller: (token) => f.commsCallers.resolve(`Bearer ${token}`),
+    resolve: () => ({ instanceId: "fake", driverKind: "fake" }),
+    room: (slot) => slot,
+    guest: f.guards.guestStartedTurn,
+  });
+  const job = () => {
+    panes.claim({ mode: "pane", botId: bot.id, paneId: pane, caller: f.commsCallers.token(bot.id, threadId), opening: !paneOrigin(bot.id, pane) });
+    panes.settled(threadId);
+  };
+  const report = async () => {
+    store.appendMessage(threadId, { role: "bot", kind: "note", text: "DONE checklist", workerSessionId: pane, roomWorker: { botId: bot.id, ask: paneAsk(bot.id, pane) } });
+    const wake = roomWorkerWake(store, bot.id, threadId)!;
+    expect(wake.chainAsk).toBeUndefined();
+    const workers = roomWorkerDelivery(store, threadId, store.activePath(threadId), bot.id, wake.chainAsk);
+    expect(f.permission(wake.chainAsk, undefined, false, workers)).toMatchObject({ works: true, guestReadOnly: false });
+    const { status } = await f.attach();
+    workers.delivered();
+    return { status, posted: recentRoomEntries(f.roomId, 10).flatMap(entry => entry.files?.map(file => file.name) ?? []), used: listRoomFiles(f.roomId, "Host").used };
+  };
+  f.permission();
+  job();
+  const id = f.request();
+  job();
+  f.finish(id);
+  expect(await report()).toEqual({ status: 403, posted: [], used: 0 });
+  f.permission();
+  job();
+  expect(await report()).toEqual({ status: 200, posted: ["checklist.md"], used: expect.any(Number) });
 });
 
 function fixture() {
@@ -322,4 +362,67 @@ it("uses the room's count boundary on a hosted post", async () => {
   expect(listRoomFiles(roomId, "Host").used).toBe(0);
   expect(await post(50)).toHaveProperty("text");
   expect(recentRoomEntries(roomId, 1)[0]?.files).toHaveLength(50);
+});
+
+it("keeps engine sign-ins, named env files, PuTTY keys and the data Start fresh set aside out of a shared post", async () => {
+  const { check, file } = fixture();
+  for (const name of [".gemini/oauth_creds.json", ".grok/auth.json", ".config/muse/auth.json", "prod.env", "app.env", ".env.example"]) {
+    expect.soft(await check(name, file(name, '{"access_token":"placeholder"}')), name).toContain("the name looks like a secret.");
+  }
+  const putty = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: fixture\nPublic-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIFixtureOnly\nPrivate-Lines: 1\nAAAAIFixtureOnlyNotAKey\nPrivate-MAC: 00\n";
+  expect.soft(await check("deploy.ppk", file("deploy.ppk", putty))).toContain("the file holds a private key.");
+  requestStartFresh({ dataDir: DATA_DIR });
+  const { backup } = JSON.parse(readFileSync(resetMarkerPath(DATA_DIR), "utf8"));
+  rmSync(resetMarkerPath(DATA_DIR));
+  mkdirSync(backup, { recursive: true });
+  writeFileSync(join(backup, "bots.json"), "[]");
+  expect.soft(await check("set aside by Start fresh", join(backup, "bots.json"))).toContain("this is private Wink data.");
+  await check("deploy.env.md", file("deploy.env.md"), true);
+});
+
+it("posts nothing, then or later, when the bot's call stops waiting on a joined upload, and a retry posts once", async () => {
+  let held!: () => void;
+  const hold = new Promise<void>((resolve) => (held = resolve));
+  const uploaded: RoomFile[] = [];
+  const upload = vi.fn<GuestClient["upload"]>(async (room, body, name, uploadId, length) => {
+    try {
+      const file = await saveRoomStream(Buffer.isBuffer(body) ? Readable.from(body) : body, Number(length), room, { owner: me.id, name, uploadId });
+      uploaded.push(file);
+      if (uploaded.length === 2) await hold;
+      return { ok: true, value: file };
+    } catch (error) {
+      return { ok: false, status: 503, error: String(Object(error).message) };
+    }
+  });
+  const discard = vi.fn<GuestClient["discard"]>(async (room, ids) => {
+    for (const id of ids) discardUnpostedRoomFile(room, id, me.id);
+    return { ok: true, value: { ok: true } };
+  });
+  const botFiles = vi.fn<GuestClient["botFiles"]>(async (_room, bot, text, ids) => ({ ok: true, value: {
+    seq: 1, id: "entry", at: Date.now(), author: { kind: "bot", id: bot, name: "Helper" }, text, files: uploaded.filter(file => ids.includes(file.id)),
+  } }));
+  const f = setup({ botSend: vi.fn(), fileClient: () => ({ upload, botFiles, discard }) });
+  const roomId = createRoom("Remote").id;
+  const me = addPerson(roomId, "Member", []);
+  saveJoined(roomId, "abcdefghijklmnop.wink.test", me, "wkg_" + "k".repeat(43));
+  setJoinedState(roomId, {
+    version: 1, roomName: "Remote", instructions: "", host: "Host", me, people: [me], bots: [],
+    teamBots: [{ id: "tb-helper", name: "Helper", color: "teal", owner: me.id }],
+  });
+  saveMyRoomBot(roomId, "tb-helper", f.bot.id);
+  const notes = join(testHome(), "notes.md"), report = join(testHome(), "report.md");
+  writeFileSync(notes, "fixture notes");
+  writeFileSync(report, "fixture report");
+  const body = { group: "Remote", text: "Report", files: [notes, report] };
+  let stopWaiting!: () => void;
+  const first = f.run(f.post, body, f.threadId, (res) => (stopWaiting = () => res.emit("close")));
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+  stopWaiting();
+  held();
+  await first;
+  await vi.waitFor(() => expect(discard).toHaveBeenCalledWith(roomId, uploaded.map(file => file.id)));
+  expect(botFiles).not.toHaveBeenCalled();
+  expect(listRoomFiles(roomId, "Host").used).toBe(0);
+  expect(await f.run(f.post, body)).toMatchObject({ status: 200, text: 'Posted in "Remote".' });
+  expect(botFiles).toHaveBeenCalledOnce();
 });

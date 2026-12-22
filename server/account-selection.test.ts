@@ -31,7 +31,7 @@ function fixture(useDefault = true) {
   const bot = { id: "bot", modelSelection: { instanceId: "claude", model: "picked", mode: "automatic" }, approvePeerComms: false } as BotRecord;
   const instances = ["claude", "added", "other", "codex", "antigravity"].map((instanceId) => ({
     instanceId, driverKind: instanceId === "codex" ? "codex" : instanceId === "antigravity" ? "antigravityAgent" : "claudeAgent", enabled: true,
-    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }, ...REPLACED_MODELS.map((row) => ({ id: row.to }))] },
+    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-6" }, { id: "old" }, ...REPLACED_MODELS.map((row) => ({ id: row.to }))] },
     adapter: { capabilities: { agentsMcp: true, effortLevels: ["medium"] } },
     ...(["added", "other"].includes(instanceId) ? { account: { of: "claude" } } : {}),
   })) as unknown as ProviderInstance[];
@@ -97,7 +97,7 @@ describe("server account selection paths", () => {
   it("keeps the routed summary when a send saves its automatic choice", async () => {
     const f = fixture();
     f.bot.modelSelection = { instanceId: "codex", model: "picked", mode: "automatic" };
-    const task = { lastInstanceId: "added", lastModel: "claude-opus-5-5" };
+    const task = { lastInstanceId: "added", lastModel: "claude-opus-5-6" };
     const summary = await f.resolvedBotSelection(f.bot, task, "summary");
     expect(f.patch).not.toHaveBeenCalled();
     expect(summary.current?.()).toBe(true);
@@ -115,7 +115,7 @@ describe("server account selection paths", () => {
 
   it("distinguishes an automatic sibling save from the same explicit pick", async () => {
     const f = fixture();
-    const task = { threadId: "first", lastInstanceId: "added", lastModel: "claude-opus-5-5" };
+    const task = { threadId: "first", lastInstanceId: "added", lastModel: "claude-opus-5-6" };
     const sibling = { threadId: "second", lastInstanceId: "added", lastModel: "picked" };
     const original = { ...f.bot.modelSelection, model: task.lastModel, effort: "medium" as const };
     f.bot.modelSelection = original;
@@ -337,7 +337,7 @@ describe("server account selection paths", () => {
   });
 
   it.each([
-    ["claudeAgent", "claude-sonnet-5-5", "claude-opus-5-5"],
+    ["claudeAgent", "claude-sonnet-5-6", "claude-opus-5-6"],
     ["codex", "gpt-6.2-sol", "gpt-6-luna"],
     ["grokAgent", "grok-4.7", "grok-4.5"],
     ["museAgent", "muse-ember-1.1", "muse-spark-1.3"],

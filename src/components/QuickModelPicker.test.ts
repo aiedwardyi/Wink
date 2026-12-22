@@ -111,9 +111,9 @@ const isGray = (hex: string) => {
   return r === g && g === b;
 };
 
-const claude = makeInstance("claude", "claudeAgent", [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }], ["low", "medium", "high", "xhigh", "max"]);
+const claude = makeInstance("claude", "claudeAgent", [{ id: "claude-opus-5-6", label: "Claude Opus 5.6" }], ["low", "medium", "high", "xhigh", "max"]);
 const codex = makeInstance("codex", "codex", [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }, { id: "gpt-6.2-mini", label: "GPT-6.2 Mini" }], CODEX_ASTRA_EFFORTS);
-const atHigh: ModelSelection = { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" };
+const atHigh: ModelSelection = { instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" };
 
 vi.mock("@/state/store", async (original) => ({
   ...(await original<object>()),
@@ -196,7 +196,7 @@ describe("Quick picker style", () => {
 
   it("opens under the top-right button, owns Alt+T like the full picker, and switches with the other styles", async () => {
     await mountPicker(atHigh, [claude, codex]);
-    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("Claude Opus 5.5");
+    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("Claude Opus 5.6");
     expect(quickCard()).toBeNull();
 
     await act(async () => triggerBtn().click());
@@ -397,7 +397,7 @@ describe("Quick picker style", () => {
     await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowRight");
     expect(effort()).toBe("xhigh");
     await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowUp");
-    expect(model()).toBe("claude-opus-5-5");
+    expect(model()).toBe("claude-opus-5-6");
 
     await clickThenPress('[data-quick-effort="low"]', "ArrowRight");
     expect(effort()).toBe("medium");

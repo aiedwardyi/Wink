@@ -57,7 +57,7 @@ const { mockInstances } = vi.hoisted(() => {
           default: "claude-fable-5-1",
           options: [
             { id: "claude-fable-5-1", label: "Fable 5.1" },
-            { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+            { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
           ],
         },
       },
@@ -454,8 +454,8 @@ describe("ModelPicker friends chip", () => {
   });
 
   it("shortens the Claude chip on phones only", () => {
-    const html = markup({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned", effort: "xhigh" });
-    expect(html).toContain('<span class="max-md:hidden">Claude Opus 5.5</span><span class="md:hidden">Opus 5.5</span>');
+    const html = markup({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned", effort: "xhigh" });
+    expect(html).toContain('<span class="max-md:hidden">Claude Opus 5.6</span><span class="md:hidden">Opus 5.6</span>');
     expect(html).toContain('class="max-md:hidden">Extra High<');
     expect(html).toContain('class="md:hidden">XHigh<');
   });
@@ -745,8 +745,8 @@ describe("ModelPicker held pick", () => {
   const held = (pending: Bot["modelSelection"] | null) => renderToStaticMarkup(createElement(I18nProvider, null, createElement(ModelPicker, { bot: { ...bot, busy: true, pendingModelSelection: pending } as Bot })));
 
   it("marks a mid-reply engine pick as waiting for the next reply", () => {
-    const html = held({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
-    expect(html).toContain("Claude Opus 5.5");
+    const html = held({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" });
+    expect(html).toContain("Claude Opus 5.6");
     expect(html).toMatch(/data-model-next[^>]*>Next reply</);
   });
 

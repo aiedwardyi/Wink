@@ -29,7 +29,7 @@ export interface AutomaticCandidate extends ModelDestinations {
 
 // A fresh Auto pick starts here when Claude is signed in; bots already on
 // another engine stay put.
-const AUTO_FIRST = { driverKind: "claudeAgent", model: "claude-opus-5-5", effort: "medium" } as const;
+const AUTO_FIRST = { driverKind: "claudeAgent", model: "claude-opus-5-6", effort: "medium" } as const;
 
 /** A provider-qualified choice may be local even if its config has gone
  * missing. Don't send its first question to a different engine. */

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { SKINS, SKIN_IDS, DEFAULT_SKIN, LIGHT_SKIN_IDS, applySkin, isArcadeSkin, isTerminalSkin, isTerminalToolSkin, readSkin, readTriedSkins, stampSkin, type SkinId } from "./skins";
+import { en } from "./i18n-catalog";
 import { terminalTheme } from "./terminal-appearance";
 
 const css = ["../styles.css", "../skins/fresh-dark.css"]
@@ -220,6 +221,7 @@ describe("skins", () => {
       "paper-tape",
       "dim-sand",
       "snow",
+      "sky-palace",
     ];
     for (const id of remapped) {
       expect([...tokensOf(id)]).toEqual(expect.arrayContaining(roles));
@@ -233,7 +235,7 @@ describe("skins", () => {
   it("drives native input color-scheme from the skin, not a hardcoded dark utility", () => {
     const rootBody = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(rootBody).toMatch(/color-scheme:\s*dark\s*;/);
-    const light = ["atelier", "lagoon", "ledger", "notebook", "messenger", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand"];
+    const light = ["atelier", "lagoon", "ledger", "notebook", "messenger", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "sky-palace"];
     for (const id of light) {
       const body = css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))?.[1] ?? "";
       expect(body).toMatch(/color-scheme:\s*light\s*;/);
@@ -2000,6 +2002,15 @@ describe("Lagoon and Snow scene themes", () => {
     expect(LIGHT_SKIN_IDS.has(id)).toBe(false);
     expect(SKINS.find((skin) => skin.id === id)?.name).toBe(name);
     for (const [token, value] of Object.entries(palette)) expect(cssToken(id, `--color-${token}`), token).toBe(value);
+  });
+
+  it("pairs the sky-palace light palette with its catalog name", () => {
+    const id = "sky-palace";
+    expect(SKIN_IDS).toContain(id);
+    expect(LIGHT_SKIN_IDS.has(id)).toBe(true);
+    expect(SKINS).toContainEqual({ id, name: en["settings.skin.skyPalace"], nameKey: "settings.skin.skyPalace", animated: true });
+    const palette = { app: "#edf6fc", card: "#fffefa", ink: "#081d30", accent: "#12649b", "bubble-user": "#acd9fa" };
+    for (const [name, value] of Object.entries(palette)) expect(cssToken(id, `--color-${name}`), name).toBe(value);
   });
 
   it("keeps Glass Waves worker and usage indicators on Precision colors", () => {

@@ -11,6 +11,8 @@ export interface ReplacedModel {
   resetSession?: true;
   /** Save the replacement only after the engine completes a turn with it. */
   confirm?: true;
+  /** Also move an explicit off-list pin before the saved selection reloads. */
+  replacePin?: true;
 }
 
 export const CODEX_ASTRA = { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" } as const;
@@ -31,6 +33,8 @@ const GEMINI_EFFORTS = ["high", "medium", "low"] as const;
 export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "claudeAgent", from: "claude-sonnet-5", to: "claude-sonnet-5-5", fromLabel: "Claude Sonnet 5", toLabel: "Claude Sonnet 5.5" },
   { engine: "claudeAgent", from: "claude-haiku-4-5", to: "claude-haiku-5-5", fromLabel: "Claude Haiku 4.5", toLabel: "Claude Haiku 5.5" },
+  { engine: "claudeAgent", from: "claude-opus-5-5", to: "claude-opus-5-6", fromLabel: "Claude Opus 5.5", toLabel: "Claude Opus 5.6", replacePin: true },
+  { engine: "claudeAgent", from: "claude-sonnet-5-5", to: "claude-sonnet-5-6", fromLabel: "Claude Sonnet 5.5", toLabel: "Claude Sonnet 5.6", replacePin: true },
   { engine: "codex", from: "gpt-5.4", to: "gpt-6-sol", fromLabel: "GPT-5.4", toLabel: "GPT-6 Sol", resetSession: true },
   { engine: "codex", from: "gpt-5.4-mini", to: "gpt-6-luna", fromLabel: "GPT-5.4 Mini", toLabel: "GPT-6 Luna", resetSession: true },
   // OpenAI named no successor for Spark; it goes to the engine default.
@@ -82,6 +86,10 @@ const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => r
 /** The model a saved id stands for today; an id nothing replaced comes back unchanged. */
 export function currentModel(engine: string, model: string): string {
   return resolveModel(engine, model, true);
+}
+
+export function currentPinnedModel(engine: string, model: string): string {
+  return engine === "museAgent" || rowOf(engine, model)?.replacePin ? currentModel(engine, model) : model;
 }
 
 /** The model safe to persist before trying a replacement with the selected account. */

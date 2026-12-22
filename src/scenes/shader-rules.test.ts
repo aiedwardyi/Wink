@@ -32,6 +32,11 @@ function value(expr: string): number | undefined {
 }
 
 describe("scene shaders", () => {
+  it("keeps sky-palace plate coordinates and the loop clock at high precision", () => {
+    const src = readFileSync(join(dir, "sky-palace.ts"), "utf8");
+    expect(src).toContain("precision highp float;");
+  });
+
   it.each(scenes)("%s keeps smoothstep edges ascending", (file) => {
     const src = readFileSync(join(dir, file), "utf8");
     const bad: string[] = [];

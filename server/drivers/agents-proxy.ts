@@ -66,8 +66,8 @@ const PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation"
 // A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
 export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
-// In-flight verify_site calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
-const verifyCalls = new Map<unknown, AbortController>();
+// In-flight verify_site and post_to_group calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
+const liveCalls = new Map<unknown, AbortController>();
 
 const VERIFY_SITE_TOOL = {
   name: "verify_site",
@@ -1262,7 +1262,11 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: String(r.text ?? "Linked.") };
   }
   if (name === "post_to_group") {
-    const r = await api("/api/internal/post-to-group", { method: "POST", body: JSON.stringify(args) });
+    const r = await api("/api/internal/post-to-group", { method: "POST", body: JSON.stringify(args), signal }).catch((error: Error) => {
+      // Wink stops a post whose request ends early.
+      if (Array.isArray(args.files) && args.files.length && Object(error.cause).code === "UND_ERR_HEADERS_TIMEOUT") throw new Error("The upload took too long, so nothing was posted.");
+      throw error;
+    });
     return { text: String(r.text ?? "") };
   }
   return { text: `Unknown tool: ${name}`, isError: true };
@@ -1288,7 +1292,7 @@ export async function handle(msg: Json) {
     case "notifications/initialized":
       return;
     case "notifications/cancelled":
-      verifyCalls.get(params.requestId)?.abort("cancelled");
+      liveCalls.get(params.requestId)?.abort("cancelled");
       return;
     case "ping":
       ok(id, {});
@@ -1315,20 +1319,20 @@ export async function handle(msg: Json) {
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       if (DEPTH > 0 && !PEER_TOOLS.has(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
       if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, `${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`, true);
-      const verify = name === VERIFY_SITE_TOOL.name ? new AbortController() : null;
-      if (verify) verifyCalls.set(id, verify);
-      const deadline = verify ? setTimeout(() => verify.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;
+      const live = name === VERIFY_SITE_TOOL.name || name === "post_to_group" ? new AbortController() : null;
+      if (live) liveCalls.set(id, live);
+      const deadline = live && name === VERIFY_SITE_TOOL.name ? setTimeout(() => live.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;
       try {
-        const { text, isError } = await callTool(name, args, verify?.signal);
+        const { text, isError } = await callTool(name, args, live?.signal);
         if (gateway) ok(id, { content: [{ type: "text", text }], isError: isError ?? false, _meta: { winkTool: name } });
         else textResult(id, text, isError);
       } catch (e) {
         // A cancelled request gets no response (MCP cancellation).
-        if (verify?.signal.reason === "cancelled") return;
-        textResult(id, verify?.signal.reason === "deadline" ? `Live Verify gave no result within ${VERIFY_LIMITS.toolMs / 1000} s.` : (e as Error).message, true);
+        if (live?.signal.reason === "cancelled") return;
+        textResult(id, live?.signal.reason === "deadline" ? `Live Verify gave no result within ${VERIFY_LIMITS.toolMs / 1000} s.` : (e as Error).message, true);
       } finally {
         clearTimeout(deadline);
-        if (verify) verifyCalls.delete(id);
+        if (live) liveCalls.delete(id);
       }
       return;
     }
@@ -1353,7 +1357,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     });
   });
   rl.on("close", () => {
-    for (const call of verifyCalls.values()) call.abort("cancelled");
+    for (const call of liveCalls.values()) call.abort("cancelled");
     process.exit(0);
   });
 }

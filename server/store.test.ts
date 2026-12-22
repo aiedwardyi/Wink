@@ -1425,6 +1425,21 @@ describe("Store", () => {
     for (const { from, to, resetSession } of replacedModelMoves(engine)) store.renameModel([instanceId], from, to, resetSession ? { resetSession } : {});
   };
 
+  it.each(["opus", "sonnet"])("moves saved, pending and task picks for Claude %s 5.5 on reload", (family) => {
+    const store = new Store(selection);
+    const from = `claude-${family}-5-5`;
+    const to = `claude-${family}-5-6`;
+    const bot = store.createBot({ modelSelection: { instanceId: "claude", model: from, effort: "high" } });
+    store.markTaskDispatched(bot.id, bot.threadId, "claude", from);
+    store.patchBot(bot.id, { pendingModelSelection: { instanceId: "claude", model: from, effort: "xhigh" } });
+    moveReplaced(store, "claudeAgent", "claude");
+    expect(bot.modelSelection).toMatchObject({ model: to, effort: "high" });
+    expect(bot.pendingModelSelection).toMatchObject({ model: to, effort: "xhigh" });
+    const reloaded = new Store(selection);
+    expect(reloaded.bot(bot.id)?.modelSelection).toMatchObject({ model: to, effort: "xhigh" });
+    expect(reloaded.taskByThread(bot.id, bot.threadId)?.lastModel).toBe(to);
+  });
+
   it("moves a bot saved on any replaced Codex model to its current one and keeps its effort", () => {
     const store = new Store(selection);
     const saved = [["gpt-6-sol", "gpt-6.2-sol", "low"], ["gpt-6.1-sol", "gpt-6.2-sol", "high"], ["gpt-6-astra", "gpt-6.2-astra", "xhigh"], ["gpt-5.6-terra", "gpt-6.1-terra", "medium"]] as const;

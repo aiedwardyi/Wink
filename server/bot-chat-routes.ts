@@ -74,6 +74,7 @@ type BotChatRouteDeps = {
   paneNoteTurnThreads: Set<string>;
   bumpTurnEpoch: (botId: string) => number;
   dispatchedAt: (threadId: string) => number | undefined;
+  onSendNow?: (botId: string, threadId: string, sendId: string) => void;
   dispatchKey?: (threadId: string) => string | undefined;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
@@ -373,6 +374,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         ? bindQueuedInterrupt(current.id, threadId, queued.id, deps.dispatchedAt(threadId))
         : dispatchKey === deps.dispatchKey?.(threadId);
       if (matches) {
+        deps.onSendNow?.(current.id, threadId, sendId);
         void adapter?.interruptTurn(threadId, undefined, "sendNow").catch(() => {});
       }
     } else if (!interruptOnSend && busyResumeThreads.has(threadId)) void adapter?.interruptTurn(threadId).catch(() => {});

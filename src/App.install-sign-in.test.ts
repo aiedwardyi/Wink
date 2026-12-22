@@ -172,7 +172,7 @@ describe("a sign-in the install window already opened", () => {
   });
 
   it("offers inline verification for a saved automatic bot with unknown subscription status", async () => {
-    const saved: Bot = { ...bot, modelSelection: { mode: "automatic", instanceId: "claude", model: "claude-sonnet-5-5" } };
+    const saved: Bot = { ...bot, modelSelection: { mode: "automatic", instanceId: "claude", model: "claude-sonnet-5-6" } };
     const { host, fetchMock, cleanup } = await installThenSignInPending([saved], "win32");
     try {
       const unknown = claude({ state: "available", authChecked: true });
@@ -211,9 +211,9 @@ describe("a sign-in the install window already opened", () => {
     const { host, fetchMock, cleanup } = await installThenSignInPending([], "win32");
     try {
       const available = claude({ state: "available", authenticated: false });
-      const model = "claude-sonnet-5-5";
+      const model = "claude-sonnet-5-6";
       available.models = { default: model, baseUrlLoopback, options: [
-        { id: "claude-opus-5-5", label: "Opus" }, { id: model, label: "Sonnet" },
+        { id: "claude-opus-5-6", label: "Opus" }, { id: model, label: "Sonnet" },
       ] };
       await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
       if (!baseUrlLoopback) {

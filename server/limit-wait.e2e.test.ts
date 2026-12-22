@@ -21,7 +21,7 @@ const cli = (file: string) => fileURLToPath(new URL("./testing/" + file, import.
 const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
 const until = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 35_000, interval: 100 });
 const botSchema = z.object({ id: z.string(), threadId: z.string(), busy: z.boolean().optional(), modelSelection: z.object({ effort: z.string().optional(), model: z.string(), instanceId: z.string(), mode: z.string().optional() }) });
-const messageSchema = z.object({ turnModel: z.object({ instanceId: z.string(), model: z.string() }).optional(), role: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional(), usageWait: z.object({ state: z.string(), account: z.string().optional() }).optional() }).optional() });
+const messageSchema = z.object({ turnModel: z.object({ instanceId: z.string(), model: z.string() }).optional(), role: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional(), signIn: z.boolean().optional(), usageWait: z.object({ state: z.string(), account: z.string().optional() }).optional() }).optional() });
 const pastDue = "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead";
 const codexEnded = "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.";
 const planEnded = "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a seat that includes Claude Code · Ask an owner of your organization to check the plan at https://claude.ai/admin-settings/billing and your seat at https://claude.ai/admin-settings/members · Or use an Anthropic API key instead";
@@ -50,7 +50,7 @@ interface ChatOptions {
   /** The terminal engine proves its plan is used up, instead of only refusing. */
   planSpent?: boolean;
   /** What each Claude answers with, in Usage order. */
-  errors?: (string | undefined)[]; hold?: boolean;
+  errors?: (string | undefined)[]; hold?: boolean; signedOutAt?: number;
 }
 
 const terminalModels: Record<string, string> = { deskGrok: "grok-4.7", deskGemini: "gemini-4-neon-medium", deskMuse: "muse-ember-1.1" };
@@ -123,6 +123,14 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     await accounts.identify(slot.id, createHash("sha256").update(email).digest("hex"));
     profiles.unshift(slot);
   }
+  if (options.signedOutAt !== undefined) {
+    const folder = [claude, ...profiles.map(slot => slot.home)][options.signedOutAt];
+    const file = join(folder, "fixture.json");
+    const reply = join(folder, "reply.json");
+    const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/account-signed-out.json", import.meta.url), "utf8"));
+    writeFileSync(reply, JSON.stringify(recorded.reply.messages));
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(read(file)), FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_REPLY_FIXTURE: reply }));
+  }
   if (options.reserved) writeFileSync(join(dir, "reserved-logins.json"), JSON.stringify([options.reserved]));
   const rejectAstra = engine === "codex" && options.astra;
   if (rejectAstra) writeFileSync(join(codex, "reject"), "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.");
@@ -193,7 +201,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     return result;
   };
   const refresh = () => api("instances?refresh=1");
-  const boot = async () => {
+  const boot = async (refreshInstances = true) => {
     port = await freePortBlock([0, 1]);
     child = spawnHarness(process.execPath, ["--import", new URL("./testing/clock-hook.ts", import.meta.url).href,
       "--import", new URL("./testing/limit-wait-trace.ts", import.meta.url).href, entry], {
@@ -208,7 +216,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     child.stdout!.on("data", data => output += data);
     child.stderr!.on("data", data => output += data);
     await until(async () => expect(output).toContain("wink server on http:"));
-    await refresh();
+    if (refreshInstances) await refresh();
   };
   await boot();
   if (options.nickname) await api("accounts/deskCodex/name", "POST", { nickname: options.nickname });
@@ -220,7 +228,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
   const path = "bots/" + bot.id;
   const modelSelection = { ...(options.effort && { effort: options.effort }), mode: pinned ? "pinned" : "automatic", ...(engine === "terminal"
-    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-5" : "claude-opus-5-5" }) };
+    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-6" : "claude-opus-5-6" }) };
   await api(path, "PATCH", { modelSelection, approvePeerComms: tools });
   const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
   const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
@@ -623,12 +631,52 @@ it("keeps the original Sonnet label when Astra starts and after reload", async (
   const check = async () => {
     const rows = await h.rows();
     expect(rows.find(row => row.tool?.usageWait)?.turnModel?.model).toBe("gpt-6.3-astra");
-    expect(rows.find(row => row.role === "user")?.turnModel?.model).toBe("claude-sonnet-5-5");
+    expect(rows.find(row => row.role === "user")?.turnModel?.model).toBe("claude-sonnet-5-6");
   };
   await check();
   await stop();
   await h.boot();
   await check();
+}, 60_000);
+
+it("answers the waiting message once after Claude reports an expired login", async () => {
+  const h = await chat("claude", { pinned: true, alternatives: 1, signedOutAt: 0 });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect((await h.rows()).some(row => row.tool?.name === "error: Signed out")).toBe(true);
+  await until(async () => expect((await h.rows()).filter(row => row.text === "hello from fake claude")).toHaveLength(1));
+  expect([asked(h.claude), asked(h.profiles[0].home)]).toEqual([1, 1]);
+  expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it("keeps the sign-in error for Retry when no account can answer", async () => {
+  const h = await chat("claude", { pinned: true, signedOutAt: 0, reserved: "codex:fixture@example.test" });
+  await until(async () => expect((await h.current()).busy).toBe(false));
+  expect((await h.rows()).flatMap(row => row.tool ?? [])).toEqual([{ name: "error: Claude is not signed in.", ok: false, signIn: true }]);
+  expect(asked(h.claude)).toBe(1);
+  expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it("continues on the third Claude when the second returns a sign-in error after a limit", async () => {
+  const h = await chat("claude", { pinned: true, alternatives: 2, signedOutAt: 1 });
+  await until(async () => expect(["finished", "manual", "waiting"]).toContain(await h.wait()));
+  expect(await h.wait()).toBe("finished");
+  expect([h.claude, ...h.profiles.map(slot => slot.home)].map(asked)).toEqual([1, 1, 1]);
+  expect((await h.rows()).filter(row => row.text === "hello from fake claude")).toHaveLength(1);
+  expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it("uses this PC's Claude on launch when the added Main signed out", async () => {
+  const h = await chat("claude", { pinned: true, alternatives: 1, errors: [] });
+  await until(async () => expect((await h.current()).busy).toBe(false));
+  const { id, threadId } = await h.current();
+  const main = h.profiles[0];
+  await h.useMain(main.id);
+  await stop();
+  writeFileSync(join(main.home, "status.json"), JSON.stringify({ loggedIn: false, authMethod: "none" }));
+  await h.boot(false);
+  expect(await h.api(`bots/${id}/tasks/${threadId}/${main.id}/recover-account`, "POST")).toEqual({ switched: true });
+  expect((await h.current()).modelSelection.instanceId).toBe("deskClaude");
+  expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBeUndefined();
 }, 60_000);
 
 it.each(["limit", "sign-in"] as const)("keeps going when the next Claude reports room but returns a %s error", async refusal => {
@@ -774,7 +822,7 @@ it("sends nothing twice when a restart interrupts an unpaid chat's move", async 
 it.each([
   'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}',
   "API Error: Connection error.",
-  "API Error: 404 model: claude-opus-5-5",
+  "API Error: 404 model: claude-opus-5-6",
 ])("moves only for the subscription, not for %s", async fault => {
   const h = await chat("claude", { alternatives: 1, errors: [fault] });
   await until(async () => expect((await h.rows()).some(row => row.tool?.ok === false)).toBe(true));

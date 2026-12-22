@@ -22,7 +22,7 @@ import { Section } from "./SettingsPrimitives";
 import { Fold } from "./Fold";
 
 // New badges and featured placement are independent. A new release must not grow the front rows.
-const NEW_SKIN_IDS: readonly SkinId[] = ["event-horizon", "terminal-gray", "glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
+const NEW_SKIN_IDS: readonly SkinId[] = ["sky-palace", "event-horizon", "terminal-gray", "glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
 const FEATURED_SKIN_IDS: readonly SkinId[] = [
   "glass-waves", "samurai-ink", "warp", "snow-night",
   "precision-arcade", "github-dimmed", "astra-dark", "terminal",

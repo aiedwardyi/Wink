@@ -8,6 +8,21 @@ function fileIdentity(path: string): string {
   return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
+// Claude reports a half-written login file exactly like a sign-out.
+export function stableLoginFile(path: string) {
+  const revision = () => {
+    try { return fileIdentity(path); }
+    catch (error) { return error instanceof Error && "code" in error && error.code === "ENOENT" ? null : undefined; }
+  };
+  const before = revision();
+  return () => {
+    if (before === undefined || before !== revision()) return false;
+    if (before === null) return true;
+    try { JSON.parse(readFileSync(path, "utf8")); return true; }
+    catch { return false; }
+  };
+}
+
 /** Only a missing file is signed out; an unreadable or half-written one keeps the last answer. */
 export function storedSignIn(path: string, classify: (text: string) => boolean): boolean | undefined {
   try {

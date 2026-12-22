@@ -20,6 +20,15 @@ describe("replaced models", () => {
     expect(currentModel("codex", from)).toBe(to);
   });
 
+  it.each(["opus", "sonnet"])("moves Claude %s 5.5 picks and workers to 5.6 without resetting the session", (family) => {
+    const from = `claude-${family}-5-5`;
+    const to = `claude-${family}-5-6`;
+    expect(savedModel("claudeAgent", from)).toBe(to);
+    expect(replacedModelMoves("claudeAgent")).toContainEqual({ from, to, resetSession: false });
+    const launch = workerCommand(`claude --model ${from} --effort xhigh`);
+    expect(launch.kind === "managed" && launch.args).toEqual(["--model", to, "--effort", "xhigh"]);
+  });
+
   it("keeps an id other engines use", () => {
     expect(currentModel("grokAgent", "gpt-6.1-sol")).toBe("gpt-6.1-sol");
   });

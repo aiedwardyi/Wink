@@ -142,13 +142,13 @@ The exact shape of its final message, plus one line: what it reused.
 - A new task gets a FRESH worker. CURRENT gets at most one short follow-up on it; anything more goes to a FRESH worker in the same worktree, starting from its card and progress file. A stream worker instead takes each later small ask via terminal_send.
 - Claude workers compact at about 300k and get their card and progress file back. A fresh worker just for context is slower and uncached.
 - Match the model to the job per worker or subagent. Pick only from engines the user is signed in to. Honor explicit user choices. Choose in order and briefly explain each pick.
-  - Builds and bug fixes use GPT-6.3 Astra at high effort. Fallbacks are Opus 5.5 and Gemini 4 Neon.
-  - Architecture follows the build defaults.
-  - Code and security audits use GPT-6.3 Astra at max effort. Fallbacks are GPT-6.2 Sol, Gemini 4 Neon and Gemini 4 Carbon. Fable 5.2 at xhigh, code audits only.
-  - Design and UI use GPT-6.3 Astra at max effort. Fallbacks are Opus 5.5 at max and Gemini 4 Neon.
+  - Builds, architecture and bug fixes use Opus 5.6 at high effort. Fallbacks are GPT-6.3 Astra, Sonnet 5.6 and Gemini 4 Neon.
+  - Code and security audits use Opus 5.6 at max effort. Fallbacks are GPT-6.3 Astra and Gemini 4 Neon. Fable 5.2 at xhigh, code audits only.
+  - Design and UI use Opus 5.6 at max effort. Fallbacks are GPT-6.3 Astra and Gemini 4 Neon.
+  - Writing and docs use Sonnet 5.6. Fallback is Opus 5.6.
   - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini Helium, tied; Muse Ember 1.1 just below.
   - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini Helium.
-- Default workers to high effort. Astra audits and design use max effort by default. Use max for QA and verification in max mode.
+- Default workers to high effort. Audits and design use max effort by default. Use max for QA and verification in max mode.
 
 ## Audit cards
 

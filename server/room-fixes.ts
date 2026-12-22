@@ -47,6 +47,7 @@ export type GroupPostContext = {
   webhook?: boolean;
   turnRootId?: string;
   onPosted?: (group: GroupRecord, text: string, messageId: string) => void;
+  signal?: AbortSignal;
 };
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 

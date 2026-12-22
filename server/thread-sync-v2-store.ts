@@ -42,7 +42,7 @@ const storedTaskSchema = z.object({
   threadId: z.string(), botId: z.string(), botSyncId: z.string(), title: z.string(),
   createdAt: z.number(), deleted: z.number(), eligible: z.number(), cursor: z.number(),
 });
-type StoredTask = z.infer<typeof storedTaskSchema>;
+type StoredTask = z.infer<typeof storedTaskSchema> & { receiveOnly?: boolean };
 
 export interface LocalCommitNotice {
   botSyncId: string;
@@ -254,11 +254,15 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     return { changes, cursor: page.at(-1)!.cursor, moves, revive: Boolean(task.deleted && !deleted) };
   }
 
-  function currentTarget(task: StoredTask): boolean {
+  function currentTarget(task: StoredTask, starting = false): boolean {
     if (!owns(task, task.threadId)) return false;
     const target = host.target(task.threadId);
     if (target) return target.botId === task.botId && target.botSyncId === task.botSyncId;
-    if (taskOf(task, task.threadId) || (!task.deleted && (task.cursor || task.createdAt))) return false;
+    if (taskOf(task, task.threadId)) {
+      // A routine can claim a task after this PC shared its title.
+      if (starting && !room(task)) task.receiveOnly = Boolean(engine.seen(task.threadId)[writer]);
+      if (!task.receiveOnly) return false;
+    } else if (!task.deleted && (task.cursor || task.createdAt)) return false;
     return Boolean(room(task)) || host.bots().some((bot) => bot.botId === task.botId && bot.botSyncId === task.botSyncId);
   }
 
@@ -646,7 +650,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
   async function pull(threadId: string, target = host.target(threadId)): Promise<void> {
     if (!host.enabled() || !target || host.running(threadId) || !owns(target, threadId)) return;
     const task = register(threadId, target);
-    if (!task?.eligible || task.botId !== target.botId || task.botSyncId !== target.botSyncId) return;
+    if (!task?.eligible || task.botId !== target.botId || task.botSyncId !== target.botSyncId || !currentTarget(task, true)) return;
     const transport = await client();
     if (!transport || host.running(threadId)) return;
     if (await resumeMerge(task)) return;
@@ -904,7 +908,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
   };
 
   async function projectLive(task: StoredTask, counts?: Pick<LiveIngestResult, "applied" | "conflicts" | "quarantined" | "rejected">): Promise<boolean> {
-    if (closed || !host.enabled() || !task.eligible) return false;
+    if (closed || !host.enabled() || !task.eligible || !currentTarget(task, true)) return false;
     if (host.running(task.threadId)) {
       deferredLive.add(task.threadId);
       return true;
@@ -1102,12 +1106,21 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     }
     const openThread = host.openThread?.();
     const openTarget = openThread ? host.target(openThread) : null;
-    if (openThread && openTarget) await pull(openThread, openTarget);
+    let failure: unknown;
+    const pullOne = async (threadId: string, target: Target) => {
+      try {
+        await pull(threadId, target);
+      } catch (error) {
+        failure ??= error;
+      }
+    };
+    if (openThread && openTarget) await pullOne(openThread, openTarget);
     for (const target of [...host.bots(), ...host.rooms?.scopes() ?? []]) {
       for (const threadId of await transport.threads(target.botSyncId)) {
-        if (threadId !== openThread || !openTarget) await pull(threadId, target);
+        if (threadId !== openThread || !openTarget) await pullOne(threadId, target);
       }
     }
+    if (failure) throw failure;
     const folder = workerFolder!;
     if (!host.enabled() || host.folder() !== folder) return;
     const queued = withMessageTransaction((db) => z.array(z.object({ thread: z.string() })).parse(

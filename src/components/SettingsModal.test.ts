@@ -174,6 +174,8 @@ describe("SettingsModal friends chrome", () => {
     expect(html).not.toContain('data-skin="servo-gray"');
     expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "event-horizon", animated: true, nameKey: "settings.skin.eventHorizon" }));
     expect(html).not.toContain('data-skin="event-horizon"');
+    expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "sky-palace", animated: true, nameKey: "settings.skin.skyPalace" }));
+    expect(html).not.toContain('data-skin="sky-palace"');
     expect(html).toContain('data-skin="terminal"');
     for (const id of ["terminal-dracula", "terminal-ice", "terminal-gray"]) {
       expect(OFFERED_SKINS.some((skin) => skin.id === id && !skin.animated)).toBe(true);

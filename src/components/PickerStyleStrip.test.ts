@@ -39,10 +39,10 @@ function media() {
 async function mount(view = "dial", dial = true) {
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
-    engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"], ["local-llama"]),
+    engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"], ["local-llama"]),
     engine("codex", "codex", ["gpt-6.1-sol", "gpt-6-luna"]),
   ];
-  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Style", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" } };
+  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Style", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" } };
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -171,7 +171,7 @@ describe("Picker style strip", () => {
       if (!keysWhileOpen) await press("ArrowDown", {}, picker());
       await press("Enter", {}, picker());
       const selection = dispatch.mock.calls.at(-1)?.[0]?.selection;
-      expect(selection?.model === "claude-opus-5-5" && selection?.effort === "high").toBe(keysWhileOpen);
+      expect(selection?.model === "claude-opus-5-6" && selection?.effort === "high").toBe(keysWhileOpen);
       await act(async () => root.unmount());
       document.body.replaceChildren();
       dispatch.mockReset();

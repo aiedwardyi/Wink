@@ -36,7 +36,7 @@ function friendlyError(t: Translate, message?: string): string {
 /** What the update card shows; `due` is false when it has nothing to show. */
 export function useUpdateCard() {
   const s = useUpdaterState();
-  const { updates, hidden, round } = useAiUpdates();
+  const { updates, hidden, round, failedRound } = useAiUpdates();
   const choice = useHeadsUpChoice();
   const included = (key: string) => !hidden.has(key) && (!choice || choice.updates.includes(key));
   const quiet = s?.background && (s.status === "available" || s.status === "downloading");
@@ -51,8 +51,10 @@ export function useUpdateCard() {
   const card = round?.card ? inRound.filter((each) => round.card?.includes(each.kind)) : inRound;
   const cardRunning = card.some((each) => each.phase === "updating");
   const allDone = (!winkRow || running) && card.every((each) => each.phase === "done");
-  const roundCard = cardRunning || allDone ? card : [];
   const failed = shown.filter((each) => each.phase === "failed" && (!running || !round?.kinds.includes(each.kind) || round.card?.includes(each.kind)));
+  const result = !round && failedRound && failed.length && failed.every((each) => failedRound.includes(each))
+    ? failedRound.filter((each) => each.phase === "done" || failed.includes(each)) : [];
+  const roundCard = round && (cardRunning || allDone) ? card : result;
   // Wink's own card waits while AIs update, even once their card is closed, unless it is downloading or restarting.
   const winkDue = wink !== null && (!running || wink.status === "downloading" || wink.status === "installing");
   const due = winkDue || roundCard.length + waiting.length + failed.length > 0;

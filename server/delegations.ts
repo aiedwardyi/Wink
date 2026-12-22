@@ -28,7 +28,7 @@ import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { ForumPeerScope } from "./rooms/guards.ts";
-import { hasQueuedPrivateSends } from "./steer-queue.ts";
+import { hasQueuedPrivateSends, isSendCancelled, queuedSteeredMessage } from "./steer-queue.ts";
 import { agentRoster, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
 export interface DelegationItem {
@@ -112,6 +112,7 @@ const persistedFromBotId = z.string().min(1).optional().catch(undefined);
 /** Dispatched handoffs by id, so a taken-over turn can queue the same one again. */
 // In memory only: a handle never reaches delegations.json. Dispatch hands it to the turn start.
 const reservations = new WeakMap<PendingDelegationItem, Reservation>();
+const afterSend = new WeakMap<PendingDelegationItem, string>();
 
 function takeReservation(item: PendingDelegationItem): Reservation | undefined {
   const reservation = reservations.get(item);
@@ -357,6 +358,19 @@ export function queueDelegation(
   return { result: "ok", id };
 }
 
+export function holdDelegationsForSend(botId: string, threadId: string, sendId: string): void {
+  const turn = turnRegistry.current(threadId, botId);
+  if (!turn) return;
+  for (const item of pendingDelegations.get(threadId) ?? []) {
+    if (item.turnId === turn.turnId && findDelegationReceipt(item.id)?.state === "held") afterSend.set(item, sendId);
+  }
+}
+
+function waitingForSend(item: PendingDelegationItem): boolean {
+  const sendId = afterSend.get(item);
+  return !!sendId && !isSendCancelled(sendId);
+}
+
 export function drainDelegations(
   bus: CommsBus,
   approvalBus: ApprovalBus,
@@ -382,7 +396,7 @@ export function drainDelegations(
 ): void {
   for (const item of pendingDelegations.get(threadId) ?? []) {
     if (sourceBotId && item.fromBotId !== sourceBotId) continue;
-    if (!waitingOn && findDelegationReceipt(item.id)?.state === "held") readyItem(item);
+    if (!waitingOn && !waitingForSend(item) && findDelegationReceipt(item.id)?.state === "held") readyItem(item);
   }
   savePending();
   pumpReady(bus, approvalBus, runTarget);
@@ -453,6 +467,13 @@ export function updateReceipt(id: string, patch: Partial<DelegationReceipt>): vo
 }
 
 export function bindPeerTurn(threadId: string, turnId: string): void {
+  for (const item of pendingDelegations.get(threadId) ?? []) {
+    const sendId = afterSend.get(item);
+    if (!sendId || !item.fromBotId) continue;
+    // Stop follows the new turn, but an earlier queued line cannot release the handoff.
+    item.turnId = turnId;
+    if (!queuedSteeredMessage(item.fromBotId, threadId, sendId)) afterSend.delete(item);
+  }
   for (const receipt of receiptSnapshot()) {
     if (receipt.target?.threadId !== threadId || receipt.state !== "dispatching" && receipt.state !== "running") continue;
     updateReceipt(receipt.id, { state: "running", status: "running", target: { ...receipt.target, turnId } });
@@ -483,13 +504,14 @@ function acknowledgeDelegation(threadId: string, itemId: string): void {
 
 /** Drop a thread's queued handoffs without running them, telling the user
  * they were dropped. Used when the queueing turn failed or was interrupted. */
-export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?: string, turnId?: string): void {
+export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?: string, turnId?: string, stopReason?: string | null): void {
   const list = pendingDelegations.get(threadId);
   if (!list?.length) return;
   const privateSourceId = bus.store.botByThread(threadId)?.id;
   const scoped = Boolean(sourceBotId || turnId);
   const dropped = list.filter((item) => (!sourceBotId || (item.fromBotId ?? privateSourceId) === sourceBotId)
     && (!turnId || item.turnId === turnId)
+    && !(stopReason === "interrupted" && waitingForSend(item))
     && (!scoped || findDelegationReceipt(item.id)?.state === "held"
       || Boolean(turnId) && ["ready", "approval"].includes(findDelegationReceipt(item.id)?.state ?? "")));
   if (!dropped.length) return;

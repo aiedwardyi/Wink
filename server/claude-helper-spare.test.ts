@@ -13,10 +13,10 @@ import { createWorkerLaunch } from "./worker-launch.ts";
 import { createWorkerMove } from "./worker-move.ts";
 
 it.each([
-  ["claude-opus-5-5", "seven_day_opus", "C"],
-  ["claude-opus-5-5", "seven_day_sonnet", "B"],
-  ["claude-sonnet-5-5", "seven_day_opus", "B"],
-  ["claude-sonnet-5-5", "seven_day_sonnet", "C"],
+  ["claude-opus-5-6", "seven_day_opus", "C"],
+  ["claude-opus-5-6", "seven_day_sonnet", "B"],
+  ["claude-sonnet-5-6", "seven_day_opus", "B"],
+  ["claude-sonnet-5-6", "seven_day_sonnet", "C"],
 ] as const)("routes a %s helper past spent Main when B has spent only %s", async (model, spent, expected) => {
   const root = mkdtempSync(join(testHome(), "claude-spare-"));
   const environment = { CLAUDE_CONFIG_DIR: join(root, "claude") };

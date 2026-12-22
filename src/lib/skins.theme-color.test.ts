@@ -34,6 +34,13 @@ describe("phone status bar", () => {
     expect(bar()).toBe("#121316");
   });
 
+  it("restores the light status bar for a saved sky-palace chat", () => {
+    document.head.querySelector("style")!.textContent += styles.match(/\[data-skin="sky-palace"\]\s*\{[^}]*\}/)?.[0] ?? "";
+    localStorage.setItem("omb-skin", "sky-palace");
+    applySkin(readSkin());
+    expect(document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content).toBe("#edf6fc");
+  });
+
   it("restores the dark status bar for a saved Event Horizon chat", () => {
     document.head.querySelector("style")!.textContent += ' [data-skin="event-horizon"] { --color-app: #080710; }';
     localStorage.setItem("omb-skin", "event-horizon");

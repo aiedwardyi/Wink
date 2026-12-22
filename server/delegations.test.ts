@@ -12,11 +12,13 @@ import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import {
+  bindPeerTurn,
   drainDelegations,
   drainWaitingOn,
   failUnwatchedDelegation,
   findDelegationReceipt,
   finishDelegatedTurn,
+  holdDelegationsForSend,
   pendingDelegationInfo,
   pendingDelegationSnapshot,
   pollDelegation,
@@ -30,6 +32,7 @@ import { peerAllowKey, resolvePeerComms } from "./peer-approval.ts";
 import { peerInputJoined, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetSteerQueue, cancelSteeredMessage, drainSteeredMessages, queueRoomParticipation, queueSteeredMessage } from "./steer-queue.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
+import { turnRegistry } from "./turn-registry.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "fake-model" });
 
@@ -1347,6 +1350,29 @@ describe("user messages during a delegated turn", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(dispatched.map((call) => call.taskId)).toEqual([waiting.id]);
     expect(pendingDelegationInfo(fresh.id!)).toMatchObject({ attempts: 0 });
+  });
+
+  it.each(["finish", "stop"])("keeps a handoff past an earlier line until the promoted turn ends (%s)", async action => {
+    const { id, threadId } = career;
+    turnRegistry.start("draft", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Check the appendix", depth: 0, root }, 1).id!;
+    queueSteeredMessage(id, threadId, "Check spelling", { after: true });
+    const sendId = "change-the-heading";
+    queueSteeredMessage(id, threadId, "Change the heading", { sendId, after: true });
+    holdDelegationsForSend(id, threadId, sendId);
+    turnRegistry.settle("draft");
+    drainSteeredMessages(store, () => {});
+    discardDelegations(commsBus, threadId, id, "draft", "interrupted");
+    bindPeerTurn(threadId, "spelling");
+    drainSteeredMessages(store, () => {});
+    drain();
+    expect(findDelegationReceipt(taskId)?.state).toBe("held");
+    bindPeerTurn(threadId, "heading");
+    if (action === "stop") discardDelegations(commsBus, threadId, id, "heading", "interrupted");
+    drain();
+    if (action === "stop") expect(findDelegationReceipt(taskId)?.state).toBe("dropped");
+    else await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual(action === "stop" ? [] : [taskId]);
   });
 
   it("dispatches a waiting handoff when the user's queued send never starts", async () => {

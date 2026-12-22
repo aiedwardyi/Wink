@@ -79,9 +79,9 @@ it("keeps the recorded picks updated with the Astra defaults and Gemini Helium f
   const recorded = modelPicksPrompt(loadHarnessPlaybook(RECORDED_PICKS));
   expect(recorded).toContain("Code and security audits: GPT-6.2 Astra");
   const start = "Fast work (quick answers";
-  expect(modelPicksPrompt()).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
-  expect(modelPicksPrompt()).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
-  expect(modelPicksPrompt()).toContain("Design and UI use GPT-6.3 Astra at max effort.");
+  expect(modelPicksPrompt()).toContain("Builds, architecture and bug fixes use Opus 5.6 at high effort.");
+  expect(modelPicksPrompt()).toContain("Code and security audits use Opus 5.6 at max effort.");
+  expect(modelPicksPrompt()).toContain("Design and UI use Opus 5.6 at max effort.");
   expect(modelPicksPrompt().endsWith(recorded.slice(recorded.indexOf(start)).replaceAll("Gemini 4 Hydrogen", "Gemini Helium"))).toBe(true);
 });
 

@@ -7,6 +7,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { en, ko } from "@/lib/i18n-catalog";
 import * as usageStats from "@/lib/usage-stats";
 import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, applySkin, nextSkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
@@ -44,8 +45,8 @@ let root: Root;
 const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Astra Dark", "Astra", "Precision Arcade", "GitHub Dimmed", "Terminal", "Precision Arcade Light", "Atelier", "Ledger"];
 const lightStart = featured.indexOf("Precision Arcade Light");
 const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
-const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Event Horizon", "Lagoon", "Snow"];
-const allAnimated = ["astra", "astra-dark", "circuit", "event-horizon", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
+const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Event Horizon", en["settings.skin.skyPalace"], "Lagoon", "Snow"];
+const allAnimated = ["astra", "astra-dark", "circuit", "event-horizon", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "sky-palace", "snow", "snow-night", "warp"];
 const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"];
 const animated = [...movingOrder].sort();
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
@@ -598,6 +599,20 @@ describe("Moving tiles", () => {
 });
 
 describe("Scene themes", () => {
+  it.each([["en", en], ["ko", ko]] as const)("offers sky-palace as a new light animation under More themes in %s", async (locale, catalog) => {
+    await mount("precision-arcade", locale);
+    const id = "sky-palace";
+    expect(document.querySelector('[data-skin-tile="sky-palace"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    const tile = tiles().find((button) => button.dataset.skinTile === id);
+    expect(tile?.querySelector("[data-mini-scene]")?.getAttribute("data-mini-scene")).toBe(id);
+    expect(tagged()).toContain(catalog["settings.skin.skyPalace"]);
+    expect(LIGHT_SKIN_IDS.has(id)).toBe(true);
+    await act(async () => tile!.click());
+    expect(readSkin()).toBe(id);
+    expect(tile!.querySelector("[data-skin-new]")).toBeNull();
+  });
+
   it.each([
     ["en", ["Lagoon Night", "Snow Night"], ["Lagoon", "Snow"]],
     ["ko", ["라군 나이트", "스노우 나이트"], ["라군", "스노우"]],

@@ -319,6 +319,7 @@ async function setup(options: FixtureOptions = {}) {
 
 it("continues a scheduled routine on the next Claude sign-in with one run record, one card, and full continuation prompt", async () => {
   const h = await setup({ alternatives: 1, spent: true, notifications: true });
+  expect((await h.currentBot()).modelSelection.model).toBe("claude-opus-5-6");
   const stream = await h.events();
   const fullPrompt = `${marker}${longSuffix}`;
   try {
@@ -426,6 +427,22 @@ it.each([
   expect(asked(h.profiles[0]!.home)).toBe(1);
   expect((await h.signIns()).find((a) => a.id === "deskClaude")?.signIn).toBe("payment-due");
   expect((await h.messages()).some((row) => row.tool?.usageWait?.account === "slot0@example.test")).toBe(true);
+}, 60_000);
+
+it("continues a routine on the third Claude when the second signs out after a limit", async () => {
+  const h = await setup({ alternatives: 2 });
+  const file = join(h.profiles[0]!.home, "fixture.json");
+  const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/account-signed-out.json", import.meta.url), "utf8"));
+  const reply = join(h.profiles[0]!.home, "reply.json");
+  writeFileSync(reply, JSON.stringify(recorded.reply.messages));
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(read(file)), FAKE_CLAUDE_REPLY_FIXTURE: reply }));
+  const routine = z.object({ routine: z.object({ id: z.string() }) }).parse(await h.api("routines", "POST", {
+    name: "Morning check", prompt: marker, botId: h.bot.id, runOn: "maus", enabled: false, schedule: { type: "once", at: h.now + hour },
+  })).routine;
+  const started = z.object({ run: runSchema }).parse(await h.api(`routines/${routine.id}/run`, "POST")).run;
+  expect((await h.waitSettled(started.id)).status).toBe("completed");
+  expect([h.claude, ...h.profiles.map(slot => slot.home)].map(folder => asked(folder))).toEqual([1, 1, 1]);
+  expect((await h.messages()).filter(row => row.text === "hello from fake claude")).toHaveLength(1);
 }, 60_000);
 
 it("continues a routine on the next Codex sign-in when its ChatGPT plan ended", async () => {

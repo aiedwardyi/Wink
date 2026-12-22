@@ -17,28 +17,6 @@
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
-      "effort": "all",
-      "value": 55.357,
-      "cost_per_task": 2.846058,
-      "cost_benchmark": "vals-cyberbench",
-      "cost_source": "https://www.vals.ai/benchmarks/cyber",
-      "source_url": "https://www.vals.ai/benchmarks/cyber",
-      "retrieved_at": "2026-12-18T17:23:43.687Z",
-      "kind": "independent"
-    },
-    {
-      "model": "claude-sonnet-5-5",
-      "effort": "all",
-      "value": 59.584,
-      "cost_per_task": 2.910647,
-      "cost_benchmark": "vals-cyberbench",
-      "cost_source": "https://www.vals.ai/benchmarks/cyber",
-      "source_url": "https://www.vals.ai/benchmarks/cyber",
-      "retrieved_at": "2026-12-18T17:23:43.687Z",
-      "kind": "independent"
-    },
-    {
       "model": "claude-haiku-5-5",
       "effort": "all",
       "value": 75.476,

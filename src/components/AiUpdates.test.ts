@@ -69,6 +69,8 @@ async function show(...children: ReactNode[]) {
 }
 const card = () => host.querySelector<HTMLElement>("[data-ai-update]");
 const text = () => card()?.textContent ?? "";
+const icons = () => [...host.querySelectorAll<HTMLElement>('[data-ai-update] li [role="img"]')];
+const iconLabels = () => icons().map((icon) => icon.getAttribute("aria-label"));
 const button = (label: string) => [...host.querySelectorAll("button")].find((each) => each.textContent?.trim() === label);
 async function click(target: Element | null | undefined) {
   if (!(target instanceof HTMLElement)) throw new Error("nothing to click");
@@ -121,7 +123,7 @@ it("one AI in Korean", async () => {
   localStorage.removeItem("omb-locale");
 });
 
-it("several AIs: one card with a row each and Update all", async () => {
+it("several AIs share one line of round icons with names and versions on hover and focus", async () => {
   desktop();
   offers.codex = "0.148.0";
   await checkAiUpdate(claude);
@@ -130,8 +132,26 @@ it("several AIs: one card with a row each and Update all", async () => {
   expect(card()!.dataset.aiUpdate).toBe("list");
   expect(text()).toContain("2 updates available");
   expect(text()).toContain("Bots keep working while they update.");
-  const rows = [...host.querySelectorAll<HTMLElement>("[data-update-row]")].map((row) => row.textContent);
-  expect(rows).toEqual(["Claude2.1.204", "Codex0.148.0"]);
+  expect(iconLabels()).toEqual(["Claude 2.1.204", "Codex 0.148.0"]);
+  const list = card()!.querySelector("ul")!;
+  expect(list.classList.contains("flex")).toBe(true);
+  expect(list.classList.contains("flex-col")).toBe(false);
+  expect(list.textContent).toBe("");
+  for (const icon of icons()) {
+    expect(icon.classList.contains("rounded-full")).toBe(true);
+    expect(icon.querySelector("svg")).not.toBeNull();
+    expect(icon.tabIndex).toBe(0);
+  }
+  const tip = () => document.querySelector('[role="tooltip"]')?.textContent;
+  const [first, second] = icons();
+  await act(async () => first.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+  expect(tip()).toBe("Claude 2.1.204");
+  await act(async () => first.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })));
+  expect(tip()).toBeUndefined();
+  await act(async () => second.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  expect(tip()).toBe("Codex 0.148.0");
+  await act(async () => second.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(tip()).toBeUndefined();
 
   await click(button("Update all"));
   await settle();
@@ -145,8 +165,8 @@ it("Wink and an AI: one list; Update all shows the AI updating, and Wink's resta
   let finish: (value: Update) => void = () => {};
   posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
   await show(createElement(UpdateBanner));
-  const rows = [...host.querySelectorAll<HTMLElement>("[data-update-row]")].map((row) => row.dataset.updateRow);
-  expect(rows).toEqual(["wink", "claudeAgent"]);
+  expect(iconLabels()).toEqual(["Wink 1.0.347", "Claude 2.1.204"]);
+  expect(icons()[0].querySelector("img")?.getAttribute("src")).toBe("/app-icon.svg?v=2");
 
   await click(button("Update all"));
   expect(card()!.dataset.aiUpdate).toBe("updating");
@@ -309,7 +329,7 @@ it("an AI update found after a close waits for a tap", async () => {
     expect(card()).toBeNull();
     await click(pill());
     expect(text()).toContain("2 updates available");
-    expect(card()?.querySelector('[data-update-row="codex"]')?.textContent).toBe("Codex0.148.0");
+    expect(iconLabels()).toContain("Codex 0.148.0");
   } finally {
     vi.useRealTimers();
   }
@@ -369,6 +389,7 @@ it("Update all on three AIs ending at different times: one card until the round 
     await act(async () => finish.codex!(updated("0.148.0")));
     await settle();
     expect(card()!.dataset.aiUpdate).toBe("list");
+    expect.soft(icons().map((icon) => !!icon.querySelector("[data-orbit-ring]"))).toEqual([true, false, true]);
     await act(async () => finish.claudeAgent!(updated("2.1.204")));
     await settle();
     expect(card()!.dataset.aiUpdate).toBe("list");
@@ -378,11 +399,31 @@ it("Update all on three AIs ending at different times: one card until the round 
     expect(card()!.dataset.aiUpdate).toBe("done");
     expect(text()).toContain("All up to date");
     expect(text()).toContain("New chats use the new versions.");
+    expect(iconLabels()).toEqual(["Claude 2.1.204", "Codex 0.148.0", "Gemini 0.31.0"]);
+    expect(card()!.querySelector("[data-orbit-ring], .bg-danger")).toBeNull();
     await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS));
     expect(card()).toBeNull();
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("one failure keeps the round visible, marks only the failed AI and retries just that AI", async () => {
+  desktop();
+  offers.codex = "0.148.0";
+  posts.claudeAgent = async () => ({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+  await checkAiUpdate(claude);
+  await checkAiUpdate(codex);
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  await settle();
+  expect(text()).toContain("Claude didn't update");
+  expect(text()).toContain("Claude 2.1.200 still works.");
+  expect(iconLabels()).toEqual(["Claude 2.1.204", "Codex 0.148.0"]);
+  expect(icons().map((icon) => !!icon.querySelector(".bg-danger"))).toEqual([true, false]);
+  expect(card()!.querySelector("[data-orbit-ring]")).toBeNull();
+  await click(button("Try again"));
+  expect(posted()).toEqual(["/api/instances/claudeAgent-main/update", "/api/instances/codex-main/update", "/api/instances/claudeAgent-main/update"]);
 });
 
 it("closed during the round: a tap reopens one card naming the AIs that didn't update", async () => {
@@ -408,6 +449,8 @@ it("closed during the round: a tap reopens one card naming the AIs that didn't u
   expect(card()!.dataset.aiUpdate).toBe("failed");
   expect(text()).toContain("Codex and Gemini didn't update");
   expect(text()).not.toContain("Claude");
+  expect(iconLabels()).toEqual(["Codex 0.148.0", "Gemini 0.31.0"]);
+  expect(card()!.querySelectorAll("li .bg-danger")).toHaveLength(2);
   expect(button("Try again")).toBeDefined();
   await click(button("Later"));
   expect(card()).toBeNull();

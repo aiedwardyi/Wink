@@ -244,7 +244,7 @@ import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type R
 import { admitPaneWake, handFoldedMail, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, settleMail } from "./mail.ts";
 import { groupMentionTargets } from "./group-mentions.ts";
 import { turnRegistry, type LiveTurn } from "./turn-registry.ts";
-import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, type DelegatedTurn } from "./delegations.ts";
+import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, holdDelegationsForSend, type DelegatedTurn } from "./delegations.ts";
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
 import { drainPeerUserReplies, foldPeerQueuedSends, persistPeerUserReply, settlePeerUserReplies, showPeerUserRuntime, stripStrayUserTags } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
@@ -4363,6 +4363,7 @@ const paneOwners = createPaneOwners({
   caller: token => commsCallers.resolve(`Bearer ${token}`),
   resolve: workerTurns.resolveWorkerTurn,
   ask: workerTurns.roomAsk,
+  guest: guestStartedTurn,
   room: slot => roomReplies.room(slot),
 });
 const playbookGate = createPlaybookGate(undefined, undefined, {
@@ -6158,7 +6159,7 @@ bus.subscribe((event: RuntimeEvent) => {
   }
   if (replacedCompletions.has(event)) return;
   drainQueuedSends();
-  if (!event.ok || event.stopReason === "cancelled" || event.stopReason === "interrupted") discardDelegations(commsBus, roomThreadId, sourceBotId, event.turnId);
+  if (!event.ok || event.stopReason === "cancelled" || event.stopReason === "interrupted") discardDelegations(commsBus, roomThreadId, sourceBotId, event.turnId, event.stopReason);
   else drainDelegations(commsBus, approvalBus, roomThreadId, runDelegatedTurn, sourceBotId);
   settledGroupSpeakers.delete(event.threadId);
   // A settling bot frees itself as a delegation TARGET too: handoffs that
@@ -9404,7 +9405,7 @@ async function runClaimedGroupMemberTurn(
   const guestAsked = requestId && (!askFromHost(lead) || riders.some((ask) => !askFromHost(ask)));
   // A teammate who may make bots work runs under the host's setting for this bot: Auto as set, else read-only.
   const guestReadOnly = Boolean(guestAsked && (!bot.autoApprove || !works));
-  if (guestAsked || guest) guestStartedTurns.add(`${botId} ${threadId}`);
+  if (guestAsked || guest || workers.guest) guestStartedTurns.add(`${botId} ${threadId}`);
   else if (!limitClaim) guestStartedTurns.delete(`${botId} ${threadId}`);
   if ((!works || guestReadOnly) && instance.adapter.capabilities.readOnlyTurns !== true) {
     if (authority) void endAsk(authority, "failed", cantWorkLine(bot.name, userName));
@@ -10753,6 +10754,7 @@ const botChatRoutes = createBotChatRoutes({
   paneNoteTurnThreads,
   bumpTurnEpoch,
   dispatchedAt: (threadId) => turnDispatchedAt.get(threadId),
+  onSendNow: holdDelegationsForSend,
   dispatchKey: (threadId) => dispatchKeys.get(threadId),
   markThreadInterrupted,
   flushInterruptedTask,
@@ -11121,8 +11123,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const slot = roomReplies.slot(source.threadId, source.botId);
         const live = turnRegistry.current(slot, source.botId);
         const sender = live && !staleTurnEvent(slot, live.turnId) ? turnRegistry.get(live.turnId) : undefined;
+        const stop = new AbortController();
+        res.once("close", () => stop.abort());
         const posted = await roomFixes!.postToGroup(source.botId, body.data, {
-          threadId: source.threadId, webhook: source.webhook,
+          threadId: source.threadId, webhook: source.webhook, signal: stop.signal,
           turnRootId: sender ? roomTurnRoots.get(slot)?.root : undefined,
           onPosted: sender ? (group, text, id) => routeGroupPost(group, sender, text, id, source.webhook) : undefined,
         });

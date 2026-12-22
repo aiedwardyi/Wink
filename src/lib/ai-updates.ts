@@ -30,6 +30,7 @@ interface AiUpdates {
   updates: AiUpdate[];
   hidden: ReadonlySet<string>;
   round: AiUpdateRound | null;
+  failedRound?: AiUpdate[];
 }
 
 /** Wink's own updater checks on the same 10-minute timer (electron/updater.mjs). */
@@ -64,7 +65,7 @@ export function useAiUpdates(): AiUpdates {
 /** Later: these versions stay out of the popup until Wink restarts. */
 export function hideUpdates(keys: string[]) {
   finishBeforeRestart();
-  publish({ hidden: new Set([...current.hidden, ...keys]) });
+  publish({ hidden: new Set([...current.hidden, ...keys]), failedRound: undefined });
   startHeadsUpGap();
 }
 
@@ -91,9 +92,15 @@ function setPhase(kind: string, phase: AiUpdatePhase) {
 const phaseOf = (kind: string) => current.updates.find((each) => each.kind === kind)?.phase;
 const isRunning = (round: AiUpdateRound) => round.kinds.some((kind) => phaseOf(kind) === "updating");
 
-/** Ends the round; its AIs that updated leave the popup, the ones that didn't stay as one card. */
+/** Keep the visible result's icons without leaving successful updates in the retry list. */
 function dropRound(round: AiUpdateRound) {
-  publish({ round: null, updates: current.updates.filter((each) => !round.kinds.includes(each.kind) || each.phase !== "done") });
+  const kinds = round.card ?? round.kinds;
+  const card = current.updates.filter((each) => kinds.includes(each.kind));
+  publish({
+    round: null,
+    failedRound: card.length > 1 && card.some((each) => each.phase === "failed") ? card : undefined,
+    updates: current.updates.filter((each) => !round.kinds.includes(each.kind) || each.phase !== "done"),
+  });
 }
 
 /** The success timeout belongs to the AI card, never to Wink's restart step. */

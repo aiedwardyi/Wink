@@ -18,13 +18,14 @@ describe("Rams Index", () => {
 
   it("retains source precision, default effort and each page's published cost and interval", () => {
     const { snapshot, unmapped } = build();
-    expect(snapshot.rows).toHaveLength(18);
+    expect(snapshot.rows).toHaveLength(16);
     expect(snapshot.updated).toBe("2026-12-12");
     expect(snapshot.rows.find((row) => row.model === "gpt-6.1-sol")).toMatchObject({ effort: "default", value: 87.7, cost_per_task: 0.15, interval: { low: 83.1, high: 89.8 }, cost_benchmark: "rams-index" });
     expect(snapshot.rows.find((row) => row.model === "gpt-6-luna")?.cost_per_task).toBe(0.005);
     expect(snapshot.rows.every((row) => row.source_url === row.cost_source && row.source_url.endsWith("models-v0.6.4.json"))).toBe(true);
     expect(snapshot.rows.some((row) => row.model.startsWith("muse-spark"))).toBe(false);
     expect(unmapped).toContain("Muse Spark Open");
+    expect(unmapped).toEqual(expect.arrayContaining(["Claude Sonnet 5.5", "Claude Opus 5.5"]));
   });
 
   it("rejects malformed data, changed editions, missing page costs and invalid intervals", () => {
@@ -54,7 +55,7 @@ describe("Rams Index", () => {
     };
     try {
       beginRun();
-      expect((await fetchSnapshot()).snapshot.rows).toHaveLength(18);
+      expect((await fetchSnapshot()).snapshot.rows).toHaveLength(16);
       expect(calls).toEqual([PAGE_URL, `${PAGE_URL}/data/models-v0.6.4.json`]);
       beginRun();
       data = { ...fixture(), season: "0.6.2", edition: "models-v0.6.2" };

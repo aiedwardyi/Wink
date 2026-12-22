@@ -328,9 +328,9 @@ it.each(["bare", "mixed", "offline", "loopback", "loopback-mixed", "loopback-onl
 
 it("requires verification for a saved automatic subscription and keeps its model after login", { timeout: 45000 }, async () => {
   await withFreshServer("unknown", async ({ request, instances }) => {
-    const saved = { mode: "automatic", instanceId: "chosen", model: "claude-sonnet-5-5" };
+    const saved = { mode: "automatic", instanceId: "chosen", model: "claude-sonnet-5-6" };
     const { bot } = await request<{ bot: BotReceipt }>("bots", "POST", { name: "Saved" });
-    await request(`bots/${bot.id}`, "PATCH", { modelSelection: saved });
+    await request(`bots/${bot.id}`, "PATCH", { modelSelection: { ...saved, model: "claude-sonnet-5-5" } });
     const send = () => request(`bots/${bot.id}/messages`, "POST", { text: "first question", threadId: bot.threadId, actedAt: Date.now() });
     await expect(send()).rejects.toThrow("409: This account's sign-in isn't confirmed yet.");
     await request("instances/chosen/sign-in", "POST", { device: false });

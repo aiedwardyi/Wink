@@ -26,7 +26,7 @@ const file = (name: string) => join(home, name);
 const lines = (name: string) => existsSync(file(name)) ? readFileSync(file(name), "utf8").split("\n").filter(Boolean) : [];
 const receipts = () => lines("receipts").map((line): { reply: string; prompt: string; pid: number } => JSON.parse(line));
 const gate = (name: string) => writeFileSync(file(name), "");
-const claude = { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned", effort: "low" } as const;
+const claude = { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned", effort: "low" } as const;
 const codex = { instanceId: "codex", model: "gpt-6.2-sol", mode: "pinned", effort: "high" } as const;
 const others: ModelSelection[] = [
   { instanceId: "gemini", model: "gemini-4-hydrogen-high", mode: "pinned" },
@@ -275,7 +275,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
     inputs.push(source.text);
     expected.push(ack(first, claude));
     const high = { ...claude, effort: "high" } as const;
-    const burst = [high, { ...high, model: "claude-opus-5-5" }, others[draw(others.length)], codex].slice(0, remaining);
+    const burst = [high, { ...high, model: "claude-opus-5-6" }, others[draw(others.length)], codex].slice(0, remaining);
     for (const model of burst) {
       expect((await pick(bot, model)).busy).toBe(true);
       remaining--;

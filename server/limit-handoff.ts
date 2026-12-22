@@ -18,6 +18,8 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
 import type { LimitWaits } from "./limit-wait.ts";
 import type { LimitWait, UsageWaitView } from "./limit-wait-store.ts";
+import { automaticContinuity } from "./pending-model.ts";
+import { startupTiming } from "./startup-timing.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { usageAccountName } from "./usage-pc.ts";
 
@@ -52,22 +54,41 @@ export function signedOutLogin(id: string, registry: ProviderRegistry, accounts:
   if (engine) return { id, base: added?.of ?? id, engine, generation: added?.generation ?? 0, identity, loginKey: identity };
 }
 
+function recoverySelection(bot: BotRecord, threadId: string, registry: ProviderRegistry): ModelSelection {
+  const saved = bot.modelSelection;
+  if (saved.mode !== "automatic") return saved;
+  const task = bot.tasks?.find(task => task.threadId === threadId);
+  if (!task?.lastInstanceId) return saved;
+  const base = registry.get(task.lastInstanceId)?.account?.of ?? task.lastInstanceId;
+  const last = automaticContinuity(bot, threadId, base, task.lastModel);
+  if (!last.instanceId || (last.instanceId === saved.instanceId && (!last.model || last.model === saved.model))) return saved;
+  return { mode: "automatic", instanceId: last.instanceId, model: last.model || registry.get(last.instanceId)?.models.default || saved.model };
+}
+
 export function recoverAccount(waits: LimitWaits, bots: BotAccounts, registry: ProviderRegistry, bot: BotRecord, threadId: string,
   valid: () => boolean, expected?: string) {
-  const choice = bot.modelSelection;
+  const saved = bot.modelSelection;
+  const choice = recoverySelection(bot, threadId, registry);
   const instanceId = bots.catalogInstanceId(choice);
   const instance = registry.get(instanceId);
   if (!instance || (expected && instanceId !== expected) || bot.pendingModelSelection ||
       providerDestination(instance.driverKind, choice.model, instance.models) || !waits.deps.rotation?.signedOut?.(instanceId)) return;
-  const recover = () => waits.recover(bot.id, threadId, { ...choice, instanceId }, valid).then(switched => {
-    if (!expected && !switched && valid() && waits.deps.rotation?.signedOut?.(bots.catalogInstanceId(bot.modelSelection))) {
+  const recover = async () => {
+    if (instance.resolveLocalModel && (await bots.automaticRoute(choice)).model !== choice.model) return false;
+    // Saved probes omit the identity needed to include this PC's own Claude.
+    if (instance.driverKind === "claudeAgent" && instance.account && !registry.accountSnapshot(instance.account.of)?.accountIdentity) {
+      await startupTiming.waitFor("probes");
+    }
+    if (!valid() || bot.modelSelection !== saved) return false;
+    const switched = await waits.recover(bot.id, threadId, { ...choice, instanceId }, valid);
+    if (!expected && !switched && valid() && bot.modelSelection === saved && waits.deps.rotation?.signedOut?.(bots.catalogInstanceId(choice))) {
       const fresh = choice.mode === "automatic" && !bot.tasks?.some(task => task.lastInstanceId);
       throw new AccountError(fresh && !registry.accountStopped(instanceId) ? SIGN_IN_UNCONFIRMED : SIGNED_OUT);
     }
-    return switched;
-  });
-  if (!instance.resolveLocalModel) return recover();
-  return bots.automaticRoute(choice).then(route => route.model === choice.model && valid() && bot.modelSelection === choice && recover());
+    // A Main change alone still needs Auto to resolve this chat's own model.
+    return switched && (!!expected || choice === saved || bot.modelSelection !== saved);
+  };
+  return recover();
 }
 
 export function showSignOutSwitch(store: Store, bots: BotAccounts, row: LimitWait, usageWait: UsageWaitView) {

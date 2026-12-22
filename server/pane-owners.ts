@@ -12,13 +12,26 @@ interface PaneDeps {
   resolve: WorkerTurnResolver;
   room(slot: string): string;
   ask?(slot: string): string | undefined;
+  guest?(botId: string, threadId: string): boolean;
 }
 
 function database() {
   const db = messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
   return db;
+}
+
+/** Whether someone else's turn gave any of these panes work since its last report. */
+export function guestPanes(bot: string, panes: readonly string[]): boolean {
+  const query = database().prepare("SELECT 1 FROM guest_panes WHERE pane = ? AND bot = ?");
+  return panes.some((pane) => query.get(pane, bot));
+}
+
+export function panesReported(bot: string, panes: readonly string[], before: number) {
+  const query = database().prepare("DELETE FROM guest_panes WHERE pane = ? AND bot = ? AND at <= ?");
+  for (const pane of panes) query.run(pane, bot, before);
 }
 
 export function webhookPane(bot: string, pane: string): boolean {
@@ -85,6 +98,7 @@ export function createPaneOwners(deps: PaneDeps) {
       if (recoveredFrom) {
         const origin = paneOrigin(botId, recoveredFrom);
         if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
+        database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
         return;
       }
       const source = caller && deps.caller(caller);
@@ -93,6 +107,7 @@ export function createPaneOwners(deps: PaneDeps) {
       const owner = writers.get(paneId);
       if (owner && owner !== source.threadId) throw new Error("Your other chat is using this pane, so you can only read it until that turn finishes.");
       if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, deps.room(source.threadId), deps.ask?.(source.threadId), source.webhook);
+      if (deps.guest?.(botId, source.threadId)) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
       writers.set(paneId, source.threadId);
       return source.threadId;
     },

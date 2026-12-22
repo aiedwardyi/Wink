@@ -66,7 +66,7 @@ const setup = new Function("scope", `with (scope) {
 };
 
 const original: ModelSelection = { mode: "automatic", instanceId: "codex", model: "gpt-6.3-astra" };
-const alternate: ModelSelection = { mode: "automatic", instanceId: "claude", model: "claude-opus-5-5", effort: "medium" };
+const alternate: ModelSelection = { mode: "automatic", instanceId: "claude", model: "claude-opus-5-6", effort: "medium" };
 const noop = () => {};
 
 beforeEach(() => {
@@ -80,7 +80,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture(selection: ModelSelection) {
+async function fixture(selection: ModelSelection, waits = {}) {
   const store = new Store(() => original);
   const bot = store.createBot({ modelSelection: { ...selection } });
   const { id, threadId } = bot;
@@ -110,7 +110,7 @@ async function fixture(selection: ModelSelection) {
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
-    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
+    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
@@ -145,6 +145,22 @@ async function fixture(selection: ModelSelection) {
     async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
   };
 }
+
+it("keeps an Automatic chat on Claude when another chat's Codex signs out", async () => {
+  const recover = vi.fn(async () => true);
+  const f = await fixture(original, { deps: { rotation: { signedOut: (id: string) => id === "codex" } }, recover });
+  const { store, bot, threadId } = f;
+  try {
+    const other = store.createTask(bot.id, "Other", false)!;
+    store.markTaskDispatched(bot.id, threadId, alternate.instanceId, alternate.model);
+    store.markTaskDispatched(bot.id, other.threadId, original.instanceId, original.model);
+    await f.send();
+    expect(recover).not.toHaveBeenCalled();
+    expect(f.reload).toHaveBeenCalledExactlyOnceWith("claude");
+  } finally {
+    await f.dispose();
+  }
+});
 
 async function checkReplacement(order: string, phase: "folder" | "completion") {
   const home = createFixtureHome("replacement-");
@@ -296,7 +312,7 @@ it("answers an earlier message late on the model the bot is on now", async () =>
   try {
     expect((await f.drain(message)).cancelled).toBeUndefined();
     expect(patch.mock.calls.filter(([, change]) => change.modelSelection)).toEqual([]);
-    expect(f.store.messagesFor(f.threadId)[0]?.turnModel).toEqual({ instanceId: "claude", model: "claude-opus-5-5", effort: "medium" });
+    expect(f.store.messagesFor(f.threadId)[0]?.turnModel).toEqual({ instanceId: "claude", model: "claude-opus-5-6", effort: "medium" });
   } finally {
     await f.dispose();
   }

@@ -35,7 +35,7 @@ describe("picker catalogs", () => {
   it("uses Main readiness while preserving the engine id and catalog", () => {
     const base: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
       snapshot: { state: "available", authenticated: false }, pickerSnapshot: { state: "available", authenticated: true },
-      models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Opus" }] } };
+      models: { default: "claude-opus-5-6", options: [{ id: "claude-opus-5-6", label: "Opus" }] } };
     const row = pickerRows([base], { instanceId: "claude", model: base.models.default })[0]!;
     expect(row.instance).toEqual({ ...base, snapshot: base.pickerSnapshot });
     expect(row.instance.models).toBe(base.models);
@@ -46,7 +46,7 @@ describe("picker catalogs", () => {
 
   it("excludes managed accounts even when the saved selection names one", () => {
     const base: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Opus" }] } };
+      models: { default: "claude-opus-5-6", options: [{ id: "claude-opus-5-6", label: "Opus" }] } };
     const managed = { ...base, instanceId: "acct_7d6e234b-8046-4a5a-9354-2cf05f27d775", accountOf: "claude" };
     for (const instanceId of [base.instanceId, managed.instanceId]) {
       const rows = pickerRows([base, managed], { instanceId, model: base.models.default });
@@ -86,22 +86,46 @@ describe("picker catalogs", () => {
     expect(withPickerEffort(instance, selection)).toBe(selection);
   });
 
+  it.each(["opus", "sonnet"])("offers Claude %s 5.6 at all five efforts", (family) => {
+    const instance: InstanceInfo = {
+      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
+      models: STATIC_CLAUDE_MODELS, capabilities: { effortLevels: ["low", "medium", "high", "xhigh", "max"] },
+    };
+    const model = `claude-${family}-5-6`;
+    const row = pickerRows([instance], { instanceId: "claude", model: "claude-fable-5-2", mode: "pinned" })[0]!;
+    const cell = row.cells.find((cell) => cell.options[0]!.id === model);
+    expect(cell, model).toBeDefined();
+    expect(pickerEfforts(row, cell!).map((effort) => effort.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
   it("orders the model column frontier-first without changing the catalog default", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-sonnet-5-5", options: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"].map((id) => ({ id, label: id })) },
+      models: { default: "claude-sonnet-5-6", options: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"].map((id) => ({ id, label: id })) },
     };
     const before = JSON.stringify(instance.models);
-    const rows = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+    const rows = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" });
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]);
     expect(JSON.stringify(instance.models)).toBe(before);
+  });
+
+  it.each(["opus", "sonnet"])("resolves a saved %s 5.5 pick without an off-list cell", (family) => {
+    const instance: InstanceInfo = {
+      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" }, models: STATIC_CLAUDE_MODELS,
+    };
+    const saved = { instanceId: "claude", model: `claude-${family}-5-5`, mode: "pinned" as const, effort: "max" as const };
+    const model = `claude-${family}-5-6`;
+    expect(withPickerEffort(instance, saved)).toEqual({ ...saved, model });
+    expect(catalogModelLabel(instance, saved.model)).toBe(catalogModelLabel(instance, model));
+    expect(pickerRows([instance], saved)[0]!.cells.some((cell) => cell.offList)).toBe(false);
+    expect(PICKER_MODEL_IDS).not.toContain(saved.model);
   });
 
   it("never offers Fable 5", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" }, models: STATIC_CLAUDE_MODELS,
     };
-    const row = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" })[0]!;
+    const row = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" })[0]!;
     expect(row.cells.flatMap((cell) => cell.options.map((option) => option.id))).not.toContain("claude-fable-5");
     expect(PICKER_MODEL_IDS).not.toContain("claude-fable-5");
   });
@@ -164,7 +188,7 @@ describe("picker catalogs", () => {
   it("defaults a Haiku 5.5 pick to high effort and keeps Haiku 4.5 off the grid", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-sonnet-5-5", options: ["claude-haiku-5-5", "claude-haiku-4-5"].map((id) => ({ id, label: id })) },
+      models: { default: "claude-sonnet-5-6", options: ["claude-haiku-5-5", "claude-haiku-4-5"].map((id) => ({ id, label: id })) },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh", "max"] },
     };
     const row = pickerRows([instance], { instanceId: "claude", model: "claude-haiku-4-5", mode: "pinned" })[0]!;

@@ -938,7 +938,7 @@ it("A: no clicks, the first card is the complete list and stays put", async () =
   await tick(15500);
   await act(async () => pushUpdater(ready));
   frames.push(corner());
-  expect([...host.querySelectorAll("li")].map((row) => row.dataset.updateRow)).toEqual(["wink", "claudeAgent"]);
+  expect([...host.querySelectorAll('li [role="img"]')].map((icon) => icon.getAttribute("aria-label"))).toEqual(["Wink 1.0.351", "Claude 2.1.204"]);
   await tick(163000);
   expect([...frames, corner()]).toEqual(["empty", "list", "list"]);
 });

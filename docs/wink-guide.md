@@ -8,7 +8,7 @@
 - Gemini 4 Carbon is the strongest Gemini, for hard reasoning and complex software work.
 - Gemini Helium is Google's faster, cheaper step up from Hydrogen for everyday agentic work and quick edits.
 - Gemini 4 Hydrogen is the fast Gemini for everyday agentic work, like quick multi-step tasks.
-- Coding fallback as engines run low: Opus 5.5, GPT-6.2 Sol, Sonnet 5.5, GPT-6.1 Terra, then Grok 4.7 extra high or GPT-6 Luna max. Grok also suits writing, X news.
+- Coding fallback as engines run low: Opus 5.6, GPT-6.2 Sol, Sonnet 5.6, GPT-6.1 Terra, then Grok 4.7 extra high or GPT-6 Luna max. Grok also suits writing, X news.
 - Saved keys have separate uses:
   - xAI, Gemini, Claude and Vertex AI keys: `call_api` to that provider's own API.
   - OpenAI key: `generate_image`, bot avatars and `call_api` to `api.openai.com` (for example `/v1/responses`), subject to the key's access. Codex workers use the Codex sign-in, or this key's API credit with the `$env:CODEX_HOME='OpenAI credit';` prefix.

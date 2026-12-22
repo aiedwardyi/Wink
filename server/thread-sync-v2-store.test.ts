@@ -198,6 +198,78 @@ afterEach(async () => {
 });
 
 describe("store delta sync", { timeout: 60_000 }, () => {
+  it("receives a reply to a webhook chat and all six chats started after it", async () => {
+    const { Store } = await import("./store.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const folder = temp();
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const runs = new Set<string>();
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      target: id => !runs.has(id) && store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
+      running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    try {
+      const { threadId } = store.createTask(bot.id, "Webhook", true)!;
+      runs.add(threadId);
+      store.appendMessage(threadId, { role: "bot", kind: "text", text: "Run complete" });
+      await sync.flush(threadId);
+      const b = pc(folder, "b");
+      await b.call("poll");
+      const copy = await b.call<Snapshot>("snapshot", { threadId });
+      expect(copy.tasks).toContainEqual(expect.objectContaining({ threadId, title: "Webhook" }));
+      expect(copy.rows).toEqual([]);
+      await b.call("open", { threadId });
+      await b.call("append", { threadId, text: "Follow up" });
+      await b.call("flush", { threadId });
+      const chats = ["-first", "new-2", "new-3", "new-4", "new-5", "new-6"];
+      for (const id of chats) {
+        await b.call("seed", { threadId: id });
+        await b.call("append", { threadId: id, text: id });
+        await b.call("flush", { threadId: id });
+      }
+      await expect.soft(sync.poll()).resolves.toBeUndefined();
+      expect.soft(chats.flatMap(id => store.messagesFor(id).map(row => row.text))).toEqual(chats);
+      expect(store.messagesFor(threadId).map(row => row.text)).toEqual(["Run complete", "Follow up"]);
+      await sync.poll();
+      expect(store.messagesFor(threadId)).toHaveLength(2);
+    } finally { await sync.close(); }
+  });
+
+  it.each(["reply", "repeat"])("keeps a question open when its only %s is on a discarded branch", async kind => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    const card: Message["card"] = { title: "Choose", subtitle: "Deploy?", options: ["Yes", "No"], askUser: true, staysOpen: true };
+    const ask = await a.call<Message>("append", { role: "bot", patch: { kind: "options", card } });
+    const line = await a.call<Message>("append", { text: kind === "reply" ? "Yes" : "Later" });
+    if (kind === "repeat") await a.call("append", { role: "bot", patch: { kind: "options", card } });
+    await a.call("branch", { id: line.id, text: "Wait" });
+    await a.call("batch", { count: 65 });
+    await a.call("patch", { id: ask.id, patch: { card: { ...card, title: "Choose one" } } });
+    await a.call("flush");
+    const client = "../src/lib/open-question.ts";
+    const { askUserStatus }: { askUserStatus(rows: Message[], ask: Message, leaf: string | null): { state: string } } = await import(client);
+    const status = ({ rows, leaf }: Snapshot) => askUserStatus(rows, rows.find(row => row.id === ask.id)!, leaf).state;
+    const original = await a.snapshot();
+    expect(status(original)).toBe("waiting");
+    const b = pc(folder, "b");
+    await b.call("pull");
+    const first = await b.snapshot();
+    expect.soft(status(first)).toBe("waiting");
+    for (const event of first.events) {
+      if ("message" in event && event.message.id === ask.id) {
+        expect.soft(event.message.card).not.toHaveProperty("answered");
+        expect.soft(event.message.card).not.toHaveProperty("dismissed");
+      }
+    }
+    await b.call("restart");
+    const reopened = await b.snapshot();
+    expect(status(reopened)).toBe("waiting");
+    expect(reopened.disk).toEqual(original.disk);
+  });
+
   it("does not turn an empty pull into a chat at restart and still imports it when it arrives", async () => {
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");

@@ -922,7 +922,9 @@ export function createSyncEngine(input: SyncOptions) {
 
   function settledQuestions(scope: SyncScope, after: number) {
     const rows = new Map<string, Message>();
+    let head: SyncChange["value"] = null;
     const collect = ({ kind, value }: Pick<SyncChange, "kind" | "value">) => {
+      if (kind === "head") head = value;
       if (kind !== "row") return;
       // SAFETY: Both the pending packets and the change log contain validated rows.
       const row = value as Message;
@@ -938,7 +940,14 @@ export function createSyncEngine(input: SyncOptions) {
     drain(scope, emptyResult(), Infinity, collect);
     const settled: SettledQuestions = new Map();
     const next = new Map<string, string>();
-    const { states } = selectedAskStates([...rows.values()]);
+    const path = new Set<Message>();
+    for (let id = z.string().nullable().parse(head); id; ) {
+      const row = rows.get(id);
+      if (!row || path.has(row)) break;
+      path.add(row);
+      id = row.parentId ?? null;
+    }
+    const { states } = selectedAskStates([...rows.values()], [...path].reverse());
     for (const [row, state] of [...states].reverse()) {
       const card = row.card!;
       const key = JSON.stringify([row.from?.botId, card.subtitle?.trim()]);

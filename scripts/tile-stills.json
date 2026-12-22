@@ -3,7 +3,7 @@
   "stills": {
     "glass-waves": "b829132e55097c4c",
     "samurai-ink": "7de9c594bc513e11",
-    "night-rain": "758de3d91fb95c07",
+    "night-rain": "8709d94691711efa",
     "warp": "71acd769b2b068d8",
     "circuit": "38690dcfa9227ccb",
     "neon-grid": "109ad3b2eec73a3d",
@@ -13,13 +13,14 @@
     "snow-night": "409b4b39d74b0b79",
     "astra": "ba60f3c081eb1ba4",
     "astra-dark": "659c69ebb6b666a6",
-    "event-horizon": "71345699d71e4b8e"
+    "event-horizon": "71345699d71e4b8e",
+    "sky-palace": "62f286f3ca174822"
   },
   "widths": {
     "360": {
       "glass-waves": 0.003,
       "samurai-ink": 0.011,
-      "night-rain": 0.006,
+      "night-rain": 0.003,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.003,
@@ -29,12 +30,13 @@
       "snow-night": 0.007,
       "astra": 0.003,
       "astra-dark": 0.0036,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.003
     },
     "375": {
       "glass-waves": 0.003,
       "samurai-ink": 0.011,
-      "night-rain": 0.006,
+      "night-rain": 0.003,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -44,12 +46,13 @@
       "snow-night": 0.007,
       "astra": 0.0031,
       "astra-dark": 0.0039,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.003
     },
     "390": {
       "glass-waves": 0.003,
       "samurai-ink": 0.011,
-      "night-rain": 0.006,
+      "night-rain": 0.004,
       "warp": 0.007,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -59,12 +62,13 @@
       "snow-night": 0.015,
       "astra": 0.0031,
       "astra-dark": 0.0042,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.003
     },
     "393": {
       "glass-waves": 0.003,
       "samurai-ink": 0.011,
-      "night-rain": 0.006,
+      "night-rain": 0.004,
       "warp": 0.007,
       "circuit": 0.004,
       "neon-grid": 0.002,
@@ -74,12 +78,13 @@
       "snow-night": 0.015,
       "astra": 0.0033,
       "astra-dark": 0.0043,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.003
     },
     "412": {
       "glass-waves": 0.003,
       "samurai-ink": 0.012,
-      "night-rain": 0.006,
+      "night-rain": 0.004,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -89,12 +94,13 @@
       "snow-night": 0.007,
       "astra": 0.0036,
       "astra-dark": 0.0048,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.004
     },
     "430": {
       "glass-waves": 0.003,
       "samurai-ink": 0.013,
-      "night-rain": 0.006,
+      "night-rain": 0.004,
       "warp": 0.007,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -104,12 +110,13 @@
       "snow-night": 0.017,
       "astra": 0.0038,
       "astra-dark": 0.0052,
-      "event-horizon": 0.002
+      "event-horizon": 0.002,
+      "sky-palace": 0.004
     },
     "900x1000": {
       "glass-waves": 0.031,
       "samurai-ink": 0.018,
-      "night-rain": 0.03,
+      "night-rain": 0.005,
       "warp": 0.077,
       "circuit": 0.005,
       "neon-grid": 0.004,
@@ -119,7 +126,8 @@
       "snow-night": 0.023,
       "astra": 0.009,
       "astra-dark": 0.0107,
-      "event-horizon": 0.009
+      "event-horizon": 0.009,
+      "sky-palace": 0.002
     }
   }
 }

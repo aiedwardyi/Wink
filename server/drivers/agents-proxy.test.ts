@@ -112,6 +112,8 @@ let taskStateNotice: string | undefined;
 let lastVerify: { auth?: string; body: unknown } | null = null;
 let verifyResponse: unknown = { status: "completed", text: "Live Verify: site/index.html - 22 checks, 22 passed, 0 issues, 0 blocked, 0 not run (21 s).\nNo issues found." };
 let verifyHold: ((closed: boolean) => void) | null = null;
+let postHold: ((closed: boolean) => void) | null = null;
+let postHeld: import("node:http").ServerResponse | null = null;
 let webReadBodies: any[] = [];
 let webReadResponse: unknown = null;
 
@@ -390,6 +392,13 @@ beforeAll(async () => {
         // A remembered answer comes back as the bot will see it, like the server's.
         res.end(JSON.stringify(body.remember ? { status: "ok", url: body.url, route: body.remember.route, text: markPage(body.remember.text), tried: [`${body.remember.route}: read earlier`] } : webReadResponse));
       });
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/internal/post-to-group" && postHold) {
+      const hold = postHold;
+      postHeld = res;
+      req.resume();
+      res.on("close", () => hold(!res.writableEnded));
       return;
     }
     if (req.method === "POST" && ["/api/internal/board-search", "/api/internal/board-post", "/api/internal/room-fix", "/api/internal/post-to-group"].includes(req.url ?? "")) {
@@ -1645,6 +1654,43 @@ describe("agents-proxy catalog", () => {
     expect(tool).toBeDefined();
     expect(tool!.description).toContain("hosted here or on another PC");
     expect(tool!.description.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("agents-proxy post_to_group", () => {
+  it("stops Wink's post when the engine cancels the call", async () => {
+    const dropped = new Promise<boolean>((resolve) => (postHold = resolve));
+    try {
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: 9_001, method: "tools/call", params: { name: "post_to_group", arguments: { group: "Crew", text: "Report", files: ["/tmp/report.md"] } } }) + "\n");
+      await vi.waitFor(() => expect(postHeld !== null && !postHeld.writableEnded).toBe(true), { timeout: 10_000 });
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 9_001 } }) + "\n");
+      expect(await Promise.race([dropped, new Promise((resolve) => setTimeout(() => resolve("still waiting"), 3_000))])).toBe(true);
+    } finally {
+      postHold = null;
+      if (postHeld && !postHeld.writableEnded) postHeld.end("{}");
+      pending.delete(9_001);
+    }
+  });
+
+  it("tells the bot nothing was posted when Wink's answer to a file post takes too long", async () => {
+    vi.resetModules();
+    vi.stubEnv("OMB_BOT_ID", "bot-asker");
+    vi.stubEnv("OMB_THREAD_ID", "thread-asker-routine");
+    vi.stubEnv("OMB_COMMS_TOKEN", TOKEN);
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" }) });
+    }));
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const proxy = await import("./agents-proxy.ts");
+      await proxy.handle({ id: 9_002, method: "tools/call", params: { name: "post_to_group", arguments: { group: "Crew", text: "Report", files: ["/tmp/report.md"] } } });
+      const reply = JSON.parse(String(write.mock.calls.at(-1)?.[0]));
+      expect(reply.result).toEqual({ content: [{ type: "text", text: "The upload took too long, so nothing was posted." }], isError: true });
+    } finally {
+      write.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
 

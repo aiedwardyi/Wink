@@ -1087,6 +1087,17 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT).toBe("600000");
   });
 
+  it.each(["opus", "sonnet"])("launches a saved %s 5.5 turn with 5.6 and the same effort", async (family) => {
+    await create();
+    const dump = join(scratch, "replaced-model.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-replaced", text: "hi", model: `claude-${family}-5-5`, effort: "xhigh" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv[argv.indexOf("--model") + 1]).toBe(`claude-${family}-5-6`);
+    expect(argv[argv.indexOf("--effort") + 1]).toBe("xhigh");
+  });
+
   it("loads an oversized system prompt without putting it on argv", async () => {
     await create(undefined, {}, { permissionMode: "bypassPermissions" });
     const dump = join(scratch, "large-system.json");

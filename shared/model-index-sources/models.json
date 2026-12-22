@@ -53,39 +53,39 @@
       ]
     }
   },
-  "claude-opus-5-5": {
+  "claude-opus-5-6": {
     "provider": "anthropic",
-    "label": "Claude Opus 5.5",
+    "label": "Claude Opus 5.6",
     "sources": {
       "vals": [
-        "anthropic/claude-opus-5-5"
+        "anthropic/claude-opus-5-6"
       ],
       "lmarena": [
-        "Claude Opus 5.5"
+        "Claude Opus 5.6"
       ],
       "list-prices": [
-        "Claude Opus 5.5"
+        "Claude Opus 5.6"
       ],
       "aa": [
-        "claude-opus-5-5"
+        "claude-opus-5-6"
       ]
     }
   },
-  "claude-sonnet-5-5": {
+  "claude-sonnet-5-6": {
     "provider": "anthropic",
-    "label": "Claude Sonnet 5.5",
+    "label": "Claude Sonnet 5.6",
     "sources": {
       "vals": [
-        "anthropic/claude-sonnet-5-5"
+        "anthropic/claude-sonnet-5-6"
       ],
       "lmarena": [
-        "Claude Sonnet 5.5"
+        "Claude Sonnet 5.6"
       ],
       "list-prices": [
-        "Claude Sonnet 5.5"
+        "Claude Sonnet 5.6"
       ],
       "aa": [
-        "claude-sonnet-5-5"
+        "claude-sonnet-5-6"
       ]
     }
   },

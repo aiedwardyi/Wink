@@ -38,11 +38,11 @@ async function picker() {
   const { ModelPickerControl } = await import("./ModelPicker");
   const { I18nProvider } = await import("@/lib/i18n");
   const instances = [
-    engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+    engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"]),
   ];
-  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" } };
+  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" } };
   const control = (open: boolean) => createElement(ModelPickerControl, { key: "picker", bot, store: { state: { instances, selectedId: "bot-1" }, dispatch: vi.fn(), refreshInstances: async () => undefined }, defaultOpen: open, dial: true });
   return async (...opens: boolean[]) => {
     if (!root) {

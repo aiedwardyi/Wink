@@ -252,7 +252,7 @@ describe("cost tab", () => {
   it("shows input / output list price per 1M tokens", () => {
     for (let i = 0; i < 6; i++) press(window);
     expect(tab()).toBe("Cost");
-    const opus = [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes("Claude Opus 5.5"));
+    const opus = [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes("Claude Opus 5.6"));
     expect(opus?.textContent).toContain("$4 / $20");
     expect(host.textContent).toContain("List price per 1M tokens");
     expect(host.textContent).toContain("Ranked by the 7:2:1 blend");
@@ -311,7 +311,7 @@ describe("promo price on the cost tab", () => {
   });
 
   it("leaves a row with no next as one price", async () => {
-    expect(await costRow([2026, 10, 30], "Claude Opus 5.5")).toBe("Claude Opus 5.5$4 / $20");
+    expect(await costRow([2026, 10, 30], "Claude Opus 5.6")).toBe("Claude Opus 5.6$4 / $20");
   });
 
   it("keeps Korean dates whole on the Cost bars and on the Cost and Legal tooltips", async () => {
@@ -389,7 +389,7 @@ describe("score vs cost", () => {
         expect(tip).toContain("$0.13");
         expect(tip).not.toContain("86.7%");
         pick(chart, locale === "en" ? "Ranked" : "순위");
-        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(13);
+        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(11);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -399,10 +399,10 @@ describe("score vs cost", () => {
   it("plots Intelligence with committed run costs without layout fixtures", async () => {
     MODEL_INDEX_ENTRIES.forEach((entry, i) => { entry.cost = savedCosts[i]; });
     await mount();
-    const opus = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "intelligence" && entry.model === "claude-opus-5-5" && entry.effort === "max")!;
+    const opus = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "intelligence" && entry.model === "claude-opus-5-6" && entry.effort === "max")!;
     expect(opus.cost).toBeGreaterThan(0);
     expect(chosen("Chart")).toBe("Score vs Cost");
-    expect(host.querySelector('[aria-label="Claude Opus 5.5 max"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Claude Opus 5.6 max"]')).not.toBeNull();
     expect(host.textContent).toContain("Cost per task, AA Intelligence Index");
     expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
   });
@@ -417,20 +417,20 @@ describe("score vs cost", () => {
   });
 
   it("plots priced rows and keeps unpriced scores and tooltips available in Ranked", async () => {
-    const low = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-5" && row.effort === "low")!;
-    const max = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-5" && row.effort === "max")!;
+    const low = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-6" && row.effort === "low")!;
+    const max = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-6" && row.effort === "max")!;
     const costs = [low.cost, max.cost];
     low.cost = undefined;
     max.cost = 1.25;
     try {
       await mount();
       expect(chosen("Chart")).toBe("Score vs Cost");
-      const priced = host.querySelector<SVGElement>('[aria-label="Claude Opus 5.5 max"]')!;
+      const priced = host.querySelector<SVGElement>('[aria-label="Claude Opus 5.6 max"]')!;
       act(() => priced.focus());
       expect(host.querySelector('[role="tooltip"]')?.textContent).toContain("Cost per task$1.25");
       expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
       pick("Chart", "Ranked");
-      const unpriced = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Opus 5.5low"))!;
+      const unpriced = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Opus 5.6low"))!;
       expect(unpriced).toBeDefined();
       act(() => unpriced.focus());
       const tip = host.querySelector('[role="tooltip"]')?.textContent ?? "";
@@ -452,7 +452,7 @@ describe("score vs cost", () => {
 
   it("plots each effort at its own cost to run, not one list price", () => {
     const x = (effort: string) =>
-      host.querySelector(`[aria-label="Claude Opus 5.5 ${effort}"]`)?.closest<HTMLElement>("[data-mi-move]")?.style.transform.match(/translate\(([\d.]+)px/)?.[1];
+      host.querySelector(`[aria-label="Claude Opus 5.6 ${effort}"]`)?.closest<HTMLElement>("[data-mi-move]")?.style.transform.match(/translate\(([\d.]+)px/)?.[1];
     const xs = ["low", "medium", "high", "xhigh", "max"].map(x);
     expect(xs.every(Boolean), xs.join()).toBe(true);
     expect(new Set(xs).size).toBe(5);
@@ -510,8 +510,8 @@ describe("score hover card", () => {
   });
 
   it("shows each effort's own cost per task over one shared price", () => {
-    const low = hoverTip("Claude Opus 5.5 low");
-    const max = hoverTip("Claude Opus 5.5 max");
+    const low = hoverTip("Claude Opus 5.6 low");
+    const max = hoverTip("Claude Opus 5.6 max");
     const cost = (tip: string) => tip.match(/Cost per task(\$[\d.]+)/)?.[1];
     expect(cost(low), low).toBeDefined();
     expect(cost(max), max).toBeDefined();
@@ -521,15 +521,15 @@ describe("score hover card", () => {
 
   it("names the coding benchmark and hides retired models", () => {
     pick("Benchmark", "Coding");
-    const terminal = hoverTip("Claude Opus 5.5 high");
+    const terminal = hoverTip("Claude Opus 5.6 high");
     expect(terminal).toMatch(/%Terminal-Bench/);
     expect(terminal).toContain("Cost per task");
     expect(terminal).not.toMatch(/95% CI|Harness/);
     pick("Coding Benchmark", "FrontierCode 2.0");
     expect(chosen("Chart")).toBe("Score vs Cost");
-    expect(hoverTip("Claude Opus 5.5 medium")).toContain("Cost per task$1.71");
+    expect(hoverTip("Claude Opus 5.6 medium")).toContain("Cost per task$1.39");
     pick("Chart", "Ranked");
-    expect(rowTip("Claude Opus 5.5medium")).toContain("33.1%FrontierCode 2.0");
+    expect(rowTip("Claude Opus 5.6medium")).toContain("52.9%FrontierCode 2.0");
     pick("Benchmark", "Design");
     expect(host.textContent).not.toContain("GPT-5.6 Terra");
   });
@@ -1360,7 +1360,7 @@ describe("phone model index", () => {
   it("keeps a gap between two chart names so they never read as one", () => {
     const named = [
       { id: "gemini", text: "Gemini 4 Carbon", at: { x: 302, y: 251 } },
-      { id: "opus", text: "Opus 5.5", at: { x: 321, y: 246 } },
+      { id: "opus", text: "Opus 5.6", at: { x: 321, y: 246 } },
     ];
     const placed = placeNames(named, named.map((name) => name.at), { left: 34, top: 14, right: 380, bottom: 346 });
     const [a, b] = named.map(({ id, text }) => {
@@ -1513,7 +1513,7 @@ describe("chart layout", () => {
   it("keeps every phone connector longer than the label halo and the halo off the selection ring", () => {
     const bad: string[] = [];
     let drawn = 0;
-    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.5", "Opus 5.5", "Model Alpha"]) {
+    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.6", "Opus 5.6", "Model Alpha"]) {
       const w = width(text, 12.5);
       // Dots near the top and bottom edges push ring spots back toward the dot.
       for (let y = 2; y <= 118; y += 2) {

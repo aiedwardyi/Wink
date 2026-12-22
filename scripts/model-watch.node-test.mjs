@@ -14,6 +14,7 @@ const tempDir = () => { const dir = mkdtempSync(path.join(tmpdir(), "model-watch
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
 const snapshot = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/antigravity/wink-models-snapshot.json"), "utf8"));
+snapshot["server/drivers/claude.ts"] = 'const STATIC_CLAUDE_MODELS = { options: [], effortLevels: ["low", "medium", "high", "xhigh", "max"] };';
 // Pinned so these tests exercise the differ, not whatever Wink lists today.
 const wink = winkModels((file) => snapshot[file] ?? assert.fail(`${file} not in the snapshot`));
 const unlisted = (name) => Promise.reject(new Error(`${name} not in this fixture`));
@@ -52,6 +53,22 @@ setInterval(() => {}, 1000);
 const grokMatching = () => `Available models:\n${[...wink.grok.offered.keys()].map((id) => `  - ${id}`).join("\n")}\n`;
 
 describe("model watch", () => {
+  it("compares Claude's latest families and every listed effort without retiring older Fable picks", async () => {
+    const docs = (page) => page === "models/overview"
+      ? "<tr>Claude API ID claude-fable-5-2 claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5</tr>"
+      : "<tr>Level Description Typical use case</tr><tr>max Maximum</tr><tr>xhigh Extended</tr><tr>high High</tr><tr>medium Balanced</tr><tr>low Efficient</tr>\n";
+    const check = (read) => watchModels({ tools: { ...replay({}), docs: read }, wink: winkModels(), dir: tempDir() });
+    const { report, summary } = await check(docs);
+    assert.equal(report.engines.claude.listed, 4);
+    assert.match(summary, /claude no drift/);
+    const changed = await check((page) => docs(page).replace("opus-5-6", "opus-5-7").replace("low Efficient", "ultra Highest"));
+    assert.deepEqual(ids(changed.report.engines.claude.modelNew), ["claude-opus-5-7"]);
+    assert.deepEqual(ids(changed.report.engines.claude.modelGone), ["claude-opus-5-6"]);
+    assert.deepEqual(changed.report.engines.claude.effortNew[0].efforts, ["ultra"]);
+    assert.deepEqual(changed.report.engines.claude.effortGone[0].efforts, ["low"]);
+    assert.equal((await check(() => "")).report.engines.claude.status, "skipped");
+  });
+
   it("flags Flash, Argon and 3.1 Pro as gone models and Hydrogen XHigh as a new effort from agy 1.5.20", async () => {
     const dir = tempDir();
     const { report, summary } = await watchModels({ tools: replay({ agy }), wink, dir, now: new Date("2026-12-01T04:00:00Z") });

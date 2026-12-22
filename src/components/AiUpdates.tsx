@@ -7,6 +7,8 @@ import { trackButton } from "@/lib/usage-stats";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
+import { useBarTip } from "./BarTip";
+import { OrbitMark } from "./OrbitRing";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ProviderUpdateAction } from "./ProviderUpdateAction";
 
@@ -74,27 +76,46 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
   );
 }
 
+function UpdateIcons({ updates, wink }: { updates: AiUpdate[]; wink?: string }) {
+  const tip = useBarTip();
+  const items = wink ? [{ kind: "wink", name: "Wink", to: wink, phase: "available" }, ...updates] : updates;
+  return (
+    <ul className="mt-2.5 flex gap-2">
+      {items.map(({ kind, name, to, phase }) => {
+        const label = `${name} ${to}`;
+        const icon = (
+          <span className="flex size-8 items-center justify-center rounded-full bg-control">
+            {kind === "wink" ? <img src="/app-icon.svg?v=2" alt="" width={18} height={18} draggable={false} /> : <ProviderBrandMark driverKind={kind} size={18} />}
+          </span>
+        );
+        return (
+          <li key={kind}>
+            <span
+              role="img" tabIndex={0} aria-label={label} aria-busy={phase === "updating"}
+              className="relative flex rounded-full motion-reduce:aria-busy:ring-2 motion-reduce:aria-busy:ring-accent"
+              {...tip.props(label)}
+            >
+              {phase === "updating" ? <OrbitMark>{icon}</OrbitMark> : icon}
+              {phase === "failed" && <span className="absolute right-0 top-0 size-2 rounded-full bg-danger ring-2 ring-panel" />}
+            </span>
+          </li>
+        );
+      })}
+      {tip.node}
+    </ul>
+  );
+}
+
 /** Every waiting update in one card: Wink first, then each AI; busy while a round of several AIs updates. */
 export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   updates: AiUpdate[]; wink?: string; busy?: boolean; onUpdateAll: () => void; onLater: () => void;
 }) {
   const { t } = useI18n();
-  const rows = [
-    ...(wink ? [{ key: "wink", name: "Wink", to: wink, icon: <img src="/app-icon.svg?v=2" alt="" width={16} height={16} draggable={false} className="block size-4" /> }] : []),
-    ...updates.map((update) => ({ key: update.kind, name: update.name, to: update.to, icon: <ProviderBrandMark driverKind={update.kind} size={16} /> })),
-  ];
+  const count = updates.length + (wink ? 1 : 0);
   return (
     <div data-ai-update="list" className={UPDATE_CARD}>
-      <Head title={t("update.many", { count: rows.length })} subtitle={t(busy ? "update.ai.updatingNote" : "update.manyNote")} onClose={onLater} />
-      <ul className="mt-2.5 flex flex-col gap-1">
-        {rows.map((row) => (
-          <li key={row.key} data-update-row={row.key} className="flex h-8 items-center gap-2.5 rounded-lg bg-raised/50 px-2.5 text-[13px]">
-            <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">{row.icon}</span>
-            <span className="min-w-0 truncate font-medium text-ink">{row.name}</span>
-            <span className="ml-auto shrink-0 tabular-nums text-ink-secondary">{row.to}</span>
-          </li>
-        ))}
-      </ul>
+      <Head title={t("update.many", { count })} subtitle={t(busy ? "update.ai.updatingNote" : "update.manyNote")} onClose={onLater} />
+      <UpdateIcons updates={updates} wink={wink} />
       <div className="mt-2.5 flex gap-2">
         <button type="button" onClick={onUpdateAll} disabled={busy} className={PRIMARY}>
           {busy ? <><Loader2 size={13} className="animate-spin" /> {t("engines.updating")}</> : <><ArrowDownToLine size={13} /> {t("update.updateAll")}</>}
@@ -105,7 +126,6 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   );
 }
 
-/** A round of several AIs at its end: one line when all updated, else one card naming the ones that didn't. */
 export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   const { t, locale } = useI18n();
   const failed = updates.filter((each) => each.phase === "failed");
@@ -113,14 +133,17 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
     return (
       <div data-ai-update="done" className={UPDATE_CARD}>
         <Head title={t("update.allDone")} subtitle={t("update.allDoneNote")} onClose={closeRound} />
+        <UpdateIcons updates={updates} />
       </div>
     );
   }
   const later = () => hideUpdates(failed.map(aiUpdateKey));
   const names = new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(failed.map((each) => each.name));
+  const note = failed.length === 1 ? t("update.ai.failedNote", { name: names, version: failed[0].from }) : t("update.manyFailedNote");
   return (
     <div data-ai-update="failed" className={UPDATE_CARD}>
-      <Head title={t("update.ai.failed", { name: names })} subtitle={t("update.manyFailedNote")} onClose={later} />
+      <Head title={t("update.ai.failed", { name: names })} subtitle={note} onClose={later} />
+      <UpdateIcons updates={updates} />
       <div className="mt-2.5 flex gap-2">
         <button type="button" onClick={() => void runAiUpdates(failed)} className={NEUTRAL}>{t("onboarding.tryAgain")}</button>
         <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>

@@ -78,6 +78,14 @@ describe("model index data", () => {
     }
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("charts every measured effort and its own cost for %s", (model) => {
+    for (const index of ["intelligence", "coding", "agentic", "general"] as const) {
+      const rows = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === model && entry.index === index);
+      expect(rows.map((row) => row.effort), index).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      expect(rows.every((row) => row.cost && row.cost > 0), index).toBe(true);
+    }
+  });
+
   it("charts every sourced Ember row without changing its values", () => {
     expect(PICKER_MODEL_IDS).toContain("muse-ember-1.1");
     for (const index of MODEL_INDEXES) {
@@ -240,8 +248,8 @@ describe("sourced data", () => {
 
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
-    expect(new Set(points.map((e) => e.model)).size).toBe(13);
-    expect(missing.map((e) => e.model).sort()).toEqual(["gemini-helium", "muse-ember-1.1"]);
+    expect(new Set(points.map((e) => e.model)).size).toBe(11);
+    expect(missing.map((e) => e.model).sort()).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gemini-helium", "muse-ember-1.1"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.4.json");
@@ -314,7 +322,7 @@ describe("sourced data", () => {
 
 describe("empty tabs", () => {
   it("hides a benchmark with no published scores", () => {
-    expect(scoredIndexes([entry("claude-opus-5-5", "agentic", 66), entry("claude-opus-5-5", "cost", 900)])).toEqual(["agentic", "cost"]);
+    expect(scoredIndexes([entry("claude-opus-5-6", "agentic", 66), entry("claude-opus-5-6", "cost", 900)])).toEqual(["agentic", "cost"]);
     expect(scoredIndexes([])).toEqual([]);
   });
 });
@@ -329,32 +337,32 @@ describe("pareto frontier", () => {
 describe("catalog merge", () => {
   it("lists a Wink model with no data as missing", () => {
     const catalog = [
-      { provider: "anthropic", model: "claude-opus-5-5", label: "Opus 5.5" },
+      { provider: "anthropic", model: "claude-opus-5-6", label: "Opus 5.6" },
       { provider: "openai", model: "gpt-brand-new", label: "GPT Brand New" },
     ];
-    const view = indexView("coding", catalog, [{ ...entry("claude-opus-5-5", "coding", 60), cost: 900 }]);
+    const view = indexView("coding", catalog, [{ ...entry("claude-opus-5-6", "coding", 60), cost: 900 }]);
     expect(view.missing.map((m) => m.model)).toEqual(["gpt-brand-new"]);
-    expect(view.points).toMatchObject([{ model: "claude-opus-5-5", cost: 900 }]);
+    expect(view.points).toMatchObject([{ model: "claude-opus-5-6", cost: 900 }]);
   });
 
   it("drops scored models the picker does not offer", () => {
-    const entries = [entry("glm-5.3", "coding", 95), entry("kimi-k3", "coding", 90), entry("claude-opus-5-5", "coding", 60)];
-    expect(indexView("coding", [], entries).points.map((p) => p.model)).toEqual(["claude-opus-5-5"]);
-    expect(markUniverse(entries).map((m) => m.model)).toEqual(["claude-opus-5-5"]);
+    const entries = [entry("glm-5.3", "coding", 95), entry("kimi-k3", "coding", 90), entry("claude-opus-5-6", "coding", 60)];
+    expect(indexView("coding", [], entries).points.map((p) => p.model)).toEqual(["claude-opus-5-6"]);
+    expect(markUniverse(entries).map((m) => m.model)).toEqual(["claude-opus-5-6"]);
   });
 
   it("plots each effort at its own cost to run, sharing one list price", () => {
-    const price = { ...entry("claude-opus-5-5", "cost", 8, "all"), price: { input: 4, cachedInput: 0.2, output: 20 } };
+    const price = { ...entry("claude-opus-5-6", "cost", 8, "all"), price: { input: 4, cachedInput: 0.2, output: 20 } };
     const entries = [
-      { ...entry("claude-opus-5-5", "coding", 60, "low"), cost: 860 },
-      { ...entry("claude-opus-5-5", "coding", 70, "max"), cost: 8708 },
+      { ...entry("claude-opus-5-6", "coding", 60, "low"), cost: 860 },
+      { ...entry("claude-opus-5-6", "coding", 70, "max"), cost: 8708 },
       price,
     ];
     expect(indexView("coding", [], entries).points.map((p) => [p.effort, p.cost, p.price])).toEqual([
       ["low", 860, { input: 4, cachedInput: 0.2, output: 20 }],
       ["max", 8708, { input: 4, cachedInput: 0.2, output: 20 }],
     ]);
-    expect(markUniverse(entries).map((m) => m.key)).toEqual(["claude-opus-5-5:low", "claude-opus-5-5:max", "claude-opus-5-5:all"]);
+    expect(markUniverse(entries).map((m) => m.key)).toEqual(["claude-opus-5-6:low", "claude-opus-5-6:max", "claude-opus-5-6:all"]);
   });
 
   it("never borrows another benchmark's cost for a row without its own", () => {
@@ -364,11 +372,11 @@ describe("catalog merge", () => {
 
   it("reads models from the picker catalog, folding Gemini effort ids", () => {
     const catalog = winkCatalog([
-      instance("claudeAgent", ["claude-opus-5-5"]),
+      instance("claudeAgent", ["claude-opus-5-6"]),
       instance("antigravityAgent", ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low"]),
     ]);
     expect(catalog.map((m) => [m.provider, m.model])).toEqual([
-      ["anthropic", "claude-opus-5-5"],
+      ["anthropic", "claude-opus-5-6"],
       ["google", "gemini-4-hydrogen"],
     ]);
   });
@@ -397,9 +405,9 @@ describe("model shapes", () => {
   });
 
   it("keys on the model id, not entry order", () => {
-    const entries = [entry("claude-opus-5-5", "coding", 60), entry("claude-sonnet-5-5", "coding", 55), entry("claude-haiku-4-5", "coding", 40)];
+    const entries = [entry("claude-opus-5-6", "coding", 60), entry("claude-sonnet-5-6", "coding", 55), entry("claude-haiku-4-5", "coding", 40)];
     expect(modelShapes(8, [...entries].reverse())).toEqual(modelShapes(8, entries));
-    expect(modelShapes(8, entries).get("claude-opus-5-5")).toBe(modelShapes(8, entries.slice(0, 1)).get("claude-opus-5-5"));
+    expect(modelShapes(8, entries).get("claude-opus-5-6")).toBe(modelShapes(8, entries.slice(0, 1)).get("claude-opus-5-6"));
   });
 });
 
@@ -498,9 +506,9 @@ describe("price in effect", () => {
 
   it("leaves a row with no next, and its marks, unchanged", () => {
     const entries = promoEntries();
-    const opus = costRow("claude-opus-5-5");
+    const opus = costRow("claude-opus-5-6");
     expect(opus.price?.next).toBeUndefined();
-    expect(at("claude-opus-5-5", "2030-01-01")).toMatchObject({ score: opus.score, price: opus.price, sourceLabel: opus.sourceLabel });
+    expect(at("claude-opus-5-6", "2030-01-01")).toMatchObject({ score: opus.score, price: opus.price, sourceLabel: opus.sourceLabel });
     expect(markUniverse(entries, "2026-12-01").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(20);
     expect(markUniverse(entries, "2026-11-30").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(10);
   });

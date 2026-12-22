@@ -46,7 +46,7 @@ type EngineSpec = { driver: string; cli: string; dump: string; model: string; en
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 const ENGINES = {
-  claude: { driver: "claudeAgent", cli: "fake-claude-cli.ts", dump: "FAKE_CLAUDE_DUMP", model: "claude-sonnet-5", env: {} },
+  claude: { driver: "claudeAgent", cli: "fake-claude-cli.ts", dump: "FAKE_CLAUDE_DUMP", model: "claude-sonnet-5-6", env: {} },
   codex: { driver: "codex", cli: "fake-codex-app-server.ts", dump: "FAKE_CODEX_DUMP", model: "gpt-5.5", env: {} },
   gemini: { driver: "antigravityAgent", cli: "fake-agy-cli.ts", dump: "FAKE_AGY_PROMPT_LOG", model: "gemini-3-pro", env: {} },
   grok: { driver: "grokAgent", cli: "fake-acp-cli.ts", dump: "FAKE_ACP_DUMP", model: "grok-4.6", env: { FAKE_ACP_MODE: "happy" } },

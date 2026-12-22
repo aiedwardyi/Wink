@@ -172,9 +172,11 @@ describe("vals legal research page", () => {
     const benchmark = "vals-legal-research";
     const { id } = vals.BENCHMARKS[benchmark];
     const page = vals.parsePage(fixture("vals-legal-research-v2.html"), id);
-    expect([page.version, page.updated]).toEqual(["2", "2026-12-17"]);
+    expect([page.version, page.updated]).toEqual(["2", "2026-12-21"]);
     expect(() => vals.parsePage(fixture("vals-legal-research.html"), id)).toThrow(Unverifiable);
-    const { snapshot, unmapped } = vals.buildSnapshot({ page, models: lib.readModels(), retrievedAt: "2026-12-18T17:23:42Z", previous: lib.readSnapshot(benchmark), benchmark });
+    const { snapshot, unmapped } = vals.buildSnapshot({ page, models: lib.readModels(), retrievedAt: "2026-12-22T00:00:00Z", previous: lib.readSnapshot(benchmark), benchmark });
+    expect(snapshot.rows.find((row) => row.model === "claude-opus-5-6")).toMatchObject({ effort: "all", value: 58.654, cost_per_task: 4.063411 });
+    expect(snapshot.rows.find((row) => row.model === "claude-sonnet-5-6")).toMatchObject({ effort: "all", value: 51.923, cost_per_task: 1.444369 });
     expect(snapshot.rows.find((row) => row.model === "gpt-6.3-astra")).toMatchObject({ effort: "all", value: 58.173, cost_per_task: 21.635382 });
     expect(snapshot.rows.find((row) => row.model === "gemini-helium")).toMatchObject({ effort: "all", value: 62.019, cost_per_task: 1.288498 });
     expect(snapshot.rows.find((row) => row.model === "muse-ember-1.1")).toMatchObject({ effort: "all", value: 50, cost_per_task: 0.042317 });

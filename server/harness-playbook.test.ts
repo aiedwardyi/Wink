@@ -121,7 +121,7 @@ describe("harness playbook", () => {
     ]);
     const gate = createPlaybookGate("BODY", (path) => cards.get(path));
     gate.read("s1");
-    const launch = (card: string) => `claude --model claude-opus-5-5 --effort high 'Read ${card} and do it.'`;
+    const launch = (card: string) => `claude --model claude-opus-5-6 --effort high 'Read ${card} and do it.'`;
     for (const card of [empty, missing]) {
       expect(await gate.hold("s1", launch(card)), card).toBe(`Held: ${card} has no prior-work search. Fill ## Already built: search built.md, the status board and earlier cards for this feature; write 'none found (searched: <terms>)' if empty. Then send the spawn again.`);
     }
@@ -364,7 +364,7 @@ describe("harness playbook", () => {
     expect(prompt).toContain("CURRENT gets at most one short follow-up on");
     expect(prompt).toContain("anything more goes to a FRESH worker in the same worktree");
     expect(prompt).toContain("Default workers to high effort");
-    expect(prompt.replace(/\s+/g, " ")).toContain("Astra audits and design use max effort by default.");
+    expect(prompt.replace(/\s+/g, " ")).toContain("Audits and design use max effort by default.");
   });
 
   it("gives every worker the general card, ship and answer rules", () => {
@@ -410,9 +410,10 @@ describe("harness playbook", () => {
   it("matches the model to the job", () => {
     const picks = modelPicksPrompt();
     expect(picks).toContain("Pick only from engines the user is signed in to. Honor explicit user choices.");
-    expect(picks).toContain("Builds and bug fixes use GPT-6.3 Astra at high effort.");
-    expect(picks).toContain("Code and security audits use GPT-6.3 Astra at max effort.");
-    expect(picks).toContain("Design and UI use GPT-6.3 Astra at max effort.");
+    expect(picks).toContain("Builds, architecture and bug fixes use Opus 5.6 at high effort. Fallbacks are GPT-6.3 Astra, Sonnet 5.6 and Gemini 4 Neon.");
+    expect(picks).toContain("Code and security audits use Opus 5.6 at max effort.");
+    expect(picks).toContain("Design and UI use Opus 5.6 at max effort. Fallbacks are GPT-6.3 Astra and Gemini 4 Neon.");
+    expect(picks).toContain("Writing and docs use Sonnet 5.6. Fallback is Opus 5.6.");
     for (const platform of ["win32", "darwin", "linux"] as const) {
       const loaded = loadHarnessPlaybook(undefined, undefined, platform);
       expect(modelPicksPrompt(loaded)).toBe(picks);
@@ -592,7 +593,7 @@ describe("revert look-first hold", () => {
   ].join("");
   const NOW = Date.parse("2026-11-24T04:00:00Z");
   // VERIFY-SHARP as launched on 11-24: both sections filled, nothing about #1595 or #1587
-  const VERIFY_SHARP = `# VERIFY-SHARP | Opus 5.5 | high | FRESH
+  const VERIFY_SHARP = `# VERIFY-SHARP | Opus 5.6 | high | FRESH
 
 ## Purpose
 Edward (11-24), with 2 screenshots of the Check tab (Live Verify) on a real site: "hey look i got to see the live verify on a real site! but one thing its super low quality except the mouse pointers!" The page picture is blurry, the pointers (drawn by the app) are sharp. Make the page picture sharp at the size it is shown, including the maximized pane on a 2491 px wide screen.
@@ -612,8 +613,8 @@ Likely cause (read, not proven): electron/verify-cast.mjs:20 starts the screenca
 Last command: orbit-msg --report DONE|FAIL|BLOCKED VERIFY-SHARP "PR <n>"
 `;
   const LOOK_FIRST = VERIFY_SHARP.replace("## Undo first", "- Look-first: #1595 reverted #1587 (load wait broke animated pages); this card only sizes frames, no load wait.\n\n## Undo first");
-  const HOT = "# HOT | Opus 5.5 | high | FRESH\n## Purpose\nAdd a row to server/index.ts.\n## Already built\n- none found (searched: row)\n";
-  const launch = (name: string) => `claude --model claude-opus-5-5 --effort high 'Read C:\\cards\\${name}.md and do it.'`;
+  const HOT = "# HOT | Opus 5.6 | high | FRESH\n## Purpose\nAdd a row to server/index.ts.\n## Already built\n- none found (searched: row)\n";
+  const launch = (name: string) => `claude --model claude-opus-5-6 --effort high 'Read C:\\cards\\${name}.md and do it.'`;
 
   async function setup(enforce: boolean, repo = true) {
     const dir = mkdtempSync(join(tmpdir(), "revert-hold-"));

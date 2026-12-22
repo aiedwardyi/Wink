@@ -63,6 +63,13 @@ describe("skin overlay chrome", () => {
     }
   });
 
+  it("restores light window controls for sky-palace", () => {
+    expect(isKnownSkin("sky-palace")).toBe(true);
+    expect(extractOmbSkin(Buffer.from("omb-skin\u0000\u0001sky-palace\u0000"))).toBe("sky-palace");
+    expect(skinThemeSource("sky-palace")).toBe("light");
+    expect(skinChrome("sky-palace")).toEqual({ color: "#edf6fc", symbolColor: "#0c2134" });
+  });
+
   it("uses opaque symbol colours the overlay can accept", () => {
     // The Windows overlay rejects alpha, so every symbolColor must be a plain
     // 6-digit hex even though the CSS ink tokens may carry an alpha byte.

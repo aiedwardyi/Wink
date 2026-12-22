@@ -22,6 +22,7 @@ import os, { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 
+import { currentPinnedModel } from "../../shared/replaced-models.ts";
 import { ATTACHMENTS_DIR, sniffImageMime } from "../attachments.ts";
 import { BACKGROUND_DENY_NOTE, guardInput } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
@@ -73,7 +74,7 @@ import { forkClaude, type ClaudeSpawn } from "./claude-fork.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { redactSecretsInText } from "../redact.ts";
-import { accountLabel, cachedSignIn } from "./auth-status.ts";
+import { accountLabel, cachedSignIn, stableLoginFile } from "./auth-status.ts";
 import { isPaymentDue, isSignOut } from "./signout.ts";
 import { accountLaunch, claudeAccountAdmission, claudeSkillDescriptionCap, type AccountContext } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
@@ -82,8 +83,9 @@ import { FREE_ACCESS, guestText, type AccessTurn, type TurnAccess } from "./turn
 const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional() });
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
-const authLines = new Map<string, { tail: Promise<unknown>; check?: Promise<string> }>();
-const verifications = new WeakMap<AbortSignal, Promise<string>>();
+type ClaudeCheck = Promise<{ stdout: string; stable: () => boolean }>;
+const authLines = new Map<string, { tail: Promise<unknown>; check?: ClaudeCheck }>();
+const verifications = new WeakMap<AbortSignal, ClaudeCheck>();
 const AUTH_STATUS_MS = 3000;
 type ClaudeAuth = { signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean };
 
@@ -98,14 +100,15 @@ function inAuthLine<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 // Joins the check that is running or waiting in the line, unless a logout was queued after it.
-function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, key: string): Promise<string> {
+function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, key: string): ClaudeCheck {
   const waiting = authLines.get(key)?.check;
   if (waiting) return waiting;
-  const check = inAuthLine(key, () => new Promise<string>((resolve) => {
+  const check = inAuthLine(key, (): ClaudeCheck => new Promise((resolve) => {
+    const stable = stableLoginFile(join(account?.home ?? claudeConfigDir(env), ".credentials.json"));
     const started = Date.now();
     run(cli, ["auth", "status", "--json"], { env, ...(account ? { account, accountDriver: "claudeAgent" } : {}) }, (_error, stdout) => {
       console.log(`claude: sign-in check answered in ${Date.now() - started} ms`);
-      resolve(stdout);
+      resolve({ stdout, stable });
     });
   }));
   const line = authLines.get(key)!;
@@ -114,10 +117,10 @@ function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCl
   return check;
 }
 
-function claudeAuthAnswer(stdout: string, account?: AccountContext): ClaudeAuth {
+function claudeAuthAnswer({ stdout, stable }: Awaited<ClaudeCheck>, account?: AccountContext): ClaudeAuth {
   try {
     const parsed = claudeAuthSchema.safeParse(JSON.parse(stdout));
-    if (!parsed.success) return {};
+    if (!parsed.success || (!parsed.data.loggedIn && !stable())) return {};
     const admission = claudeAccountAdmission(parsed.data, account);
     return { ...admission, account: admission.signedIn ? accountLabel(parsed.data.email, parsed.data.orgName) : undefined };
   } catch {
@@ -127,10 +130,7 @@ function claudeAuthAnswer(stdout: string, account?: AccountContext): ClaudeAuth 
 
 /** Whether `claude` is signed in, and as whom.
  *
- * Credential storage is deliberately not inspected here. Claude Code uses the
- * macOS Keychain for OAuth, a JSON file on some platforms, and may gain other
- * backends over time. Presence checks also accept stale credentials. The CLI's
- * own machine-readable auth command is the source of truth for every backend.
+ * Only the CLI can confirm a login, including one held in the macOS Keychain.
  */
 export function claudeAuthStatus(
   cli: string,
@@ -144,10 +144,10 @@ export function claudeAuthStatus(
 }
 
 // Only bound the caller's wait. The CLI may be renewing credentials.
-function waitForClaudeAuth(check: Promise<string>, account: AccountContext | undefined, deadlineMs: number): Promise<ClaudeAuth> {
+function waitForClaudeAuth(check: ClaudeCheck, account: AccountContext | undefined, deadlineMs: number): Promise<ClaudeAuth> {
   return new Promise((resolve) => {
     const deadline = setTimeout(() => resolve({}), deadlineMs);
-    void check.then((stdout) => resolve(claudeAuthAnswer(stdout, account)), () => resolve({})).finally(() => clearTimeout(deadline));
+    void check.then((answer) => resolve(claudeAuthAnswer(answer, account)), () => resolve({})).finally(() => clearTimeout(deadline));
   });
 }
 
@@ -167,7 +167,7 @@ function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeo
     void inAuthLine(key, () => result);
     return result;
   }
-  return inAuthLine(key, () => check.then((stdout) => work(claudeAuthAnswer(stdout, account))));
+  return inAuthLine(key, () => check.then((answer) => work(claudeAuthAnswer(answer, account))));
 }
 
 export function claudeSignedIn(
@@ -227,13 +227,13 @@ export interface ClaudeConfig {
 // option without `contextWindow` falls back to MODEL_CONTEXT_FALLBACK (128k),
 // which compacts a healthy Claude thread long before Claude would.
 export const STATIC_CLAUDE_MODELS: ModelCatalog = {
-  default: "claude-sonnet-5-5",
+  default: "claude-sonnet-5-6",
   options: [
     { id: "claude-fable-5-2", label: "Claude Fable 5.2", contextWindow: 1_000_000 },
     { id: "claude-fable-5-1", label: "Claude Fable 5.1", contextWindow: 1_000_000 },
     { id: "claude-fable-5", label: "Claude Fable 5", contextWindow: 1_000_000 },
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5", contextWindow: 1_000_000 },
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", contextWindow: 1_000_000 },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6", contextWindow: 1_000_000 },
+    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", contextWindow: 1_000_000 },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000 },
   ],
 };
@@ -301,7 +301,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   const options = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
-    if (seen.has(extra.id)) continue;
+    if (seen.has(extra.id) || (!env.ANTHROPIC_BASE_URL && currentPinnedModel(DRIVER_KIND, extra.id) !== extra.id)) continue;
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
@@ -1298,11 +1298,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const guest = guestText(turn);
       const disallowed = [...(config.tools?.length === 0 ? [] : ["AskUserQuestion"]), ...(config.disallowedTools ?? []), ...(turn.readOnly ? WRITE_TOOLS : []), ...(guest ? READ_TOOLS : [])];
       if (disallowed.length) args.push("--disallowedTools", disallowed.join(","));
-      const turnModel = input.account ? turn.model : await resolveLocalModel(turn.model, turnEnvironment) ?? turn.model;
+      const official = input.account || !turnEnvironment.ANTHROPIC_BASE_URL;
+      const requested = turn.model && official ? currentPinnedModel(DRIVER_KIND, turn.model) : turn.model;
+      const turnModel = input.account ? requested : await resolveLocalModel(requested, turnEnvironment) ?? requested;
       if (input.account && turnModel && !models.options.some((model) => model.id === turnModel)) throw new Error("Unsupported subscription model");
       if (restart?.turn.settled) return { turnId };
       const injected = input.account ? { model: turnModel, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
-      if (turn.canContinue && (injected.injected || (turn.exactModel && turnModel !== turn.exactModel))) throw new Error("Subscription model changed");
+      const exact = turn.exactModel && official ? currentPinnedModel(DRIVER_KIND, turn.exactModel) : turn.exactModel;
+      if (turn.canContinue && (injected.injected || (exact && turnModel !== exact))) throw new Error("Subscription model changed");
       if (injected.model) args.push("--model", injected.model);
       if (turn.effort) args.push("--effort", turn.effort);
       // read-only: no user, project or local settings, so none of their hooks or enabled plugins run; --settings still applies
@@ -2015,7 +2018,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           }
           case "assistant": {
             if (o.error && !o.parent_tool_use_id && session.turn) session.turn.usageFailure = o;
-            if (session.turn) session.turn.promptAccepted = true;
+            if (session.turn && o.error !== "authentication_failed") session.turn.promptAccepted = true;
             if (!o.parent_tool_use_id) session.turn?.trace?.mark("first_event");
             const msg = o.message ?? {};
             // a subagent's final report is the main agent's input, not a reply

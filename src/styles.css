@@ -684,7 +684,7 @@ html:lang(ko) {
   --radius-xl: 14px;
 }
 
-/* Night Rain: a neon drinking alley in the rain, pink and cyan signs on wet indigo. */
+/* Night Rain */
 [data-skin="night-rain"] {
   color-scheme: dark;
   --color-app: #0a0b1a;
@@ -713,6 +713,14 @@ html:lang(ko) {
     "Malgun Gothic", "Apple SD Gothic Neo", Roboto, sans-serif;
   --radius-lg: 8px;
   --radius-xl: 14px;
+}
+
+[data-skin="night-rain"] [data-orbit-transcript] {
+  --color-ink-secondary: var(--color-ink);
+}
+
+[data-skin="night-rain"] [data-orbit-message] > .text-ink-secondary\/70 {
+  color: var(--color-ink-secondary);
 }
 
 /* Warp: deep space, stars streaking past; the scene draws the starfield. */
@@ -899,6 +907,93 @@ html:lang(ko) {
 
 [data-skin="glass-waves"] [data-orbit-composer-frame] {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px rgb(180 160 255 / 0.18), 0 12px 32px -14px rgb(155 92 224 / 0.5);
+}
+
+[data-skin="sky-palace"] {
+  color-scheme: light;
+  --color-app: #edf6fc;
+  --color-panel: #e1eff9;
+  --color-raised: #f9fcff;
+  --color-raised-hover: #e7f3fb;
+  --color-card: #fffefa;
+  --color-inset: #eaf3f9;
+  --color-control: #d1e6f5;
+  --color-hairline: #b3ccdd;
+  --color-ink: #081d30;
+  --color-ink-secondary: #0c2134;
+  --color-accent: #12649b;
+  --color-accent-border: #4788b4;
+  --color-accent-text: #084f81;
+  --color-focus: #976318;
+  --color-accent-ink: #ffffff;
+  --color-bubble-user: #acd9fa;
+  --color-success: #086349;
+  --color-danger: #a02d3e;
+  --color-danger-ink: #ffffff;
+  --color-warning: #804c09;
+  --color-scrollbar: #89acc4;
+  --color-maus-line: #0c2134;
+  --color-syntax-fg: #081d30;
+  --color-syntax-comment: #485d70;
+  --color-syntax-keyword: #912747;
+  --color-syntax-string: #0a5360;
+  --color-syntax-function: #5b329b;
+  --color-syntax-constant: #084f81;
+  --color-syntax-variable: #804c09;
+  --color-syntax-tag: #086349;
+  --color-syntax-invalid: #a02d3e;
+  --font-sans: var(--font-geist) system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Malgun Gothic", "Apple SD Gothic Neo", Roboto, sans-serif;
+  --radius-lg: 8px;
+  --radius-xl: 14px;
+}
+
+[data-skin="sky-palace"] aside[data-phone-drawer] {
+  background-image: linear-gradient(155deg, #fffaf0, transparent 44%), linear-gradient(0deg, #cde6f7, transparent 50%);
+}
+
+[data-skin="sky-palace"] [data-phone-menu][data-side] > svg.lucide,
+[data-skin="sky-palace"] main[data-scene] [data-show-pane-button] > svg {
+  filter: none;
+}
+
+[data-skin="sky-palace"] [data-orbit-message] > .tabular-nums {
+  color: var(--color-ink-secondary);
+  background: rgb(249 252 255 / 0.95);
+  padding-inline: 4px;
+}
+
+[data-skin="sky-palace"] main[data-scene] [data-turn-mascot]:not(.turn-mascot-docked) {
+  position: relative;
+}
+
+[data-skin="sky-palace"] main[data-scene] :is([data-message-hover-actions], [data-turn-mascot]) {
+  isolation: isolate;
+}
+
+[data-skin="sky-palace"] main[data-scene] :is([data-message-hover-actions], [data-turn-mascot])::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px;
+  z-index: -1;
+  background: rgb(249 252 255 / 0.95);
+  pointer-events: none;
+}
+
+[data-skin="sky-palace"]:not([data-shape="boxy"]) main[data-scene] :is([data-message-hover-actions], [data-turn-mascot])::before {
+  clip-path: inset(0 round var(--radius-xl));
+}
+
+[data-skin="sky-palace"] [data-orbit-message="user"] [data-orbit-message-content] {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 0 0 1px rgb(29 99 151 / 0.28), 0 4px 14px -6px rgb(24 66 106 / 0.32);
+}
+
+[data-skin="sky-palace"] [data-orbit-message="bot"] [data-orbit-message-content] {
+  box-shadow: 0 0 0 1px rgb(168 128 65 / 0.25), 0 4px 14px -6px rgb(30 62 89 / 0.27);
+}
+
+[data-skin="sky-palace"] [data-orbit-composer-frame] {
+  box-shadow: inset 0 1px 0 white, 0 0 0 1px rgb(63 114 150 / 0.28), 0 8px 28px -12px rgb(10 48 81 / 0.45);
 }
 
 [data-skin="event-horizon"] {
@@ -4952,7 +5047,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
 }
 
 /* Deep hues so the ring clears 3:1 on a light ground. */
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) [data-orbit-rainbow]:not([data-orbit-rainbow="theme"]) > span {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"], [data-skin="sky-palace"]) [data-orbit-rainbow]:not([data-orbit-rainbow="theme"]) > span {
   background: conic-gradient(in oklch, oklch(0.55 0.2 27), oklch(0.55 0.2 330), oklch(0.5 0.19 265), oklch(0.55 0.1 215), oklch(0.55 0.16 145), oklch(0.55 0.115 95), oklch(0.55 0.2 27));
 }
 
@@ -5148,7 +5243,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
   opacity: 0.75;
 }
 /* A stronger halo reads as a smudge on light grounds. */
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .orbit-ring-halo {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .orbit-ring-halo {
   opacity: 0.55;
 }
 .orbit-ring-host > :not(.orbit-ring) {
@@ -5812,21 +5907,21 @@ button:disabled.bg-danger {
    pre background, so those colours sit on --color-inset. Scoped to the light
    skins and VS Code Dark, whose editor syntax palette replaces the inline
    values. The contrast checker enumerates the theme's emitted foregrounds. */
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki {
   color: var(--color-syntax-fg) !important;
 }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#8b949e" i] { color: var(--color-syntax-comment) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#ff7b72" i] { color: var(--color-syntax-keyword) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#a5d6ff" i] { color: var(--color-syntax-string) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#d2a8ff" i] { color: var(--color-syntax-function) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#79c0ff" i] { color: var(--color-syntax-constant) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#ffa657" i],
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#f2cc60" i] { color: var(--color-syntax-variable) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#7ee787" i] { color: var(--color-syntax-tag) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#ffa198" i] { color: var(--color-syntax-invalid) !important; }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#e6edf3" i],
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#f0f6fc" i],
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"]) .shiki span[style*="#161b22" i] { color: var(--color-syntax-fg) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#8b949e" i] { color: var(--color-syntax-comment) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#ff7b72" i] { color: var(--color-syntax-keyword) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#a5d6ff" i] { color: var(--color-syntax-string) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#d2a8ff" i] { color: var(--color-syntax-function) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#79c0ff" i] { color: var(--color-syntax-constant) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#ffa657" i],
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#f2cc60" i] { color: var(--color-syntax-variable) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#7ee787" i] { color: var(--color-syntax-tag) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#ffa198" i] { color: var(--color-syntax-invalid) !important; }
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#e6edf3" i],
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#f0f6fc" i],
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="vscode-dark"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .shiki span[style*="#161b22" i] { color: var(--color-syntax-fg) !important; }
 
 /* The paper skins use the same Shiki source palette with their own
    readable foreground tokens. */
@@ -5933,7 +6028,7 @@ button:disabled.bg-danger {
 :is([data-skin="terminal"], [data-skin="terminal-dracula"], [data-skin="terminal-ice"], [data-skin="terminal-gray"], [data-skin="paper-tape"], [data-skin="logfile"], [data-skin="multiplexer"], [data-skin="modal"]) .turn-rail-host {
   --turn-shade: rgb(0 0 0 / 0.7);
 }
-:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"]) .turn-rail-host {
+:is([data-skin="atelier"], [data-skin="lagoon"], [data-skin="ledger"], [data-skin="community-light"], [data-skin="notebook"], [data-skin="messenger"], [data-skin="astra"], [data-skin="precision-arcade-light"], [data-skin="code-review"], [data-skin="blueprint"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="paper-tape"], [data-skin="dim-sand"], [data-skin="sky-palace"]) .turn-rail-host {
   --turn-shade: color-mix(in srgb, var(--color-ink) 42%, transparent);
 }
 .turn-rail-host[hidden] {

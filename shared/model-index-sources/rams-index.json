@@ -51,36 +51,6 @@
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
-      "effort": "default",
-      "value": 68.5,
-      "interval": {
-        "low": 63.5,
-        "high": 74.3
-      },
-      "cost_per_task": 0.276,
-      "cost_benchmark": "rams-index",
-      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
-      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
-      "retrieved_at": "2026-12-18T17:23:41.673Z",
-      "kind": "independent"
-    },
-    {
-      "model": "claude-sonnet-5-5",
-      "effort": "default",
-      "value": 69.3,
-      "interval": {
-        "low": 64.1,
-        "high": 74.2
-      },
-      "cost_per_task": 0.145,
-      "cost_benchmark": "rams-index",
-      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
-      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
-      "retrieved_at": "2026-12-18T17:23:41.673Z",
-      "kind": "independent"
-    },
-    {
       "model": "claude-haiku-5-5",
       "effort": "default",
       "value": 62.5,

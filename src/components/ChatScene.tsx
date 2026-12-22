@@ -6,10 +6,10 @@ import { startScene, type SceneHost, type SceneModule } from "@/scenes/scene-hos
 import { useWaveCovered, useWaveReady } from "./use-wave-ready";
 import "@/scenes/scenes.css";
 
-export type SceneId = "astra" | "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves" | "event-horizon";
+export type SceneId = "astra" | "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves" | "event-horizon" | "sky-palace";
 
 const SCENE_SKINS: Partial<Record<SkinId, SceneId>> = { astra: "astra", "astra-dark": "astra", lagoon: "lagoon", "lagoon-night": "lagoon", snow: "snow", "snow-night": "snow", "neon-grid": "neon-grid",
-  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves", "event-horizon": "event-horizon" };
+  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves", "event-horizon": "event-horizon", "sky-palace": "sky-palace" };
 const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   astra: () => import("@/scenes/astra-wave"),
   lagoon: () => import("@/scenes/lagoon"),
@@ -21,6 +21,7 @@ const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   circuit: () => import("@/scenes/circuit"),
   "glass-waves": () => import("@/scenes/glass-waves"),
   "event-horizon": () => import("@/scenes/event-horizon"),
+  "sky-palace": () => import("@/scenes/sky-palace"),
 };
 const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 

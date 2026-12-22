@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
+import { claudeAuthStatus } from "./drivers/claude.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import * as auth from "./drivers/antigravity-auth.ts";
 import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
@@ -121,6 +122,24 @@ async function fixture(empty = false, of = "claude") {
   };
   return { root, bases, accounts, added, registry, providers, store, bot, active, helpers, generators, logout, controller, deps, panes, request, useDefault, resolve, notes, patchModel };
 }
+
+it("leaves a Claude sign-in check inconclusive while the login file is being rewritten", async () => {
+  const f = await fixture(true);
+  const file = join(f.root, ".credentials.json");
+  const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/auth-status-torn-credentials.json", import.meta.url), "utf8"));
+  writeFileSync(file, '{"token":');
+  const check = vi.fn<typeof import("./procs.ts").execCli>((_cli, _args, _options, done) => {
+    done(new Error("exit code 1"), JSON.stringify(recorded.reply));
+  });
+  f.registry.get("claude")!.snapshot = async () => {
+    const status = await claudeAuthStatus("fixture", { CLAUDE_CONFIG_DIR: f.root }, check);
+    return { state: "available", authenticated: status.signedIn };
+  };
+  await f.registry.recheck("claude");
+  expect(check).toHaveBeenCalledOnce();
+  expect(f.registry.accountSnapshot("claude")?.authenticated).toBeUndefined();
+  expect(signedOutLogin("claude", f.registry, f.accounts)).toBeUndefined();
+});
 
 it("keeps a prior signed-out label out of a new inconclusive Claude check", async () => {
   ensureDirs();

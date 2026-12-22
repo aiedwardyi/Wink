@@ -63,7 +63,7 @@ const selectionDeps = {
   hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
 };
 
-const MODEL = "claude-opus-5-5";
+const MODEL = "claude-opus-5-6";
 const THREAD = "thread";
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({ id, at: 1_000, role: "user", kind: "text", text, ...patch });
 const turn = (id: string, text: string) => [message(`${id}-u`, text), message(`${id}-b`, "noted", { role: "bot" })];
@@ -853,7 +853,7 @@ describe("native send path", () => {
     await quiet();
     while (due < 30_001) await respond();
     await vi.advanceTimersByTimeAsync(remaining(30_001));
-    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-5" };
+    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-6" };
     await select(bot, sibling);
     while (due < at && calls.length) await respond();
     await vi.advanceTimersByTimeAsync(remaining(at));
@@ -970,7 +970,7 @@ describe("native send path", () => {
     const { calls, signals, finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
     await h.build.idle();
-    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-5" };
+    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-6" };
     await select(bot, sibling);
     await quiet();
     const completed = Math.floor((at - 2_000) / 8_000);
@@ -1527,7 +1527,7 @@ describe("native send path", () => {
     ["there is no session", (h) => { h.task.resumeCursors = {}; h.task.resumeSeed = undefined; }],
     ["the branch was rewound", (h) => { h.bot.rewound = true; }],
     ["the session was never seeded", (h) => { h.task.resumeSeed = undefined; }],
-    ["the model changed", (h) => { h.task.lastModel = "claude-sonnet-5-5"; }],
+    ["the model changed", (h) => { h.task.lastModel = "claude-sonnet-5-6"; }],
   ])("when %s", (_name, change) => {
     const window = { model: MODEL, tokens: 1_000_000 };
 
@@ -1553,7 +1553,7 @@ describe("native send path", () => {
 
   describe.each([
     ["codex", "gpt-5.5"],
-    ["claudeAgent", "claude-sonnet-5-5"],
+    ["claudeAgent", "claude-sonnet-5-6"],
   ])("with no native point on %s %s", (driverKind, model) => {
     const window = { model, tokens: 200_000 };
     const engine = { driverKind, model, catalog: 200_000 };

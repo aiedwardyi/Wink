@@ -1,104 +1,83 @@
-// Night Rain: a drinking alley in a neon city, in the rain. The alley is a
-// painted plate drawn once per size; a passer-by under a clear umbrella walks
-// away down it from a four-frame strip, lit by the lanterns he passes. The
-// shader adds the rain, ripples, splashes, the shimmer of the wet street, his
-// reflection, haze, steam and drips, and a sign that buzzes while Wink works.
 import { flowScene } from "./flow";
-import tallUrl from "./plates/night-rain-alley-tall.webp";
-import wideUrl from "./plates/night-rain-alley-wide.webp";
-import walkUrl from "./plates/night-rain-walk.webp";
+import tallUrl from "./plates/night-rain-reactor-tall.webp";
+import wideUrl from "./plates/night-rain-reactor-wide.webp";
 
 const PERIOD = 60;
+const BLOOM = 2.4;
 
-// Each alley plate in its own pixels: size, the street's vanishing point and depth scale (fractions), where on screen the vanishing point goes, where its floor meets the walls at the bottom edge, a sign that buzzes, a vent that steams, how far right of the street's middle he walks (m), and plate px rects put out (a sign moved off them).
-const ALLEYS = {
-  wide: { w: 1536, h: 1024, vp: [0.563, 0.484], k: 0.2, aim: 0.67, floor: [-0.01, 0.815], sign: [0.755, 0.09, 0.822, 0.334], vent: [0.762, 0.57], side: 0.9, dark: [] },
-  tall: { w: 1024, h: 1536, vp: [0.71, 0.44], k: 0.2, aim: 0.6, floor: [0.3, 1.1], sign: [0.74, 0.19, 0.8, 0.33], vent: [0.5, 0.52], side: 1.05, dark: [] },
-};
-
-// One cell of the walk strip in its own pixels: size, his heel line, his centre, and his umbrella's rim ends, where drips fall from.
-const WALK = { w: 440, h: 772, heel: 765, cx: 190, rim: [[12, 130], [368, 135]] };
-
-// The backdrop paints synchronously, so the plates are decoded before this module resolves; only WebGL can show them.
+// The first paint is synchronous, including when the picker starts all its tiles together.
 const decode = (url: string) =>
   fetch(url)
     .then((r) => r.blob())
     .then((b) => createImageBitmap(b))
     .catch(() => null);
-const [wide, tall, walk] = "WebGLRenderingContext" in globalThis ? await Promise.all([wideUrl, tallUrl, walkUrl].map(decode)) : [null, null, null];
+const [wide, tall] = "WebGLRenderingContext" in globalThis ? await Promise.all([wideUrl, tallUrl].map(decode)) : [null, null];
 
-const pick = (vec: string, f: (p: (typeof ALLEYS)["wide"]) => number[]) => `s.x < s.y ? ${vec}(${f(ALLEYS.tall).join(", ")}) : ${vec}(${f(ALLEYS.wide).join(", ")})`;
+const CITY = {
+  wide: {
+    w: 1536, h: 1024, minAspect: 1.45, maxAspect: 1.85,
+    clouds: [[452, 85, 263, 154], [1108, 174, 234, 192]],
+    stacks: [[553, 475, 34, 207], [647, 282, -13, 265], [939, 309, -22, 190], [1020, 438, 10, 176]],
+    signs: [[32, 469, 75, 189], [262, 687, 53, 96], [458, 438, 36, 95], [1157, 673, 38, 110], [1334, 658, 56, 78], [1476, 473, 98, 265]],
+  },
+  tall: {
+    w: 1024, h: 1536, minAspect: 0.621, maxAspect: 0.84,
+    clouds: [[143, 242, 165, 187], [317, 382, 123, 190], [709, 171, 203, 161]],
+    stacks: [[263, 449, -28, 197], [335, 520, 8, 126], [423, 425, -9, 202], [631, 442, 15, 246], [765, 391, 34, 148]],
+    signs: [[105, 994, 65, 163], [219, 1032, 39, 200], [767, 1070, 32, 100], [884, 990, 53, 182], [923, 595, 33, 190]],
+  },
+};
 
-// Shared with the shader: the plate's cover fit, anchored on its bottom right.
-const LAYOUT = `
-vec2 plateSize(vec2 s) { return ${pick("vec2", (p) => [p.w, p.h])}; }
-vec3 plateVp(vec2 s) { return ${pick("vec3", (p) => [...p.vp, p.k])}; }
-float plateAim(vec2 s) { return s.x < s.y ? ${ALLEYS.tall.aim} : ${ALLEYS.wide.aim}; }
-vec2 plateFloor(vec2 s) { return ${pick("vec2", (p) => p.floor)}; }
-vec4 plateSign(vec2 s) { return ${pick("vec4", (p) => p.sign)}; }
-vec2 plateVent(vec2 s) { return ${pick("vec2", (p) => p.vent)}; }
-// Covering the screen, scaled up if need be so the vanishing point lands on its aim: scale, then the plate's top left.
-vec3 fit(vec2 s) {
-  vec2 p = plateSize(s);
-  float v = plateVp(s).x, aim = plateAim(s);
-  float c = max(max(s.x / p.x, s.y / p.y), max(aim * s.x / (v * p.x), (1.0 - aim) * s.x / ((1.0 - v) * p.x)));
-  return vec3(c, aim * s.x - v * p.x * c, s.y - p.y * c);
+function paint(g: CanvasRenderingContext2D, w: number, h: number) {
+  const plate = w < h ? tall : wide;
+  if (!plate) {
+    g.fillStyle = "#0a0b1a";
+    g.fillRect(0, 0, w, h);
+    return;
+  }
+  const city = w < h ? CITY.tall : CITY.wide;
+  const top = w < h && h > 360 ? h * 0.055 : 0;
+  const width = Math.max(w, (h - top) * city.minAspect);
+  const height = Math.max(h - top, w / city.maxAspect);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(plate, (w - width) / 2, (h + top - height) / 2, width, height);
 }
-vec2 onPlate(vec2 s, vec2 f) { vec3 k = fit(s); return k.yz + f * plateSize(s) * k.x; }
-// Three walks away down the street a loop, from the right edge into the haze: his heels, his height to the umbrella's tip (2.05 m, so 0.78 of it is the 1.6 m eye line), and what the haze leaves of him.
-vec4 walker(vec2 s, vec2 vp, float t) {
-  float p = fract(t * 3.0 / ${PERIOD}.0 + 0.17);
-  float h = (s.x < s.y ? 0.3 : 0.5) * s.y / (1.0 + 3.0 * p);
-  return vec4(vp.x + h * (s.x < s.y ? ${ALLEYS.tall.side / 2.05} : ${ALLEYS.wide.side / 2.05}), vp.y + 0.78 * h, h, 1.0 - smoothstep(0.75, 1.0, p));
-}`;
-const FAR = 0.075;
 
-type Ctx = CanvasRenderingContext2D;
-
-function paint(g: Ctx, w: number, h: number) {
-  const p = w < h ? tall : wide;
-  const P = w < h ? ALLEYS.tall : ALLEYS.wide;
-  g.fillStyle = "#04030a";
-  g.fillRect(0, 0, w, h);
-  if (p) {
-    const v = P.vp[0];
-    const c = Math.max(w / P.w, h / P.h, (P.aim * w) / (v * P.w), ((1 - P.aim) * w) / ((1 - v) * P.w));
-    const ox = P.aim * w - v * P.w * c;
-    const oy = h - P.h * c;
-    g.drawImage(p, ox, oy, P.w * c, P.h * c);
-    for (let i = 0; i < P.dark.length; i += 4) {
-      const [x0, y0, x1, y1] = P.dark.slice(i, i + 4);
-      g.save();
-      g.fillStyle = "#05030a";
-      g.shadowColor = "#05030a";
-      g.shadowBlur = 30 * c;
-      g.globalAlpha = 0.9;
-      g.fillRect(ox + x0 * c, oy + y0 * c, (x1 - x0) * c, (y1 - y0) * c);
-      g.restore();
+// Keep the soft masks in plate coordinates so the narrowest phone crops them with the street.
+function masks(w: number, h: number) {
+  const city = w < h ? CITY.tall : CITY.wide;
+  const canvas = document.createElement("canvas");
+  canvas.width = city.w / 2;
+  canvas.height = city.h / 2;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.scale(0.5, 0.5);
+  g.fillStyle = "black";
+  g.fillRect(0, 0, city.w, city.h);
+  g.globalCompositeOperation = "lighter";
+  const glow = (x: number, y: number, rx: number, ry: number, color: string) => {
+    g.save();
+    g.translate(x, y);
+    g.scale(rx, ry);
+    const fade = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    fade.addColorStop(0, color);
+    fade.addColorStop(1, "black");
+    g.fillStyle = fade;
+    g.fillRect(-1, -1, 2, 2);
+    g.restore();
+  };
+  for (const [x, y, rx, ry] of city.clouds) glow(x, y, rx, ry, "#ff0000");
+  for (const [x, y, dx, rise] of city.stacks) {
+    for (let i = 0; i < 6; i++) {
+      const t = (i + 0.5) / 6;
+      glow(x + dx * t, y - rise * t, 11 + 65 * t, rise * (0.12 + 0.24 * t), "#009900");
     }
   }
-}
-
-// The walk strip, scaled once per size to about his height mid-walk: red his coverage, green his tone premultiplied by it.
-function strip(_w: number, h: number, dpr: number) {
-  if (!walk) return null;
-  const k = Math.min(1, (0.3 * h * dpr) / WALK.h);
-  const c = document.createElement("canvas");
-  c.width = Math.max(1, Math.round(walk.width * k));
-  c.height = Math.max(1, Math.round(walk.height * k));
-  const s = c.getContext("2d", { willReadFrequently: true })!;
-  s.imageSmoothingQuality = "high";
-  s.drawImage(walk, 0, 0, c.width, c.height);
-  const out = s.getImageData(0, 0, c.width, c.height);
-  const o = out.data;
-  for (let i = 0; i < o.length; i += 4) {
-    const a = o[i + 3];
-    o[i + 1] = (o[i] * a) / 255;
-    o[i] = a;
-    o[i + 2] = 0;
-    o[i + 3] = 255;
+  for (const [x, y, rx, ry] of city.signs) {
+    glow(x, y, rx, ry, "#0000ff");
+    glow(x, city.h * 0.96, rx * 1.3, city.h * 0.12, "#000085");
   }
-  return out;
+  return g.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 const FRAG = `
@@ -106,11 +85,9 @@ precision highp float;
 uniform vec2 uSize, uBuf;
 uniform float uT, uFlow, uLaneX, uLaneW;
 uniform sampler2D uTex, uTex2;
-uniform vec3 uRain, uHaze, uWarm;
-${LAYOUT}
+uniform vec3 uRain, uHaze, uBloom;
 const float TAU = 6.2831853;
-const float W = TAU / ${PERIOD}.0;
-const float FAR = ${FAR};
+float phase(float turns) { return fract(uT * turns / ${PERIOD}.0); }
 float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float n2(vec2 p, float per) {
   vec2 i = floor(p), f = fract(p);
@@ -119,187 +96,275 @@ float n2(vec2 p, float per) {
   float y0 = mod(i.y, per), y1 = mod(i.y + 1.0, per);
   return mix(mix(h12(vec2(x0, y0)), h12(vec2(x1, y0)), f.x), mix(h12(vec2(x0, y1)), h12(vec2(x1, y1)), f.x), f.y);
 }
-vec4 tex4(vec2 p) { return texture2D(uTex, clamp(p / uSize, 0.0, 1.0)); }
-vec3 tex(vec2 p) { return tex4(p).rgb; }
-// His coverage and tone at a point in strip cell px, in walk frame fr.
-vec2 him4(vec2 c, float fr) {
-  if (c.x < 0.0 || c.x > ${WALK.w}.0 || c.y < 0.0 || c.y > ${WALK.h}.0) return vec2(0.0);
-  return texture2D(uTex2, vec2((c.x + fr * ${WALK.w}.0) / ${WALK.w * 4}.0, c.y / ${WALK.h}.0)).rg;
+// Open up the reflections above the composer without cropping the crown.
+vec2 streetView(vec2 px) {
+  float y = px.y / uSize.y;
+  float lift = uSize.x < uSize.y ? 0.108 * smoothstep(0.074, 0.49, y) : 0.102 * smoothstep(0.155, 0.67, y);
+  px.y += lift * uSize.y * (1.0 - smoothstep(0.67, 1.0, y));
+  return px;
 }
-// A lantern close to the lens, out of focus: a soft disc, a little brighter toward its rim.
-vec3 bokeh(vec2 px, vec2 c, float r, vec3 hue) {
-  float d = length(px - c) / r;
-  return hue * (1.0 - smoothstep(0.8, 1.0, d)) * (0.7 + 0.3 * smoothstep(0.45, 0.95, d));
-}
-// One depth of rain: streaks in slanted columns cw px apart, len px long, falling n cells a loop.
+vec3 tex(vec2 px) { return texture2D(uTex, streetView(px) / uSize).rgb; }
+float pulse(float t, float peak, float span) { return 1.0 - smoothstep(0.0, span, abs(t - peak)); }
 float rain(vec2 px, float cw, float len, float n, float thick, float seed, float slant) {
-  vec2 p = vec2(px.x + px.y * slant, px.y);
+  vec2 p = vec2(px.x + (px.y - 0.5 * uSize.y) * slant, px.y);
   float c = floor(p.x / cw);
   float hc = h12(vec2(c, seed));
   float y = p.y / len - uT * n / ${PERIOD}.0 + hc * 37.0;
   float cell = floor(y);
   float hr = h12(vec2(c, mod(cell, n) + seed * 7.0));
-  if (hr < 0.55 - 0.15 * uFlow) return 0.0;
+  if (hr < 0.32) return 0.0;
   float fy = fract(y);
-  float x = abs(fract(p.x / cw) - 0.2 - 0.6 * hr) * cw;
+  float drift = (fract(hr * 31.0) - 0.5) * 0.54 * (fy - 0.45);
+  float x = abs(fract(p.x / cw) - 0.24 - 0.52 * fract(hr * 7.9) + drift) * cw;
   float lk = fract(hr * 13.7);
-  float tail = 0.1 + 0.55 * lk * lk;
+  float tail = 0.09 + 0.37 * lk * lk;
   float streak = smoothstep(0.0, 0.12, fy) * (1.0 - smoothstep(tail, tail + 0.1 + 0.3 * lk, fy));
-  return streak * (1.0 - smoothstep(thick * 0.3, thick, x)) * (0.25 + 0.75 * hr * hr);
+  float width = min(0.10 * cw, thick * (0.56 + 0.64 * fract(hr * 9.1)));
+  return streak * (1.0 - smoothstep(0.0, width, x)) * (0.25 + 0.75 * hr * hr);
+}
+vec3 closeRain(vec2 px, vec3 col, float gust) {
+  float span = clamp(uSize.y * 0.24, 125.0, 280.0);
+  vec2 p = vec2(px.x + (px.y - 0.5 * uSize.y) * (0.08 + 1.2 * gust), px.y) / span;
+  float column = floor(p.x);
+  float seed = h12(vec2(column, 2.1));
+  float speed = 178.0 + floor(seed * 108.0);
+  p.y += seed * 19.0 - uT * speed / ${PERIOD}.0;
+  vec2 cell = vec2(column, mod(floor(p.y), speed));
+  float z = h12(cell + 1.5);
+  vec2 center = 0.3 + 0.4 * vec2(h12(cell + 4.1), h12(cell + 9.2));
+  vec2 q = (fract(p) - center) / (0.008 + 0.061 * z * z);
+  q.x += (seed - 0.5) * q.y * 0.33;
+  q.y *= 0.35 + 0.15 * seed;
+  q.x *= 1.0 + 0.35 * q.y;
+  float d = dot(q, q);
+  if (d > 2.25 || z < 0.48) return vec3(0.0);
+  vec2 source = px - (fract(p) - center) * span;
+  vec3 glow = 0.5 * (tex(source + vec2(0.0, 0.09 * uSize.y)) + tex(source - vec2(0.0, 0.04 * uSize.y)));
+  vec3 signLight = mix(vec3(0.95, 0.14, 0.61), vec3(1.0, 0.47, 0.08), step(0.5 * uSize.x, source.x));
+  float wall = smoothstep(0.33, 0.61, px.y / uSize.y);
+  vec3 tint = glow + 0.62 * col + wall * signLight * (col.r + glow.r);
+  float edge = exp(-2.3 * d);
+  return ((0.165 - 0.11 * wall) * uRain + tint * 1.56) * (0.8 + 0.33 * q.y) * edge * z;
+}
+// Keep the splash upright even where the puddle projection skews the outer rings.
+vec3 impact(vec2 px) {
+  float scale = clamp(uSize.y / 900.0, 0.72, 1.8);
+  vec2 tile = scale * vec2(112.0, 51.0);
+  vec2 cell = floor(px / tile);
+  float id = h12(cell + 12.1);
+  float age = fract(h12(cell + 8.7) + uT * floor(38.0 + 57.0 * id) / ${PERIOD}.0);
+  if (age > 0.65 || id < 0.22) return vec3(0.0);
+  vec2 center = tile * (cell + 0.26 + 0.48 * vec2(h12(cell + 1.1), h12(cell + 3.2)));
+  vec2 d = (px - center) / scale;
+  float arc = clamp(2.72 * age, 0.0, 1.0);
+  float rise = 4.0 * arc * (1.0 - arc) * (6.0 + 8.2 * id);
+  float spray = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float seed = h12(cell + float(i) + 7.6);
+    vec2 bead = d - vec2((float(i) - 2.0) * (0.99 + arc * (5.5 + 3.0 * seed)), -(0.45 + 0.55 * seed) * rise);
+    spray += (0.24 + seed * 0.76) * exp(-dot(bead, bead * vec2(0.48, 0.21)) * (0.68 + id));
+  }
+  vec2 q = d * vec2(1.0, 3.8 + id);
+  float ripple = abs(length(q) - sqrt(age) * (12.0 + 13.0 * id));
+  float rim = (1.0 - smoothstep(0.3, 3.9, ripple)) * (1.0 - smoothstep(0.11, 0.65, age));
+  float glint = smoothstep(0.01, 0.084, age) * (1.0 - smoothstep(0.20, 0.367, age));
+  vec3 tint = tex(center) + tex(center + vec2(0.0, 10.0) * scale);
+  vec3 source = mix(vec3(1.0, 0.25, 0.65), vec3(1.0, 0.61, 0.24), step(0.5 * uSize.x, center.x));
+  tint = 0.93 * tint + 0.48 * source;
+  float arcLight = smoothstep(-0.5, 0.99, sin(q.x * 0.36 + id));
+  return (0.29 * uRain + tint) * spray * glint + (tint + 0.07 * uRain) * rim * arcLight;
 }
 void main() {
   vec2 px = vec2(gl_FragCoord.x, uBuf.y - gl_FragCoord.y) * (uSize / uBuf);
   vec2 uv = px / uSize;
-  vec3 pv = plateVp(uSize);
-  vec2 vp = onPlate(uSize, pv.xy);
-  float K = pv.z * plateSize(uSize).y * fit(uSize).x;
+  bool tall = uSize.x < uSize.y;
+  vec2 size = tall ? vec2(${CITY.tall.w}.0, ${CITY.tall.h}.0) : vec2(${CITY.wide.w}.0, ${CITY.wide.h}.0);
+  vec2 aspect = tall ? vec2(${CITY.tall.minAspect}, ${CITY.tall.maxAspect}) : vec2(${CITY.wide.minAspect}, ${CITY.wide.maxAspect});
+  vec2 top = vec2(0.0, tall && uSize.y > 360.0 ? uSize.y * 0.055 : 0.0);
+  vec2 view = uSize - top;
+  vec2 scale = max(view, view.yx * vec2(aspect.x, 1.0 / aspect.y)) / size;
+  vec2 p = (streetView(px) - top - 0.5 * view) / scale + 0.5 * size;
+  vec2 street = (p - (tall ? vec2(514.0, 1295.0) : vec2(773.0, 864.0))) * scale;
+  float lane = 1.0 - smoothstep(uLaneW - 40.0, uLaneW + 235.0, abs(px.x - uLaneX));
+  float K = 0.11 * size.y * scale.y;
+  float l = max(street.y / (1.6 * K), 0.02);
   float t = uT;
-  // He walks a step every half second, rising a little as each leg passes.
-  vec4 wk = walker(uSize, vp, t);
-  float ws = wk.z / ${WALK.heel - 5}.0;
-  float wf = floor(fract(t) * 4.0);
-  vec2 wq = (px - wk.xy) / ws + vec2(${WALK.cx}.0, ${WALK.heel}.0 + 5.0 * mod(wf, 2.0));
-  vec2 H = him4(wq, wf) * wk.w;
-  float him = H.x;
-  // The street under this row: its depth, and where on it this pixel is in metres.
-  float l = max((px.y - vp.y) / (1.6 * K), 0.02);
-  vec2 pf = plateFloor(uSize);
-  vec2 fl = onPlate(uSize, vec2(pf.x, 1.0)), fr = onPlate(uSize, vec2(pf.y, 1.0));
-  float dy = max(px.y - vp.y, 0.001);
-  float inside = step(vp.x + (fl.x - vp.x) * dy / (fl.y - vp.y), px.x) * step(px.x, vp.x + (fr.x - vp.x) * dy / (fr.y - vp.y));
-  float onFloor = step(vp.y + 1.6 * K * FAR, px.y) * inside * (1.0 - him);
-  vec2 m = vec2((px.x - vp.x) / (K * l), 6.0 / l);
   vec2 look = px;
   float ring = 0.0;
-  float splash = 0.0;
-  if (onFloor > 0.0) {
-    // Drops land in 45 cm cells, more of them under the lights; each ring grows to 16 cm, measured in screen px so it stays a fine line.
-    vec2 cell = floor(m / 0.45);
+  if (uFlow > 0.0 && street.y > abs(street.x) * (tall ? 0.12 : 0.08) + 0.02 * K) {
+    vec2 m = vec2(street.x / (K * l), 6.0 / l);
+    vec2 cell = floor(m / 0.38);
     vec2 key = mod(cell, 64.0);
     float hs = h12(key + 0.5);
-    float age = fract(hs * 7.0 + t * floor(40.0 + 30.0 * h12(key + 2.0)) / ${PERIOD}.0);
-    vec2 q = m - (cell + 0.2 + 0.6 * vec2(h12(key + 4.1), h12(key + 7.3))) * 0.45;
+    float age = fract(hs * 7.0 + t * floor(31.0 + 56.0 * h12(key + 2.0)) / ${PERIOD}.0);
+    vec2 q = m - (cell + 0.2 + 0.6 * vec2(h12(key + 4.1), h12(key + 7.3))) * 0.38;
     vec2 mpp = vec2(1.0 / (K * l), 6.0 / (1.6 * K * l * l));
     vec2 qp = q / mpp;
     float big = h12(key + 6.6);
-    vec2 rr = max(vec2(age * (0.07 + 0.13 * big)) / mpp, vec2(0.5));
+    float spread = 0.06 + 0.12 * big;
+    vec2 rr = max(vec2(sqrt(age) * spread) / mpp, vec2(0.35));
+    float rough = n2(vec2(m.x * 2.0, m.y * 5.0 + t * 64.0 / ${PERIOD}.0), 64.0) - 0.5;
+    float fine = n2(vec2(m.x * 6.0 + 17.0, m.y * 21.0 - t * 128.0 / ${PERIOD}.0), 128.0) - 0.5;
+    qp.x += (0.52 * fine + 0.26 * rough) * rr.x;
     float e = length(qp / rr);
     float dpx = length(qp) * abs(1.0 - 1.0 / max(e, 0.001));
     vec3 here = tex(px);
     float bright = dot(here, vec3(0.3, 0.5, 0.2));
-    float live = step(0.55 - 0.4 * smoothstep(0.08, 0.4, bright), hs) * smoothstep(FAR * 1.5, FAR * 3.0, l);
-    float th = 1.1 + 2.0 * age;
-    float fade = (1.0 - age) * (1.0 - age) * live;
+    float live = step(0.62 - 0.36 * smoothstep(0.06, 0.31, bright), hs) * smoothstep(0.17, 0.67, l);
+    float th = 0.45 + 0.94 * big + 1.42 * age;
+    float fade = (1.0 - age) * live * (0.16 + 0.92 * smoothstep(0.42, 0.94, l)) * smoothstep(-0.39, 0.26, rough + fine);
     ring = (1.0 - smoothstep(th * 0.4, th * 1.5, dpx)) * fade;
     if (big > 0.6 && age > 0.15) {
-      vec2 r2 = max(vec2((age - 0.15) * (0.05 + 0.1 * big)) / mpp, vec2(0.5));
+      vec2 r2 = max(vec2((age - 0.15) * spread * 0.78) / mpp, vec2(0.5));
       float d2 = length(qp) * abs(1.0 - 1.0 / max(length(qp / r2), 0.001));
       ring += (1.0 - smoothstep(th * 0.4, th * 1.5, d2)) * fade * 0.6;
     }
-    splash = exp(-dot(qp, qp) / 3.0) * (1.0 - smoothstep(0.0, 0.1, age)) * live;
-    // Uneven jitter, not a wave: a sine here bends fine reflections into a regular squiggle.
-    float rough = n2(vec2(m.x * 2.0, m.y * 5.0 + t * 64.0 / ${PERIOD}.0), 64.0) - 0.5;
-    float fine = n2(vec2(m.x * 6.0 + 17.0, m.y * 21.0 - t * 128.0 / ${PERIOD}.0), 128.0) - 0.5;
-    look.x += (rough * 2.6 + fine * 1.2 + ring * 3.0) * min(l, 1.2) * (0.3 + 1.2 * uFlow);
+    look.x += (rough * 2.6 + fine * 1.2 + ring * 3.0) * min(l, 1.2) * 1.8 * uFlow;
   }
   vec3 col = tex(look);
-  // His reflection in the wet street, broken by the same ripples: a shadow through the neon, his rim a faint smear.
-  float ry = px.y - wk.y;
-  vec3 lite = tex(vec2(wk.x + wk.z * 0.2 * sign(px.x - wk.x), wk.y - wk.z * 0.95));
-  if (ry > 0.0 && ry < 0.5 * wk.z) {
-    vec2 R = him4(vec2((look.x - wk.x) / ws + ${WALK.cx}.0, ${WALK.heel}.0 - ry / ws), wf) * wk.w * (1.0 - ry / (0.5 * wk.z));
-    col = mix(col, col * 0.2 + lite * (R.y / max(R.x, 0.01)) * 1.5, R.x * 0.8);
+  vec2 core = p - (tall ? vec2(530.0, 464.0) : vec2(780.0, 338.0));
+  float crown = 1.0 - smoothstep(tall ? -80.0 : -24.0, tall ? 38.0 : 64.0, core.y);
+  core.y = max(0.0, abs(core.y) - (tall ? 98.0 : 50.0));
+  float radius = length(core);
+  float lamp = col.g;
+  float beat = (0.5 - 0.5 * cos(TAU * phase(12.0))) * uFlow;
+  vec3 mask = texture2D(uTex2, p / size).rgb;
+  if (mask.b > 0.0) {
+    vec2 halo = vec2(0.012, 0.0) * uSize.y;
+    vec3 spill = tex(px - halo) + tex(px + halo) + tex(px - halo.yx) + tex(px + halo.yx);
+    col += mask.b * (spill * 0.18 + col * 0.21);
   }
-  // Him: near black, his umbrella and the edges facing a light lit in its colour by the lanterns and signs on each side of him.
-  if (H.x > 0.003) {
-    float tn = H.y / H.x;
-    vec3 la = tex(vec2(wk.x - wk.z * 0.4, wk.y - wk.z * 0.7)), ra = tex(vec2(wk.x + wk.z * 0.4, wk.y - wk.z * 0.7));
-    col = mix(col, mix(vec3(0.012, 0.01, 0.022) + col * 0.1 + (la + ra) * 0.05, lite * 2.6 + 0.04, smoothstep(0.12, 0.85, tn)), H.x);
-    float hl = 0.5 * (him4(wq - vec2(4.0, 0.0), wf).x + him4(wq - vec2(10.0, 0.0), wf).x) * wk.w;
-    float hr = 0.5 * (him4(wq + vec2(4.0, 0.0), wf).x + him4(wq + vec2(10.0, 0.0), wf).x) * wk.w;
-    vec3 lum = vec3(0.3, 0.5, 0.2);
-    col += (la * smoothstep(0.2, 0.6, dot(la, lum)) * max(H.x - hl, 0.0) + ra * smoothstep(0.2, 0.6, dot(ra, lum)) * max(H.x - hr, 0.0)) * 1.8 * (1.0 - 0.8 * smoothstep(${(WALK.heel * 0.4).toFixed(1)}, ${(WALK.heel * 0.8).toFixed(1)}, wq.y));
+  if (uFlow > 0.0) {
+    float flash = phase(5.0);
+    float bolt = pulse(flash, 0.16, 0.025) + 0.45 * pulse(flash, 0.19, 0.012);
+    bolt += 0.75 * pulse(flash, 0.68, 0.035);
+    float cloud = smoothstep(0.045, 0.26, col.b);
+    col += vec3(0.46, 0.31, 1.0) * mask.r * bolt * cloud * uFlow * 0.33;
+
+    if (mask.g > 0.0) {
+      vec2 smoke = p / vec2(45.0, 68.0);
+      float curl = n2(smoke + vec2(0.0, phase(1.0) * 16.0), 16.0);
+      float steam = n2(smoke * 2.5 + vec2(curl, phase(3.0) * 16.0), 16.0);
+      vec3 light = tall ? vec3(0.78, 0.63, 1.0) : vec3(1.0, 0.79, 0.72);
+      col += (light * 0.34 + col) * (curl + steam - 0.88) * mask.g * uFlow * cloud * 0.55;
+    }
+
+    float bz = phase(10.0) + (p.x > 0.5 * size.x ? 0.0 : 0.53);
+    bz = fract(bz);
+    float off = pulse(bz, 0.17, 0.018) + pulse(bz, 0.21, 0.012) + 0.5 * pulse(bz, 0.28, 0.034);
+    col *= 1.0 - mask.b * off * uFlow * 0.85;
+
+    float lit = exp(-radius / 36.0) * beat;
+    float tube = smoothstep(0.13, 0.47, col.g - col.r);
+    col += (vec3(0.005, 0.65, 0.92) * 0.15 + col * (0.24 + 0.88 * tube)) * lit;
+
+    float fog = n2(vec2(p.x / 320.0 + phase(1.0) * 8.0, p.y / 155.0), 8.0);
+    float deep = exp(-length(street * vec2(0.7, 1.4)) / (2.1 * K));
+    col += uHaze * fog * deep * uFlow * 0.23;
+    vec2 span = (p / size - vec2(0.5, tall ? 0.606 : 0.577)) * vec2(3.7, 8.6);
+    float backlight = (1.0 - smoothstep(0.12, 1.0, length(span))) * smoothstep(0.055, 0.21, col.r);
+    col += vec3(0.95, 0.51, 0.44) * backlight * uFlow * (0.11 + 0.32 * fog);
+    vec2 pipes = (p / size - vec2(0.5, 0.47)) * vec2(3.7, 5.1);
+    float veil = (1.0 - smoothstep(0.12, 1.0, length(pipes))) * smoothstep(0.32, 0.62, fog);
+    col = mix(col, uHaze * 0.49, veil * uFlow * 0.22);
+
+    float gust = 0.026 * sin(TAU * phase(7.0)) + 0.016 * sin(TAU * phase(13.0));
+    float near = rain(px, 38.0, 124.0, 620.0, 4.5, 1.0, 0.244 + 1.5 * gust);
+    float mid = rain(px, 12.0, 62.0, 900.0, 1.15, 2.0, 0.15 + 0.5 * gust);
+    float far = rain(px, 5.0, 26.0, 1260.0, 0.65, 3.0, 0.055 + 0.21 * gust);
+    float sweep = rain(px, 84.0, 156.0, 420.0, tall ? 5.9 : 8.1, 4.0, 0.34 + gust * 2.2);
+    float foreground = tall ? smoothstep(0.06, 0.46, abs(uv.x - 0.5)) : 1.0;
+    float drops = (sweep * 0.38 + near * 0.43) * foreground + mid * 0.48 + far * 0.31;
+    if (drops > 0.002) {
+      vec2 o = vec2(uSize.y * 0.024, 0.0);
+      vec3 glow = (tex(px + o) + tex(px - o) + tex(px + o.yx) + tex(px - o.yx)) * 0.25;
+      vec3 flare = mix(uRain, glow * 2.0 + col, smoothstep(0.23, 0.61, uv.y));
+      col += (flare * 0.21 + col * 0.74 + glow * 2.45) * drops * uFlow * (1.0 - 0.36 * lane);
+    }
+    col += closeRain(px, col, gust) * uFlow * foreground * (1.0 - 0.35 * lane);
+    if (ring > 0.0) {
+      vec3 reflection = tex(px + vec2(0.0, 0.019 * uSize.y));
+      vec3 shine = col * 1.38 + reflection * 2.26 + uRain * 0.065;
+      col += shine * ring * uFlow;
+    }
   }
-  // The chat column, easing out at its edges so the dim leaves no seam.
-  float lx = px.x - uLaneX + uLaneW;
-  float lane = smoothstep(-100.0, 40.0, lx) * (1.0 - smoothstep(2.0 * uLaneW - 150.0, 2.0 * uLaneW - 40.0, lx));
-  // The sign buzzes: two quick drops every few seconds while Wink works.
-  vec4 ps = plateSign(uSize);
-  vec2 s0 = onPlate(uSize, ps.xy), s1 = onPlate(uSize, ps.zw);
-  float bz = mod(t, 6.0);
-  float off = (step(1.0, bz) * step(bz, 1.12) + step(1.25, bz) * step(bz, 1.32) + step(1.5, bz) * step(bz, 1.9) * 0.5) * uFlow;
-  float inSign = step(s0.x, px.x) * step(px.x, s1.x) * step(s0.y, px.y) * step(px.y, s1.y);
-  float inRefl = step(s0.x - 12.0, px.x) * step(px.x, s1.x + 12.0) * step(vp.y, px.y);
-  col *= 1.0 - 0.6 * off * (inSign + 0.6 * inRefl) * smoothstep(0.2, 0.6, dot(col, vec3(0.33)));
-  // Drifting haze, thicker toward the far end.
-  float fogN = n2(vec2((px.x + t * uSize.y * 0.4 * 8.0 / ${PERIOD}.0) / (uSize.y * 0.4), px.y / (uSize.y * 0.18)), 8.0);
-  float deep = exp(-length((px - vp) * vec2(0.7, 1.4)) / (uSize.y * 0.3));
-  col += uHaze * fogN * (0.02 + 0.12 * deep);
-  // Lanterns close to the lens, out of focus, in the bottom right corner and over the far street.
-  vec3 pink = vec3(1.0, 0.25, 0.62), amber = vec3(1.0, 0.5, 0.18), cyan = vec3(0.2, 0.78, 1.0);
-  float bh = uSize.y;
-  col += bokeh(px, vec2(0.975 * uSize.x, 0.88 * bh), 0.08 * bh, pink) * 0.2 + bokeh(px, vec2(0.92 * uSize.x, 0.97 * bh), 0.045 * bh, amber) * 0.2;
-  col += bokeh(px, vp + vec2(-0.06, -0.13) * bh, 0.022 * bh, amber) * 0.22 + bokeh(px, vp + vec2(0.09, -0.21) * bh, 0.03 * bh, pink) * 0.18 + bokeh(px, vp + vec2(-0.13, 0.04) * bh, 0.018 * bh, cyan) * 0.16;
-  // Steam from a vent, lit by the doorway under it.
-  vec2 sv = onPlate(uSize, plateVent(uSize));
-  float sk = K * 0.6;
-  vec2 sq = (px - sv) / sk;
-  if (sq.y < 0.3 && sq.y > -3.0 && abs(sq.x - sq.y * 0.3) < 1.4) {
-    float st = n2(vec2(sq.x * 2.2 - sq.y * 0.6, sq.y * 1.6 + t * 32.0 / ${PERIOD}.0) + 3.0, 16.0);
-    st = smoothstep(0.45, 0.85, st) * smoothstep(-3.0, -0.6, sq.y) * (1.0 - smoothstep(-0.2, 0.3, sq.y)) * (1.0 - smoothstep(0.6, 1.4, abs(sq.x - sq.y * 0.3)));
-    col += uWarm * st * 0.2 * (1.0 - him);
+  float skyline = 1.0 - smoothstep(0.045, 0.235, uv.y);
+  if (skyline > 0.0) {
+    vec2 outside = vec2(4.0 * sign(core.x), -2.0) * scale;
+    float rimLight = smoothstep(0.015, 0.24, tex(px + outside).b - col.b);
+    float back = exp(-abs(core.x) / 132.0) * skyline;
+    col += vec3(0.52, 0.41, 0.96) * back * (0.4 * col.b + rimLight * 0.71);
   }
-  // Rain in three depths and a soft near one, lit by whatever glows behind it.
-  float near = rain(px, 37.0, 210.0, 600.0, 4.6, 1.0, 0.24);
-  float mid = rain(px, 13.0, 80.0, 900.0, 1.3, 2.0, 0.17);
-  float far = rain(px, 6.0, 34.0, 1200.0, 0.7, 3.0, 0.12);
-  float soft = rain(px, 113.0, 520.0, 300.0, 14.0, 4.0, 0.28);
-  float drops = near * 0.75 + mid * 0.45 + far * 0.24 + soft * 0.6;
-  if (drops > 0.002) {
-    float o = uSize.y * 0.04;
-    vec3 glowN = (tex(px + vec2(o, 0.0)) + tex(px - vec2(o, 0.0)) + tex(px + vec2(0.0, o)) + tex(px - vec2(0.0, o))) * 0.25;
-    col += (uRain * 0.1 + col * 0.7 + glowN * 4.0) * drops * (0.5 + 0.5 * uFlow) * (1.0 - 0.35 * lane);
+  if (uBloom.z >= 0.0) {
+    float age = uBloom.z;
+    float fade = smoothstep(0.0, 0.32, age) * (1.0 - smoothstep(0.46, ${BLOOM}, age));
+    float wave = (length(px - uBloom.xy) - 275.0 * age) / (80.0 + 50.0 * age);
+    col += (col * 0.56 + uHaze * 0.1) * exp(-wave * wave) * fade;
   }
-  // Ripples and splashes catch the light of the street they land on.
-  col += ((col * 3.0 + uRain * 0.22) * ring + (uRain * 0.6 + col * 1.5) * splash) * (0.4 + 0.9 * uFlow);
-  // Drips off his umbrella's rim, to the street at his heels.
-  for (int i = 0; i < 2; i++) {
-    float fi = float(i);
-    vec2 d0 = wk.xy + ((fi < 0.5 ? vec2(${WALK.rim[0][0]}.0, ${WALK.rim[0][1]}.0) : vec2(${WALK.rim[1][0]}.0, ${WALK.rim[1][1]}.0)) - vec2(${WALK.cx}.0, ${WALK.heel}.0)) * ws;
-    float yEnd = wk.y + 0.02 * wk.z;
-    float dph = fract(t * floor(22.0 + fi * 7.0) / ${PERIOD}.0 + fi * 0.37);
-    float fall = smoothstep(0.55, 1.0, dph);
-    float dy2 = d0.y + fall * fall * (yEnd - d0.y);
-    float bead = smoothstep(0.1, 0.55, dph) * (1.0 - fall);
-    vec2 dq = vec2(px.x - d0.x, px.y - dy2);
-    float len = 1.0 + fall * 0.06 * wk.z;
-    float drop = exp(-dq.x * dq.x / 2.2) * exp(-max(0.0, -dq.y) / len - max(0.0, dq.y) * 0.8) * step(0.55, dph);
-    drop += exp(-dot(dq, dq) / 5.0) * bead;
-    col += (uRain * 0.5 + tex(vec2(d0.x, dy2)) * 1.5) * drop * 0.9 * wk.w;
+  col *= 1.0 - 0.25 * smoothstep(0.36, 0.72, length(uv - 0.5));
+  if (top.y > 0.0) col = mix(vec3(0.039, 0.043, 0.102), col, smoothstep(0.055, 0.092, uv.y));
+  else col *= 0.65 + 0.35 * smoothstep(0.015, 0.095, uv.y);
+
+  float sides = smoothstep(0.10, 0.43, abs(uv.x - 0.5));
+  if (uFlow > 0.0 && uv.y > 0.78) {
+    float nearWater = smoothstep(0.78, 0.88, uv.y);
+    col += impact(px) * nearWater * uFlow * (1.52 - 1.02 * lane);
   }
-  // A splash at each heel as it lands.
-  float stp = fract(t * 2.0);
-  vec2 hq = (px - vec2(wk.x + (mod(floor(t * 2.0), 2.0) - 0.5) * 0.1 * wk.z, wk.y)) / (wk.z * vec2(0.08, 0.022));
-  col += (uRain * 0.3 + lite * 0.8) * (1.0 - smoothstep(0.0, 0.14, abs(length(hq) - 0.3 - 0.9 * stp))) * (1.0 - stp) * (1.0 - stp) * wk.w * 0.8;
-  vec2 vq = (uv - vec2(0.55, 0.5)) * vec2(uSize.x / uSize.y, 1.0);
-  col *= 1.0 - 0.22 * smoothstep(0.4, 1.3, length(vq));
-  col = max(col - 0.012, 0.0) * 1.012;
-  col = mix(col, smoothstep(0.0, 1.0, col), 0.3);
-  col += (h12(gl_FragCoord.xy + fract(t * 7.0) * 311.0) - 0.5) * 0.024;
-  // Under the transcript: dimmed, and its brights held down so text keeps its contrast; he keeps a little of his light.
-  lane *= 1.0 - 0.4 * him;
-  col *= mix(1.0, uSize.x > uSize.y ? 0.5 : 0.6, lane);
-  col /= 1.0 + 2.4 * dot(col, vec3(0.3, 0.5, 0.2)) * lane;
-  col *= 1.0 - 0.6 * (1.0 - smoothstep(20.0, 120.0, px.y));
-  // On a phone the newest message lands just above the composer: keep the puddle glare down there.
-  if (uSize.x < uSize.y) col *= 1.0 - 0.7 * smoothstep(0.58 * uSize.y, 0.8 * uSize.y, px.y);
+  float sky = 1.0 - smoothstep(0.32, 0.65, uv.y);
+  vec3 color = max(col * 1.31 - dot(col, vec3(0.07, 0.21, 0.03)), 0.0);
+  color.b += sky * 0.08 * color.b;
+  float neon = smoothstep(0.24, 0.85, max(max(col.r, col.g), col.b));
+  float road = smoothstep(0.55, 0.84, uv.y);
+  float verge = smoothstep(0.34, tall ? 0.56 : 0.72, uv.y) * sides;
+  float quiet = road * (tall ? 0.52 - sides * 0.16 : 0.31);
+  if (tall) quiet += (1.0 - quiet) * 0.58 * smoothstep(0.71, 0.88, uv.y);
+  float rim = 1.0 - smoothstep(0.06, 0.29, abs(uv.x - 0.5));
+  color *= (1.0 + neon * 0.76 + rim * 0.25) * (1.0 - (tall ? 0.45 : 0.37) * verge) * (1.0 - quiet);
+  if (!tall) {
+    float controls = smoothstep(175.0, 410.0, abs(px.x - uLaneX)) * smoothstep(0.30, 0.64, uv.y);
+    color *= 1.0 - 0.55 * controls;
+  } else {
+    float controls = (1.0 - smoothstep(0.17, 0.50, uv.x)) * smoothstep(0.4, 0.57, uv.y) * (1.0 - smoothstep(0.64, 0.83, uv.y));
+    color *= (1.0 - 0.68 * controls) * (1.0 - 0.21 * sky * (1.0 - sides));
+  }
+  float shell = 1.0 - smoothstep(18.0, 78.0, radius);
+  float light = smoothstep(0.26, 0.83, lamp) * (0.65 + 0.30 * crown + 0.53 * beat);
+  vec3 glow = vec3(0.0, 0.25, 0.39) * exp(-radius / 32.0) * (0.38 + 0.27 * crown + 0.35 * beat);
+  vec3 tubeColor = mix(vec3(0.0, 0.23, 0.84), vec3(0.06, 0.98, 1.37), smoothstep(0.42, 0.94, lamp));
+  color = mix(color, col * 0.26 + tubeColor * light + glow, shell);
+  float pipesLit = smoothstep(0.07, 0.39, col.b) * smoothstep(10.0, 30.0, radius) * exp(-radius / 74.0);
+  if (radius < 220.0) {
+    vec2 towards = vec2(sign(core.x) * 2.0, sign(core.y)) * scale;
+    float relief = max(0.0, tex(px - towards).b - tex(px + towards).b);
+    pipesLit *= (0.46 + 6.8 * relief) * (1.0 - smoothstep(130.0, 220.0, radius));
+    color += vec3(0.02, 0.65, 0.95) * pipesLit * (0.3 + 0.7 * beat);
+  }
+  float steamRim = mask.g * smoothstep(0.065, 0.32, col.r);
+  color += vec3(0.62, 0.38, 0.57) * steamRim * (0.28 + 0.42 * beat);
+  // A soft knee keeps the brightest reflection below the contrast limit in the lane.
+  float energy = sqrt(dot(color * color, vec3(0.22, 0.69, 0.09)));
+  float ceiling = (0.52 - 0.17 * verge - 0.035 * sky) * (1.0 - 0.43 * quiet);
+  float exposure = (ceiling + 0.34 * shell * light) / (0.58 + 0.98 * energy);
+  float peak = exposure * energy;
+  float shoulder = max(peak - 0.37, 0.0);
+  float dim = exposure * (1.0 - shoulder * shoulder / ((0.045 + shoulder) * max(peak, 0.001)));
+  float metal = smoothstep(0.045, 0.27, col.b + col.r * 0.63) * (1.0 - neon);
+  float edgeFade = (0.51 - metal * 0.41 + 0.15 * neon) * smoothstep(0.17, 0.33, abs(uv.x - 0.5));
+  vec3 streetLight = col * (1.0 - edgeFade * step(41.0, uLaneW) * (1.0 - 0.84 * road));
+  vec3 reading = color * dim;
+  float bridge = 1.0 - smoothstep(0.0, 0.115, abs(p.y / size.y - (tall ? 0.653 : 0.621)));
+  reading = mix(reading, vec3(0.05, 0.043, 0.108), (0.16 + 0.46 * bridge + 0.17 * road) * (1.0 - shell) * (1.0 - sides));
+  col = mix(streetLight, reading, lane);
+  col += (h12(gl_FragCoord.xy) - 0.5) / 255.0;
   gl_FragColor = vec4(col, 1.0);
 }`;
 
 export default flowScene({
   frag: FRAG,
-  colors: { uRain: "#9fb4e6", uHaze: "#6a3a8a", uWarm: "#ffb98a" },
+  colors: { uRain: "#a7bfee", uHaze: "#ae77da" },
   period: PERIOD,
+  bloom: BLOOM,
   backdrop: paint,
-  extra: strip,
+  extra: masks,
+  density: (w, h) => Math.min(devicePixelRatio || 1, 2, Math.sqrt(2_800_000 / (w * h))),
 });

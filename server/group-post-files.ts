@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { looksSensitive } from "./auto-approve.ts";
 import { backupSettings } from "./config.ts";
@@ -26,7 +26,7 @@ function inside(root: string, path: string) {
 
 type Source = { handle: FileHandle; size: number; path: string; sha256: string };
 
-const KEY_BLOCK = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/;
+const KEY_BLOCK = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|^PuTTY-User-Key-File-[^]*^Private-Lines:/m;
 
 async function sourceFile(path: string, botId: string, dataDir: string): Promise<Source> {
   if (!isAbsolute(path) || /^[\\/]{2}/.test(path)) throw new Error("use an absolute path on this PC.");
@@ -37,7 +37,9 @@ async function sourceFile(path: string, botId: string, dataDir: string): Promise
   const data = realpathSync.native(dataDir);
   const workspace = join(data, relative(dataDir, workspaceDir(botId)));
   const kept = [roomFilesFolder().path, backupSettings(dataDir).dir, join(homedir(), ".openmausbot-companion")];
-  if ((inside(data, real) && !inside(workspace, real)) || kept.some((root) => existsSync(root) && inside(realpathSync.native(root), real))) {
+  // Start fresh renames the data folder to <data>-backup-<stamp> beside it.
+  const setAside = relative(dirname(data), real).startsWith(`${basename(data)}-backup-`);
+  if ((inside(data, real) && !inside(workspace, real)) || setAside || kept.some((root) => existsSync(root) && inside(realpathSync.native(root), real))) {
     throw new Error("this is private Wink data.");
   }
   const info = lstatSync(real, { bigint: true });
@@ -91,13 +93,14 @@ export async function postGroupFiles(deps: RoomFixDeps, bot: BotRecord, target: 
       const uploadId = randomUUID();
       const info = await source.handle.stat();
       if (info.nlink !== 1 || info.size !== source.size) throw new Error("the file changed.");
-      const stream = source.handle.createReadStream({ start: 0, autoClose: false });
+      const stream = source.handle.createReadStream({ start: 0, autoClose: false, signal: context?.signal });
       const file = client
         ? received(await client.upload(roomId, stream, name, uploadId, String(source.size)))
         : await saveRoomStream(stream, source.size, roomId, { owner: "host", name, uploadId });
       files.push(file);
       if (file.sha256 !== source.sha256 || file.bytes !== source.size) throw new Error("the file changed.");
     }
+    if (context?.signal?.aborted) throw new Error("the upload took too long.");
     if (target.kind === "joined") {
       const entry = received(await client!.botFiles(roomId, target.room.roomBotId, text, files.map(file => file.id), target.room.syncId));
       if (entry.files?.length !== files.length || files.some((file, i) => entry.files?.[i]?.id !== file.id || entry.files[i]?.sha256 !== file.sha256)) {

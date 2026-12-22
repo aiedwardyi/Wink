@@ -1,3 +1,12 @@
+# Claude Opus 5.6 and Claude Sonnet 5.6, 2026-12-22
+
+Mapped `claude-opus-5-6` and `claude-sonnet-5-6`. Each model has 22 new rows across six of eight charts. Removed Opus 5.5 and Sonnet 5.5 from current and archived snapshots.
+
+- [Intelligence Index 5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index), [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1), [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0) and [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa) each publish scores and run costs at Low, Medium, High, XHigh and Max. The picker has exact Intelligence and Coding measurements at every effort.
+- [Vals Legal Research Bench v2](https://www.vals.ai/benchmarks/legal_research) (2026-12-21) lists Opus at 58.654% ($4.063411 per test) and Sonnet at 51.923% ($1.444369).
+- [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) lists $4 / $0.20 / $20 for Opus and $2 / $0.10 / $10 for Sonnet per million input / cached input / output tokens.
+- [Rams Index 0.6.4](https://www.rams.ai/index/data/models-v0.6.4.json) and [CyberBench 1.1](https://www.vals.ai/benchmarks/cyber) have no rows for either model.
+
 # Gemini Helium and Model Index refresh, 2026-12-19
 
 Read 2026-12-18 UTC. Added Gemini Helium (`gemini-helium`) and refreshed the 17 picker models against the latest published edition of each chart. Coverage moved from 104 of 128 to 108 of 136 model and chart combinations. Five models have results on all eight charts: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6 Luna and Grok 4.7. All 268 scored picker rows have a run cost for the same benchmark and effort.

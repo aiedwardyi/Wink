@@ -1,5 +1,6 @@
 import { paneNoteText } from "./context-compaction.ts";
 import { messageDatabase } from "./message-db.ts";
+import { guestPanes, panesReported } from "./pane-owners.ts";
 import { webhookWork } from "./webhook-work.ts";
 import { isWakeNote } from "./pane-wake.ts";
 import type { Message, Store } from "./store.ts";
@@ -12,10 +13,14 @@ function roomWorkerNotes(rows: readonly Message[], botId: string) {
 
 export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: readonly Message[], botId: string, ask?: string, webhook = false) {
   const notes = roomWorkerNotes(rows, botId).filter(row => row.roomWorker?.ask === ask && webhookWork(row) === webhook);
+  const panes = notes.flatMap(row => row.workerSessionId ?? []);
+  const read = Date.now();
   return {
     text: notes.map(row => row.noteType === "held-spawn" ? row.text! : paneNoteText(row.text!)),
+    guest: guestPanes(botId, panes),
     delivered() {
       for (const row of notes) store.patchRow(threadId, row.id, { roomWorker: { ...row.roomWorker!, delivered: true } });
+      panesReported(botId, panes, read);
       return notes.length > 0 && roomWorkerNotes(store.activePath(threadId), botId).length > 0;
     },
   };

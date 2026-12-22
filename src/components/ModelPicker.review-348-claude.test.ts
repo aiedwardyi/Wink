@@ -82,21 +82,21 @@ async function wide(run: () => Promise<void>) {
 }
 
 it.each([
-  ["list", "claude-sonnet-5-5"],
-  ["dial", "claude-sonnet-5-5"],
+  ["list", "claude-sonnet-5-6"],
+  ["dial", "claude-sonnet-5-6"],
   ["list", "claude-fable-5"],
   ["dial", "claude-fable-5"],
 ])("dismisses an unchanged offline pick in %s for %s", async (view, model) => {
   await wide(async () => {
     localStorage.setItem("omb-model-picker-view", view);
-    const claude = engine("claude", "claudeAgent", ["claude-sonnet-5-5", "claude-fable-5"], ["low", "medium", "high"]);
+    const claude = engine("claude", "claudeAgent", ["claude-sonnet-5-6", "claude-fable-5"], ["low", "medium", "high"]);
     claude.snapshot = { state: "unavailable", cliMissing: false };
     mock.instances = [claude, engine("grok", "grokAgent", ["grok-4.7"])];
     const composer = document.createElement("textarea");
     composer.setAttribute("data-orbit-composer", "");
     document.body.append(composer);
     const selection: ModelSelection = { instanceId: "claude", model, mode: "pinned" };
-    if (model === "claude-sonnet-5-5") selection.effort = "high";
+    if (model === "claude-sonnet-5-6") selection.effort = "high";
     await mount(selection, true, false, "bot-1", undefined, true);
     expect(Boolean(document.querySelector(".dial-stage"))).toBe(view === "dial");
     expect(document.activeElement?.getAttribute("role")).toBe("dialog");

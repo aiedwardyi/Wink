@@ -14,7 +14,7 @@ const entry = `
   import { I18nProvider } from "@/lib/i18n";
   import "@/styles.css";
   const control = createRef();
-  const instances = [["claude", "claudeAgent", "claude-sonnet-5-5"], ["codex", "codex", "gpt-6.2-sol"],
+  const instances = [["claude", "claudeAgent", "claude-sonnet-5-6"], ["codex", "codex", "gpt-6.2-sol"],
     ["grok", "grokAgent", "grok-4.7"], ["gemini", "antigravityAgent", "gemini-4-hydrogen-high"], ["muse", "museAgent", "muse-ember-1.1"]
   ].map(([instanceId, driverKind, model]) => ({
     instanceId, driverKind, displayName: instanceId, capabilities: {},
@@ -22,7 +22,7 @@ const entry = `
   }));
   const bot = { id: "b", threadId: "t", name: "Picker", busy: true,
     messages: [{ id: "u", role: "user", kind: "text", text: "continue", at: 1 }],
-    modelSelection: { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" } };
+    modelSelection: { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned" } };
   let start;
   window.samples = [];
   const store = { state: { instances, selectedId: bot.id }, refreshInstances: async () => {},
