@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
@@ -14,6 +14,7 @@ const home = createFixtureHome("omb-send-now-engines-");
 const gate = join(home, "release");
 const codexGate = join(home, "hold");
 const dump = join(home, "sender.json");
+const folderGates = join(home, "folder-gates");
 const log = join(home, "turns.ndjson");
 const partial = "Draft in progress";
 const config = (file: string) => ({ cli: `"${process.execPath}" "${join(server, "testing", file)}"`, fullAuto: true });
@@ -24,6 +25,7 @@ const snapshotSchema = z.object({
     messages: z.array(z.object({
       role: z.string(), kind: z.string(), text: z.string().optional(), sendId: z.string().optional(), queueId: z.string().optional(),
       comm: z.object({ state: z.string().optional(), mailKey: z.string().optional() }).optional(),
+      tool: z.object({ name: z.string() }).optional(),
     })),
   })),
   queued: z.record(z.string(), z.array(z.unknown())),
@@ -45,6 +47,7 @@ async function api<T>(method: string, path: string, body?: T, token?: string) {
 
 beforeAll(async () => {
   mkdirSync(join(home, ".orbit"), { recursive: true });
+  mkdirSync(folderGates);
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
     claude: { driver: "claudeAgent", config: config("fake-claude-cli.ts"), environment: { FAKE_CLAUDE_DUMP: dump } },
     codex: { driver: "codex", config: config("fake-codex-app-server.ts"),
@@ -62,9 +65,9 @@ beforeAll(async () => {
   } }));
   const port = await freePortBlock([0, 1]);
   base = `http://127.0.0.1:${port}`;
-  child = spawnHarness(process.execPath, [join(server, "index.ts")], {
+  child = spawnHarness(process.execPath, ["--import", pathToFileURL(join(server, "testing", "folder-check-hook.ts")).href, join(server, "index.ts")], {
     cwd: join(server, ".."),
-    env: { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, OMB_PORT: String(port) },
+    env: { HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, OMB_PORT: String(port), FOLDER_CHECK_GATES: folderGates },
   });
   child.stdout?.resume();
   await vi.waitFor(async () => expect((await harnessFetch(base + "/api/health")).ok).toBe(true), { timeout: 20_000 });
@@ -78,54 +81,120 @@ afterAll(async () => {
   removeTestData(home);
 });
 
-it.each([["codex", "gpt-6.2-sol"], ["gemini", "gemini-3-pro"], ["muse", "muse-spark-1.3"]])(
+const engines = [["codex", "gpt-6.2-sol"], ["gemini", "gemini-3-pro"], ["muse", "muse-spark-1.3"]];
+
+async function startDraft(instanceId: string, model: string) {
+  const create = async (instanceId: string, model: string) => {
+    const { bot } = z.object({ bot: identities }).parse(await api("POST", "/api/bots"));
+    await api("PATCH", "/api/bots/" + bot.id, { modelSelection: { instanceId, model }, notifications: false });
+    return bot;
+  };
+  const { id, threadId } = await create("claude", "claude-sonnet-5-5");
+  const target = await create("muse", "muse-spark-1.3");
+  const path = "/api/bots/" + id;
+  const send = (body: { text: string; sendId?: string; deliver?: "after"; queueId?: string; dispatchKey?: string }) =>
+    api("POST", path + "/messages", { threadId, ...body });
+  await send({ text: "Open the draft" });
+  await stream.until(f => f.event?.threadId === threadId && f.event.type === "turn.completed");
+  const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
+  await api("PATCH", path, { modelSelection: { instanceId, model } });
+  const start = stream.frames.length;
+  const events = () => stream.frames.slice(start).filter(f => f.kind === "runtime" && f.event.type === "turn.completed").map(f => f.event);
+  const chips = async () => {
+    const { bots } = snapshotSchema.parse(await api("GET", "/api/bots"));
+    return bots.find(bot => bot.id === id)!.messages.filter(m => m.comm?.mailKey?.includes(":status:"));
+  };
+  const states = async () => (await chips()).map(m => m.comm?.state);
+  const prompts = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+  writeFileSync(log, "");
+  writeFileSync(codexGate, "");
+  rmSync(gate, { force: true });
+  await send({ text: "Prepare the draft" });
+  await expect.poll(prompts, { timeout: 10_000 }).toEqual([expect.stringContaining("Prepare the draft")]);
+  const dispatch = stream.frames.slice(start).find(f => f.kind === "turn.dispatch" && f.threadId === threadId);
+  const sendNow = async (line: { text: string; sendId: string }) => {
+    const { queueId } = z.object({ queued: z.literal(true), queueId: z.string() }).parse(await send({ ...line, deliver: "after" }));
+    await send({ ...line, queueId, dispatchKey: dispatch.createdAt });
+    await expect.poll(events, { timeout: 5_500 }).not.toHaveLength(0);
+  };
+  const pauseWakes = () => api("POST", "/api/internal/task-state", { fromBotId: id, fromThreadId: threadId, pause_automatic_wakes: true }, token);
+  return { threadId, target, path, token, send, sendNow, pauseWakes, events, chips, states, prompts };
+}
+
+function finishReplies() {
+  rmSync(codexGate, { force: true });
+  writeFileSync(gate, "");
+}
+
+it.each(engines)(
   "Send now on %s delivers held handoffs once in order after the user's message", async (instanceId, model) => {
-    const create = async (instanceId: string, model: string) => {
-      const { bot } = z.object({ bot: identities }).parse(await api("POST", "/api/bots"));
-      await api("PATCH", "/api/bots/" + bot.id, { modelSelection: { instanceId, model }, notifications: false });
-      return bot;
-    };
-    const { id, threadId } = await create("claude", "claude-sonnet-5-5");
-    const target = await create("muse", "muse-spark-1.3");
-    const path = "/api/bots/" + id;
-    const send = (body: { text: string; sendId?: string; deliver?: "after"; queueId?: string; dispatchKey?: string }) =>
-      api("POST", path + "/messages", { threadId, ...body });
-    await send({ text: "Open the draft" });
-    await stream.until(f => f.event?.threadId === threadId && f.event.type === "turn.completed");
-    const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
-    await api("PATCH", path, { modelSelection: { instanceId, model } });
-    const start = stream.frames.length;
-    const events = () => stream.frames.slice(start).filter(f => f.kind === "runtime" && f.event.type === "turn.completed").map(f => f.event);
-    const states = async () => {
-      const { bots } = snapshotSchema.parse(await api("GET", "/api/bots"));
-      return bots.find(bot => bot.id === id)!.messages.filter(m => m.comm?.mailKey?.includes(":status:")).map(m => m.comm?.state);
-    };
-    const prompts = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
-    writeFileSync(log, "");
-    writeFileSync(codexGate, "");
-    rmSync(gate, { force: true });
     const tasks = ["Check the appendix", "Review the citations"];
     const line = { text: "Change the heading", sendId: "send-now-heading-002" };
+    const { threadId, target, token, sendNow, pauseWakes, events, states, prompts } = await startDraft(instanceId, model);
     try {
-      await send({ text: "Prepare the draft" });
-      await expect.poll(prompts, { timeout: 10_000 }).toEqual([expect.stringContaining("Prepare the draft")]);
-      const dispatch = stream.frames.slice(start).find(f => f.kind === "turn.dispatch" && f.threadId === threadId);
       for (const message of tasks) {
         expect(await api("POST", "/api/internal/delegate-bot", { toBotId: target.id, message }, token)).toMatchObject({ queued: true });
       }
       expect(await states()).toEqual(["held", "held"]);
-      const { queueId } = z.object({ queued: z.literal(true), queueId: z.string() }).parse(await send({ ...line, deliver: "after" }));
-      await send({ ...line, queueId, dispatchKey: dispatch.createdAt });
-      await expect.poll(events, { timeout: 5_500 }).not.toHaveLength(0);
+      await sendNow(line);
       await expect.poll(prompts, { timeout: 5_000 }).toEqual([expect.stringContaining("Prepare the draft"), expect.stringContaining(line.text)]);
-      await api("POST", "/api/internal/task-state", { fromBotId: id, fromThreadId: threadId, pause_automatic_wakes: true }, token);
+      await pauseWakes();
     } finally {
-      rmSync(codexGate, { force: true });
-      writeFileSync(gate, "");
+      finishReplies();
     }
     await expect.poll(states, { timeout: 10_000 }).toEqual(["done", "done"]);
     expect(prompts()).toEqual(["Prepare the draft", line.text, ...tasks].map(text => expect.stringContaining(text)));
     expect(events().map(e => e.ok ? e.threadId : e.stopReason)).toEqual(["interrupted", threadId, target.threadId, target.threadId]);
+  }, 35_000,
+);
+
+it.each(engines)(
+  "Send now on %s keeps a question for a busy teammate and asks it once after the user's message", async (instanceId, model) => {
+    const question = "Which appendix is current?";
+    const line = { text: "Change the heading", sendId: "send-now-heading-003" };
+    const { target, token, sendNow, pauseWakes, events, states, prompts } = await startDraft(instanceId, model);
+    const before = ["Prepare the draft", "Sort the references", line.text];
+    try {
+      await api("POST", "/api/bots/" + target.id + "/messages", { threadId: target.threadId, text: "Sort the references" });
+      await expect.poll(prompts, { timeout: 10_000 }).toHaveLength(2);
+      expect(await api("POST", "/api/internal/ask-bot", { toBotId: target.id, message: question }, token)).toMatchObject({ shown: false, taskId: expect.any(String) });
+      expect(await states()).toEqual(["ready"]);
+      await sendNow(line);
+      await expect.poll(prompts, { timeout: 5_000 }).toEqual(before.map(text => expect.stringContaining(text)));
+      expect(await states()).toEqual(["ready"]);
+      await pauseWakes();
+    } finally {
+      finishReplies();
+    }
+    await expect.poll(states, { timeout: 10_000 }).toEqual(["done"]);
+    expect(prompts()).toEqual([...before, question].map(text => expect.stringContaining(text)));
+    expect(events().filter(e => e.threadId === target.threadId)).toHaveLength(2);
+  }, 35_000,
+);
+
+it.each(engines)(
+  "Stop on %s before the Send now reply starts drops the interrupted reply's handoffs", async (instanceId, model) => {
+    for (const name of ["held", "release"]) rmSync(join(folderGates, name), { force: true });
+    const line = { text: `Change the heading in ${join(home, "folder-check-hold")}`, sendId: "send-now-heading-004" };
+    const { threadId, target, path, token, send, sendNow, events, chips, states, prompts } = await startDraft(instanceId, model);
+    const settled = (thread: string) => events().filter(e => e.threadId === thread).map(e => e.ok ? "finished" : e.stopReason);
+    try {
+      await api("POST", "/api/internal/delegate-bot", { toBotId: target.id, message: "Check the appendix" }, token);
+      expect(await states()).toEqual(["held"]);
+      await sendNow(line);
+      await expect.poll(() => existsSync(join(folderGates, "held")), { timeout: 5_000 }).toBe(true);
+      await api("POST", path + "/interrupt", { threadId });
+      expect(await chips()).toMatchObject([{ comm: { state: "dropped" }, tool: { name: expect.stringContaining("dropped") } }]);
+    } finally {
+      writeFileSync(join(folderGates, "release"), "");
+      finishReplies();
+    }
+    await send({ text: "List the figures" });
+    await expect.poll(() => settled(threadId), { timeout: 10_000 }).toEqual(["interrupted", "finished"]);
+    await api("POST", "/api/bots/" + target.id + "/messages", { threadId: target.threadId, text: "Sort the references" });
+    await expect.poll(() => settled(target.threadId), { timeout: 10_000 }).toEqual(["finished"]);
+    expect(prompts()).toEqual(["Prepare the draft", "List the figures", "Sort the references"].map(text => expect.stringContaining(text)));
+    expect(await states()).toEqual(["dropped"]);
   }, 35_000,
 );
 

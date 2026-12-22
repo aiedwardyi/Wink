@@ -21,7 +21,7 @@ const cli = (file: string) => fileURLToPath(new URL("./testing/" + file, import.
 const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
 const until = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 35_000, interval: 100 });
 const botSchema = z.object({ id: z.string(), threadId: z.string(), busy: z.boolean().optional(), modelSelection: z.object({ effort: z.string().optional(), model: z.string(), instanceId: z.string(), mode: z.string().optional() }) });
-const messageSchema = z.object({ turnModel: z.object({ instanceId: z.string(), model: z.string() }).optional(), role: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional(), signIn: z.boolean().optional(), usageWait: z.object({ state: z.string(), account: z.string().optional() }).optional() }).optional() });
+const messageSchema = z.object({ turnModel: z.object({ instanceId: z.string(), model: z.string() }).optional(), role: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional(), signIn: z.boolean().optional(), usageWait: z.object({ state: z.string(), resumesAt: z.number().nullish(), account: z.string().optional() }).optional() }).optional() });
 const pastDue = "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead";
 const codexEnded = "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.";
 const planEnded = "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a seat that includes Claude Code · Ask an owner of your organization to check the plan at https://claude.ai/admin-settings/billing and your seat at https://claude.ai/admin-settings/members · Or use an Anthropic API key instead";
@@ -51,6 +51,8 @@ interface ChatOptions {
   planSpent?: boolean;
   /** What each Claude answers with, in Usage order. */
   errors?: (string | undefined)[]; hold?: boolean; signedOutAt?: number;
+  /** Starts as an older Wink that still ran this model; the next boot is today's. */
+  oldModel?: string;
 }
 
 const terminalModels: Record<string, string> = { deskGrok: "grok-4.7", deskGemini: "gemini-4-neon-medium", deskMuse: "muse-ember-1.1" };
@@ -189,8 +191,9 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
       config: { cli: cli("fake-agy-cli.ts") }, environment: { FAKE_AGY_DUMP: dump, ...(terminal && { FAKE_AGY_RESULT_ERROR: planSpent ? "You have exhausted your quota on this model." : "Subscription quota exhausted" }) } } }),
   } }));
   const entry = join(home, "start.mjs");
-  writeFileSync(entry, 'process.on("message", m => { if (m === "shutdown") process.emit("SIGTERM") });\nawait import('
-    + JSON.stringify(new URL("./index.ts", import.meta.url).href) + ");");
+  const start = 'process.on("message", m => { if (m === "shutdown") process.emit("SIGTERM") });\nawait import('
+    + JSON.stringify(new URL("./index.ts", import.meta.url).href) + ");";
+  writeFileSync(entry, (options.oldModel ? "(await import(" + JSON.stringify(new URL("../shared/replaced-models.ts", import.meta.url).href) + ")).REPLACED_MODELS.length = 0;\n" : "") + start);
   let port: number;
   const api = async (path: string, method = "GET", body?: JsonObject) => {
     const res = await harnessFetch("http://127.0.0.1:" + port + "/api/" + path, {
@@ -219,6 +222,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     if (refreshInstances) await refresh();
   };
   await boot();
+  writeFileSync(entry, start);
   if (options.nickname) await api("accounts/deskCodex/name", "POST", { nickname: options.nickname });
   if (options.weekOnly) {
     const result = await api("usage/refresh/deskClaude?fresh=1", "POST");
@@ -228,7 +232,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
   const path = "bots/" + bot.id;
   const modelSelection = { ...(options.effort && { effort: options.effort }), mode: pinned ? "pinned" : "automatic", ...(engine === "terminal"
-    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-6" : "claude-opus-5-6" }) };
+    ? { instanceId: terminal!, model: terminalModels[terminal!] } : engine === "codex" ? { instanceId: "deskCodex", model: options.astra ? "gpt-6.3-astra" : main || options.codexEnded ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: options.astra ? "claude-sonnet-5-6" : "claude-opus-5-6" }), ...(options.oldModel && { model: options.oldModel }) };
   await api(path, "PATCH", { modelSelection, approvePeerComms: tools });
   const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
   const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
@@ -269,7 +273,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
   };
   const signIns = async () => z.object({ engines: z.array(z.object({ accounts: z.array(z.object({ id: z.string(), signIn: z.string() })) })) })
     .parse(await api("usage/board")).engines.flatMap(engine => engine.accounts);
-  return { api, say, another, signIns, stopChat: () => api(path + "/interrupt", "POST", { threadId: bot.threadId }), profiles, claude, codex, transcripts, board: () => api("usage/board"), useMain: (id: string) => api("accounts/" + id + "/default", "POST"), dump, pick: () => api(path, "PATCH", { modelSelection: { ...modelSelection, effort: "high" } }), codexSlot, current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
+  return { api, say, another, signIns, stopChat: () => api(path + "/interrupt", "POST", { threadId: bot.threadId }), profiles, claude, codex, transcripts, board: () => api("usage/board"), useMain: (id: string) => api("accounts/" + id + "/default", "POST"), dump, pick: () => api(path, "PATCH", { modelSelection: { ...modelSelection, effort: "high" } }), codexSlot, current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: (by = hour + 60_000) => writeFileSync(clock, "+" + by),
     turns: () => read(plan + ".turns").split("\n").filter(Boolean) };
 }
 
@@ -618,6 +622,56 @@ it("resumes a saved Claude wait with an assumed five-hour window after a weekly 
   await until(async () => expect(await h.wait()).toBe("finished"));
   expect((await h.rows()).filter(row => row.text === "hello from fake claude")).toHaveLength(1);
 }, 60_000);
+
+it("continues chats waiting on a replaced Claude model once after the update", async () => {
+  const h = await chat("claude", { pinned: true, spent: true, oldModel: "claude-opus-5-5" });
+  const chats = [{ ...await h.current(), moved: "claude-opus-5-6" }];
+  for (const [model, mode, moved] of [["claude-sonnet-5-5", "pinned", "claude-sonnet-5-6"], ["claude-opus-5-5", "automatic", "claude-opus-5-6"], ["claude-fable-5-1", "pinned", "claude-fable-5-1"]] as const) {
+    const { bot } = z.object({ bot: botSchema }).parse(await h.api("bots", "POST", { name: model + " " + mode }));
+    await h.api("bots/" + bot.id, "PATCH", { modelSelection: { instanceId: "deskClaude", model, mode } });
+    await h.say(marker, bot);
+    chats.push({ ...bot, moved });
+  }
+  const messages = async (threadId: string) => z.object({ messages: z.array(messageSchema) }).parse(await h.api("threads/" + threadId + "/messages")).messages;
+  const waits = () => Promise.all(chats.map(async item => (await messages(item.threadId)).find(row => row.tool?.usageWait)?.tool?.usageWait));
+  const saved = () => JSON.parse(read(join(h.dir, "limit-waits.json"))).rows.map((row: { selection: { model: string } }) => row.selection.model).sort();
+  await until(async () => expect((await waits()).map(wait => wait?.state)).toEqual(chats.map(() => "waiting")));
+  expect(saved()).toEqual(["claude-fable-5-1", "claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]);
+  const before = await waits();
+  await stop();
+  await h.boot();
+  expect(await waits()).toEqual(before);
+  expect(saved()).toEqual(chats.map(item => item.moved).sort());
+  const { bots } = z.object({ bots: z.array(botSchema) }).parse(await h.api("bots?messages=0"));
+  expect(chats.map(item => bots.find(bot => bot.id === item.id)?.modelSelection.model)).toEqual(chats.map(item => item.moved));
+  const profile = join(h.claude, "fixture.json");
+  writeFileSync(profile, JSON.stringify({ ...JSON.parse(read(profile)), FAKE_CLAUDE_MODE: "happy" }));
+  // An Opus wait also needs its own weekly window in the fresh reading.
+  const window = { utilization: 4, resets_at: null };
+  writeFileSync(join(h.claude, "usage.json"), JSON.stringify({ rate_limits_available: true, rate_limits: { five_hour: window, seven_day: window, seven_day_opus: window } }));
+  h.advance(Math.max(...before.map(wait => wait?.resumesAt ?? 0)) - Date.now() + 60_000);
+  await until(async () => expect((await waits()).map(wait => wait?.state)).toEqual(chats.map(() => "finished")));
+  for (const item of chats) {
+    const rows = await messages(item.threadId);
+    expect(rows.filter(row => row.text === "hello from fake claude")).toHaveLength(1);
+    expect(rows.filter(row => row.role === "user")).toHaveLength(1);
+  }
+  expect(read(join(h.claude, "prompts")).trim().split("\n")).toHaveLength(8);
+}, 120_000);
+
+it("continues a chat waiting on a replaced Codex model once after the update", async () => {
+  const h = await chat("codex", { oldModel: "gpt-5.5" });
+  await until(async () => expect(await h.wait()).toBe("waiting"));
+  await stop();
+  h.usage(1);
+  await h.boot();
+  expect(await h.wait()).toBe("waiting");
+  expect((await h.current()).modelSelection.model).toBe("gpt-6.2-sol");
+  h.advance();
+  await until(async () => expect(["finished", "manual"]).toContain(await h.wait()));
+  expect(await h.wait()).toBe("finished");
+  expect(h.turns()).toHaveLength(2);
+}, 120_000);
 
 it("still corrects a Codex question when Astra falls back on Codex", async () => {
   const h = await chat("codex", { astra: true });

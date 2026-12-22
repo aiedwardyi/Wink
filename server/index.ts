@@ -244,7 +244,7 @@ import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type R
 import { admitPaneWake, handFoldedMail, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, settleMail } from "./mail.ts";
 import { groupMentionTargets } from "./group-mentions.ts";
 import { turnRegistry, type LiveTurn } from "./turn-registry.ts";
-import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, holdDelegationsForSend, type DelegatedTurn } from "./delegations.ts";
+import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, discardSendHolds, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, holdDelegationsForSend, type DelegatedTurn } from "./delegations.ts";
 import { hasPeerWatch, watchPeerTurn, peerInputJoined, takePeerReplyStamp } from "./peer-takeover.ts";
 import { drainPeerUserReplies, foldPeerQueuedSends, persistPeerUserReply, settlePeerUserReplies, showPeerUserRuntime, stripStrayUserTags } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
@@ -377,7 +377,7 @@ import { createReactionWake, REACTION_WAKE_PROMPT, wakesOnThumbsDown } from "./r
 import { paneWebReadRoute, paneWebReadServes, writeWebJob } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
-import type { LimitWait } from "./limit-wait-store.ts";
+import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { createRoomLimits, type RoomLimitNext } from "./room-limit.ts";
 import { createRoutineLimits } from "./routine-limit.ts";
 import {
@@ -1405,9 +1405,27 @@ const teamReports = new TeamReports({
 });
 initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder);
 if (store.botsFile === "unreadable") console.warn("bot sync: bots.json is there but did not load; not syncing bots until it does");
+const limitWaitStore = new LimitWaitStore();
+const savedWaitKeys = (row: LimitWait) => {
+  const bot = store.bot(row.botId);
+  return bot && [false, true].map((independent) => waitControlKey(bot, row.selection.instanceId, undefined, undefined, independent, row.threadId));
+};
+const waitsBeforeMove = limitWaitStore.all().map((row) => ({ row, keys: savedWaitKeys(row) }));
 for (const engine of new Set(REPLACED_MODELS.map((row) => row.engine))) {
   const ids = registry.instances().filter((i) => i.driverKind === engine).map((i) => i.instanceId);
   for (const { from, to, resetSession } of replacedModelMoves(engine)) store.renameModel(ids, from, to, resetSession ? { resetSession } : {});
+}
+// A chat waiting for its usage reset moves with its bot, or reconcile reads the new model as a person's pick and drops the wait.
+for (const { row, keys } of waitsBeforeMove) {
+  const next = savedWaitKeys(row);
+  const kind = registry.get(row.selection.instanceId)?.driverKind;
+  if (!keys || !next || !kind || keys[0] === next[0]) continue;
+  const key = <T extends string | undefined>(saved: T) => saved === keys[0] ? next[0]! : saved === keys[1] ? next[1]! : saved;
+  try {
+    limitWaitStore.set({ ...row, selection: { ...row.selection, model: savedModel(kind, row.selection.model) },
+      controlKey: key(row.controlKey), requestKey: key(row.requestKey), priorControlKey: key(row.priorControlKey),
+      effectiveModel: row.effectiveModel && savedModel(kind, row.effectiveModel) });
+  } catch (error) { console.error("limit-waits: could not move to the new model", error); }
 }
 const sendSequencer = new SendSequencer();
 
@@ -1702,6 +1720,7 @@ const roomLimits = createRoomLimits({
 });
 
 const limitWaits = new LimitWaits({
+  store: limitWaitStore,
   deviceId: () => profileSyncSettings.deviceId,
   rotation: {
     login: waitLogin,
@@ -3515,6 +3534,8 @@ const joinedRoomThreads = roomTaskThreads();
 const joinedGuestThreads = new Set<string>();
 /** Hosted room turns ("botId threadId") someone else started: their ask, or the wake or worker report that follows it. */
 const guestStartedTurns = new Set<string>();
+/** Turns ("botId threadId") the owner's own message didn't start: a report, webhook, routine, wake or another bot did. They attach no files. */
+const wokenTurns = new Set<string>();
 /** Group wakes someone else's turn set: runClaimedGroupMemberTurn must read this before its first await. */
 const guestWakes = new Set<string>();
 /** Threads whose native session only guests' read-only turns built. */
@@ -6954,6 +6975,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     throw busyRejection("the bot is still stopping its last turn — try again in a moment");
   }
   const webhook = opts?.automationSource === "webhook" || opts?.webhook === true;
+  if (turnStartedByUser(opts) && !webhook) wokenTurns.delete(`${botId} ${threadId}`);
+  // a usage reset resumes the owner's message; only that wait names its row
+  else if (!opts?.limitWaitId || !opts.userMessageId) wokenTurns.add(`${botId} ${threadId}`);
   if (!lane && !webhook) {
     if (routineTriggerIsUnattended(opts?.automationSource) || opts?.unattended) markUnattended(threadId);
     // A new attended job replaces the previous window in this chat only.
@@ -9407,6 +9431,8 @@ async function runClaimedGroupMemberTurn(
   const guestReadOnly = Boolean(guestAsked && (!bot.autoApprove || !works));
   if (guestAsked || guest || workers.guest) guestStartedTurns.add(`${botId} ${threadId}`);
   else if (!limitClaim) guestStartedTurns.delete(`${botId} ${threadId}`);
+  if (typed) wokenTurns.delete(`${botId} ${threadId}`);
+  else if (!limitClaim) wokenTurns.add(`${botId} ${threadId}`);
   if ((!works || guestReadOnly) && instance.adapter.capabilities.readOnlyTurns !== true) {
     if (authority) void endAsk(authority, "failed", cantWorkLine(bot.name, userName));
     return true;
@@ -10557,9 +10583,13 @@ function guestRoomTurn(botId: string, threadId: string) {
   const hosted = store.groupByThread(threadId)?.hosted;
   return readOnlyRoomTurn(botId, threadId) || joinedGuestThreads.has(threadId) || Boolean(hosted && teammateAskTurn(hosted.roomId, threadId, botId));
 }
-/** A guest turn, or one that follows someone else's ask after it ended: it attaches no files. */
+/** A guest turn, or one that follows someone else's ask after it ended. */
 function guestStartedTurn(botId: string, threadId: string) {
   return guestRoomTurn(botId, threadId) || guestStartedTurns.has(`${botId} ${threadId}`);
+}
+/** Files go to a group only on a turn the owner's own message started. */
+function fileTurnRefused(botId: string, threadId: string) {
+  return guestStartedTurn(botId, threadId) || wokenTurns.has(`${botId} ${threadId}`);
 }
 /** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
 function readerTurn(botId: string, threadId: string) {
@@ -10755,6 +10785,7 @@ const botChatRoutes = createBotChatRoutes({
   bumpTurnEpoch,
   dispatchedAt: (threadId) => turnDispatchedAt.get(threadId),
   onSendNow: holdDelegationsForSend,
+  onStop: (botId) => discardSendHolds(commsBus, botId),
   dispatchKey: (threadId) => dispatchKeys.get(threadId),
   markThreadInterrupted,
   flushInterruptedTask,
@@ -11117,7 +11148,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const source = commsCallers.resolve(req.headers.authorization);
         if (!source) return json(res, 403, { error: "unknown sender" });
         const body = groupPostSchema.safeParse(await readBody(req));
-        if (body.success && body.data.files?.length && guestStartedTurn(source.botId, source.threadId)) return json(res, 403, fileRefusal(body.data.files[0]!, "someone else started this group turn."));
+        if (body.success && body.data.files?.length && fileTurnRefused(source.botId, source.threadId)) return json(res, 403, fileRefusal(body.data.files[0]!, "someone else started this group turn."));
         if (guestRoomTurn(source.botId, source.threadId)) return json(res, 403, { error: "Only the owner can ask you to post to a group." });
         if (!body.success) return json(res, 400, { error: `post_to_group needs a group name and text up to ${ROOM_TEXT_MAX} characters.` });
         const slot = roomReplies.slot(source.threadId, source.botId);

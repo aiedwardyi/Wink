@@ -75,6 +75,7 @@ type BotChatRouteDeps = {
   bumpTurnEpoch: (botId: string) => number;
   dispatchedAt: (threadId: string) => number | undefined;
   onSendNow?: (botId: string, threadId: string, sendId: string) => void;
+  onStop?: (botId: string) => void;
   dispatchKey?: (threadId: string) => string | undefined;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
@@ -788,6 +789,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       taskResumes.forgetBot(bot.id, threadId => !store.groupByThread(threadId));
       cancelPeerUserReplies(bot.id);
       const returned = cancelQueuedSends(bot.id);
+      deps.onStop?.(bot.id);
       cancelQuickAsks(store, bot.id, [bot.threadId, stoppedThreadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });

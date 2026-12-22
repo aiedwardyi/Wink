@@ -1375,6 +1375,25 @@ describe("user messages during a delegated turn", () => {
     expect(dispatched.map(call => call.taskId)).toEqual(action === "stop" ? [] : [taskId]);
   });
 
+  it("keeps a question waiting for approval past Send now", async () => {
+    const { id, threadId } = store.patchBot(career.id, { approvePeerComms: true })!;
+    turnRegistry.start("draft", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Which appendix is current?", depth: 0, root }, 1, threadId, { kind: "ask", ready: true, turnId: "draft" }).id!;
+    drainWaitingOn(commsBus, approvalBus, runTarget);
+    expect(findDelegationReceipt(taskId)?.state).toBe("approval");
+    const sendId = "change-the-heading";
+    queueSteeredMessage(id, threadId, "Change the heading", { sendId, after: true });
+    holdDelegationsForSend(id, threadId, sendId);
+    turnRegistry.settle("draft");
+    drainSteeredMessages(store, () => {});
+    discardDelegations(commsBus, threadId, id, "draft", "interrupted");
+    bindPeerTurn(threadId, "heading");
+    const card = store.messagesFor(threadId).find((m) => m.card?.requestId)!;
+    resolvePeerComms(approvalBus, card.card!.requestId!, "allow");
+    await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual([taskId]);
+  });
+
   it("dispatches a waiting handoff when the user's queued send never starts", async () => {
     const waiting = queueSteeredMessage(wink.id, wink.threadId, "one more thing");
     const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Work", depth: 0, root }, 1).id!;

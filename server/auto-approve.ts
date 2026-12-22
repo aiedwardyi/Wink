@@ -41,9 +41,6 @@ const SENSITIVE = [
   /\.aws[\\/]credentials|\.netrc|\.npmrc|\.pypirc|\.docker[\\/]config\.json/i,
   /security\s+find-(generic|internet)-password|\bkeychain\b/i,
   /\bcredentials?\.json\b|\bserviceaccount\b/i,
-  /\.git-credentials|\.(codex|grok)[\\/]auth\.json|\bmuse[\\/]auth\.json|\.gemini[\\/]oauth_creds\.json/i,
-  /[\w-]\.env(["'\s]|$)/i,
-  /[\\/](Login Data|Cookies)(["'\s]|$)/i,
 ];
 
 /** First matching pattern's source, so a verdict can NAME the rule that

@@ -362,7 +362,14 @@ export function holdDelegationsForSend(botId: string, threadId: string, sendId: 
   const turn = turnRegistry.current(threadId, botId);
   if (!turn) return;
   for (const item of pendingDelegations.get(threadId) ?? []) {
-    if (item.turnId === turn.turnId && findDelegationReceipt(item.id)?.state === "held") afterSend.set(item, sendId);
+    if (item.turnId === turn.turnId) afterSend.set(item, sendId);
+  }
+}
+
+/** Stop can land before the promoted turn starts, and that start then ends without a turn.completed. */
+export function discardSendHolds(bus: CommsBus, botId: string): void {
+  for (const [threadId, items] of [...pendingDelegations]) {
+    for (const item of items) if (item.fromBotId === botId && afterSend.has(item)) discardDelegations(bus, threadId, botId, item.turnId);
   }
 }
 

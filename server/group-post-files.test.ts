@@ -16,6 +16,7 @@ import { fileRefusal } from "./group-post-files.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { createPaneOwners, paneAsk, paneOrigin } from "./pane-owners.ts";
+import { isWakeNote } from "./pane-wake.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { roomWorkerDelivery, roomWorkerWake } from "./room-worker.ts";
 import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
@@ -23,12 +24,15 @@ import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks,
 import { discardUnpostedRoomFile, listRoomFiles, MAX_MESSAGE_FILES, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
 import { roomFilesRoot } from "./rooms/files-folder.ts";
 import type { GuestClient } from "./rooms/guest-client.ts";
-import { closeJoinedDb, nextBotAnswer, saveJoined, saveMyRoomBot, setJoinedState } from "./rooms/joined.ts";
+import { addJoinedEntries, closeJoinedDb, nextBotAnswer, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry } from "./rooms/joined.ts";
 import { askAnswer, publishTurnAnswer } from "./rooms/multiplayer.ts";
+import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
 import { hostedSend } from "./rooms/send.ts";
 import { RoutineManager, routineTriggerIsUnattended } from "./routines.ts";
 import { Store } from "./store.ts";
 import { testHome } from "./testing/test-home.ts";
+import { turnStartedByUser } from "./turn-context.ts";
+import { webhookWake } from "./webhook-work.ts";
 import { ensureWorkspace } from "./workspace.ts";
 
 const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n");
@@ -63,7 +67,8 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
   const commsCallers = new CommsCallers();
   const joinedGuestThreads = new Set<string>();
   const guestStartedTurns = new Set<string>();
-  const guards = load(functions(section("function readOnlyRoomTurn(", "/** The caller's live reply")), { store, readOnlyTurnThreads: new Set(), joinedGuestThreads, guestStartedTurns, readOnlyAskTurn, teammateAskTurn });
+  const wokenTurns = new Set<string>();
+  const guards = load(functions(section("function readOnlyRoomTurn(", "/** The caller's live reply")), { store, readOnlyTurnThreads: new Set(), joinedGuestThreads, guestStartedTurns, wokenTurns, readOnlyAskTurn, teammateAskTurn });
   const roomFixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), gh: vi.fn(), git: vi.fn(), ...fixes });
   const post = load('return async (req,res) => { const method="POST", path="/api/internal/post-to-group";\n' +
     section('if (method === "POST" && path === "/api/internal/post-to-group")', "// terminal_spawn, before") + "\n};", {
@@ -83,11 +88,18 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
   const path = join(testHome(), "checklist.md");
   writeFileSync(path, "# Fixture");
   const attach = (thread = threadId) => run(post, { group: group.name, text: "Checklist", files: [path] }, thread);
-  const permission = (chainAsk?: string, authority?: string, guest = false, workers = { guest: false }) => load([
+  const permission = (chainAsk?: string, authority?: string, guest = false, workers = { guest: false }, cardContinuation?: string, hop = 0) => load([
+    section("const typed = hop === 0", "if (typed) paneWake"),
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
     section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, bot, botId: bot.id, threadId, guestStartedTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
+  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
+  const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "if (!lane && !webhook) {"),
+    { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
+  const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {
+    store, roomWorkerWake, isWakeNote, paneAsk, webhookWake, paneNotesPending: () => true, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake",
+    joinedRoomThreads: new Set(), startTurn: async (_bot: string, _text: string, opts: { threadId: string }) => start(opts.threadId, opts), ...deps,
+  })(bot.id, thread, {});
   const request = () => {
     const ask = hostedSend(group, { kind: "person", id: person.id }, "@Helper share the checklist in two minutes").ask!;
     expect(permission(undefined, ask.id)).toEqual({ works: true, guestAsked: true, guestReadOnly: false });
@@ -100,7 +112,7 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     expect(publishTurnAnswer(store, group, threadId, bot, since, id)).toBe(true);
     expect(askById(id)?.state).toBe("done");
   };
-  return { store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, request, finish, attach, run, post, commsCallers };
+  return { store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, start, wakeNote, request, finish, attach, run, post, commsCallers };
 }
 
 it("allows an owner request and direct chat but refuses an active hosted guest or joined guest", async () => {
@@ -115,9 +127,9 @@ it("allows an owner request and direct chat but refuses an active hosted guest o
 });
 
 it.each([
-  ["alarm", "teammate", 403], ["worker report", "teammate", 403],
-  ["alarm", "owner", 200], ["worker report", "owner", 200],
-] as const)("on return via %s, a %s's request attaches files with %i", async (kind, who, status) => {
+  ["alarm", "teammate"], ["worker report", "teammate"],
+  ["alarm", "owner"], ["worker report", "owner"],
+] as const)("on return via %s, a %s's request attaches no files until the owner asks again", async (kind, who) => {
   const f = setup();
   const { bot, threadId, group, store } = f;
   const id = who === "teammate" ? f.request() : undefined;
@@ -171,47 +183,179 @@ it.each([
     chainAsk = wake.chainAsk;
   }
   expect(hostedTurnRefused(group, threadId, bot.id)).toBe(false);
-  expect(f.permission(chainAsk, undefined, guest)).toMatchObject({ works: true, guestReadOnly: false });
+  expect(f.permission(chainAsk, undefined, guest, undefined, "wake")).toMatchObject({ works: true, guestReadOnly: false });
   const response = await f.attach();
   const posted = recentRoomEntries(f.roomId, 10).flatMap(entry => entry.files?.map(file => file.name) ?? []);
-  expect({ status: response.status, posted }).toEqual({ status, posted: status === 200 ? ["checklist.md"] : [] });
+  expect({ status: response.status, posted }).toEqual({ status: 403, posted: [] });
   f.permission();
   expect(await f.attach()).toMatchObject({ status: 200 });
 });
 
-it("refuses files on a worker's report when a teammate's ask gave the owner's open worker a job", async () => {
-  const f = setup();
+type Fixture = ReturnType<typeof setup>;
+
+function worker(f: Fixture, ask?: (slot: string) => string | undefined) {
   const { bot, threadId, store } = f;
   const pane = randomUUID();
+  let webhook = false;
   const panes = createPaneOwners({
-    caller: (token) => f.commsCallers.resolve(`Bearer ${token}`),
+    caller: (token) => {
+      const from = f.commsCallers.resolve(`Bearer ${token}`);
+      return from && { ...from, ...(webhook && { webhook }) };
+    },
     resolve: () => ({ instanceId: "fake", driverKind: "fake" }),
     room: (slot) => slot,
+    ask,
     guest: f.guards.guestStartedTurn,
   });
-  const job = () => {
-    panes.claim({ mode: "pane", botId: bot.id, paneId: pane, caller: f.commsCallers.token(bot.id, threadId), opening: !paneOrigin(bot.id, pane) });
-    panes.settled(threadId);
+  const job = (thread = threadId, fromWebhook = false) => {
+    webhook = fromWebhook;
+    panes.claim({ mode: "pane", botId: bot.id, paneId: pane, caller: f.commsCallers.token(bot.id, thread), opening: !paneOrigin(bot.id, pane) });
+    panes.settled(thread);
   };
-  const report = async () => {
-    store.appendMessage(threadId, { role: "bot", kind: "note", text: "DONE checklist", workerSessionId: pane, roomWorker: { botId: bot.id, ask: paneAsk(bot.id, pane) } });
+  const report = async (text = "DONE checklist") => {
+    store.appendMessage(threadId, { role: "bot", kind: "note", text, workerSessionId: pane, roomWorker: { botId: bot.id, ask: paneAsk(bot.id, pane) } });
     const wake = roomWorkerWake(store, bot.id, threadId)!;
     expect(wake.chainAsk).toBeUndefined();
     const workers = roomWorkerDelivery(store, threadId, store.activePath(threadId), bot.id, wake.chainAsk);
-    expect(f.permission(wake.chainAsk, undefined, false, workers)).toMatchObject({ works: true, guestReadOnly: false });
+    expect(f.permission(wake.chainAsk, undefined, false, workers, "wake")).toMatchObject({ works: true, guestReadOnly: false });
     const { status } = await f.attach();
     workers.delivered();
     return { status, posted: recentRoomEntries(f.roomId, 10).flatMap(entry => entry.files?.map(file => file.name) ?? []), used: listRoomFiles(f.roomId, "Host").used };
   };
+  return { pane, job, report };
+}
+
+const refusedPost = { status: 403, posted: [], used: 0 };
+
+it("refuses files on every report of a worker, whoever gave it the job, until the owner asks", async () => {
+  const f = setup();
+  const { job, report } = worker(f);
   f.permission();
   job();
   const id = f.request();
   job();
   f.finish(id);
-  expect(await report()).toEqual({ status: 403, posted: [], used: 0 });
+  expect(await report("STALLED: no screen change for 2 min and no report.")).toEqual(refusedPost);
+  expect(await report()).toEqual(refusedPost);
   f.permission();
   job();
-  expect(await report()).toEqual({ status: 200, posted: ["checklist.md"], used: expect.any(Number) });
+  expect(await report()).toEqual(refusedPost);
+  f.permission();
+  expect(await f.attach()).toMatchObject({ status: 200 });
+});
+
+it("refuses files on the report of a webhook's job on the owner's open worker", async () => {
+  const f = setup();
+  const { job, report } = worker(f);
+  f.permission();
+  job();
+  job(undefined, true);
+  expect(await report()).toEqual(refusedPost);
+});
+
+it("refuses files when another bot's reply, not the owner, started the group turn", async () => {
+  const f = setup();
+  f.permission(undefined, undefined, false, undefined, undefined, 1);
+  expect(await f.attach()).toMatchObject({ status: 403 });
+  f.permission();
+  expect(await f.attach()).toMatchObject({ status: 200 });
+});
+
+it("refuses files in the owner's private chat on a worker's report, and posts them when the owner asks there", async () => {
+  const f = setup();
+  const { bot, store } = f;
+  const { pane, job } = worker(f);
+  f.start(bot.threadId);
+  job(bot.threadId);
+  const id = f.request();
+  job();
+  f.finish(id);
+  store.appendMessage(bot.threadId, { role: "bot", kind: "note", text: "DONE checklist", workerSessionId: pane });
+  await f.wakeNote(bot.threadId, {});
+  expect(await f.attach(bot.threadId)).toMatchObject({ status: 403, error: expect.stringContaining("someone else started this group turn.") });
+  f.start(bot.threadId);
+  expect(await f.attach(bot.threadId)).toMatchObject({ status: 200 });
+});
+
+it.each([
+  ["routine", 403, { automationSource: "schedule" }], ["webhook", 403, { automationSource: "webhook" }], ["bot", 403, { commsDepth: 1 }],
+  ["usage reset after a report", 403, { cardContinuation: true, limitWaitId: "wait", paneNoteWake: true }],
+  ["usage reset after the owner's message", 200, { cardContinuation: true, limitWaitId: "wait", userMessageId: "row" }],
+] as const)("a private turn started by a %s attaches files with %i", async (_by, status, opts) => {
+  const f = setup();
+  f.start(f.bot.threadId);
+  f.start(f.bot.threadId, opts);
+  expect(await f.attach(f.bot.threadId)).toMatchObject({ status });
+});
+
+it("refuses files in a joined group on the report of a teammate's job, and posts them when the owner asks", async () => {
+  const uploaded: RoomFile[] = [];
+  const upload = vi.fn<GuestClient["upload"]>(async (room, body, name, uploadId, length) => {
+    const value = await saveRoomStream(Buffer.isBuffer(body) ? Readable.from(body) : body, Number(length), room, { owner: me.id, name, uploadId });
+    uploaded.push(value);
+    return { ok: true, value };
+  });
+  const botFiles = vi.fn<GuestClient["botFiles"]>(async (_room, bot, text, ids) => ({ ok: true, value: {
+    seq: 1, id: "entry", at: Date.now(), author: { kind: "bot", id: bot, name: "Helper" }, text, files: uploaded.filter(file => ids.includes(file.id)),
+  } }));
+  const f = setup({ botSend: vi.fn(), fileClient: () => ({ upload, botFiles, discard: vi.fn() }) });
+  const { store, bot, joinedGuestThreads } = f;
+  const roomId = createRoom("Remote").id;
+  const me = addPerson(roomId, "Member", []);
+  const dana = addPerson(roomId, "Dana", []);
+  saveJoined(roomId, "abcdefghijklmnop.wink.test", me, "wkg_" + "k".repeat(43));
+  setJoinedState(roomId, {
+    version: 1, roomName: "Remote", instructions: "", host: "Host", me, people: [me, dana], bots: [],
+    teamBots: [{ id: "tb-helper", name: "Helper", color: "teal", owner: me.id }],
+  });
+  saveMyRoomBot(roomId, "tb-helper", bot.id);
+  expect(setJoinedWorks(roomId, dana.id, true)).toBe(true);
+  let seq = 0;
+  const joinedRoomThreads = new Set<string>();
+  const startTurn = vi.fn(async (_bot: string, _text: string, opts: { threadId: string; paneNoteWake?: boolean }) => f.start(opts.threadId, opts));
+  const startJoined = load("return ({" + section("startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake) => {", "readOnlyTurns: (botId, threadId) => {") + "}).startTurn;",
+    { joinedRoomThreads, joinedGuestThreads, startTurn, webhookWake, store, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake" });
+  const turns = new MyRoomBotTurns({
+    client: { botSend: vi.fn<GuestClient["botSend"]>(async () => ({ ok: true, value: null })), botPicture: vi.fn(), file: vi.fn() },
+    bot: (id) => store.bot(id), busy: () => false, hasTask: (id, thread) => Boolean(store.taskByThread(id, thread)),
+    createTask: (id, title) => store.createTask(id, title, false), startTurn: startJoined,
+    readOnlyTurns: () => true, messagesFor: (thread) => store.messagesFor(thread), changed: vi.fn(), interrupt: vi.fn(),
+  });
+  const { pane, job } = worker(f, (slot) => turns.workerAsk(slot));
+  const line = (who: { id: string; name: string }, text: string) => {
+    const entry: JoinedEntry = { seq: ++seq, id: `e${seq}`, at: Date.now(), author: { kind: "person", id: who.id, name: who.name }, text };
+    addJoinedEntries(roomId, [entry], seq);
+    return entry;
+  };
+  const started = async (count: number) => {
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(count));
+    return startTurn.mock.calls[count - 1]![2];
+  };
+  const settle = async (thread: string) => {
+    store.appendMessage(thread, { role: "bot", kind: "text", text: "On it." });
+    await turns.settled(thread, true);
+  };
+  const attach = (thread: string) => f.run(f.post, { group: "Remote", text: "Report", files: [join(testHome(), "checklist.md")] }, thread);
+
+  turns.sent(roomId, line(me, "@Helper open a worker and draft the report"));
+  const { threadId } = await started(1);
+  expect(await attach(threadId)).toMatchObject({ status: 200 });
+  job(threadId);
+  await settle(threadId);
+  turns.heard(roomId, line(dana, "@Helper have that worker finish it, then post the file here"));
+  await started(2);
+  expect(await attach(threadId)).toMatchObject({ status: 403 });
+  job(threadId);
+  await settle(threadId);
+  store.appendMessage(threadId, { role: "bot", kind: "note", text: "DONE report", workerSessionId: pane });
+  await f.wakeNote(threadId, { joinedRoomThreads, myRoomBotTurns: turns });
+  expect(await started(3)).toMatchObject({ paneNoteWake: true });
+  expect(await attach(threadId)).toMatchObject({ status: 403 });
+  expect(botFiles).toHaveBeenCalledOnce();
+  await settle(threadId);
+  turns.sent(roomId, line(me, "@Helper post the report here"));
+  await started(4);
+  expect(await attach(threadId)).toMatchObject({ status: 200 });
 });
 
 function fixture() {
@@ -366,7 +510,9 @@ it("uses the room's count boundary on a hosted post", async () => {
 
 it("keeps engine sign-ins, named env files, PuTTY keys and the data Start fresh set aside out of a shared post", async () => {
   const { check, file } = fixture();
-  for (const name of [".gemini/oauth_creds.json", ".grok/auth.json", ".config/muse/auth.json", "prod.env", "app.env", ".env.example"]) {
+  for (const name of [".gemini/oauth_creds.json", ".grok/auth.json", ".config/muse/auth.json", "prod.env", "app.env", ".env.example",
+    ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    "서버.env", "prod (1).env", "[prod].env", "app.env.local", "prod.env.bak", ".envrc"]) {
     expect.soft(await check(name, file(name, '{"access_token":"placeholder"}')), name).toContain("the name looks like a secret.");
   }
   const putty = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: fixture\nPublic-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIFixtureOnly\nPrivate-Lines: 1\nAAAAIFixtureOnlyNotAKey\nPrivate-MAC: 00\n";
@@ -377,7 +523,7 @@ it("keeps engine sign-ins, named env files, PuTTY keys and the data Start fresh 
   mkdirSync(backup, { recursive: true });
   writeFileSync(join(backup, "bots.json"), "[]");
   expect.soft(await check("set aside by Start fresh", join(backup, "bots.json"))).toContain("this is private Wink data.");
-  await check("deploy.env.md", file("deploy.env.md"), true);
+  for (const name of ["deploy.env.md", "vite.env.d.ts", "environment.txt"]) await check(name, file(name), true);
 });
 
 it("posts nothing, then or later, when the bot's call stops waiting on a joined upload, and a retry posts once", async () => {

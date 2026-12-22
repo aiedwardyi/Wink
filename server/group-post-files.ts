@@ -26,14 +26,25 @@ function inside(root: string, path: string) {
 
 type Source = { handle: FileHandle; size: number; path: string; sha256: string };
 
+// Names refused here only: the approval check reads whole commands, where process.env is ordinary code.
+const SECRET_FILES = [
+  /\.git-credentials|\.(codex|grok)[\\/]auth\.json|\bmuse[\\/]auth\.json|\.gemini[\\/]oauth_creds\.json|antigravity-oauth-token/i,
+  /\.env(rc)?(?![a-z])(?![^\\/]*\.(md|[cm]?[jt]sx?|py|html?|pdf|png|jpe?g)$)[^\\/]*$/i,
+  /[\\/](Login Data|Cookies)(["'\s]|$)/i,
+];
+
+function secretName(path: string) {
+  return looksSensitive(path) || SECRET_FILES.some((rule) => rule.test(path));
+}
+
 const KEY_BLOCK = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|^PuTTY-User-Key-File-[^]*^Private-Lines:/m;
 
 async function sourceFile(path: string, botId: string, dataDir: string): Promise<Source> {
   if (!isAbsolute(path) || /^[\\/]{2}/.test(path)) throw new Error("use an absolute path on this PC.");
   if (process.platform === "win32" && path.includes(":", 2)) throw new Error("choose the file itself, not a stream inside it.");
-  if (looksSensitive(path)) throw new Error("the name looks like a secret.");
+  if (secretName(path)) throw new Error("the name looks like a secret.");
   const real = realpathSync.native(path);
-  if (looksSensitive(real)) throw new Error("the name looks like a secret.");
+  if (secretName(real)) throw new Error("the name looks like a secret.");
   const data = realpathSync.native(dataDir);
   const workspace = join(data, relative(dataDir, workspaceDir(botId)));
   const kept = [roomFilesFolder().path, backupSettings(dataDir).dir, join(homedir(), ".openmausbot-companion")];

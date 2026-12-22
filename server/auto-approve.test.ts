@@ -194,6 +194,10 @@ describe("approvalKey", () => {
 });
 
 describe("autoDecision", () => {
+  it.each(["rg process.env src", 'grep -rn "process.env" server', 'rg "import.meta.env" src'])("runs a code search the user always allows: %s", (command) => {
+    expect(autoVerdict({ alwaysAllow: [approvalKey("Bash", command)!] }, "Bash", command)).toMatchObject({ source: "always-allow" });
+  });
+
   it("asks when the bot is not in auto mode", () => {
     expect(autoDecision({}, "Bash", "ls -la")).toBeNull();
   });
