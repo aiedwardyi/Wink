@@ -3168,10 +3168,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       /* offline or server down — the existing list stays */
     }
   }, []);
-  const refreshInstances = useCallback(
-    (mode: boolean | "passive" = false) => loadInstances(mode === "passive" ? "?refresh=1" : mode ? "?rescan=1" : ""),
-    [loadInstances],
-  );
+  // One engine check at a time: the one in flight may have begun before an install finished,
+  // so any asked for meanwhile share a single check right after it.
+  const engineChecks = useRef<{ running?: Promise<void>; next?: Promise<void>; rescan: boolean }>({ rescan: false });
+  const refreshInstances = useCallback((mode: boolean | "passive" = false) => {
+    if (!mode) return loadInstances("");
+    const checks = engineChecks.current;
+    const run = () => {
+      const query = checks.rescan ? "?rescan=1" : "?refresh=1";
+      checks.next = undefined;
+      checks.rescan = false;
+      return checks.running = loadInstances(query).finally(() => { checks.running = undefined; });
+    };
+    checks.rescan ||= mode === true;
+    return checks.next ?? (checks.running ? checks.next = checks.running.then(run) : run());
+  }, [loadInstances]);
 
   // Installing a CLI or signing one in happens in a terminal, outside this
   // window — so the moment the user comes back is exactly when our engine

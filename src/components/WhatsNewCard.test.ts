@@ -8,10 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale } from "@/lib/i18n";
 import { FORUM_SELECTION } from "@/lib/board";
 import { closeShow, useMapThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { readSkin } from "@/lib/skins";
 import { WHATS_NEW } from "@/lib/whats-new";
 import * as usageStats from "@/lib/usage-stats";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import { newerRelease } from "../../shared/release-order";
+import { SkinPicker } from "./SkinPicker";
 
 const api = vi.fn((..._args: unknown[]) => Promise.resolve({ ok: true }));
 const dispatch = vi.fn();
@@ -405,6 +407,39 @@ describe("whats new card", () => {
   });
 
   it.each([
+    ["en", "Event Horizon", "Light swirls around a black hole in your chat.", "Show me"],
+    ["ko", "사건의 지평선", "대화창에서 빛이 블랙홀 주위를 맴돌아요.", "바로 보기"],
+  ] as const)("shows only Event Horizon in 1.0.350 in %s", (locale, title, line, action) => {
+    applyLocale(locale);
+    render("1.0.350");
+    expect(host.querySelectorAll(".whats-new-tile")).toHaveLength(1);
+    expect(host.querySelector(".whats-new-tile-title")?.textContent).toBe(title);
+    expect(host.querySelector(".whats-new-line")?.textContent).toBe(line);
+    seeAll();
+    expect(host.querySelector("video")?.getAttribute("src")).toContain("1.0.350-event-horizon.mp4");
+    expect(host.querySelector(".whats-new-show")?.textContent).toBe(action);
+  });
+
+  it("matches the Glass Waves preview width and timing with one Event Horizon clip for both modes", () => {
+    expect(WHATS_NEW["1.0.350"]).toBeDefined();
+    const tile = WHATS_NEW["1.0.350"].tiles[0];
+    expect(tile.lightClip).toBeUndefined();
+    expect(clipFacts(join(".", tile.clip))).toEqual(clipFacts(join(".", WHATS_NEW["1.0.331"].tiles[0].clip)));
+  });
+
+  it("reveals Event Horizon from Show me without switching themes", () => {
+    const active = readSkin();
+    render("1.0.350");
+    expect(button("Show me")).toBeDefined();
+    act(() => button("Show me").click());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["event-horizon"] });
+    act(() => root.render(createElement(SkinPicker, { reveal: dispatch.mock.calls[0][0].skins })));
+    expect(readSkin()).toBe(active);
+    expect(host.querySelector('[data-skin-tile="event-horizon"]')?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it.each([
     ["en", "Astra theme", "Model picker"],
     ["ko", "Astra 테마", "모델 선택"],
   ] as const)("shows the 1.0.332 tiles in %s with their own dark and light clips", (locale, themes, models) => {
@@ -609,13 +644,14 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB and the full set under 14 MiB", () => {
+  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB, through 1.0.349 under 14 MiB and the full set under 15 MiB", () => {
     const dir = "src/assets/whats-new";
     const files = readdirSync(dir);
     const bytes = (names: string[]) => names.reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.331")))).toBeLessThan(11 * 1024 * 1024);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.343")))).toBeLessThan(13 * 1024 * 1024);
-    expect(bytes(files)).toBeLessThan(14 * 1024 * 1024);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.349")))).toBeLessThan(14 * 1024 * 1024);
+    expect(bytes(files)).toBeLessThan(15 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

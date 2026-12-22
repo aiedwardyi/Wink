@@ -38,6 +38,7 @@ import switchModelsLightClip from "@/assets/whats-new/1.0.332-models-light.mp4";
 import askClip from "@/assets/whats-new/1.0.344-ask.mp4";
 import heliumClip from "@/assets/whats-new/1.0.347-helium.mp4";
 import heliumLightClip from "@/assets/whats-new/1.0.347-helium-light.mp4";
+import eventHorizonClip from "@/assets/whats-new/1.0.350-event-horizon.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -450,7 +451,18 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   },
   "1.0.348": { tile: "none", reason: "Sync, sign-in, group and setup fixes with two new themes; no feature tile this release." },
   "1.0.349": { tile: "none", reason: "Setup, update card, startup and Timeline fixes; no feature tile this release." },
-  "1.0.350": { tile: "none", reason: "Group files, chat sync and update fixes have no feature tile this release." },
+  "1.0.350": {
+    title: { en: "New in Wink 1.0.350", ko: "Wink 1.0.350 새 기능" },
+    tiles: [
+      {
+        clip: eventHorizonClip,
+        title: { en: "Event Horizon", ko: "사건의 지평선" },
+        line: { en: "Light swirls around a black hole in your chat.", ko: "대화창에서 빛이 블랙홀 주위를 맴돌아요." },
+        show: { skins: ["event-horizon"] },
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

@@ -166,7 +166,7 @@ it("refuses the host's files on a live teammate turn even with permission to wor
       body: JSON.stringify({ group: "Notes", text: "Notes", files: [path] }),
     });
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: expect.stringMatching(/host.txt.*someone else/i) });
+    expect(await response.json()).toEqual({ error: "Only the owner can ask you to post to a group." });
   } finally {
     writeFileSync(guest, "");
   }

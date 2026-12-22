@@ -184,17 +184,13 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
   const [active, setActive] = useState<SkinId>(
     () => (document.documentElement.dataset.skin as SkinId) || readSkin(),
   );
-  const [expanded, setExpanded] = useState(false);
   // A theme picked from the open fold stays put until the fold closes, so keyboard focus is not lost.
   const [openSkin, setOpenSkin] = useState<SkinId | null>(null);
+  const expanded = openSkin !== null;
+  const opening = useRef<"manual" | "reveal" | null>(null);
   const moreId = useId();
   const more = useRef<HTMLDivElement>(null);
   const [tried, setTried] = useState(readTriedSkins);
-  useEffect(() => {
-    if (!reveal?.length) return;
-    const tile = grid.current?.querySelector(reveal.map((id) => `[data-skin-tile="${id}"]`).join(", "));
-    tile?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "instant" : "smooth" });
-  }, [reveal]);
 
   // The theme-cycle hotkey calls applySkin() directly, outside this
   // component's own onClick - without this, the checkmark would go stale.
@@ -219,6 +215,29 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
     }
   }
   const extra = OFFERED_SKINS.filter((skin) => !featured.includes(skin));
+
+  const scrollToRequest = () => {
+    if (!reveal?.length) return;
+    const tile = grid.current?.querySelector(reveal.map((id) => `[data-skin-tile="${id}"]`).join(", "));
+    tile?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "instant" : "smooth" });
+  };
+  useEffect(() => {
+    if (opening.current === "reveal") return;
+    const target = reveal?.length === 1 ? reveal[0] : null;
+    if (target === "event-horizon" && (!expanded || opening.current === "manual") && extra.some((skin) => skin.id === target)) {
+      opening.current = "reveal";
+      setOpenSkin(pinned);
+    } else {
+      scrollToRequest();
+    }
+  }, [reveal]);
+
+  const onOpened = () => {
+    if (opening.current === "reveal") scrollToRequest();
+    else revealOnOpen(more.current?.querySelector<HTMLElement>("[data-skin-tile]") ?? null);
+    opening.current = null;
+  };
+
   const groups = (skins: typeof SKINS) => [
     { key: "settings.skin.animated", skins: skins.filter((skin) => skin.animated) },
     { key: "settings.skin.dark", skins: skins.filter((skin) => !skin.animated && !LIGHT_SKIN_IDS.has(skin.id)) },
@@ -277,7 +296,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         aria-controls={moreId}
         onClick={() => {
           if (!expanded) trackScreen("settings-more-themes");
-          setExpanded(!expanded);
+          opening.current = expanded ? null : "manual";
           setOpenSkin(expanded ? null : active);
         }}
         className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-hairline/60 px-3 py-2 text-left text-[13px] font-medium text-ink hover:bg-control/50"
@@ -285,7 +304,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         {t("settings.skin.more", { count: extra.length })}
         <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} />
       </button>
-      <Fold open={expanded} id={moreId} className="-mt-4" onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>("[data-skin-tile]") ?? null)}>
+      <Fold open={expanded} id={moreId} className="-mt-4" onOpened={onOpened}>
         <div ref={more} className="flex flex-col gap-4 pt-4">{renderGroups(extra)}</div>
       </Fold>
     </div>

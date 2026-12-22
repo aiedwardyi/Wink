@@ -5,7 +5,6 @@ import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { postGroupFiles } from "./group-post-files.ts";
 import { committedRoomText, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
 import type { GuestClient, GuestResult } from "./rooms/guest-client.ts";
 import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
@@ -35,11 +34,7 @@ const fixSchema = z.object({
 });
 type RoomFix = z.infer<typeof fixSchema>;
 
-export const groupPostSchema = z.object({
-  group: z.string().trim().min(1),
-  text: z.string().trim().min(1).max(ROOM_TEXT_MAX),
-  files: z.array(z.string()).optional(),
-}).strict();
+export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
 const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
 export type GroupPostContext = {
@@ -211,7 +206,6 @@ export function createRoomFixes(deps: RoomFixDeps) {
       if (!text) return { error: "post_to_group needs nonblank text." };
       const target = groupForPost(deps, bot, input.group);
       if ("error" in target) return target;
-      if (input.files?.length) return postGroupFiles(deps, bot, target, text, input.files, context);
       if (context?.webhook && (hasOtherPeople(target) || (target.kind === "joined" && target.room.syncId))) {
         const name = target.kind === "hosted" ? target.group.name : target.room.name;
         const threadId = context.threadId ?? bot.threadId;

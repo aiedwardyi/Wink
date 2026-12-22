@@ -33,9 +33,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     let active = true;
     let pending: Promise<void> | undefined;
+    let queued: Promise<void> | undefined;
     let recheck: ReturnType<typeof setTimeout> | undefined;
-    const refresh = (probe: boolean) => {
-      if (pending) return pending;
+    const refresh = (probe: boolean, fresh = false): Promise<void> => {
+      if (queued) return queued;
+      // The check in flight may have begun before an install finished; a fresh one runs right after it.
+      if (pending) return !fresh ? pending : queued = pending.then(() => {
+        queued = undefined;
+        if (active) return refresh(true);
+      });
       const version = verifiedVersion.current;
       setInstancesError(false);
       pending = fetch(probe ? "/api/instances?refresh=1" : "/api/instances")
@@ -71,7 +77,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         }).finally(() => { pending = undefined; });
       return pending;
     };
-    refreshInstancesRef.current = () => refresh(true);
+    refreshInstancesRef.current = () => refresh(true, true);
     void refresh(false);
     const onFocus = () => { void refresh(true); };
     window.addEventListener("focus", onFocus);

@@ -61,7 +61,6 @@ import { createUsageStats, desktopExitMessage, type TurnFacts } from "./usage-st
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
-import { fileRefusal } from "./group-post-files.ts";
 import { localHelpers, sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt } from "./rooms/door.ts";
 import { rememberHelperOrigin, helperOrigin } from "./rooms/helper-origin.ts";
 import { mailboxScope, readMailboxBody } from "./mailbox.ts";
@@ -1185,20 +1184,32 @@ function automaticBotSelection(bot: BotRecord, task?: TaskRecord, fallbackId?: s
 // New bots prefer working engines without cached exhaustion. Automatic keeps the choice
 // stable per task and resolves again only at a turn boundary.
 let describeInFlight: ReturnType<typeof registry.describe> | null = null;
+let describeNext: ReturnType<typeof registry.describe> | null = null;
 
-/** One PATH/catalog walk at a time. A refresh joins the walk in flight; a
- * rescan starts its own. Everything else answers from the last probe. */
+/** One PATH/catalog walk at a time. The walk in flight may have begun before
+ * a CLI was installed, so refreshes asked for meanwhile share one walk right
+ * after it; a rescan starts its own. Everything else answers from the last probe. */
 function describeInstances(probe: "cached" | "refresh" | "rescan" = "cached") {
   if (probe === "cached") return registry.describeCached();
   const rescan = probe === "rescan";
-  if (!describeInFlight || rescan) {
-    const pending = registry.describe({ rescan, refresh: probe === "refresh" });
-    describeInFlight = pending;
-    void pending.finally(() => {
-      if (describeInFlight === pending) describeInFlight = null;
-    });
+  if (!rescan && describeNext) return describeNext;
+  if (!rescan && describeInFlight) {
+    const next = () => {
+      describeNext = null;
+      resetPathCache();
+      return walkInstances(false);
+    };
+    return describeNext = describeInFlight.then(next, next);
   }
-  return describeInFlight;
+  return walkInstances(rescan);
+}
+
+function walkInstances(rescan: boolean) {
+  const pending = registry.describe({ rescan, refresh: !rescan });
+  describeInFlight = pending;
+  const clear = () => { if (describeInFlight === pending) describeInFlight = null; };
+  void pending.then(clear, clear);
+  return pending;
 }
 
 async function defaultSelection(saved?: ModelSelection) {
@@ -10587,10 +10598,6 @@ function guestRoomTurn(botId: string, threadId: string) {
 function guestStartedTurn(botId: string, threadId: string) {
   return guestRoomTurn(botId, threadId) || guestStartedTurns.has(`${botId} ${threadId}`);
 }
-/** Files go to a group only on a turn the owner's own message started. */
-function fileTurnRefused(botId: string, threadId: string) {
-  return guestStartedTurn(botId, threadId) || wokenTurns.has(`${botId} ${threadId}`);
-}
 /** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
 function readerTurn(botId: string, threadId: string) {
   const live = turnRegistry.current(threadId, botId);
@@ -11148,7 +11155,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const source = commsCallers.resolve(req.headers.authorization);
         if (!source) return json(res, 403, { error: "unknown sender" });
         const body = groupPostSchema.safeParse(await readBody(req));
-        if (body.success && body.data.files?.length && fileTurnRefused(source.botId, source.threadId)) return json(res, 403, fileRefusal(body.data.files[0]!, "someone else started this group turn."));
         if (guestRoomTurn(source.botId, source.threadId)) return json(res, 403, { error: "Only the owner can ask you to post to a group." });
         if (!body.success) return json(res, 400, { error: `post_to_group needs a group name and text up to ${ROOM_TEXT_MAX} characters.` });
         const slot = roomReplies.slot(source.threadId, source.botId);

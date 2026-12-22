@@ -909,6 +909,44 @@ describe("first engine connection", () => {
     expect(row().querySelector("[data-sign-in]")).not.toBeNull();
   });
 
+  it.each([1, 3])("runs one fresh check right after the one in flight when the installer reports done %i times", async (reports) => {
+    instances[0]!.install = { ...instances[0]!.install!, login: { args: ["auth", "login"] } };
+    let installerDone: (() => void) | undefined;
+    Object.assign(window.ogb!, { onEngineInstallDone: (cb: () => void) => { installerDone = cb; return () => { installerDone = undefined; }; } });
+    await connect();
+    await click("ClaudeInstall");
+    const row = () => host.querySelector('[data-engine-connect="claude"]')!;
+    const before = Response.json({ instances });
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    await advance(5000);
+    const checks = fetchMock.mock.calls.length;
+    instances = instances.map((instance) => instance.instanceId === "claude" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await act(async () => { for (let i = 0; i < reports; i++) installerDone!(); });
+    expect(fetchMock, "never two checks at once").toHaveBeenCalledTimes(checks);
+    await act(async () => answer(before));
+    expect(fetchMock).toHaveBeenCalledTimes(checks + 1);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("/api/instances?refresh=1");
+    expect(row().textContent).not.toContain("Open Again");
+    expect(row().querySelector("[data-sign-in]")).not.toBeNull();
+  });
+
+  it("drops the queued check when setup closes first", async () => {
+    let installerDone: (() => void) | undefined;
+    Object.assign(window.ogb!, { onEngineInstallDone: (cb: () => void) => { installerDone = cb; return () => {}; } });
+    await connect();
+    await click("ClaudeInstall");
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    await advance(5000);
+    const checks = fetchMock.mock.calls.length;
+    await act(async () => installerDone!());
+    await act(async () => root!.unmount());
+    root = undefined;
+    await act(async () => answer(Response.json({ instances })));
+    expect(fetchMock).toHaveBeenCalledTimes(checks);
+  });
+
   it.each([true, false])("rechecks when the install window exits without a marker (CLI present %s)", async (installed) => {
     const tempDir = mkdtempSync(join(tmpdir(), "wink-window-"));
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { newerRelease } from "../../shared/release-order";
 import { clipFacts } from "./testing/whats-new-clips";
-import { tilesOnly, unseenRelease, WHATS_NEW, type WhatsNewEntry } from "./whats-new";
+import { RELEASE_NOTES, tilesOnly, unseenRelease, WHATS_NEW, type WhatsNewEntry } from "./whats-new";
 
 describe("unseen release notes", () => {
   it("shows the notes a skipped release carried", () => {
@@ -88,6 +88,16 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.347", "1.0.346")).toBe("1.0.347");
     expect(unseenRelease("1.0.347", "1.0.344")).toBe("1.0.347");
     expect(unseenRelease("1.0.347", "1.0.347")).toBeNull();
+  });
+
+  it("leaves 1.0.348 and 1.0.349 quiet and shows Event Horizon once in 1.0.350", () => {
+    for (const quiet of ["1.0.348", "1.0.349"]) {
+      expect(RELEASE_NOTES[quiet]).toMatchObject({ tile: "none" });
+      expect(unseenRelease(quiet, "1.0.346")).toBe("1.0.347");
+      expect(unseenRelease(quiet, "1.0.347")).toBeNull();
+    }
+    for (const seen of ["1.0.347", "1.0.348", "1.0.349"]) expect(unseenRelease("1.0.350", seen)).toBe("1.0.350");
+    expect(unseenRelease("1.0.350", "1.0.350")).toBeNull();
   });
 });
 

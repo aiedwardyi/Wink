@@ -7,7 +7,6 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 ### Added
 - Claude Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5 in the Claude picker, and saved picks move over.
 - Sky Palace, a new animated light theme.
-- You can ask your bot to attach files to a group message, even from another PC.
 - You can remove your own bots from a group on any of your PCs.
 - Drag a pinned bot or group into a sidebar section to unpin it.
 - The sidebar scrolls when you drag a bot or group near the top or bottom.
@@ -15,8 +14,6 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 ### Changed
 - Night Rain is repainted as a neon reactor city in the rain.
 - The AI update card shows each AI as a round icon with its own progress, so it takes less room.
-- Group bots attach files only when their owner asks.
-- A group post doesn’t go out if one of its files looks like a secret or holds Wink’s private data.
 - Wink shows at most one update or storage card when it opens, with updates first.
 - The Update button spins during installs and reopens the progress list.
 - You can close the Clean up card while cleanup continues.

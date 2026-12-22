@@ -13,6 +13,7 @@ import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, applySkin, nextSkin, readSkin, re
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { SceneModule } from "@/scenes/scene-host";
 import { sceneOf } from "./ChatScene";
+import { spyReveal } from "./Fold.test-land";
 
 type Running = { skin: string; events: string[]; frames: number; stopped: boolean };
 const { running, broken, chunks, fakeScene } = vi.hoisted(() => {
@@ -57,6 +58,7 @@ const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
 }));
 const kept = ["Wink Black", "Pewter", "Precision Dimmed"];
 const tiles = () => [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+const reveal = (skins: SkinId[] | null) => act(async () => root.render(createElement(I18nProvider, null, createElement(SkinPicker, { reveal: skins }))));
 const names = () => tiles().map((button) => button.querySelector(".font-medium")?.textContent);
 const tagged = () => tiles().filter((button) => button.querySelector("[data-skin-new]")).map((button) => button.querySelector(".font-medium")?.textContent);
 // the extra themes fold away on the shared motion before they unmount
@@ -276,7 +278,6 @@ describe("Reveal", () => {
   it("scrolls to the first of the asked themes in the grid, once per request", async () => {
     await mount();
     const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {});
-    const reveal = (skins: SkinId[] | null) => act(async () => root.render(createElement(I18nProvider, null, createElement(SkinPicker, { reveal: skins }))));
     await reveal(["circuit", "warp", "samurai-ink"]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(tiles().find((tile) => tile.dataset.skinTile === "samurai-ink"));
@@ -292,6 +293,90 @@ describe("More themes", () => {
     const end = new Event("animationend", { bubbles: true });
     Object.defineProperty(end, "animationName", { value: "fold-open" });
     document.querySelector("[data-fold]")!.dispatchEvent(end);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("waits for More to open and scrolls to Event Horizon once, including a request during opening", async () => {
+    await mount("precision-arcade");
+    const scrolled = spyReveal();
+    await reveal(["event-horizon"]);
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(sections()[0].skins).toEqual(movingOrder);
+    const tile = document.querySelector('[data-fold] [data-skin-tile="event-horizon"]');
+    expect(tile?.getAttribute("aria-pressed")).toBe("false");
+    expect(tile).not.toBe(tiles()[featured.length]);
+    const request: SkinId[] = ["event-horizon"];
+    await reveal(request);
+    expect(scrolled).not.toHaveBeenCalled();
+    await landed();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(tile);
+    expect(scrolled).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+    await reveal(request);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    await reveal(["event-horizon"]);
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    expect(scrolled.mock.contexts[1]).toBe(tile);
+    expect(readSkin()).toBe("precision-arcade");
+    expect(readTriedSkins()).not.toContain("event-horizon");
+  });
+
+  it("uses the requested tile instead of the first row when More is already opening by hand", async () => {
+    await mount();
+    const scrolled = spyReveal();
+    await act(async () => more().click());
+    await reveal(["event-horizon"]);
+    expect(scrolled).not.toHaveBeenCalled();
+    await landed();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(document.querySelector('[data-skin-tile="event-horizon"]'));
+  });
+
+  it("respects manual collapse and a later manual open, then accepts a new request while closing", async () => {
+    await mount();
+    const scrolled = spyReveal();
+    const request: SkinId[] = ["event-horizon"];
+    await reveal(request);
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    await landed();
+    await act(async () => more().click());
+    await reveal(request);
+    expect(more().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => more().click());
+    await landed();
+    expect(scrolled.mock.contexts[1]).toBe(tiles()[featured.length]);
+    expect(scrolled).toHaveBeenLastCalledWith({ block: "nearest", behavior: "smooth" });
+    await act(async () => more().click());
+    await reveal(["event-horizon"]);
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    await landed();
+    expect(scrolled).toHaveBeenCalledTimes(3);
+    expect(scrolled.mock.contexts[2]).toBe(document.querySelector('[data-skin-tile="event-horizon"]'));
+  });
+
+  it("opens More and scrolls straight to Event Horizon under reduced motion", async () => {
+    await mount("precision-arcade-light", "ko");
+    const media = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(media(query), "matches", { value: query.includes("reduce") }));
+    const scrolled = spyReveal();
+    await reveal(["event-horizon"]);
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(document.querySelector('[data-fold="open"] [data-skin-tile="event-horizon"]'));
+    expect(scrolled).toHaveBeenCalledWith({ block: "start", behavior: "instant" });
+    expect(readSkin()).toBe("precision-arcade-light");
+  });
+
+  it.each(["event-horizon", "glass-waves"] as const)("leaves More closed when %s is already up front", async (id) => {
+    await mount("event-horizon");
+    const scrolled = spyReveal();
+    await reveal([id]);
+    expect(more().getAttribute("aria-expanded")).toBe("false");
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(tiles().find((tile) => tile.dataset.skinTile === id));
+    expect(readSkin()).toBe("event-horizon");
   });
 
   it("brings its first new row into view once it has opened, never while closing", async () => {

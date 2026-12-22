@@ -1649,10 +1649,12 @@ describe("agents-proxy catalog", () => {
 
   it("describes post_to_group as posting to any group the bot belongs to, hosted here or on another PC", async () => {
     const found = await probeWithIdentity(identity(), "find_wink_tool", { query: "post into a group hosted on another PC" });
-    const parsed: { tools: Array<{ name: string; description: string }> } = JSON.parse(found.call.result.content[0].text);
+    const parsed: { tools: Array<{ name: string; description: string; inputSchema: { properties: Record<string, { type: string }> } }> } = JSON.parse(found.call.result.content[0].text);
     const tool = parsed.tools.find((row) => row.name === "post_to_group");
     expect(tool).toBeDefined();
     expect(tool!.description).toContain("hosted here or on another PC");
+    expect(tool!.description).not.toMatch(/file|attach/i);
+    expect(Object.keys(tool!.inputSchema.properties)).toEqual(["group", "text"]);
     expect(tool!.description.length).toBeLessThanOrEqual(200);
   });
 });

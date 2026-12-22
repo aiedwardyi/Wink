@@ -713,14 +713,13 @@ const TOOLS = [
   },
   {
     name: "post_to_group",
-    description: "Post a message as yourself in any group you belong to, hosted here or on another PC. Include files to attach them to the same message. Call only when the owner directly asks you to post there.",
+    description: "Post one text message as yourself in any group you are a member of, hosted here or on another PC. Call only when the owner directly asks you to post there.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         group: { type: "string", description: "The existing group's exact name." },
         text: { type: "string", description: "The text to post." },
-        files: { type: "array", items: { type: "string" }, description: "Optional absolute paths to files on this PC, in the order to attach them." },
       },
       required: ["group", "text"],
     },

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
+import { fileRefusal } from "./group-post-files.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { ensureWorkspace } from "./workspace.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
@@ -10,6 +11,7 @@ import { listRoomFiles, MAX_MESSAGE_FILES } from "./rooms/files.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
 import { closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
+import { postFiles } from "./testing/post-files.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 const SESSION = "abcdef12-3456-7890-abcd-ef1234567890";
@@ -26,7 +28,7 @@ let gh: ReturnType<typeof vi.fn<RoomFixDeps["gh"]>>;
 let botSend: ReturnType<typeof vi.fn<(roomId: string, id: string, text: string) => Promise<GuestResult<JoinedEntry | null>>>>;
 let linkedAt: number;
 
-const fixes = (git: RoomFixDeps["git"] = async () => WINK_REMOTES, send = botSend) => createRoomFixes({
+const deps = (git: RoomFixDeps["git"] = async () => WINK_REMOTES, send = botSend): RoomFixDeps => ({
   dataDir: DATA_DIR,
   store,
   pane: async (_botId, sessionId) => (SESSION.startsWith(sessionId) ? { sessionId: SESSION, cwd: "D:/repo/wt/fix-export" } : null),
@@ -35,6 +37,7 @@ const fixes = (git: RoomFixDeps["git"] = async () => WINK_REMOTES, send = botSen
   botSend: send,
   now: () => linkedAt,
 });
+const fixes = (...args: Parameters<typeof deps>) => createRoomFixes(deps(...args));
 
 function seedJoined(roomId: string, roomName: string, localBotId: string, roomBotId = "tb-rag", ownerSeat = false) {
   const me = ownerSeat ? { id: "seat-5090", name: "Edward", host: true as const } : { id: "p-mina", name: "Mina" };
@@ -104,11 +107,11 @@ describe("post_to_group", () => {
       [join(desk, "alias.txt"), "link"], [join(desk, ".env.local"), "secret"],
       [join(desk, "credentials.json"), "secret"], [join(desk, "id_ed25519"), "secret"],
     ] as const) {
-      const result = await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: [first, path] });
+      const result = await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files: [first, path] });
       expect(result).toEqual({ error: expect.stringContaining(basename(path)) });
       expect(result).toEqual({ error: expect.stringContaining(reason) });
     }
-    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: Array(MAX_MESSAGE_FILES + 1).fill(first) }))
+    expect(await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files: Array(MAX_MESSAGE_FILES + 1).fill(first) }))
       .toEqual({ error: expect.stringContaining(String(MAX_MESSAGE_FILES)) });
     expect(listRoomFiles(room.hosted.roomId, "Host").files).toEqual([]);
     expect(committed()).toEqual([]);
@@ -118,8 +121,8 @@ describe("post_to_group", () => {
   it("refuses webhook files even with nobody else in the room", async () => {
     const path = join(ensureWorkspace(bot.id), "notes.txt");
     writeFileSync(path, "Notes");
-    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: [path] }, { webhook: true }))
-      .toMatchObject({ error: expect.stringMatching(/notes.txt.*webhook/i) });
+    expect(await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files: [path] }, { webhook: true }))
+      .toEqual(fileRefusal(path, "a webhook started this turn."));
     expect(committed()).toEqual([]);
   });
 
@@ -128,19 +131,21 @@ describe("post_to_group", () => {
     const files = [join(desk, "ok.md"), join(desk, "bad.bin")];
     writeFileSync(files[0]!, "Notes");
     writeFileSync(files[1]!, Buffer.from([0, 1]));
-    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files })).toEqual({ error: expect.stringContaining("bad.bin") });
+    expect(await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files })).toEqual({ error: expect.stringContaining("bad.bin") });
     expect(listRoomFiles(room.hosted.roomId, "Host").files).toEqual([]);
     expect(committed()).toEqual([]);
     expect(roomLines()).toEqual([]);
   });
 
-  it("attaches a checklist to one hosted message with a teammate in the room", async () => {
+  it("takes no file for a hosted group with a teammate in the room, and posts the text alone", async () => {
     addPerson(room.hosted.roomId, "Carol", []);
     const path = join(ensureWorkspace(bot.id), "checklist.pdf");
     writeFileSync(path, "%PDF-1.7\nchecklist");
-    const input = groupPostSchema.parse({ group: "Team", text: "Checklist", files: [path] });
-    expect(await fixes().postToGroup(bot.id, input)).toEqual({ text: 'Posted in "Team".' });
-    expect(recentRoomEntries(room.hosted.roomId, 10)).toMatchObject([{ text: input.text, files: [{ name: "checklist.pdf" }] }]);
+    const input = { group: "Team", text: "Checklist" };
+    expect(groupPostSchema.safeParse({ ...input, files: [path] }).success).toBe(false);
+    expect(await fixes().postToGroup(bot.id, groupPostSchema.parse(input))).toEqual({ text: 'Posted in "Team".' });
+    expect(recentRoomEntries(room.hosted.roomId, 10)).toMatchObject([{ text: input.text }]);
+    expect(listRoomFiles(room.hosted.roomId, "Host")).toMatchObject({ files: [], used: 0 });
   });
 
   it("links exactly one hosted room entry to the bot's message", async () => {
