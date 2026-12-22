@@ -552,7 +552,7 @@ describe("Mac first launch", () => {
     expect(b.calls).toEqual([]);
     await press();
     expect(row().textContent).toContain(timing);
-    expect(row().querySelector("button")!.disabled).toBe(true);
+    expect(row().querySelector("button")!.getAttribute("aria-disabled")).toBe("true");
     expect(row().querySelector("[data-sign-in-card]")).not.toBeNull();
     await act(async () => release());
     expect(row().textContent).toContain(timing);

@@ -1528,6 +1528,24 @@ describe("install tiles", () => {
     expect(section.closest("[data-fold]")?.getAttribute("data-fold-soft")).toBe("true");
   });
 
+  it.each(["win32", "darwin"])("keeps focus on the pressed row, so the list never moves, while the install window is slow to open on %s", async (platform) => {
+    let opened!: (status: string) => void;
+    Object.assign(window.ogb!, { platform, openEngineInstall: vi.fn(() => new Promise<string>((resolve) => { opened = resolve; })) });
+    for (const row of instances) row.install!.command!.darwin = `install-${row.instanceId}`;
+    await connect();
+    const button = () => host.querySelector<HTMLButtonElement>('[data-engine-connect="claude"] button')!;
+    button().focus();
+    await act(async () => button().click());
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    await advance(5000);
+    expect(document.activeElement).toBe(button());
+    await act(async () => button().click());
+    expect(window.ogb!.openEngineInstall, "a second press waits for the first").toHaveBeenCalledOnce();
+    await act(async () => opened("running"));
+    expect(document.activeElement).toBe(button());
+  });
+
   it("never shows the tiles on the no-engines screen", async () => {
     await render(createElement(NoEngines));
     await click("ClaudeInstall");

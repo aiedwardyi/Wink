@@ -146,7 +146,7 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
       const guide = macInstallGuide(t, phase ? instance.displayName : installName, phase, macCommand);
       return <div key={instance.instanceId} data-engine-connect={instance.instanceId}>
         <EngineGuide driverKind={instance.driverKind} {...guide} help={attempt?.driveFull ? <DriveFull /> : guide.help}>
-          <button type="button" disabled={Boolean(busy[instance.instanceId])} onClick={() => void install(instance)} className={ENGINE_GUIDE_BUTTON}>
+          <button type="button" aria-disabled={busy[instance.instanceId] || undefined} onClick={() => void install(instance)} className={ENGINE_GUIDE_BUTTON}>
             {phase === "running" ? t("engineConnect.openAgain") : phase ? t("engineConnect.tryAgain") : t("engines.install")}
           </button>
         </EngineGuide>
@@ -156,7 +156,7 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
     const signIn = installed && !ready && signInAs(instance);
     const cue = signIn && signInAfterInstall === "manual" && !signIn.loginState && t("engineConnect.installed");
     const buttonClassName = cue ? cn(rowClassName, PRIMARY_BUTTON, "border-transparent py-1.5 text-left leading-tight [overflow-wrap:anywhere] [&_span]:text-inherit")
-      : `${rowClassName} hover:bg-control disabled:cursor-default`;
+      : `${rowClassName} hover:bg-control disabled:cursor-default aria-disabled:cursor-default`;
     const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;
     const title = featured || working || failed ? <>{installName}{action}</> : <>
       {label}
@@ -187,7 +187,8 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
         onVerified?.(next);
       }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
-      : <button type="button" disabled={Boolean(ready || busy[instance.instanceId])}
+      // Busy is never `disabled`: that drops the focus, and setup hands it to a control further down, which scrolls the list.
+      : <button type="button" disabled={ready} aria-disabled={busy[instance.instanceId] || undefined}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
