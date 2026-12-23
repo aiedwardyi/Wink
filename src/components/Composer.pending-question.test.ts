@@ -12,6 +12,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { createBotChatRoutes } from "../../server/bot-chat-routes";
 import { Store as ServerStore } from "../../server/store";
@@ -409,7 +410,10 @@ describe("pinned ask_user question", () => {
     await shrink();
     await act(async () => rowButton("Staging").click());
     expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Staging", threadId: "asker-thread", cardId: question.id, answered: "Staging", actedAt: expect.any(Number) }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{
+      text: "Staging", threadId: "asker-thread", cardId: question.id, answered: "Staging", actedAt: expect.any(Number),
+      sendId: expect.any(String), sendSeq: 1, sentAfterId: question.id,
+    }]);
   });
 
   it("glows once when it arrives, then never again", async () => {
@@ -441,7 +445,7 @@ describe("pinned ask_user question", () => {
   it("plays the arrival glow once at about 1.2s, never looping", async () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles.css"), "utf8");
     expect(css).toMatch(/\.arrival-glow::before \{[^}]*animation: arrival-glow-once 2s ease-in-out 1;/);
-    expect(css).toMatch(/\[data-pending-question\]\.arrival-glow::before \{ animation-duration: 1\.2s; \}/);
+    expect(css).toMatch(/(?::is\([^)]*\[data-pending-question\][^)]*\)|\[data-pending-question\])\.arrival-glow::before \{ animation-duration: 1\.2s; \}/);
   });
 
   it("opens to the full card on a tap and folds back to the row", async () => {
@@ -583,7 +587,7 @@ describe("pinned ask_user question", () => {
   it("outlines the choices in secondary ink with a 44px touch target", async () => {
     await mount({ bot: bot([question]) });
     const choice = pinButton("Prod").className;
-    expect(choice).toContain("rounded-full");
+    expect(choice).toContain(CARD_BUTTON);
     expect(choice).toContain("bg-control");
     expect(choice).toContain("border-ink-secondary ");
     expect(choice).toContain("pointer-coarse:after:-inset-y-[5px]");
@@ -611,7 +615,10 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await act(async () => pinButton("Prod").click());
     expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Prod", threadId: "asker-thread", cardId: question.id, answered: "Prod", actedAt: expect.any(Number) }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{
+      text: "Prod", threadId: "asker-thread", cardId: question.id, answered: "Prod", actedAt: expect.any(Number),
+      sendId: expect.any(String), sendSeq: 1, sentAfterId: question.id,
+    }]);
   });
 
   it("sends a typed answer from the message box while the row shows", async () => {
@@ -828,6 +835,72 @@ describe("pinned ask_user question", () => {
     expect(sent("POST", "/api/groups/room/messages").map((call) => call.body)).toEqual([
       expect.objectContaining({ text: "Staging", cardId: question.id, answered: "Staging", threadId: "room-thread", sendId: expect.any(String) }),
     ]);
+  });
+
+  it.each([false, true])("closes a tapped group question while in flight and sends one POST on a double tap (phone: %s)", async (phone) => {
+    screen(phone);
+    const member = bot([]);
+    const group: Group = {
+      id: "room", threadId: "room-thread", name: "War room", memberIds: [member.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1,
+      messages: [{ ...question, from: { botId: member.id, name: member.name, color: member.color } }],
+    };
+    const pending: Array<(response: Response) => void> = [];
+    await mount({ group, members: [member] });
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method === "POST" && path === "/api/groups/room/messages") {
+        calls.push({ method: "POST", path, body: JSON.parse(String(init.body)) });
+        return new Promise<Response>((resolve) => { pending.push(resolve); });
+      }
+      return served(path, init);
+    }));
+    try {
+      const staging = pinButton("Staging");
+      const prod = pinButton("Prod");
+      await act(async () => {
+        staging.click();
+        prod.click();
+      });
+      expect(sent("POST", "/api/groups/room/messages")).toHaveLength(1);
+      expect(sent("POST", "/api/groups/room/messages")[0]!.body).toMatchObject({ cardId: question.id, answered: "Staging" });
+      if (phone) expect(host!.querySelector("[data-dock-card]")?.hasAttribute("data-closing")).toBe(true);
+      else expect(pin()).toBeNull();
+      await act(async () => pending.shift()!(new Response(JSON.stringify({ error: "server failed" }), { status: 500 })));
+      await vi.waitFor(() => expect(host!.querySelector("[data-dock-card]")?.hasAttribute("data-closing")).toBe(false));
+      expect(pinButton("Prod")).toBeTruthy();
+    } finally {
+      await act(async () => { while (pending.length) pending.shift()!(new Response(JSON.stringify({ ok: true, threadId: "room-thread", idle: true }), { status: 202 })); });
+    }
+  });
+
+  it.each([false, true])("sends one POST on a double tap of a bot question (phone: %s)", async (phone) => {
+    screen(phone);
+    const pending: Array<(response: Response) => void> = [];
+    await mount({ bot: bot([question]) });
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method === "POST" && path === "/api/bots/asker/messages") {
+        calls.push({ method: "POST", path, body: JSON.parse(String(init.body)) });
+        return new Promise<Response>((resolve) => { pending.push(resolve); });
+      }
+      return served(path, init);
+    }));
+    try {
+      const prod = pinButton("Prod");
+      const staging = pinButton("Staging");
+      await act(async () => {
+        prod.click();
+        staging.click();
+      });
+      expect(sent("POST", "/api/bots/asker/messages")).toHaveLength(1);
+      expect(sent("POST", "/api/bots/asker/messages")[0]!.body).toMatchObject({ cardId: question.id, answered: "Prod" });
+      await act(async () => pending.shift()!(new Response(JSON.stringify({ ok: true, threadId: "asker-thread" }), { status: 202 })));
+      await act(async () => staging.click());
+      expect(sent("POST", "/api/bots/asker/messages")).toHaveLength(1);
+    } finally {
+      await act(async () => { while (pending.length) pending.shift()!(new Response(JSON.stringify({ ok: true, threadId: "asker-thread" }), { status: 202 })); });
+    }
   });
 });
 

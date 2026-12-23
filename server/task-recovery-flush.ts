@@ -58,6 +58,8 @@ export interface ShutdownStamp {
 export function shutdownStampsForClose(input: {
   bots: ReadonlyArray<{ id: string; busy?: boolean; threadId: string; activeThreadId?: string }>;
   groups: ReadonlyArray<{ threadId: string; busyBotId?: string | null; memberIds: readonly string[] }>;
+  /** Bots answering beside a group's named one. */
+  replying?: (threadId: string) => ReadonlyArray<{ id: string }>;
   routineThreadByBotId?: Readonly<Record<string, string>>;
   packetFor: (threadId: string) => { flushReason: string; goal?: string; botId?: string } | null;
 }): ShutdownStamp[] {
@@ -80,11 +82,11 @@ export function shutdownStampsForClose(input: {
   };
 
   const roomBusy = new Set(
-    input.groups.flatMap((group) => (group.busyBotId ? [group.busyBotId] : [])),
+    input.groups.flatMap((group) => [...(group.busyBotId ? [group.busyBotId] : []), ...(input.replying?.(group.threadId) ?? []).map((run) => run.id)]),
   );
 
   for (const bot of input.bots) {
-    if (!bot.busy || roomBusy.has(bot.id)) continue;
+    if (!bot.busy || (!bot.activeThreadId && roomBusy.has(bot.id))) continue;
     add(
       input.routineThreadByBotId?.[bot.id] ?? bot.activeThreadId ?? bot.threadId,
       bot.id,
@@ -206,25 +208,33 @@ export function packetAfterInterruption(
   return stampTaskResumePacket(seedTaskResumePacket(seed), reason, stamp);
 }
 
-/** Members with a reply after a room line. */
-export function roomRepliers(messages: readonly { id: string; role: string; kind: string; from?: { botId?: string } }[], instructionId: string): Set<string> {
+type RoomRow = { id: string; role: string; kind: string; from?: { botId?: string }; turnLineId?: string; steered?: boolean };
+
+/** The person's lines from the oldest of these on. One that joined a running turn is part of that turn. */
+export function openRoomLines<M extends RoomRow>(messages: readonly M[], lineIds: readonly (string | undefined)[]): M[] {
+  const at = messages.findIndex((message) => lineIds.includes(message.id));
+  return at < 0 ? [] : messages.slice(at).filter((message) => message.role === "user" && message.kind === "text" && !message.steered);
+}
+
+/** Members that answered a room line. An old reply that names no line counts for every line before it. */
+export function roomRepliers(messages: readonly RoomRow[], instructionId: string): Set<string> {
   const at = messages.findIndex((message) => message.id === instructionId);
   return new Set(
-    (at < 0 ? [] : messages.slice(at + 1)).flatMap((message) => (message.role === "bot" && (message.kind === "text" || message.kind === "options") && message.from?.botId ? [message.from.botId] : [])),
+    (at < 0 ? [] : messages.slice(at + 1)).flatMap((message) => ((message.turnLineId ?? instructionId) === instructionId && message.role === "bot" && (message.kind === "text" || message.kind === "options") && message.from?.botId ? [message.from.botId] : [])),
   );
 }
 
-/** Members a cut-off room line still owes an answer: its responders with no reply after it, bar the one being resumed. */
-export function owedRoomResponders<T extends { id: string }, M extends { id: string; role: string; kind: string; from?: { botId?: string } }>(
+/** Members a cut-off room line still owes an answer: its responders with no reply to it, bar the ones being resumed on it. */
+export function owedRoomResponders<T extends { id: string }, M extends RoomRow>(
   messages: readonly M[],
   instructionId: string,
   respondersFor: (line: M) => T[],
-  resumedId: string,
+  ...resumedIds: string[]
 ): T[] {
   const at = messages.findIndex((message) => message.id === instructionId);
   if (at < 0) return [];
   const replied = roomRepliers(messages, instructionId);
-  return respondersFor(messages[at]).filter((bot) => bot.id !== resumedId && !replied.has(bot.id));
+  return respondersFor(messages[at]).filter((bot) => !resumedIds.includes(bot.id) && !replied.has(bot.id));
 }
 
 export interface TaskResumeEntry {
@@ -269,9 +279,9 @@ export class TaskResumeScheduler {
     return [...this.pending.values()].some((entry) => entry.botId === botId && !this.deps.earlierSend(entry));
   }
 
-  forgetBot(botId: string): void {
+  forgetBot(botId: string, include: (threadId: string) => boolean = () => true): void {
     for (const [key, entry] of this.pending) {
-      if (entry.botId !== botId) continue;
+      if (entry.botId !== botId || !include(entry.threadId)) continue;
       this.pending.delete(key);
       this.deps.settled(entry, null);
     }

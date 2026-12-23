@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createStartupTiming } from "./startup-timing.ts";
 import { foldPeerQueuedSends } from "./peer-user-reply.ts";
+import { applyPendingModel } from "./pending-model.ts";
+import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { isSendCancelled, queueMark, queueSteeredMessage, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
@@ -13,6 +15,7 @@ import { DATA_DIR } from "./config.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -135,6 +138,38 @@ describe("startup timing", () => {
     expect(probes).toHaveBeenCalledOnce();
     expect(JSON.parse(write.mock.calls[0][0].slice(8))).toMatchObject({ errors: 1 });
     log.mockRestore();
+  });
+
+  it("holds writes and the pickers, not the chat list, for work the server started without", async () => {
+    let listed!: () => void;
+    const startup = createStartupTiming({ write: () => {} });
+    startup.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    expect(startup.beforeRequest("GET", "/api/bots")).toBeUndefined();
+    const done = vi.fn();
+    const held = [startup.waitFor("models"), ...[["POST", "/api/bots"], ["GET", "/api/instances"], ["GET", "/api/accounts"]].map(([method, path]) => startup.beforeRequest(method!, path!)!)]
+      .map((wait) => wait.then(done));
+    await new Promise(setImmediate);
+    expect(done).not.toHaveBeenCalled();
+    listed();
+    await Promise.all(held);
+    expect(done).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads another PC's changes only once the model lists are in", async () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const start = source.indexOf("async function importProfileChanges()");
+    let listed!: () => void;
+    const startupTiming = createStartupTiming({ write: () => {} });
+    startupTiming.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    const folder = vi.fn(() => null);
+    const pass: Promise<void> = runInNewContext(ts.transpile(`${source.slice(start, source.indexOf("\n}\n", start) + 2)}\nimportProfileChanges();`, { target: ts.ScriptTarget.ES2022 }), {
+      startupTiming, profileSyncSettings: { get folder() { return folder(); } },
+    });
+    await new Promise(setImmediate);
+    expect(folder).not.toHaveBeenCalled();
+    listed();
+    await pass;
+    expect(folder).toHaveBeenCalledOnce();
   });
 
   it("holds immediate actions while snapshots and the paint signal stay available", async () => {
@@ -311,7 +346,7 @@ describe("startup timing", () => {
     const workerLaunchResponse = vi.fn(async () => ({ status: 200, body: {} }));
     const pending = runInNewContext(`(async () => { ${route} })()`, {
       method: "POST", path: "/api/internal/worker-launch", startupTiming, workerLaunchResponse,
-      terminalBridgeAccess: null, req: { headers: {} }, readBody: async () => ({}), workerLaunch: {}, res: {}, json() {},
+      terminalBridgeAccess: null, req: { headers: {} }, readBody: async () => ({}), workerLaunch: {}, paneOwners: { claim() {} }, res: {}, json() {},
     }) as Promise<void>;
     expect(workerLaunchResponse).not.toHaveBeenCalled();
     startupTiming.paint();
@@ -379,12 +414,13 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
-      async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); } startTurn`, {
-      t3: undefined, startupTiming, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
+      startupTiming, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
-      busyRejection: (message: string) => new Error(message), queueMicrotask() {},
+      busyRejection: (message: string) => new Error(message), queueMicrotask() {}, laneKey, roomLanes: createRoomLanes(),
+      voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     }) as (botId: string, text: string, opts: object) => Promise<void>;
     const pending = startTurn("b1", "queued", opts);
     expect(dispatch).not.toHaveBeenCalled();
@@ -417,9 +453,9 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      t3: undefined, botId: bot.id, bot, threadId, opts: {}, lane: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
-      currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} },
+      currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;
     try {
       startupTiming.paint();

@@ -23,9 +23,11 @@ import {
   isDataMessage,
   authMessageSchema,
   relayMessageSchema,
+  provenMemberLabel,
   publicKeyFromRaw,
   rawPublicKey,
   signAuth,
+  signMember,
   signTicket,
   verifyAuth,
   verifyInvite,
@@ -368,6 +370,21 @@ describe("auth signature", () => {
     const forged = signAuth(other.privateKey, nonce, pc.label);
     expect(verifyAuth(pc.pk, nonce, pc.label, forged)).toBe(false);
     expect(verifyAuth(other.pk, nonce, pc.label, forged)).toBe(false);
+  });
+});
+
+describe("group member proof", () => {
+  it("holds for the one host, group and member it was signed for", () => {
+    const pc = pcIdentity(), host = "a".repeat(16);
+    const proof = signMember(pc.privateKey, host, "room", "ben")!;
+    expect(provenMemberLabel(proof, host, "room", "ben")).toBe(pc.label);
+    expect(provenMemberLabel(proof, "b".repeat(16), "room", "ben")).toBeNull();
+    expect(provenMemberLabel(proof, host, "other", "ben")).toBeNull();
+    expect(provenMemberLabel(proof, host, "room", "eve")).toBeNull();
+    expect(provenMemberLabel(tamper(proof, 1), host, "room", "ben")).toBeNull();
+    expect(provenMemberLabel(`${pcIdentity().pk}.${proof.split(".")[1]}`, host, "room", "ben")).toBeNull();
+    for (const bad of ["", ".", pc.pk, `${proof}.x`]) expect(provenMemberLabel(bad, host, "room", "ben")).toBeNull();
+    expect(signMember(pc.privateKey, host, "room\nben", "x")).toBeNull();
   });
 });
 

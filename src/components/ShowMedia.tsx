@@ -14,6 +14,7 @@ import { MediaClip } from "./MediaClip";
 import { MediaMenu } from "./MediaMenu";
 import { MediaViewer } from "./MediaViewer";
 import { RoomFilesNotice, RoomMedia, useRoomFilesRemoved, type RoomFiles } from "./RoomMedia";
+import { isRealTime } from "../../shared/real-time";
 
 const ROW = "flex w-full min-w-0 items-center gap-3 rounded-lg px-2 text-left text-[13.5px] text-ink hover:bg-raised/60 focus-visible:outline-2 focus-visible:outline-accent";
 const BUBBLE_MS = 600;
@@ -34,9 +35,9 @@ function roomFilesMark(messages: MediaSource["messages"]): string | undefined {
   let last: string | undefined;
   let deleted = 0;
   for (const message of messages) {
-    if (!message.roomFiles?.length) continue;
+    if (!message.roomFiles?.length && !message.roomLinks) continue;
     last = message.id;
-    for (const file of message.roomFiles) if (file.deleted) deleted++;
+    for (const file of message.roomFiles ?? []) if (file.deleted) deleted++;
   }
   return last && `${last}:${deleted}`;
 }
@@ -162,16 +163,23 @@ function MediaCell({ file, top, left, size, onOpen }: { file: MediaFile; top: nu
   );
 }
 
-function AttachmentMediaThumb({ src }: { src: string }) {
+/** For a picture that may still be on its way to disk. */
+export function AttachmentMediaThumb({ src, lost }: { src: string; lost?: ReactNode }) {
   const retry = usePictureRetry(src);
-  return <MediaThumb src={retry.src} onError={retry.onError} />;
+  return <MediaThumb src={retry.src} lost={lost} onError={retry.onError} />;
 }
 
-function MediaThumb({ src, onError }: { src: string; onError?: () => void }) {
-  const thumb = useThumb(src);
+/** A small preview that fades in; a clip's is its first frame, or nothing. `lost` stands in for a picture that does not load. */
+export function MediaThumb({ src, clip, lost, onError }: { src: string; clip?: boolean; lost?: ReactNode; onError?: () => void }) {
+  const thumb = useThumb(src, clip);
   const [loaded, setLoaded] = useState("");
-  return thumb && <img src={thumb} alt="" decoding="async" data-loaded={loaded === thumb || undefined}
-    onLoad={() => setLoaded(thumb)} onError={onError} className="size-full object-cover" />;
+  const [failed, setFailed] = useState(false);
+  if (!thumb || (clip && thumb === src)) return null;
+  return <>
+    <img src={thumb} alt="" decoding="async" data-loaded={loaded === thumb || undefined}
+      onLoad={() => setLoaded(thumb)} onError={() => { setFailed(true); onError?.(); }} className="size-full object-cover" />
+    {failed && loaded !== thumb && lost}
+  </>;
 }
 
 /** Stands in for the hidden scrollbar: a drag shows the month it is passing in a bubble beside it. */
@@ -248,7 +256,7 @@ function MediaVideo({ file, top, left, size, onOpen }: { file: MediaFile; top: n
 
 function MediaRow({ file, top, day, onPlay }: { file: MediaFile; top: number; day: Intl.DateTimeFormat; onPlay: () => void }) {
   const Icon = ICONS.find(([type]) => type.test(file.name))?.[1] ?? FileIcon;
-  const about = [file.size !== undefined && formatSize(file.size), file.sender, day.format(file.at)].filter(Boolean).join(" · ");
+  const about = [file.size !== undefined && formatSize(file.size), file.sender, isRealTime(file.at) && day.format(file.at)].filter(Boolean).join(" · ");
   return (
     <MediaOpen file={file} style={{ top }} className={ROW} row onPlay={onPlay}>
       <Icon aria-hidden="true" className="size-8 shrink-0 rounded-md bg-raised p-2 text-ink-secondary" />

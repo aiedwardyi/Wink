@@ -1,14 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { request } from "node:https";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TLSSocket } from "node:tls";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { statsRelayGap } from "../../scripts/check-stats-relay.mjs";
 import { STATS_SCHEMA_ID } from "../../shared/stats-schema-id.ts";
 import { STATS_MAX_BYTES, STATS_MAX_INFLATED } from "../../shared/usage-stats.ts";
 import { configSchema } from "../src/config.ts";
+import { installCountry } from "../src/install-country.ts";
 import { createLogger } from "../src/log.ts";
 import { STATS_PER_INSTALL_PER_DAY, StatsStore } from "../src/stats.ts";
 import { startRelay, type Harness } from "./fixtures.ts";
@@ -28,6 +31,7 @@ const batch = (patch: Record<string, unknown> = {}) => ({
 let h: Harness | undefined;
 const dirs: string[] = [];
 afterEach(async () => {
+  Reflect.deleteProperty(TLSSocket.prototype, "remoteAddress");
   vi.unstubAllGlobals();
   await h?.close();
   h = undefined;
@@ -108,6 +112,56 @@ describe("POST /v1/stats", () => {
     expect(await readFile(join(h.dataDir, "stats", `${TODAY}.ndjson`), "utf8")).not.toMatch(/127\.0\.0\.1|::1|peer|label/);
   });
 
+  it("stores each batch's peer country without exposing the address", async () => {
+    h = await startRelay({ stats: STATS, now: () => NOON });
+    const before = h.logs.length;
+    const expected = [];
+    for (const [peer, country] of [
+      ["81.218.1.1", "IL"],
+      ["2001:4860:4860::8888", "US"],
+      ["::ffff:1.1.1.1", "AU"],
+      ["192.0.2.42", undefined],
+    ] as const) {
+      Object.defineProperty(TLSSocket.prototype, "remoteAddress", { configurable: true, value: peer });
+      const sent = batch();
+      const res = await post(h, sent, { ...JSON_TYPE, "x-forwarded-for": "8.8.8.8" });
+      expect(res.status).toBe(200);
+      expect(reply(res)).toEqual({ ok: true, rejected: 0 });
+      expect(JSON.stringify(res.headers)).not.toContain(peer);
+      expected.push(country ? { ...sent, country } : sent);
+    }
+    expect(await lines(h.dataDir)).toStrictEqual(expected);
+    const raw = await readFile(join(h.dataDir, "stats", `${TODAY}.ndjson`), "utf8");
+    expect(raw).not.toMatch(/81\.218\.1\.1|2001:4860:4860::8888|1\.1\.1\.1|192\.0\.2\.42|8\.8\.8\.8/);
+    const day = await getDay(h, TODAY, READ_KEY);
+    expect(gunzipSync(day.body).toString("utf8")).toBe(raw);
+    expect(h.logs.slice(before)).toEqual([]);
+  });
+
+  it("looks up the peer without a network request", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const connect = vi.spyOn(Socket.prototype, "connect").mockImplementation(() => { throw new Error("offline"); });
+    try {
+      expect(installCountry("81.218.1.1")).toBe("IL");
+      expect(installCountry("2a02:ed0::1")).toBe("IL");
+      expect(connect).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      connect.mockRestore();
+    }
+  });
+
+  it.each(["", "YnJva2Vu"])("accepts uploads with an empty or broken country database (%s)", async (bytes) => {
+    vi.stubGlobal("WINK_COUNTRY_DB", bytes);
+    vi.resetModules();
+    const fresh = await import("./fixtures.ts");
+    h = await fresh.startRelay({ stats: STATS, now: () => NOON });
+    Object.defineProperty(TLSSocket.prototype, "remoteAddress", { configurable: true, value: "81.218.1.1" });
+    const sent = batch();
+    expect((await post(h, sent)).status).toBe(200);
+    expect(await lines(h.dataDir)).toEqual([sent]);
+  });
+
   it("takes a gzipped body", async () => {
     h = await startRelay({ stats: STATS, now: () => NOON });
     const sent = batch();
@@ -136,6 +190,7 @@ describe("POST /v1/stats", () => {
 
   it.each([
     ["an unknown envelope key", batch({ hostname: "DESKTOP-MINSU" }), "bad-stats"],
+    ["a client-supplied country", batch({ country: "IL" }), "bad-stats"],
     ["free text in the envelope", batch({ app: "C:\\Users\\minsu\\Wink" }), "bad-stats"],
     ["an account next to the install", batch({ account: "minsu@example.com" }), "bad-stats"],
     ["only events it does not know", batch({ events: [{ ...screen, name: "secret" }] }), "unknown-events"],
@@ -201,6 +256,25 @@ describe("GET /v1/stats/day", () => {
 });
 
 describe("StatsStore", () => {
+  it("keeps the accepted country through an append failure, restart and retry", async () => {
+    const s = await store(() => NOON);
+    const file = join(s.dir, "stats", `${TODAY}.ndjson`);
+    const legacy = batch();
+    await s.stats.submit(legacy);
+    await rename(file, file + ".saved");
+    const sent = batch();
+    await mkdir(file);
+    await expect(s.stats.submit(sent, "US")).rejects.toThrow();
+    await rmdir(file);
+    await rename(file + ".saved", file);
+    await s.stats.submit(sent, "IL");
+    await s.stats.close();
+    const again = await s.open();
+    await again.submit(sent, "AU");
+    await again.close();
+    expect(await lines(s.dir)).toEqual([legacy, { ...sent, country: "IL" }]);
+  });
+
   it("stops one install at its daily cap, also after a restart", async () => {
     const s = await store(() => NOON);
     for (let i = 0; i < STATS_PER_INSTALL_PER_DAY; i++) expect((await s.stats.submit(batch())).status).toBe(200);
@@ -248,8 +322,9 @@ describe("StatsStore", () => {
     let now = NOON;
     const s = await store(() => now);
     const sent = batch();
-    await s.stats.submit(sent);
+    await s.stats.submit(sent, "IL");
     const plain = await readFile(join(s.dir, "stats", `${TODAY}.ndjson`), "utf8");
+    expect(JSON.parse(plain).country).toBe("IL");
     now += DAY;
     await s.stats.tick();
     expect(await readdir(join(s.dir, "stats"))).toEqual([`${TODAY}.ndjson.gz`]);

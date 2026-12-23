@@ -1,35 +1,32 @@
-// Room details: People, Bots and the room itself, in the slot and look of Bot details.
+// Group details: the group's own info (name, picture, settings and join code), in the slot and look of Bot details.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LogOut, Pencil, X } from "lucide-react";
 
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
+import { DRAWER_PANEL_HEADER } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
 import { noteJoinedRoom, useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
 import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
-import { hostNests, joinedNests } from "@/lib/room-roster";
-import { isTeamRoom, joinedRoomBase, joinedSelection, roomPeople, roomPictureUrl, roomTeamBots, type TeamRoom } from "@/lib/team-rooms";
+import { hostRoomBase, isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { useStoreDispatch, type Group } from "@/state/store";
 
-import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea, SwitchRow } from "./BotDetailsRows";
+import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameActions } from "./RenameActions";
-import { useRoomAlerts } from "./RoomAlertsBell";
-import { RoomDetailsBots, RoomWhoAnswers, useBotsDraft } from "./RoomDetailsBots";
-import { HostPeople, JoinedPeople } from "./RoomDetailsPeople";
-import { RoomFolderRow, SearchChatRow } from "./RoomDetailsRows";
+import { AlertsRow, AutoTranslateRow } from "./RoomAlertsRow";
+import { RoomWhoAnswers } from "./RoomDetailsBots";
+import { HostInviteCode, JoinedInviteCode } from "./RoomDetailsPeople";
+import { RoomFolderRow, SearchChatRow, WhoAnswersRow } from "./RoomDetailsRows";
 import { RoomPicture, TeamRoomPicture } from "./RoomPicture";
 import { SaveStatus } from "./SaveStatus";
-import { JoinedBots } from "./RoomTeamBots";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
-
-const hostedRoom = (group: Group): group is TeamRoom => Boolean(group.hosted);
 
 export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?: Group; joinedId?: string; closing?: boolean }) {
   const { t } = useI18n();
@@ -40,7 +37,6 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
   const sections = useRef<Partial<Record<RoomDetailsSection, HTMLElement | null>>>({});
   const target = useRoomDetailsTarget();
   const joined = useLoadedJoinedRooms().find((room) => room.roomId === joinedId);
-  const draft = useBotsDraft();
 
   const close = () => {
     restoreFocusOnClose.current = true;
@@ -79,8 +75,6 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
     };
   }, [closing, dispatch]);
 
-  const peopleLabel = (count: number) => `${t("teamRoom.people")} (${count})`;
-  const botsLabel = (count: number) => `${t("chrome.bots")} (${count})`;
   const section = (id: RoomDetailsSection | "leave", label: string, children: ReactNode, titled = true) => (
     <section ref={(node) => void (id !== "leave" && (sections.current[id] = node))} data-room-details-section={id} aria-label={label} className="scroll-mt-4">
       {titled && <h3 className="mb-1.5 px-1 text-[12.5px] font-medium text-ink-secondary">{label}</h3>}
@@ -90,7 +84,7 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
 
   return (
     <aside ref={panelRef} data-room-details="" data-side-panel="" data-closing={closing || undefined} inert={closing} className="max-md:animate-panel-in md:animate-panel-slide relative z-20 flex h-full w-[400px] shrink-0 flex-col border-l border-hairline/40 bg-panel [&_:is(button:not(:disabled),summary)]:cursor-pointer md:data-closing:-ml-[400px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full">
-      <div className="flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0">
+      <div className={cn("flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0", DRAWER_PANEL_HEADER)}>
         <span className="text-[15px] font-semibold text-ink">{t("room.details")}</span>
         <button onClick={close} aria-label={t("room.closeDetails")} title={t("room.closeDetails")} className="flex size-7 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink max-md:size-11">
           <X size={15} />
@@ -98,16 +92,15 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5 pt-2">
         {group ? (
-          <>
-            {section("room", t("room.section"), <HostRoom group={group} phone={phone} />, false)}
-            {!group.dm && section("people", hostNests(group) ? `${peopleLabel(1 + roomPeople(group).length)} · ${botsLabel(group.memberIds.length + roomTeamBots(group).length)}` : peopleLabel(1 + roomPeople(group).length), <><HostPeople group={group} nested={hostNests(group) ? draft : undefined} />{hostNests(group) && <RoomWhoAnswers group={group} />}</>)}
-            {!group.dm && !hostNests(group) && section("bots", botsLabel(group.memberIds.length + roomTeamBots(group).length), <RoomDetailsBots group={group} draft={draft} />)}
-          </>
+          section("room", t("room.section"), <HostRoom group={group} phone={phone} />, false)
         ) : joined && (
           <>
-            {section("room", t("room.section"), <JoinedRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} picture={roomPictureUrl(joinedRoomBase(joined.roomId), joined.state?.picture)} retry={joined.link} canLeave={joined.status === "joined"} />, false)}
-            {joined.state && section("people", joinedNests(joined) ? `${peopleLabel(1 + joined.state.people.length)} · ${botsLabel((joined.state.bots?.length ?? 0) + (joined.state.teamBots?.length ?? 0))}` : peopleLabel(1 + joined.state.people.length), <JoinedPeople room={joined} nested={joinedNests(joined) ? draft : undefined} />)}
-            {joined.state?.teamBots && !joinedNests(joined) && section("bots", botsLabel((joined.state.bots?.length ?? 0) + joined.state.teamBots.length), <JoinedBots room={joined} draft={draft} />)}
+            {section("room", t("room.section"), (
+              <>
+                <JoinedRoom room={joined} />
+                <div className="mt-4"><JoinedInviteCode room={joined} /></div>
+              </>
+            ), false)}
             {joined.status === "joined" && section("leave", t("teamRoom.leave"), <LeaveRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} />, false)}
           </>
         )}
@@ -157,7 +150,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        {hostedRoom(group) && <TeamRoomPicture group={group} size={48} />}
+        {!group.dm && <TeamRoomPicture group={group} size={48} />}
         {name === null ? (
           <>
             <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{group.name}</span>
@@ -187,7 +180,6 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           </>
         )}
       </div>
-      {!group.dm && !hostedRoom(group) && <p data-room-photo-hint className="mt-1.5 px-1 text-[12.5px] text-ink-secondary">{t("room.photoAfterInvite")}</p>}
       <div className={cn(DETAILS_BOX, "mt-4")}>
         <div className={DETAILS_ROW}>
           <div className="relative mb-1.5 text-[14px] font-medium text-ink">
@@ -210,21 +202,32 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           {bulletin.length > BULLETIN_LIMIT && <div className="mt-1.5 text-[12px] text-danger">{t("room.bulletinTooLong")}</div>}
         </div>
         {!group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
+        {!group.dm && <RoomWhoAnswers group={group} />}
         <AlertsRow chat={group.id} />
+        {group.hosted && <AutoTranslateRow base={hostRoomBase(group.hosted.roomId)} />}
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
+      {!group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
     </>
   );
 }
 
-function JoinedRoom({ roomId, name, picture, retry, canLeave }: { roomId: string; name: string; picture?: string; retry?: unknown; canLeave: boolean }) {
+function JoinedRoom({ room }: { room: JoinedView }) {
+  const { roomId, state, link } = room;
+  const picture = roomPictureUrl(joinedRoomBase(roomId), state?.picture);
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        <RoomPicture src={picture} size={48} retry={retry} />
-        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{name}</span>
+        <RoomPicture src={picture} size={48} retry={link} />
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{state?.roomName}</span>
       </div>
-      {canLeave && <div className={cn(DETAILS_BOX, "mt-4")}><AlertsRow chat={joinedSelection(roomId)} /></div>}
+      {room.status === "joined" && (
+        <div className={cn(DETAILS_BOX, "mt-4")}>
+          <WhoAnswersRow group={{ defaultResponder: state?.answers ?? { kind: "mentions" } }} bots={state?.bots ?? []} />
+          <AlertsRow chat={joinedSelection(roomId)} />
+          <AutoTranslateRow base={joinedRoomBase(roomId)} />
+        </div>
+      )}
     </>
   );
 }
@@ -274,10 +277,4 @@ function LeaveRoom({ roomId, name }: { roomId: string; name: string }) {
       </Presence>
     </>
   );
-}
-
-function AlertsRow({ chat }: { chat: string }) {
-  const { t } = useI18n();
-  const { on, toggle } = useRoomAlerts(chat);
-  return <SwitchRow label={t("room.alerts")} aria={t(on ? "teamRoom.alertsOff" : "teamRoom.alertsOn")} on={on} onToggle={toggle} />;
 }

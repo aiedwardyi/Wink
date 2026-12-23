@@ -14,9 +14,11 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { findCliCandidates, refreshPathCache, splitCliString } from "../env-path.ts";
 import { clearVersionCache, cliRevision } from "../procs.ts";
 import { accountLaunch, type AccountContext } from "../account-policy.ts";
-import { MISSING_HOME, missingAccountHome } from "../accounts.ts";
+import { assertSafeAntigravityHome } from "../drivers/antigravity-home.ts";
+import { GEMINI_KEY_ENV } from "../gemini-key-mode.ts";
+import { loginHash, MISSING_HOME, missingAccountHome } from "../accounts.ts";
 import { EngineLogin, type LoginCapture, type SignInMode } from "../engine-login.ts";
-import { withWslProbeReason, withWslProbeSnapshot } from "../wsl-gate.ts";
+import { withWslProbeSnapshot } from "../wsl-gate.ts";
 import { warmPool as sharedWarmPool, type WarmPool } from "../drivers/warm-pool.ts";
 import { retiredEngineLabel } from "../../shared/model-selection.ts";
 import { shownLogin } from "../../shared/usage-identity.ts";
@@ -49,6 +51,7 @@ const PROBE_REVISION = 4;
 /** The part of a describe() row that costs process launches. */
 interface Probe {
   snapshot: ProviderSnapshot;
+  retainedSignIn?: boolean;
   cliCandidates: string[];
   models?: ModelCatalog;
 }
@@ -57,10 +60,14 @@ interface Probe {
 // Only rows read it; a sign-out compares a fresh answer. Cleared with the probe, so a new account starts unconfirmed.
 class Probes extends Map<InstanceId, Probe> {
   private confirmed = new Map<InstanceId, Pick<ProviderSnapshot, "authenticated" | "account">>();
-  override set(id: InstanceId, probe: Probe) {
+  override set(id: InstanceId, probe: Probe, restored = false) {
     const { state, authenticated, account } = probe.snapshot;
+    if (!restored) delete probe.retainedSignIn;
     if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
-    else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
+    else if (state === "available" && this.signedIn(id)) {
+      probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
+      probe.retainedSignIn = true;
+    }
     return super.set(id, probe);
   }
   override delete(id: InstanceId) { this.confirmed.delete(id); return super.delete(id); }
@@ -74,6 +81,7 @@ const BLOCKED: Probe = { snapshot: { state: "unavailable", authChecked: true }, 
 
 const savedProbeSchema = z.object({
   key: z.string(),
+  retainedSignIn: z.boolean().optional(),
   snapshot: z.object({
     state: z.enum(["available", "unavailable"]), reason: z.string().optional(),
     authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(), cliMissing: z.boolean().optional(),
@@ -117,16 +125,19 @@ function cliOfRaw(raw: unknown): string | undefined {
 
 export class ProviderRegistry {
   readonly logins = new EngineLogin();
+  readonly retiring = new Set<ProviderInstance>();
   // The sign-out in flight per instance; a press while one runs gets its answer.
   private signingOut = new Map<string, Promise<boolean | "changed">>();
   private logouts = new Map<string, Promise<unknown>>();
   private accounts = new Map<string, AccountContext>();
   private blockedAccounts = new Set<string>();
+  private accountHolds = new Map<string, Set<object>>();
   private checkingAccounts = new Set<string>();
   private unverifiedAccounts = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
   private userSignedOut?: (id: string) => boolean;
   private environmentByInstance = new Map<InstanceId, Record<string, string>>();
+  private loadedConfigs = new Map<InstanceId, InstanceConfigMap[string]>();
   private byId = new Map<InstanceId, RegistryEntry>();
   /** decoded per-instance `cli` overrides, for describe() — drivers spawn
    * from their own config; this map only reports what was configured */
@@ -137,7 +148,6 @@ export class ProviderRegistry {
   private blockedChecks = new Map<InstanceId, Probe>();
   private probing = new Map<InstanceId, Promise<Probe>>();
   private probedListeners = new Set<(instanceId: InstanceId) => void>();
-  private chatWork = new Map<InstanceId, number>();
   private helperWork = new Map<InstanceId, number>();
   private tracked = new WeakSet<ProviderInstance>();
   private driversByKind: Map<string, AnyProviderDriver>;
@@ -167,6 +177,9 @@ export class ProviderRegistry {
       try { saved = JSON.parse(readFileSync(join(this.cacheDir, "provider-probes.json"), "utf8")); } catch {}
     }
     const loaded = await Promise.all(Object.entries(configs).map(async ([instanceId, entry]) => {
+      const savedEntry: InstanceConfigMap[string] = { ...entry };
+      if (entry.environment) savedEntry.environment = { ...entry.environment };
+      this.loadedConfigs.set(instanceId, savedEntry);
       this.environmentByInstance.set(instanceId, entry.environment ?? {});
       if (entry.account) this.accounts.set(instanceId, entry.account);
       else this.accounts.delete(instanceId);
@@ -233,7 +246,7 @@ export class ProviderRegistry {
       this.retire(result.entry.instanceId);
       if (result.entry.live && result.incarnation) this.incarnations.set(result.entry.instanceId, result.incarnation);
       this.byId.set(result.entry.instanceId, result.entry);
-      result.entry.live?.setAccountBlocked?.(this.blockedAccounts.has(result.entry.instanceId));
+      result.entry.live?.setAccountBlocked?.(this.accountBlocked(result.entry.instanceId));
       const live = result.entry.live;
       if (live) this.trackWork(live);
       const driver = live && this.driversByKind.get(live.driverKind);
@@ -244,7 +257,7 @@ export class ProviderRegistry {
         ])).digest("hex");
         this.cacheKeys.set(result.entry.instanceId, key);
         const probe = savedProbeSchema.safeParse(saved?.[result.entry.instanceId]);
-        if (!this.accounts.has(result.entry.instanceId) && probe.success && probe.data.key === key) this.probed.set(result.entry.instanceId, probe.data);
+        if (!this.accounts.has(result.entry.instanceId) && probe.success && probe.data.key === key) this.probed.set(result.entry.instanceId, probe.data, true);
       }
       if (live?.modelsReady) {
         const ready = live.modelsReady
@@ -276,6 +289,33 @@ export class ProviderRegistry {
 
   get(instanceId: InstanceId): ProviderInstance | null {
     return this.byId.get(instanceId)?.live ?? null;
+  }
+
+  geminiAuthChanged(id: string, next: InstanceConfigMap[string] | undefined) {
+    const current = this.loadedConfigs.get(id);
+    const key = z.object({ auth: z.literal("key") });
+    return current?.driver === "antigravityAgent" && next?.driver === current.driver && !current.account && !next.account
+      && key.safeParse(current.config).success !== key.safeParse(next.config).success;
+  }
+
+  /** Reload a key-mode default Gemini instance onto Google login when an added row takes Main without a server hook. */
+  async leaveGeminiKeyMode(instanceId: InstanceId): Promise<boolean> {
+    const live = this.get(instanceId);
+    if (!live || live.driverKind !== "antigravityAgent" || live.account || live.adapter.capabilities.rateLimits !== false) return false;
+    const saved = this.loadedConfigs.get(instanceId);
+    if (!saved) return false;
+    const environment = { ...saved.environment };
+    delete environment[GEMINI_KEY_ENV];
+    const parsed = z.looseObject({ auth: z.string().optional() }).safeParse(saved.config);
+    let config = saved.config;
+    if (parsed.success) {
+      const next = { ...parsed.data };
+      delete next.auth;
+      config = next;
+    }
+    await this.load({ [instanceId]: { ...saved, config, environment } });
+    await live.dispose().catch(() => {});
+    return true;
   }
 
   private trackWork(instance: ProviderInstance) {
@@ -313,9 +353,23 @@ export class ProviderRegistry {
       this.blockedAccounts.delete(id);
       this.blockedChecks.delete(id);
     }
-    this.get(id)?.setAccountBlocked?.(blocked);
+    this.get(id)?.setAccountBlocked?.(this.accountBlocked(id));
   }
-  accountBlocked(id: string) { return this.blockedAccounts.has(id); }
+  /** Keeps new work off an account while one press needs it still. Only the returned release ends this hold, and it never touches the account's own state. */
+  holdAccount(id: string): () => void {
+    const hold = {};
+    const holds = this.accountHolds.get(id) ?? new Set<object>();
+    this.accountHolds.set(id, holds.add(hold));
+    this.get(id)?.setAccountBlocked?.(true);
+    return () => {
+      if (!holds.delete(hold)) return;
+      if (!holds.size) this.accountHolds.delete(id);
+      this.get(id)?.setAccountBlocked?.(this.accountBlocked(id));
+    };
+  }
+  accountBlocked(id: string) { return this.ownBlock(id) || this.accountHolds.has(id); }
+  /** The account's own state, whatever a press holds. */
+  ownBlock(id: string) { return this.blockedAccounts.has(id); }
   /** Blocked like blockAccount until its check answers, but reads as checking: the saved sign-in is not known to be gone. */
   checkAccount(id: string) {
     this.probing.delete(id);
@@ -351,16 +405,14 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
-  inactiveSubscription(id: string) { return this.known(id)?.snapshot.reason === "inactive_subscription"; }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
-  private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
+  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
     const probe = this.probed.get(id);
     if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
-    const { authenticated, account } = answer;
-    const reason = "reason" in answer ? answer.reason : probe.snapshot.reason;
-    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason } });
+    const retained = live.driverKind === "claudeAgent" && probe.retainedSignIn;
+    if (!retained && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }
@@ -380,29 +432,23 @@ export class ProviderRegistry {
     const entry = this.byId.get(id);
     if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }, true));
   }
-  accountAvailable(id: string, confirmed = false) {
+  // Private admission evidence. Public rows and the on-disk probe cache omit identity.
+  accountSnapshot(id: string) { return this.known(id)?.snapshot; }
+  accountAvailable(id: string, confirmed = false) { return !this.accountHolds.has(id) && this.accountSignedIn(id, confirmed); }
+  /** As accountAvailable, also while a press holds the account. */
+  accountSignedIn(id: string, confirmed = false) {
     const snapshot = this.probed.get(id)?.snapshot;
-    return Boolean(this.get(id)?.enabled) && !this.accountBlocked(id) && snapshot?.state !== "unavailable" &&
+    return Boolean(this.get(id)?.enabled) && !this.ownBlock(id) && snapshot?.state !== "unavailable" &&
       (confirmed ? snapshot?.authenticated === true : snapshot?.authenticated !== false);
   }
   accountBusy(id: string) { return this.accountBusyReason(id) !== undefined; }
-  retainChatAccount(id: InstanceId) {
-    if (this.accountBlocked(id)) throw new Error("Account authentication is unavailable");
-    this.chatWork.set(id, (this.chatWork.get(id) ?? 0) + 1);
-    return () => {
-      const remaining = this.chatWork.get(id)! - 1;
-      if (remaining) this.chatWork.set(id, remaining);
-      else this.chatWork.delete(id);
-    };
-  }
   accountBusyReason(id: string) {
-    if (this.chatWork.has(id)) return "chat turn";
+    // Where checks and the logout share one line, a running check holds nothing: the logout waits its turn.
+    if (this.probing.has(id) && !this.queuesSignOut(id)) return "sign-in check";
+    if (this.modelRefreshInFlight.has(id)) return "model refresh";
     if (this.helperWork.has(id)) return `${this.helperWork.get(id)} helper call${this.helperWork.get(id) === 1 ? "" : "s"}`;
     if (this.logins.state(id) === "pending") return "pending sign-in";
     if (this.get(id)?.accountBusy?.() === true) return "engine turn or helper";
-    // A check sharing the login's queue already runs ahead of sign-out.
-    if (this.probing.has(id) && !this.queuesSignOut(id)) return "sign-in check";
-    if (this.modelRefreshInFlight.has(id)) return "model refresh";
   }
   /** Its sign-out waits in the login's line of checks, which may take as long as a check does. */
   queuesSignOut(id: string) { return Boolean(this.get(id)?.afterSignInCheck); }
@@ -471,6 +517,7 @@ export class ProviderRegistry {
     const entry = this.byId.get(instanceId);
     const kind = entry?.live?.driverKind ?? entry?.shadow?.driverKind;
     const login = kind ? this.driversByKind.get(kind)?.install?.login : undefined;
+    if (kind === "antigravityAgent" && (process.platform === "win32" || this.accounts.has(instanceId))) return "code";
     return device || Boolean(login?.deviceArgs && login.deviceArgs.join("\0") === login.args.join("\0")) ? "code" : "browser";
   }
 
@@ -479,14 +526,18 @@ export class ProviderRegistry {
     if (!config || this.signingOut.has(instanceId)) return null;
     this.holdIdentity(instanceId, "sign-in");
     const login = config.install?.login;
-    const args = device ? login?.deviceArgs : login?.args;
+    const google = config.engine === "antigravityAgent" ? config.account : undefined;
+    if (google) assertSafeAntigravityHome(google.home);
+    const mode = this.signInMode(instanceId, device);
+    const useDevice = device || (!google && config.engine === "antigravityAgent" && mode === "code");
+    const args = google ? ["login", "--no-browser"] : useDevice ? login?.deviceArgs : login?.args;
     if (!args) return null;
-    const env = device ? { ...config.env, ...login?.deviceEnv } : config.env;
-    const paste = device || config.engine === "claudeAgent";
+    const env = useDevice ? { ...config.env, ...login?.deviceEnv } : config.env;
+    const paste = useDevice || Boolean(google) || config.engine === "claudeAgent";
     const signInEnded = await this.get(instanceId)?.signingIn?.();
     let capture: LoginCapture;
     try {
-      const mode = this.signInMode(instanceId, device);
+      if (google) assertSafeAntigravityHome(google.home);
       // A code-only CLI started on this PC opens nothing, so Wink opens its link there as the other engines' CLIs do.
       capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode, ...(verify ? { verify } : {}), openLink: !device && mode === "code" });
     } catch (error) {
@@ -530,8 +581,8 @@ export class ProviderRegistry {
     return this.signingOut.has(instanceId);
   }
 
-  /** `login` is the sign-in the pressed row showed (shownLogin): the logout runs only when a check that ends after the press finds it, else "changed". */
-  async signOut(instanceId: InstanceId, login?: string | null): Promise<boolean | "changed" | null> {
+  /** Only a fresh check matching the pressed row's login hash may end that sign-in. */
+  async signOut(instanceId: InstanceId, expectedHash?: string): Promise<boolean | "changed" | null> {
     const config = this.loginConfig(instanceId);
     if (!config?.install?.logout) return null;
     // A second press (another client, the phone, a reload, a retry) waits for the running sign-out and gets its answer.
@@ -541,18 +592,19 @@ export class ProviderRegistry {
     const shared = new Promise<boolean | "changed">((resolve) => { join = resolve; });
     shared.catch(() => undefined);
     this.signingOut.set(instanceId, shared);
-    const out = this.signOutOnce(instanceId, config, config.install.logout, login);
+    const out = this.signOutOnce(instanceId, config, config.install.logout, expectedHash);
     join(out);
     return out;
   }
 
-  private async signOutOnce(instanceId: InstanceId, config: NonNullable<ReturnType<ProviderRegistry["loginConfig"]>>, logout: string[], login?: string | null) {
+  private async signOutOnce(instanceId: InstanceId, config: NonNullable<ReturnType<ProviderRegistry["loginConfig"]>>, logout: string[], expectedHash?: string) {
     const since = this.holdIdentity(instanceId, "sign-out");
     try {
       await this.logins.cancel(instanceId);
       const checked = this.get(instanceId);
       // One logout helper per engine at a time, as the account queue kept them before sign-outs waited on their checks.
       const logOut = () => {
+        if (config.account && config.engine === "antigravityAgent") return checked?.signOutWithoutCli?.(undefined) ?? Promise.resolve(false);
         const run = (this.logouts.get(config.engine) ?? Promise.resolve()).then(async () => {
           await this.logins.start(instanceId, config.cli, logout, config.env, [], { scope: config.engine, account: config.account, mode: "sign-out" });
           await this.logins.wait(instanceId);
@@ -563,13 +615,14 @@ export class ProviderRegistry {
       };
       // A check's own answer, never the row: the row keeps its last answer through a check that could not tell.
       const shown = async (now: Pick<ProviderSnapshot, "authenticated" | "account">) => {
-        if (login === undefined || shownLogin({ authenticated: now.authenticated, account: now.account }) === login) return logOut();
+        const current = shownLogin({ authenticated: now.authenticated, account: now.account });
+        if (expectedHash === undefined || loginHash(current) === expectedHash) return logOut();
         console.warn(`accounts: sign-out of ${instanceId} refused, its sign-in ${now.authenticated === undefined ? "could not be read" : "is not the one shown"}`);
         if (checked && now.authenticated !== undefined) this.signInChanged(instanceId, checked, now);
         return "changed" as const;
       };
       const ran = checked?.afterSignInCheck ? await checked.afterSignInCheck(shown)
-        : login === undefined ? await logOut() : await shown(await checked?.snapshot({ refresh: true }).catch(() => ({})) ?? {});
+        : expectedHash === undefined ? await logOut() : await shown(await checked?.snapshot({ refresh: true }).catch(() => ({})) ?? {});
       if (ran === "changed") { this.settleIdentity(instanceId, since); return ran; }
       let success = ran;
       const signingOut = this.get(instanceId);
@@ -684,6 +737,7 @@ export class ProviderRegistry {
     this.byId.delete(instanceId);
     this.cliByInstance.delete(instanceId);
     this.environmentByInstance.delete(instanceId);
+    this.loadedConfigs.delete(instanceId);
     this.accounts.delete(instanceId);
     this.blockedAccounts.delete(instanceId);
     this.checkingAccounts.delete(instanceId);
@@ -834,7 +888,7 @@ export class ProviderRegistry {
       });
     }
     const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
-    if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
+    if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? (this.ownBlock(id) ? BLOCKED : CHECKING));
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
         // Identity observation must not count its own completed probe as live work.
@@ -904,7 +958,7 @@ export class ProviderRegistry {
         else {
           const refresh = (async () => {
             try {
-              await withWslProbeReason(opts?.rescan ? "rescan" : "passive", () => inst.refreshModels!());
+              await inst.refreshModels!();
             } finally {
               if (this.byId.get(inst.instanceId)?.live === inst) {
                 this.modelRefreshAt.set(inst.instanceId, this.now());
@@ -939,9 +993,13 @@ export class ProviderRegistry {
     const snapshot = { ...probe.snapshot };
     delete snapshot.accountIdentity;
     delete snapshot.accountAuthenticated;
+    if (driver?.driverKind === "claudeAgent" && probe.retainedSignIn) snapshot.retainedSignIn = true;
     // Every row shows the last confirmed sign-in, whatever this check found of the CLI.
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
-    if (snapshot.authenticated === undefined && confirmed !== undefined) snapshot.authenticated = confirmed;
+    if (snapshot.authenticated === undefined && confirmed !== undefined) {
+      snapshot.authenticated = confirmed;
+      if (!confirmed) delete snapshot.authChecked;
+    }
     if (entry.shadow) {
       const models: ModelCatalog = { default: "", options: [] };
       return {
@@ -984,6 +1042,7 @@ export class ProviderRegistry {
         images: inst.adapter.capabilities.images === true,
         effortLevels: inst.adapter.capabilities.effortLevels,
         queueing: inst.adapter.capabilities.queueing === true,
+        interruptOnSend: inst.adapter.capabilities.interruptOnSend === true,
         localComputerMcp: inst.adapter.capabilities.localComputerMcp === true,
         askApproval: inst.adapter.capabilities.askApproval !== false,
         approvalReview: inst.reviewPermission !== undefined,
@@ -1001,7 +1060,8 @@ export class ProviderRegistry {
   async disposeAll() {
     await this.logins.dispose();
     this.environmentByInstance.clear();
-    await Promise.allSettled(this.instances().map((i) => i.dispose()));
+    await Promise.allSettled([...this.instances(), ...this.retiring].map((i) => i.dispose()));
+    this.retiring.clear();
     await this.warmPool.closeAll("exit", { final: true });
     this.byId.clear();
     this.cliByInstance.clear();

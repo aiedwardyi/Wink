@@ -1,12 +1,14 @@
-import { activeWorker } from "./worker-state.ts";
+import { activeWorker, liveTurn } from "./worker-state.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
-import { parseWorkerLabel, workerRuns, type WorkerRun, type WorkerShownState } from "./worker-runs.ts";
+import { parseWorkerLabel, workerRuns, workerProvider, type WorkerShownState } from "./worker-runs.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
 /** An unresolved wait can have its own row without adding another pane. */
-export const openWorkerCount = (runs: readonly { run?: WorkerRun; state: WorkerShownState }[], panes?: ReadonlySet<string> | null): number =>
-  runs.some(({ run }) => run?.keepInList) ? runs.length : panes?.size ?? runs.length;
+export function openWorkerCount(runs: readonly { state: WorkerShownState; run?: { sessionId: string | null } }[], panes?: ReadonlySet<string> | null): number {
+  if (!panes) return runs.length;
+  return runs.filter(({ run }) => run?.sessionId).length;
+}
 
 function workerStatusText(runs: readonly { state: WorkerShownState }[], t: Translate): string {
   if (!runs.some(({ state }) => activeWorker(state))) return "";
@@ -21,7 +23,7 @@ export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], 
   const names = new Map<string, WorkerShownState>();
   for (const run of runs) {
     const key = `${run.botId ?? ""}:${run.sessionId ?? run.pane8 ?? run.id}`;
-    const state = panes.get(key) ?? run.state;
+    const state = panes.get(key) ?? (run.state === "done" && !run.remote && liveTurn(undefined, run.activity) || run.state);
     panes.set(key, state);
     if (!names.has(run.nick)) names.set(run.nick, state);
     for (const { note } of run.notes) {
@@ -29,5 +31,8 @@ export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], 
       if (nick && !names.has(nick)) names.set(nick, state);
     }
   }
-  return workerStatusText(labels.map(label => ({ state: names.get(parseWorkerLabel(label).nick ?? "") ?? "unknown" })), t);
+  return workerStatusText(labels.flatMap(label => {
+    const { model, nick } = parseWorkerLabel(label);
+    return workerProvider(model) === "script" ? [] : [{ state: names.get(nick ?? "") ?? "working" }];
+  }), t);
 }

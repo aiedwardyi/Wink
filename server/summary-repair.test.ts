@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
-import { prepareModelContext } from "./context-compaction.ts";
-import { buildTurnContext } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
@@ -57,6 +55,9 @@ function fallbackThread(prefix: string, text = "work item"): Message[] {
 
 const day = `${String(new Date(1_000).getMonth() + 1).padStart(2, "0")}-${String(new Date(1_000).getDate()).padStart(2, "0")}`;
 const BLOCK = [TYPED_VALUES_HEADER, ...[10, 12, 14].map((index) => `- ${day} work item ${index}`)].join("\n");
+const afterGood = (text: string) => expect.stringMatching(new RegExp(
+  `^\\[Summary part, up to [^\\]\\n]+\\]\\ngood summary\\n\\n\\[Summary part, [^\\]\\n]+\\]\\n${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+));
 
 function setup(generateText?: (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>) {
   const threads = new Map<string, Message[]>();
@@ -146,17 +147,14 @@ describe("summary repair queue", () => {
   });
 
   it("keeps a sibling summary eligible after exhaustion on its shared fallback", async () => {
-    const { threads, repair } = setup(async () => { throw new Error("unavailable"); });
-    const shared = fallbackThread("a");
+    const { threads, repair } = setup(async () => "SUMMARY\nrepaired");
+    const shared = fallbackThread("a", "x".repeat(6_000));
     const branch = (id: string) => [...shared, message(id + "21", "more work"),
       compaction(id, row("a", { coveredThroughId: "am20", firstKeptId: id + "21", previousCompactionId: "acf" }))];
     const original = branch("left");
     threads.set("t", original);
-    for (const wait of [0, 10 * MINUTE, 60 * MINUTE]) {
-      await vi.advanceTimersByTimeAsync(wait);
-      repair.onSettled("bot", "t");
-      await repair.idle();
-    }
+    repair.onSettled("bot", "t");
+    await repair.idle();
     const next = branch("right");
     expect(repair.gaveUp(original)).toBe(true);
     expect(repair.gaveUp(next)).toBe(false);
@@ -180,7 +178,7 @@ describe("summary repair queue", () => {
     calls[1]!.resolve("SUMMARY\nrepaired b");
     await repair.idle();
 
-    expect(appended.map((item) => [item.threadId, item.compaction.summary])).toEqual([["ta", `repaired a\n\n${BLOCK}`], ["tb", `repaired b\n\n${BLOCK}`]]);
+    expect(appended.map((item) => [item.threadId, item.compaction.summary])).toEqual([["ta", afterGood(`repaired a\n\n${BLOCK}`)], ["tb", afterGood(`repaired b\n\n${BLOCK}`)]]);
   });
 
   it("stops after three runs per fallback with 10 and 60 minute backoff", async () => {
@@ -252,17 +250,17 @@ describe("summary repair queue", () => {
     await repair.idle();
 
     expect(generateText).toHaveBeenCalledOnce();
-    expect(appended.map((item) => item.compaction.summary)).toEqual([`repaired summary\n\n${BLOCK}`]);
+    expect(appended.map((item) => item.compaction.summary)).toEqual([afterGood(`repaired summary\n\n${BLOCK}`)]);
   });
 
-  it("repairs to a summary equal to the model text when the chat has no typed values", async () => {
+  it("repairs to the last summary and the model text, with no block, when the chat has no typed values", async () => {
     const { threads, appended, repair } = setup(vi.fn(async () => "SUMMARY\nrepaired summary"));
     threads.set("t", fallbackThread("x").map((item) => (item.kind === "text" ? { ...item, text: "work item" } : item)));
 
     repair.onSettled("bot", "t");
     await repair.idle();
 
-    expect(appended.map((item) => item.compaction.summary)).toEqual(["repaired summary"]);
+    expect(appended.map((item) => item.compaction.summary)).toEqual([afterGood("repaired summary")]);
   });
 
   it("drops a finished repair when a newer compaction or rewind replaced the target", async () => {
@@ -289,34 +287,19 @@ describe("summary repair queue", () => {
     expect(appended).toEqual([]);
   });
 
-  it("repairs all eight batches before replaying the saved row", async () => {
-    const seen: string[] = [];
-    const generateText = vi.fn(async (prompt: string) => {
-      await vi.advanceTimersByTimeAsync(70_000);
-      const name = /Batch [a-h]/.exec(prompt.split("<new_history>")[1]!)![0];
-      seen.push(name);
-      return "SUMMARY\n" + seen.join(", ");
-    });
+  it("gives up on a fallback too large to repair, and says so", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nrepaired");
     const { threads, appended, repair } = setup(generateText);
-    threads.set("t", [
-      ...[..."abcdefgh"].map(letter => message(letter, "Batch " + letter + " " + "x".repeat(3900))),
-      message("tail", "the latest question"),
-      compaction("fallback", row("", { summary: NOTICE, coveredThroughId: "h", firstKeptId: "tail", sourceMessageCount: 8 })),
-    ]);
+    threads.set("t", fallbackThread("a", "x".repeat(6_000)));
     expect(repair.gaveUp(threads.get("t")!)).toBe(false);
 
     repair.onSettled("bot", "t");
     await repair.idle();
 
-    const ready = await prepareModelContext({ messages: threads.get("t")!, contextWindow: 8192, taskRecordText: "Goal" });
-    if (ready.status !== "ready") throw new Error(ready.status);
-    const { turnText } = buildTurnContext({ text: "continue", transcript: ready.transcript, fresh: true, rewound: false, replaysNatively: false });
-    for (const letter of "abcdefgh") expect(turnText).toContain("Batch " + letter);
-    expect(turnText).toContain("the latest question");
-    expect(turnText).not.toContain(NOTICE);
-    expect(generateText).toHaveBeenCalledTimes(8);
-    expect(appended).toHaveLength(1);
-    expect(repair.gaveUp(threads.get("t")!)).toBe(false);
+    expect(generateText).not.toHaveBeenCalled();
+    expect(appended).toEqual([]);
+    expect(repair.gaveUp(threads.get("t")!)).toBe(true);
+    expect(repair.gaveUp(fallbackThread("b"))).toBe(false);
   });
 
   it("keeps a fallback reserved while its last run can still land", async () => {
@@ -398,7 +381,7 @@ describe("summary repair queue", () => {
     second.threads.set("t", first.threads.get("t")!);
     second.repair.onSettled("bot", "t");
     await second.repair.idle();
-    expect(second.appended.map((item) => item.compaction.summary)).toEqual([`repaired summary\n\n${BLOCK}`]);
+    expect(second.appended.map((item) => item.compaction.summary)).toEqual([afterGood(`repaired summary\n\n${BLOCK}`)]);
   });
 
   it("logs no prompt or summary text", async () => {

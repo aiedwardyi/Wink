@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { workerReportText } from "./drivers/terminal-proxy.ts";
 import type { RateLimitsMap, RateLimitsReport } from "./rate-limits-store.ts";
-import { createSpawnUsage, spawnEngine } from "./spawn-usage.ts";
+import { createSpawnUsage, createStaleRefresh, spawnEngine } from "./spawn-usage.ts";
 
 const NOW = new Date(2026, 9, 25, 12, 30).getTime();
 const RESET = new Date(2026, 9, 25, 13, 40).getTime();
@@ -141,8 +141,37 @@ describe("createSpawnUsage", () => {
   it("is wired to the bot's own spawn-usage route", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const route = source.slice(source.indexOf('path === "/api/internal/spawn-usage"'));
-    const handler = route.slice(0, route.indexOf("\n      }\n"));
-    expect(handler).toContain('const command = String(body.command ?? "");');
-    expect(handler).toContain("accounts.snapshot.length ? {} : await spawnUsage(command)");
+    expect(route.slice(0, route.indexOf("\n      }\n"))).toContain("spawnUsage(String(body.command ?? \"\"))");
+  });
+});
+
+describe("a used-up reading", () => {
+  it.each([[100, 40, "five_hour"], [40, 100, "seven_day"], [100, 100, "seven_day"], [40, 40, undefined]])("5h %s and weekly %s percent used gives %s", async (session, weekly, spent) => {
+    expect((await setup(reading(session, weekly)).check(CODEX)).spent).toBe(spent);
+  });
+
+  it("counts only a fresh reading and a live window", async () => {
+    expect((await setup(reading(100, 100, NOW - 6 * 60_000)).check(CODEX)).spent).toBeUndefined();
+    expect((await setup(reading(100, 40, NOW - 60_000, NOW - 1)).check(CODEX)).spent).toBeUndefined();
+  });
+});
+
+describe("createStaleRefresh", () => {
+  it("refreshes every reading older than 5 minutes at once, each within the cap", async () => {
+    vi.useFakeTimers({ now: NOW });
+    const old = reading(10, 10, NOW - 6 * 60_000);
+    const rateLimits: RateLimitsMap = new Map([["old", old], ["slow", old], ["new", reading(10, 10)]]);
+    const refresh = vi.fn<Refresh>(async (id) => id === "slow" ? new Promise(() => {}) : { report: reading(20, 20, NOW) });
+    const save = vi.fn();
+    let done = false;
+    const pending = createStaleRefresh({ rateLimits, save, refresh, now: () => NOW })(["old", "slow", "new", "missing"]).then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(refresh.mock.calls.map(([id]) => id)).toEqual(["old", "slow"]);
+    expect(rateLimits.get("old")?.windows[0].usedPercent).toBe(20);
+    expect(rateLimits.get("slow")).toBe(old);
+    expect(save).toHaveBeenCalledWith("old", reading(20, 20, NOW));
   });
 });

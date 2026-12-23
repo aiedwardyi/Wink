@@ -7,6 +7,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, SKIN_CHANGE_EVENT, applySkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
+import astraDarkTall from "@/assets/astra-dark-tall.webp";
+import astraTall from "@/assets/astra-tall.webp";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -14,23 +16,26 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { trackScreen } from "@/lib/usage-stats";
 import { startScene, type SceneHost } from "@/scenes/scene-host";
 import { sceneOf, type SceneId } from "./ChatScene";
+import { useWaveCovered } from "./use-wave-ready";
 import { startTogether } from "./mini-scene-batch";
 import { Section } from "./SettingsPrimitives";
 import { Fold } from "./Fold";
 
 // New badges and featured placement are independent. A new release must not grow the front rows.
-const NEW_SKIN_IDS: readonly SkinId[] = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
+const NEW_SKIN_IDS: readonly SkinId[] = ["sky-palace", "event-horizon", "terminal-gray", "glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
 const FEATURED_SKIN_IDS: readonly SkinId[] = [
   "glass-waves", "samurai-ink", "warp", "snow-night",
   "precision-arcade", "github-dimmed", "astra-dark", "terminal",
   "astra", "precision-arcade-light", "atelier", "ledger",
 ];
 
+const WAVE_STILLS: Partial<Record<SkinId, string>> = { astra: astraTall, "astra-dark": astraDarkTall };
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 
 /** An animated theme's own scene, looping while its tile is visible; a still tile under reduced motion. */
 function MiniScene({ scene }: { scene: SceneId }) {
   const layer = useRef<HTMLDivElement>(null);
+  const covered = useWaveCovered(scene === "astra");
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     // Pausing offscreen loops still holds GPU contexts that can evict the first tile when chat starts.
@@ -43,7 +48,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
   useEffect(() => {
     const el = layer.current;
     const tile = el?.closest<HTMLElement>("[data-skin]");
-    if (!visible || !el || !tile) return;
+    if (covered || !visible || !el || !tile) return;
     let live = true;
     let host: SceneHost | undefined;
     // A phone lays the scene out at its still's size; it covers the thread as the still does (scenes.css). Layout sizes: ancestors may be mid-transform.
@@ -56,7 +61,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
     fit.observe(el.parentElement!);
     // A phone's still is the scene's own first canvas, drawn as a canvas in the scene's layer: an image there lands on other subpixels.
     let still: HTMLCanvasElement | undefined;
-    const url = window.matchMedia?.("(orientation: portrait)").matches ? (STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
+    const url = window.matchMedia?.("(orientation: portrait)").matches ? (WAVE_STILLS[tile.dataset.skin as SkinId] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
     if (url) {
       const image = new Image();
       image.src = url;
@@ -107,7 +112,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
       still?.remove();
       delete el.dataset.still;
     };
-  }, [scene, visible]);
+  }, [scene, visible, covered]);
   return <div ref={layer} data-mini-scene={scene} />;
 }
 
@@ -117,7 +122,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
  * accent on purpose — a skin is mostly judged by where its colour lands, and a
  * single dot was too small to judge.
  */
-export function Miniature({ skin, still = false }: { skin: SkinId; still?: boolean }) {
+function Miniature({ skin }: { skin: SkinId }) {
   const scene = sceneOf(skin);
   return (
     <div
@@ -143,7 +148,7 @@ export function Miniature({ skin, still = false }: { skin: SkinId; still?: boole
       </div>
       {/* thread */}
       <div data-mini-thread="" className="relative isolate flex min-w-0 flex-1 flex-col gap-[4px] p-[6px]">
-        {scene && !still && <MiniScene scene={scene} />}
+        {scene && <MiniScene scene={scene} />}
         <span className="h-[13px] w-[62%] self-end rounded-md bg-bubble-user" />
         <div className="flex w-[88%] flex-col gap-[3px] rounded-md bg-card p-[4px]">
           <span className="h-[2px] w-full rounded-full bg-ink/45" />
@@ -179,17 +184,13 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
   const [active, setActive] = useState<SkinId>(
     () => (document.documentElement.dataset.skin as SkinId) || readSkin(),
   );
-  const [expanded, setExpanded] = useState(false);
   // A theme picked from the open fold stays put until the fold closes, so keyboard focus is not lost.
   const [openSkin, setOpenSkin] = useState<SkinId | null>(null);
+  const expanded = openSkin !== null;
+  const opening = useRef<"manual" | "reveal" | null>(null);
   const moreId = useId();
   const more = useRef<HTMLDivElement>(null);
   const [tried, setTried] = useState(readTriedSkins);
-  useEffect(() => {
-    if (!reveal?.length) return;
-    const tile = grid.current?.querySelector(reveal.map((id) => `[data-skin-tile="${id}"]`).join(", "));
-    tile?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "instant" : "smooth" });
-  }, [reveal]);
 
   // The theme-cycle hotkey calls applySkin() directly, outside this
   // component's own onClick - without this, the checkmark would go stale.
@@ -214,6 +215,29 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
     }
   }
   const extra = OFFERED_SKINS.filter((skin) => !featured.includes(skin));
+
+  const scrollToRequest = () => {
+    if (!reveal?.length) return;
+    const tile = grid.current?.querySelector(reveal.map((id) => `[data-skin-tile="${id}"]`).join(", "));
+    tile?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "instant" : "smooth" });
+  };
+  useEffect(() => {
+    if (opening.current === "reveal") return;
+    const target = reveal?.length === 1 ? reveal[0] : null;
+    if (target === "event-horizon" && (!expanded || opening.current === "manual") && extra.some((skin) => skin.id === target)) {
+      opening.current = "reveal";
+      setOpenSkin(pinned);
+    } else {
+      scrollToRequest();
+    }
+  }, [reveal]);
+
+  const onOpened = () => {
+    if (opening.current === "reveal") scrollToRequest();
+    else revealOnOpen(more.current?.querySelector<HTMLElement>("[data-skin-tile]") ?? null);
+    opening.current = null;
+  };
+
   const groups = (skins: typeof SKINS) => [
     { key: "settings.skin.animated", skins: skins.filter((skin) => skin.animated) },
     { key: "settings.skin.dark", skins: skins.filter((skin) => !skin.animated && !LIGHT_SKIN_IDS.has(skin.id)) },
@@ -272,7 +296,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         aria-controls={moreId}
         onClick={() => {
           if (!expanded) trackScreen("settings-more-themes");
-          setExpanded(!expanded);
+          opening.current = expanded ? null : "manual";
           setOpenSkin(expanded ? null : active);
         }}
         className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-hairline/60 px-3 py-2 text-left text-[13px] font-medium text-ink hover:bg-control/50"
@@ -280,7 +304,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         {t("settings.skin.more", { count: extra.length })}
         <ChevronDown size={16} className={cn("shrink-0 transition-transform", expanded && "rotate-180")} />
       </button>
-      <Fold open={expanded} id={moreId} className="-mt-4" onOpened={() => revealOnOpen(more.current?.querySelector<HTMLElement>("[data-skin-tile]") ?? null)}>
+      <Fold open={expanded} id={moreId} className="-mt-4" onOpened={onOpened}>
         <div ref={more} className="flex flex-col gap-4 pt-4">{renderGroups(extra)}</div>
       </Fold>
     </div>

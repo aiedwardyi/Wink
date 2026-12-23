@@ -101,6 +101,15 @@ describe("resume argv", () => {
     expect(seen).toMatchObject({ resume: { blocked: "FIX-B which key?" } });
   });
 
+  it("hands a reopened worker the new message instead of its old card", async () => {
+    const resume: WorkerResume = { engine: "claude", nativeId: ID, accountId: "claude", accountGeneration: 0, template: { executable: "claude", args: ["task"] }, asked: "And the docs?" };
+    expect(resumeArgs(resume)).toEqual(["-r", ID, "Wink closed this terminal after your report and opened this conversation again. New message: And the docs?"]);
+    expect(resumeArgs({ ...resume, engine: "codex", template: { executable: "codex", args: ["task"] } })).toEqual(["resume", ID, expect.stringContaining("New message: And the docs?")]);
+    const launch = vi.fn<Parameters<typeof workerLaunchResponse>[3]>(async () => null);
+    await workerLaunchResponse({ url: "http://127.0.0.1:9", token: "t" }, "t", { botId: "bot", command: "", environment: {}, resume }, launch);
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ resume: expect.objectContaining({ asked: "And the docs?" }) }));
+  });
+
   it("rejects invalid identities and unknown flags instead of guessing their arity", () => {
     const resume: WorkerResume = { engine: "claude", nativeId: ID, accountId: "claude", accountGeneration: 0, template: { executable: "claude", args: ["--unknown", "value", "task"] } };
     expect(() => resumeArgs(resume)).toThrow("Unsupported");

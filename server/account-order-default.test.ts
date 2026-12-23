@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { UsageBoard, UsageBoardAccount } from "../src/lib/usage-board.ts";
 import { CODE_FIX_INSTRUCTIONS } from "./code-fix-rules.ts";
-import { loadHarnessPlaybook } from "./harness-playbook.ts";
+import { loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
 import { usageStatusText } from "./usage-status.ts";
 
 const now = Date.UTC(2026, 10, 17, 5, 0);
@@ -24,6 +24,7 @@ describe("accounts follow the user's order", () => {
     const defaults = {
       usage_status: usageStatusText(board, "UTC"),
       playbook: loadHarnessPlaybook(),
+      picks: modelPicksPrompt(),
       codeFix: CODE_FIX_INSTRUCTIONS,
       basePrompt: readFileSync(new URL("./index.ts", import.meta.url), "utf8"),
     };

@@ -104,7 +104,7 @@ describe("peer turn registry", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const botChat = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
     expect(index).not.toContain("takeOverPeerTurn");
-    expect(botChat).toContain("peerInput = beginPeerUserReply(bot.id, threadId, prompt);");
+    expect(botChat).toContain("peerInput = beginPeerUserReply(bot.id, threadId, prompt,");
     expect(botChat).toContain("peerInput?.accept(message);");
     expect(botChat).toContain("peerTurn: hasPeerWatch(threadId)");
     expect(index).toContain("holds: hasPeerWatch,");

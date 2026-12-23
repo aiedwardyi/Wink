@@ -21,8 +21,8 @@ const sharp = require(sharpPath());
 const { pictureContext } = await import(pathToFileURL(join(repo, ".claude/skills/verify-wink/picture-shots.mjs")).href);
 const state = JSON.parse(readFileSync(join(verifyRoot, "state.json"), "utf8"));
 const tiles = join(repo, "src/scenes/tiles");
-const stillFile = (skin) => [join(tiles, `${skin}-tall.jpg`), join(tiles, `${skin}-tall.png`)].find(existsSync);
-const SKINS = ["glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
+const stillFile = (skin) => skin.startsWith("astra") ? join(repo, "src/assets", `${skin}-tall.webp`) : [join(tiles, `${skin}-tall.jpg`), join(tiles, `${skin}-tall.png`)].find(existsSync);
+const SKINS = ["astra", "astra-dark", "sky-palace", "event-horizon", "glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night"];
 // Every phone width people hold, and a portrait desktop window: the still is one picture, so it must hold at all of them.
 const SIZES = capture ? { 390: pictureContext(390) } : {
   ...Object.fromEntries([360, 375, 390, 393, 412, 430].map((width) => [width, pictureContext(width)])),
@@ -122,6 +122,10 @@ try {
       const live = first[skin];
       if (capture) {
         const png = Buffer.from(live.png.split(",")[1], "base64");
+        if (skin.startsWith("astra")) {
+          await sharp(png).webp({ quality: 94, effort: 6, smartSubsample: true }).toFile(stillFile(skin));
+          continue;
+        }
         const [ext, other] = live.alpha ? ["png", "jpg"] : ["jpg", "png"];
         const file = join(tiles, `${skin}-tall.${ext}`);
         await (live.alpha ? sharp(png).png({ compressionLevel: 9, palette: false }) : sharp(png).jpeg({ quality: 95 })).toFile(file);

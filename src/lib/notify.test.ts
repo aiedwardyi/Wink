@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { showPointThread } from "./point-stream";
 import {
   buildNotificationOptions,
   buildTerminalNotification,
@@ -50,6 +51,35 @@ function installIconRaster(fetchIcon: typeof fetch) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("desktop notifications", () => {
+  it("silences bot and room toasts on this device and restores each room's bell", async () => {
+    const { notices } = installNotification("granted");
+    const native = vi.fn();
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null });
+    vi.stubGlobal("window", { ogb: { showNotification: native } });
+    const reply = { ...frame, icon: "" };
+    showNotification(reply, vi.fn());
+    await Promise.resolve();
+    expect(native).toHaveBeenCalledOnce();
+
+    storage.set("omb-all-notifications", "off");
+    showNotification(reply, vi.fn());
+    showNotification({ ...reply, kind: "room", botId: "joined:r" }, vi.fn());
+    showNotification(reply, vi.fn(), null, "group-1");
+    await Promise.resolve();
+    expect(native).toHaveBeenCalledOnce();
+
+    vi.stubGlobal("window", {});
+    showNotification(reply, vi.fn());
+    expect(notices).toHaveLength(0);
+    storage.set("openmausbot.roomAlertsOn.v1", JSON.stringify(["group-2"]));
+    storage.set("omb-all-notifications", "on");
+    showNotification(reply, vi.fn(), null, "group-1");
+    showNotification(reply, vi.fn(), null, "group-2");
+    showNotification(reply, vi.fn());
+    expect(notices).toHaveLength(2);
+  });
+
   it("does not request permission from a background notification frame", () => {
     const { notices, requestPermission } = installNotification("default");
     showNotification(frame, vi.fn());
@@ -189,11 +219,11 @@ describe("desktop notifications", () => {
     expect(notices).toHaveLength(0);
   });
 
-  it("keeps a room quiet on this device once its bell is off", async () => {
+  it("keeps a room quiet on this device until its bell is on", async () => {
     installNotification("granted");
     const showNative = vi.fn();
     vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
-    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOff.v1" ? JSON.stringify(["group-1"]) : null) });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOn.v1" ? JSON.stringify(["group-2"]) : null) });
     const room = (chat: string): NotifyFrame => ({ kind: "room", botId: chat, botName: "Launch", threadId: `thread-${chat}`, title: "Launch", body: "Mina: hi", icon: "" });
 
     showNotification(room("group-1"), vi.fn());
@@ -203,11 +233,11 @@ describe("desktop notifications", () => {
     expect(showNative.mock.calls.map(([payload]) => payload.botId)).toEqual(["group-2"]);
   });
 
-  it("keeps a bot's reply quiet in a group whose bell is off", async () => {
+  it("keeps a bot's reply quiet in a group whose bell is not on", async () => {
     installNotification("granted");
     const showNative = vi.fn();
     vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
-    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOff.v1" ? JSON.stringify(["group-1"]) : null) });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOn.v1" ? JSON.stringify(["group-2"]) : null) });
 
     showNotification(frame, vi.fn(), null, "group-1");
     showNotification({ ...frame, threadId: "thread-2" }, vi.fn(), null, "group-2");
@@ -215,6 +245,29 @@ describe("desktop notifications", () => {
 
     await vi.waitFor(() => expect(showNative).toHaveBeenCalledTimes(2));
     expect(showNative.mock.calls.map(([payload]) => payload.threadId)).toEqual(["thread-2", "thread-3"]);
+  });
+
+  it("stays quiet about the answer the question box is showing", async () => {
+    installNotification("granted");
+    const showNative = vi.fn();
+    vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
+    const hide = showPointThread("thread-1");
+
+    showNotification(frame, vi.fn());
+    showNotification({ ...frame, kind: "question" }, vi.fn());
+    showNotification({ ...frame, kind: "routine-failed" }, vi.fn());
+    showNotification({ ...frame, openTerminal: true }, vi.fn());
+    showNotification({ ...frame, threadId: "thread-2" }, vi.fn());
+    hide();
+    showNotification(frame, vi.fn());
+
+    await vi.waitFor(() => expect(showNative.mock.calls.length).toBeGreaterThan(3));
+    expect(showNative.mock.calls.map(([payload]) => [payload.threadId, payload.title, payload.openTerminal ?? false, payload.body])).toEqual([
+      ["thread-1", "Maus finished", false, "Maus stopped before finishing. You can send it again."],
+      ["thread-1", "Maus finished", true, "All done"],
+      ["thread-2", "Maus finished", false, "All done"],
+      ["thread-1", "Maus finished", false, "All done"],
+    ]);
   });
 
   it("carries the terminal session to the native toast", async () => {

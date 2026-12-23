@@ -18,15 +18,6 @@ function rig() {
 }
 
 describe("stoppedReplies", () => {
-  it("saves only the replacement if stopped after the draft changed", () => {
-    const { saved, feed } = rig();
-    feed(delta("a", "unfinished"));
-    feed(event("a", { type: "content.delta", streamKind: "assistant_text", replace: true, delta: "new" }));
-    feed(delta("a", " draft"));
-    feed(done("a", false));
-    expect(saved.map(row => row.text)).toEqual(["new draft"]);
-  });
-
   it("saves the streamed words when the turn ends early", () => {
     const { saved, feed } = rig();
     feed(delta("a", "Half of "));

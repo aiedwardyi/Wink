@@ -5,16 +5,20 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { askEndLine, cantWorkLine, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
+import { lineWakes } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
+import type { OwnerAsk } from "../owner-search.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, recentRoomEntries, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { questionText } from "./alerts.ts";
+import { botShared, hostBotAccess } from "./bot-sharing.ts";
 import { chainWorks } from "./member-access.ts";
+import { teamBots } from "./team-bots.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
-import { teamBots } from "./team-bots.ts";
 
 export type AskState = "held" | "queued" | "running" | "stopping" | "done" | "failed" | "cancelled";
 export type { AskEnd };
@@ -46,8 +50,12 @@ export interface RoomAsk {
 export type HostedGroup = GroupRecord & { hosted: { roomId: string } };
 
 export interface RoomAskDeps {
-  store: Pick<Store, "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "patchGroup">;
+  store: Pick<Store, "groups" | "group" | "groupByThread" | "bot" | "appendMessage" | "messagesFor" | "patchGroup">;
   hostName(): string;
+  /** Where the message box's uploads land. */
+  uploadsDir?(): string;
+  /** Bots answering beside the main speaker. */
+  replying?(threadId: string): readonly { id: string }[];
   instance(botId: string, threadId: string): ProviderInstance | null;
   /** Queue a work ask on the room's turn queue, carrying its askId. */
   dispatch(ask: RoomAsk): void;
@@ -204,11 +212,11 @@ export function moveAsk(id: string, from: AskState, to: AskState, reason?: strin
 const botName = (ask: RoomAsk) => need().store.bot(ask.botId)?.name ?? "The bot";
 
 /** Why a live ask may no longer run: the room, the bot or the asker is gone. */
-function askInvalid(ask: RoomAsk): { end: AskEnd; line?: string } | null {
-  if (peopleOnlyRoom(ask.roomId)) return { end: "failed" };
+function askInvalid(ask: RoomAsk, peopleOnly = peopleOnlyRoom(ask.roomId), people?: readonly RoomPerson[]): { end: AskEnd; line?: string } | null {
+  if (peopleOnly) return { end: "failed" };
   const group = need().store.groupByThread(ask.threadId);
   if (group?.hosted?.roomId !== ask.roomId || !group.memberIds.includes(ask.botId)) return { end: "cancelled" };
-  if (ask.asker.kind === "person" && !roomPeople(ask.roomId, true).some((person) => person.id === ask.asker.id)) return { end: "cancelled" };
+  if (ask.asker.kind === "person" && !(people ?? roomPeople(ask.roomId, true)).some((person) => person.id === ask.asker.id)) return { end: "cancelled" };
   return null;
 }
 
@@ -226,24 +234,29 @@ export function hostedTurnRefused(group: GroupRecord | null | undefined, threadI
   return Boolean(invalid);
 }
 
-const soleBot = (threadId: string) => {
+/** The queued asks that wait behind `id` for a group's only bot, oldest first; while running, the riders that started with it. */
+export function askRiders(id: string): RoomAsk[] {
   const { store } = need();
-  return store.groupByThread(threadId)?.memberIds.filter((botId) => {
+  const ask = askById(id);
+  if (!ask) return [];
+  if (ask.state === "running") {
+    return (riding.get(id) ?? []).flatMap((riderId) => {
+      const row = askById(riderId);
+      return row?.state === "running" ? [row] : [];
+    });
+  }
+  const bots = store.groupByThread(ask.threadId)?.memberIds.filter((botId) => {
     const bot = store.bot(botId);
     return bot && !bot.hidden;
-  }).length === 1;
-};
-
-/** The queued asks that wait behind `id` for a group's only bot, oldest first. One turn runs one way, so only asks with the same rights share it. */
-export function askRiders(id: string): RoomAsk[] {
-  const ask = askById(id);
-  if (!ask || !soleBot(ask.threadId)) return [];
-  const mode = askMode(ask);
-  return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work" && askMode(row) === mode);
+  });
+  if (bots?.length !== 1) return [];
+  // what the owner opened for one person's question is not for anyone else's
+  return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work"
+    && row.allowed === ask.allowed && (!ask.allowed || row.asker.id === ask.asker.id));
 }
 
-/** Queued > running, right before the engine is called. `riders` from askRiders start with it, off the queue. False with the ask still queued: someone lost the rights its prompt was prepared with, so it has to be prepared again. */
-export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly?: boolean): boolean {
+/** Queued > running, right before the engine is called. `riders` from askRiders start with it, off the queue. */
+export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly = false): boolean {
   const ask = askById(id);
   if (ask?.state !== "queued") return false;
   const invalid = askInvalid(ask);
@@ -251,10 +264,6 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly?:
     void endAsk(id, invalid.end, invalid.line);
     return false;
   }
-  // The prepared prompt already contains every rider's request.
-  const requests = [ask, ...riders];
-  const works = !readOnly && asksWork(requests);
-  if (readOnly === false && !works) return false;
   if (!moveAsk(id, "queued", "running")) return false;
   const started = riders.filter((rider) => {
     const live = askById(rider.id);
@@ -266,16 +275,16 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly?:
     return true;
   });
   if (started.length) riding.set(id, started.map((rider) => rider.id));
-  runningRequests.set(id, works ? [ask.entryId, ...started.map((rider) => rider.entryId)] : []);
+  runningRequests.set(id, readOnly ? [] : [ask.entryId, ...started.map((rider) => rider.entryId)]);
   return true;
 }
 
 /** The riders' own moves once their lead ask is over. */
-function endRiders(id: string, answered: boolean): void {
+function endRiders(id: string, answered: boolean, why?: AskWhy, line?: string): void {
   const riders = riding.get(id);
   riding.delete(id);
   runningRequests.delete(id);
-  for (const rider of riders ?? []) settleAsk(rider, answered);
+  for (const rider of riders ?? []) settleAsk(rider, answered, why, line);
 }
 
 /** A read-only answer cannot pass work on, even if the people involved are trusted elsewhere. */
@@ -291,7 +300,7 @@ export function askAllowsRequest(id: string): boolean {
 export const ASK_DENY_NOTE =
   "Wink: only the host could answer this step, and a teammate's request can't wait for them. Skip it and say so in your reply.";
 
-const teammateAsks = (roomId: string, threadId: string, botId: string) =>
+export const teammateAsks = (roomId: string, threadId: string, botId: string) =>
   roomAsks(roomId, ["running", "stopping"]).filter((ask) => ask.asker.kind === "person" && ask.threadId === threadId && ask.botId === botId);
 
 /** A teammate's request is this bot's live turn on the thread. */
@@ -300,27 +309,54 @@ export function teammateAskTurn(roomId: string, threadId: string, botId: string)
 }
 
 /** A chained hop asks as every request its chain's ask took along, as the answer it follows names them; with no answer it can't tell. */
-export function hopWorks(ask: RoomAsk | null, follows: string | undefined): boolean {
+export function hopWorks(ask: RoomAsk | null, follows: string | undefined, botId: string): boolean {
   if (!ask || (ask.state !== "done" && ask.state !== "failed") || askInvalid(ask)) return false;
   const answer = follows ? roomEntry(ask.roomId, follows) : null;
-  return Boolean(answer) && lineWorksHere(ask.roomId, answer!, roomPeople(ask.roomId, true));
+  return Boolean(answer) && lineWorksHere(ask.roomId, answer!, roomPeople(ask.roomId, true), botId);
 }
 
-function lineWorksHere(roomId: string, entry: RoomEntry, people: readonly RoomPerson[]): boolean {
+/** Whether `may` holds for every person whose line started the lines a turn answers, by seat: "host" for any of the host's PCs. Anyone's lines will do for a `shared` bot. `ownBots`: only the host's bots may have passed them on. */
+export function startersMay(roomId: string, lines: readonly (string | undefined)[], may: (seat: string) => boolean, shared?: boolean, ownBots = false): boolean {
+  const people = roomPeople(roomId, true);
+  return lines.length > 0 && lines.every((id) => {
+    const entry = id ? roomEntry(roomId, id) : null;
+    return Boolean(entry) && lineMayHere(roomId, entry!, people, may, shared, ownBots);
+  });
+}
+
+/** Whether the line may make this bot of the host's work. */
+function lineWorksHere(roomId: string, entry: RoomEntry, people: readonly RoomPerson[], botId: string, shared = botShared(roomId, botId)): boolean {
+  const access = hostBotAccess(roomId, botId, people);
+  return lineMayHere(roomId, entry, people, (seat) => access(seat) !== "answer", shared);
+}
+
+function lineMayHere(roomId: string, entry: RoomEntry, people: readonly RoomPerson[], may: (seat: string) => boolean, shared?: boolean, ownBots = false): boolean {
+  const { store, hostName } = need();
   const roster = teamBots(roomId);
+  const hostBots = (store.groups.find((group) => group.hosted?.roomId === roomId)?.memberIds ?? []).flatMap((id) => {
+    const bot = store.bot(id);
+    return bot && !bot.hidden ? [bot] : [];
+  });
+  const names = [hostName(), ...people.filter((person) => !person.host).map((person) => person.name)];
   const as = (id: string) => {
     const person = people.find((candidate) => candidate.id === id);
     return person?.host ? "host" : person ? id : null;
   };
+  const person = ({ author }: RoomEntry) => (author.kind === "host" ? "host" : as(author.id));
+  const owner = ({ author }: RoomEntry) => {
+    const team = roster.find((bot) => bot.id === author.id);
+    return !author.owner ? (team ? null : "host") : team?.owner === author.owner ? as(team.owner) : null;
+  };
   return chainWorks(entry, {
+    shared,
+    wrote: (line) => (line.author.kind === "bot" ? owner(line) : person(line)) !== null,
     line: (id) => roomEntry(roomId, id),
-    person: ({ author }) => (author.kind === "host" ? "host" : as(author.id)),
-    owner: ({ author }) => {
-      const team = roster.find((bot) => bot.id === author.id);
-      return !author.owner ? (team ? null : "host") : team?.owner === author.owner ? as(team.owner) : null;
-    },
-    may: (id) => id === "host" || Boolean(people.find((person) => person.id === id)?.works),
+    person,
+    owner,
+    may,
+    ...(ownBots ? { through: (id: string) => id === "host" } : {}),
     hosted: ({ author }) => !author.owner,
+    woke: (line, botId) => lineWakes(line, line.replyToId ? roomEntry(roomId, line.replyToId) : null, [...hostBots, ...teamBots(roomId, line.at)], names).some((bot) => bot.id === botId),
     hostOff: () => false,
     between: (after, before) => recentRoomEntries(roomId, before.seq - after.seq - 1, before.seq).filter((line) => line.seq > after.seq),
   });
@@ -330,22 +366,16 @@ function askPermission(ask: RoomAsk) {
   if (ask.asker.kind === "host") return "host";
   const people = roomPeople(ask.roomId, true);
   const person = people.find(({ id }) => id === ask.asker.id);
-  const level = person?.host ? "host" : person?.works ? "work" : "read-only";
+  const level = person?.host ? "host" : person && hostBotAccess(ask.roomId, ask.botId, people)(person.id) !== "answer" ? "work" : "read-only";
   const entry = roomEntry(ask.roomId, ask.entryId);
   if (!entry) return "read-only";
   if (entry.author.kind !== "bot" || !entry.author.owner) return level;
-  if (!lineWorksHere(ask.roomId, entry, people)) return "read-only";
-  return person?.host ? "host" : "work";
+  if (entry.author.owner !== person?.id || !lineWorksHere(ask.roomId, entry, people, ask.botId)) return "read-only";
+  // a shared bot also works for lines nobody can trace: those are never the host's own
+  return person?.host && lineWorksHere(ask.roomId, entry, people, ask.botId, false) ? "host" : "work";
 }
 
 export const askFromHost = (ask: RoomAsk | null) => Boolean(ask && askPermission(ask) === "host");
-
-/** How an ask's turn runs. A teammate with work on runs as the host does only on an Auto bot. */
-function askMode(ask: RoomAsk): "full" | "limited" | "read-only" {
-  const level = askPermission(ask);
-  if (level === "read-only") return level;
-  return level === "host" || need().store.bot(ask.botId)?.autoApprove ? "full" : "limited";
-}
 
 const askerWorks = (ask: RoomAsk) => askPermission(ask) !== "read-only";
 
@@ -354,19 +384,12 @@ export function asksWork(asks: readonly RoomAsk[]): boolean {
   return asks.every(askerWorks);
 }
 
-/** A teammate without the switch is this bot's live turn on the thread: nothing it asks for is approved. */
+/** Whether a chained hop may work. A shared bot also works when the bot before it could only answer. */
+export const hopStarts = (ask: RoomAsk, follows: string | undefined, botId: string) => (botShared(ask.roomId, botId) || askerWorks(ask)) && hopWorks(ask, follows, botId);
+
+/** A teammate this bot only answers is its live turn on the thread: nothing it asks for is approved. */
 export function readOnlyAskTurn(roomId: string, threadId: string, botId: string): boolean {
   return teammateAsks(roomId, threadId, botId).some((ask) => !askerWorks(ask));
-}
-
-/** A queued hand-off of a teammate's settled ask, as it starts: the asker must still be in the room with work on. A refusal writes the line the live ask would have. */
-export function handOffRefused(id: string): boolean {
-  const ask = askById(id);
-  if (!ask) return true;
-  const invalid = askInvalid(ask);
-  if (!invalid && askerWorks(ask)) return false;
-  writeEnd(ask, invalid?.end ?? "failed", invalid ? invalid.line ?? endLine(ask, invalid.end) : cantWorkLine(botName(ask), need().hostName()));
-  return true;
 }
 
 /** A deny that never reached the engine leaves a step open with no card; the request ends so the room moves on. */
@@ -400,12 +423,12 @@ function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy, request
 const endLine = (ask: RoomAsk, end: AskEnd) => askEndLine(end, botName(ask));
 
 /** A running ask whose turn settled on its own: done with an answer, else failed with its line. Null once stopping took it. */
-export function settleAsk(id: string, answered: boolean): RoomAsk | null {
+export function settleAsk(id: string, answered: boolean, why?: AskWhy, line?: string): RoomAsk | null {
   const ask = askById(id);
   if (!ask || !moveAsk(id, "running", answered ? "done" : "failed")) return null;
   // a silent turn's hand-off follows this line, so it names every request the turn took along, as an answer does
-  if (!answered) writeEnd(ask, "failed", endLine(ask, "failed"), undefined, askRequests(ask));
-  endRiders(id, answered);
+  if (!answered) writeEnd(ask, "failed", line ?? endLine(ask, "failed"), why, askRequests(ask));
+  endRiders(id, answered, why, line);
   return ask;
 }
 
@@ -464,11 +487,9 @@ export function stopRoomAsks(roomId: string, by: AskWhy = "host"): string[] {
 
 /** Remove or Leave: end the person's asks once they are out of the room. */
 export function revalidatePersonAsks(roomId: string, personId: string): Promise<boolean[]> {
-  const asks = roomAsks(roomId, ["held", "queued", "running"]).filter((ask) => ask.asker.kind === "person" && ask.asker.id === personId);
+  const asks = roomAsks(roomId, ["queued", "running"]).filter((ask) => ask.asker.kind === "person" && ask.asker.id === personId);
   return Promise.all(asks.map((ask) => {
-    const invalid = ask.state === "held"
-      ? roomPeople(roomId, true).some((person) => person.id === personId) ? null : { end: "cancelled" as const }
-      : askInvalid(ask);
+    const invalid = askInvalid(ask);
     return invalid ? endAsk(ask.id, invalid.end, invalid.line) : false;
   }));
 }
@@ -495,6 +516,55 @@ export function runAsk(ask: RoomAsk): void {
   if (ask.grant === "work") return dispatch(ask);
   if (roomAskHooks.words) return roomAskHooks.words(ask, instance(ask.botId, ask.threadId));
   void endAsk(ask.id, "failed");
+}
+
+const heldWith = (ask: RoomAsk) => roomAsks(ask.roomId, ["held"]).filter((row) => row.botId === ask.botId && row.asker.id === ask.asker.id);
+
+/** The turn's lines wait for the bot's owner to open their 1:1 for them. A person's newer question takes the place of their older one. */
+export function holdForOwner(asks: readonly RoomAsk[]): void {
+  for (const ask of asks) for (const old of heldWith(ask)) moveAsk(old.id, "held", "cancelled");
+  for (const { roomId, threadId, botId, asker, entryId, quoteId, clean } of asks) {
+    createAsk({ roomId, threadId, botId, asker, entryId, ...(quoteId ? { quoteId } : {}), clean });
+  }
+}
+
+/** The questions open for the owner here. One that makes no sense any more goes for good. */
+export function ownerAsks(roomId: string): OwnerAsk[] {
+  if (!deps) return [];
+  const held = roomAsks(roomId, ["held"]);
+  if (!held.length) return [];
+  const peopleOnly = peopleOnlyRoom(roomId);
+  const people = roomPeople(roomId, true);
+  const entries = roomEntriesById(roomId, held.flatMap((ask) => ask.quoteId ? [ask.entryId, ask.quoteId] : [ask.entryId]));
+  const open = new Map<string, OwnerAsk>();
+  for (const ask of held) {
+    const entry = entries.get(ask.entryId);
+    if (!entry || askInvalid(ask, peopleOnly, people)) {
+      moveAsk(ask.id, "held", "cancelled");
+      continue;
+    }
+    const key = `${ask.botId} ${ask.asker.id}`;
+    const text = questionText(entry, ask.quoteId ? entries.get(ask.quoteId) : null);
+    const first = open.get(key);
+    if (first) first.text += `\n${text}`;
+    else open.set(key, { id: ask.id, botId: ask.botId, person: { id: ask.asker.id, name: entry.author.name }, text });
+  }
+  return [...open.values()];
+}
+
+/** The owner's answer; false when another screen gave it first. */
+export function answerHeld(id: string, allow: boolean): boolean {
+  const ask = askById(id);
+  // a bot list that did not load: the question waits for a start that reads it
+  if (ask?.state !== "held" || (allow && !need().store.bot(ask.botId))) return false;
+  return heldWith(ask).map((row) => (allow ? Boolean(admitAsk(row.id, "work")) : askInvalid(row) ? moveAsk(row.id, "held", "cancelled") : beginEnd(row.id, "cancelled") === "ended")).some(Boolean);
+}
+
+/** Sharing the bot is the yes to every question held for it, oldest first. */
+export function startHeld(roomId: string, botId: string): void {
+  // a bot list that did not load: the questions wait on, as in answerHeld
+  if (!deps?.store.bot(botId)) return;
+  for (const ask of roomAsks(roomId, ["held"])) if (ask.botId === botId) admitAsk(ask.id, "work");
 }
 
 /** Allow or Answer only: one held > queued move, then it runs. */

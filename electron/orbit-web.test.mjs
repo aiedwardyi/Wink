@@ -139,12 +139,10 @@ describe("orbit-web hint", () => {
     expect(ORBIT_WEB_HELP[1]).toContain(WEB_READ_KINDS);
   });
 
-  it("keeps the optional web hint out of the always-present launch instructions", () => {
-    const playbook = readFileSync(new URL("../docs/harness-playbook.md", import.meta.url), "utf8");
-    const [launch, details] = playbook.split("<!-- on demand -->");
-    expect(launch).toContain("terminal_playbook");
-    expect(launch).not.toContain(ORBIT_WEB_HINT);
-    expect(details).toContain("## Panes");
+  it("is in the worker card template", () => {
+    const playbook = readFileSync(new URL("../docs/harness-playbook.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const template = /## Cards[\s\S]*?\n```\n([\s\S]*?)\n```/.exec(playbook)?.[1] ?? "";
+    expect(template).toContain(`- ${ORBIT_WEB_HINT}\n`);
   });
 
   it.runIf(process.platform === "win32")("is what Claude's startup hook prints, only with the grant and only for Claude", async () => {

@@ -186,7 +186,7 @@ type ApiBody =
   | { text: string }
   | { title: string }
   | { threadId: string }
-  | { memberIds: string[] }
+  | { memberIds: string[]; name?: string }
   | { modelSelection: { mode: "pinned"; instanceId: string; model: string; effort: string } }
   | { cwd: string | null }
   | { messageId: string };
@@ -1307,7 +1307,7 @@ describe("context compaction e2e", () => {
     // CLI's session as the resume cursor; any other cursor spawns a new one.
     const sent = readFileSync(claudePromptLogPath, "utf8").trim().split("\n")
       .map((line) => z.object({ pid: z.number(), argv: z.array(z.string()), text: z.string() }).parse(JSON.parse(line)))
-      .filter((line) => line.pid === fresh.pid && line.argv.includes(session));
+      .filter((line) => line.pid === fresh.pid);
     expect(sent).toHaveLength(2);
     const resumed = sent[1];
     expect(resumed.argv).toContain(session);
@@ -1363,7 +1363,7 @@ describe("context compaction e2e", () => {
     expect(bot.messages.filter((message: { text?: string }) => message.text === "Start packaging too")).toHaveLength(1);
   }, 30_000);
 
-  it("queues a 1:1 turn while the same bot is preparing room context", async () => {
+  it("starts a 1:1 turn while the same bot prepares separate room context", async () => {
     rmSync(claudeDumpPath, { force: true });
     const room = await api("POST", `/api/groups/${ROOM_FIRST.groupId}/messages`, { text: "Start room QA" });
     expect(room.status).toBe(202);
@@ -1379,10 +1379,19 @@ describe("context compaction e2e", () => {
     });
 
     expect(direct.status).toBe(202);
-    expect(direct.body.queued).toBe(true);
+    expect(direct.body.queued).toBeUndefined();
     const state = (await api("GET", "/api/bots")).body;
     const bot = state.bots.find((candidate: { id: string }) => candidate.id === ROOM_FIRST.botId);
+    const group = state.groups.find((candidate: { id: string }) => candidate.id === ROOM_FIRST.groupId);
+    for (const chat of [bot, group]) {
+      expect(chat.messages.filter((message: { kind: string }) => message.kind === "compaction")).toHaveLength(1);
+    }
     expect(bot.messages.filter((message: { text?: string }) => message.text === "Start direct QA too")).toHaveLength(1);
+    expect(storedTaskPacket(ROOM_FIRST.botThreadId)).toMatchObject({
+      threadId: ROOM_FIRST.botThreadId,
+      botId: ROOM_FIRST.botId,
+      goal: "Start direct QA too",
+    });
     expect(storedTaskPacket(ROOM_FIRST.roomThreadId)).toMatchObject({
       threadId: ROOM_FIRST.roomThreadId,
       botId: ROOM_FIRST.botId,
@@ -1797,6 +1806,30 @@ describe("context compaction e2e", () => {
     await waitFor(async () => (await botById(PLAN_CLEARED.botId))?.busy === false);
   }, 30_000);
 
+  it("keeps both engines' plans in one group", async () => {
+    const bots = [ASKS_CLAUDE, ASKS_CODEX];
+    const created = await api("POST", "/api/groups", { name: "Video", memberIds: bots.map(bot => bot.botId) });
+    expect(created.status).toBe(201);
+    const { threadId, id } = created.body.group;
+    const room = async () => (await api("GET", "/api/bots")).body.groups.find((g: { id: string }) => g.id === id);
+    for (const bot of bots) {
+      const text = `@${bot.name} work on the video`;
+      expect((await api("POST", `/api/groups/${id}/messages`, { text })).status).toBe(202);
+      const first = bot === ASKS_CLAUDE;
+      const path = first ? claudeDumpPath : dumpPath;
+      await waitFor(async () => existsSync(path) && !(await room()).working);
+      const dump = JSON.parse(readFileSync(path, "utf8"));
+      const system = first ? dump.systemPrompt : dump.calls.findLast((c: CodexCall) => c.method === "thread/start")?.params.developerInstructions;
+      expect(system).toContain("Everyone in this group sees the goal and steps you save.");
+      const token = first ? dump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN : dump.env.WINK_MCP_AGENTS_OMB_COMMS_TOKEN;
+      const saved = await botTaskState(bot.botId, threadId, {
+        goal: "Video", plan: [{ step: first ? "Film" : "Edit", status: "active" }],
+      }, token);
+      expect(saved.status).toBe(200);
+    }
+    expect((await room()).plans).toMatchObject(bots.map((bot, i) => ({ botId: bot.botId, plan: [{ step: i ? "Edit" : "Film" }] })));
+  }, 30_000);
+
   it.each([ASKS_CODEX, ASKS_CLAUDE])("keeps $name asks across compaction, flags the one needing a verdict and closes into history", async (bot) => {
     // Null until the engine has run this turn. A warm Claude process logs each later prompt but dumps once.
     const sent = (text: string) => {
@@ -1842,7 +1875,7 @@ describe("context compaction e2e", () => {
     expect(compacted.prompt).toContain(": Review the model picker PR\n");
     expect(compacted.prompt).toContain("- A3 building: ");
     expect(compacted.prompt).not.toContain("Drop the old skin");
-    expect(compacted.system).toContain("Use update_task_state for progress");
+    expect(compacted.system).toContain("Add each ask the user makes to update_task_state asks in the same turn");
     expect(compacted.tools).toContain("agents-proxy");
 
     const resumed = await turn(`${bot.name}: thanks`);

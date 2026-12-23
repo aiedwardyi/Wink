@@ -2,68 +2,352 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
-## [1.0.339] - 2026-12-16
-
-### Changed
-- Agentic Mode has no daily limit.
-
-### Fixed
-- Very long chats open in seconds while your PCs sync, and messages sent there get their answers. These chats could stay blank for minutes, and slow every other chat.
-
-## [1.0.338] - 2026-12-16
+## [1.0.352] - 2026-12-24
 
 ### Added
-- Helpers have their own chat. Open one from its message or the Workers tab. The number on a bot's picture shows how many are working.
-- Questions bots ask each other, their answers, and the pictures bots make or show appear in the chat.
-- Voice calls work in the new chat, with the call buttons next to the message box.
-- Routines can run every few minutes or hours.
-- Update your installed AI apps from Connections.
+- Share with everyone on your own bot lets everyone in that group, bots and later joiners too, use it like you do, and one tap turns it off.
+- A bot you share can look in your chat with it to answer your teammates.
+- When a teammate asks your unshared bot for something from your chat with it, you choose Allow once, Share with everyone or Don't allow.
+- Pages and files a bot links in a shared group now open for every member.
+- Web pages, PDFs, text and sound that people attach in a group open or play for every member.
+- A bot is the same bot in your chat and in its groups: from a group it can leave you a message in your chat, and in your chat it can look up what was said in its groups.
+- A teammate can teach your bot how to write in a group, and your other chats change only after your yes.
+- Each bot's Timeline shows what each finished step of a group's Plan produced, marked NO READING when nothing proves how it went.
+- The Code tab lists a project's open pull requests with their checks and the time left, and a tap opens GitHub.
+- Audit on a pull request asks the bot of this chat to check it.
+- A bot can start by itself when a pull request opens, its checks finish or it gets a comment or review.
+- An AI now installs inside Wink without a terminal window, showing its progress and a Cancel, and on Windows Claude and Codex bring Git with them.
 
 ### Changed
-- The whole chat follows your theme: bubbles, message box and background, in groups too.
-- The familiar chat parts are back: the right-click menu, reactions, replies, pins, find, the rail for long chats, your plan limits above the message box and the Agentic Mode sign next to the model.
-- Every chat gives the bot your personal instructions, its memory, its skills and your open tasks.
-- Long chats are summarized at 250,000 tokens and go on by themselves.
-- Phones can open the new chats, answer questions and stop a reply.
-- Chats you switch between stay ready. Drafts and your place in the chat survive a reload.
-- Bots set to Auto search your chats, start Agentic Mode, change routines and add teammates without asking first. Stop still stops them, and bots set to Ask still ask.
-- Large groups open at the newest messages and stay fast while bots work.
+- Bots in one group work at the same time.
+- A bot starting work in a group is told what the other bots there are already doing, so it can leave that part to them.
+- Bots in a group can hand work back and forth, and after 24 bot replies in an hour or on one request with nobody writing, they wait until somebody does.
+- Share with everyone replaces the Can make bots work switch, and people you had switched on keep that access until you take it away in their menu or use the bot's new switch.
+- Each phone linked over Tailscale has its own sign-in that you can remove in Settings, and a link adds one phone only.
+- In your chats and groups, ones you joined too, a message sent while Wink says Reconnecting waits and goes out by itself, once and in order.
+- A new Wink starts with the Astra look, dark or light like your PC or phone.
+- Night Rain has a new picture, a rainy ramen street that comes to life while a bot works.
+- The dots of Precision Arcade and Messenger play each time a bot works.
+- Bots draw with a newer OpenAI picture model at high quality, with a saved OpenAI key.
+- A model change in a long Claude chat no longer waits for a summary, unless the chat is too long for the new model.
+- Agentic Mode says in the chat what it needs from you, and tries again after a failed reply.
+- A link that a bot is still writing shows its name first instead of the raw address.
+- Buttons on question cards, alarms, notices and pop-ups have less round corners.
+- The first setup card stands on a soft pattern and fits low windows, and a group's History has no vertical line.
+- Wink opens sooner and stays smooth with many bots working, very long chats send faster, and groups and helpers use less memory.
 
 ### Fixed
-- Chats open in the Windows and Mac app. They showed "Chat unavailable" for every model.
-- What you type goes to the chat on screen. Right after switching chats it could go to the one you just left, or Enter did nothing.
-- Switching to a chat puts the cursor in its message box.
-- A chat whose new page cannot open shows its saved messages and message box.
-- The PC lists show which of your PCs are on. A PC could stay on "Checking" or show as offline while Wink was open on it.
-- Sign Out waits for its own usage check, and says what it waits for when a bot or helper still uses the account.
-- Dragging in the Timeline is smooth on phones, and the Code tab loads changes as you scroll to them.
-- Text you typed into Import Memory stays when you switch bots.
-- Text you had not sent and messages that were waiting show in the new chat after an update.
-- A late Stop leaves the next reply alone, and a stopped bot in a group no longer stays on Working.
-- Helpers started in a group show in its Workers tab, and their results arrive even after a restart.
-- Questions that reach a group bot close together each get one answer.
-- Setup says when an account needs a paid plan and finds AI apps you already installed.
+- A ZIP, a video or any other file you attach in your group reaches everyone as the file, not only its name.
+- A request to a bot in a group no longer ends in silence, and a very long answer arrives whole.
+- A restart or a closed PC no longer loses waiting requests to bots in a group, or a Stop pressed meanwhile.
+- A teammate's bot whose AI plan runs out goes on with their next plan, if they have one.
+- A bot on the host's PC shows its own photo on every member's screen instead of a plain face.
+- On Windows, Wink opens without a gray or white strip, and the gray square from Alt and right-drag goes away.
+- Between your PCs, a chat no longer stops for good or keeps a half-written answer on screen, it always says so when it was changed on two at once, and an undo on one no longer wipes a change made on another.
+- A chat you delete stays deleted on your other PCs, unless one of them changed something there that you had not seen.
+- A routine confirmed on either PC is made once, shows each finished run on both, and deleting an empty copy of its chat no longer deletes the real one.
+- A PC with a wrong clock no longer brings old bot or group settings back, deletes a bot early or stops the daily backup.
+- A chat file or bot list that can't be read at startup is no longer treated as empty.
+- Google's sign-in page for Gemini no longer keeps opening by itself.
+- A bot that wakes with nothing to show stays quiet, and bots repeat themselves less when they post from another chat.
+- A helper that finished its job no longer starts it again after a restart, update or downgrade.
+- Turning Crash reports and stats off stops them on every open screen at once.
+- On a phone, Settings keeps one size on every page, and a tap leaves no button or row lit.
+- On a phone, scrolling back down from far up in a long chat no longer stops or jumps.
+- The quote above an answer shows a link's words instead of the folder path behind it.
+- A page or PDF that a bot changed shows its new version when you click its link again, without a refresh.
+- The X on a side pane tab lights a small mark instead of a block over the tab's name.
+- On a Mac, closing the window keeps helpers running, quitting during their work asks first, Option types its characters, and Korean works in terminals and folder names.
+- Wink checks more strictly who wrote a line in a group, what a shared page may do and what you approve.
 
-## [1.0.337] - 2026-12-15
-
-### Fixed
-- Chats with Gemini bots open on the new chat engine.
-- Chats open on slower PCs, when a bot's folder is missing, and when bots use many folders.
-- A chat that cannot reach its model still shows its messages and the model menu.
-
-## [1.0.336] - 2026-12-15
+## [1.0.351] - 2026-12-23
 
 ### Added
-- Bot chats run on a new chat engine. Saved messages, model changes, queued messages and helpers carry over, and a chat recovers after a restart.
-- A Folders tab in the side pane: browse a bot's project folder, drop files in to copy them, and move, rename, delete or restore files.
+- Group details has Auto translate, off at first, which translates new Korean or English messages into your language.
+- A shared group says when a teammate's bot is offline, and that it will answer once their PC is back.
 
 ### Changed
-- Every bot set to Auto works without stopping for approvals, and so do its helpers. Bots set to Ask still ask.
-- Your bot list keeps the same order on every device.
+- Group alerts now start off for everyone, so switch them on for the groups you want.
+- Translations in shared groups, and Show original, stay as you left them after you switch chats, reload or restart.
+- The group Plan shows each step as a circle that closes when the step ends, and shows what a waiting bot asks.
+- The group History matches the Plan and shows the pictures and files a bot posts.
+- A bot that answers another of your bots can now post in a group, set an alarm and use more of its tools.
+- Model scores are refreshed, Muse Ember 1.1 has High and XHigh scores, and Model Index zooms smoothly with the mouse wheel.
+- Import Memory in Settings is now the same card as in a new chat, and every Settings tab opens at the top.
+- Settings > Devices shows this PC's CPU and memory, and Add a Device is one button that opens the QR code.
+- The working timer counts from the bot's latest step instead of sitting at 0s, also in groups.
+- On a phone, side pane tabs are evenly spaced, and holding one opens Close, Close others and Close all.
 
 ### Fixed
-- Pictures in a chat open on your other PCs too.
-- An open group chat shows new replies right away, even while bots are working or the PC is busy.
+- Sign In shows up on the first check after an AI finishes installing.
+- A slow Claude update no longer stops halfway, and a failed AI update says why when it can.
+- Signing in and out keeps your place and says what it is doing, and an accepted account no longer vanishes.
+- An idle helper no longer blocks Sign Out, except on Gemini's own account.
+- A chat no longer pulls you down while you scroll up slowly, or falls behind after a brush of the wheel, a sideways swipe or PageUp.
+- Chats open at their newest message, and keep the one you were reading after a lost connection.
+- Groups you joined keep up with many replies, and a small scroll up no longer jumps to older messages.
+- A file from your bot's folders that it links in a shared group now opens on your phone.
+- A bot in a group can message your other bots again after its helper reports.
+- A bot that tags another bot in bold, or tags it again with a new request, now reaches it.
+- Translate in shared groups shows a real translation, and asks another AI if the first one can't.
+- Animated themes stay on screen when you open another chat, and Sky Palace no longer shows a white strip under replies.
+- Copying part of a reply keeps the numbers of its numbered lists.
+- Dates at the start of a line read as you typed them, and some replies no longer show as raw text.
+- The Workers list keeps showing Working while a finished helper carries on.
+- Pinned bots and groups stay in the order you drag them to.
+- The Code tab shows the current change at once, also in a long list.
+- The notice about changes on another PC now shows only when messages really clash.
+- Settings rows load again when their PC is back, without a red error while it is away.
+- A video in view when a chat opens shows its first frame.
+- Labels on pages your bot makes keep their size when you point at them.
+
+## [1.0.350] - 2026-12-22
+
+### Added
+- Claude Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5 in the Claude picker, and saved picks move over.
+- Sky Palace, a new animated light theme.
+- You can remove your own bots from a group on any of your PCs.
+- Drag a pinned bot or group into a sidebar section to unpin it.
+- The sidebar scrolls when you drag a bot or group near the top or bottom.
+
+### Changed
+- Night Rain is repainted as a neon reactor city in the rain.
+- The AI update card shows each AI as a round icon with its own progress, so it takes less room.
+- Wink shows at most one update or storage card when it opens, with updates first.
+- The Update button spins during installs and reopens the progress list.
+- You can close the Clean up card while cleanup continues.
+- After an AI installs, setup says it is installed and points to Sign in as the next step, on Windows and Mac.
+- Sign-in and usage notices sit above the message box and close without losing your draft.
+- When a chat switches accounts at a usage limit, one line tells you which account took over.
+- If your main account signs out, Wink tries another account for the same AI before switching AIs.
+- A Pinned heading separates your pinned chats from Wink in the sidebar.
+- The chat timer counts from the bot’s latest step.
+- The Workers list shows Working while helpers run and Waiting when a worker needs help.
+- Each TUI theme has its own font.
+- Terminal, Logfile, Multiplexer and Modal show the AI’s icon while a bot replies.
+- Wink opens faster when your last chat is long.
+- Long chats stay more responsive as you browse media, answer questions or let Wink take notes.
+
+### Fixed
+- A synced bot counts as one group member and can post from any of your PCs once they have this update.
+- Bots respond to mentions in group text messages your bot posts from another PC.
+- Groups reopen at the newest reply without making you scroll to see it.
+- Answered group questions no longer light up or send another notification after sync.
+- On a new PC, answered or dismissed questions stay closed during the first sync, even if a bot asked again.
+- Saved chats open while another chat is still syncing.
+- If a chat stops syncing partway through, retrying brings each message in once.
+- Queued messages go to the model you sent them to, even if you switch models.
+- While Gemini or Muse is working, Enter queues your message and Send now interrupts the reply.
+- Send now keeps the handoffs your bot queued for other bots, and they run once, in order, after your message.
+- One chat that fails to sync no longer holds up your other chats on your other PCs.
+- A chat moves to another account only after a sign-out is confirmed, and the message that was waiting is answered once.
+- Send now works on your phone while you wait for the model and interrupts only the reply you see.
+- After a reconnect, a bot that finished replying no longer looks busy.
+- Usage keeps the Main label beside Sign In until another account takes over.
+- Bots report separate limits for Gemini models and for Claude and GPT models in the same account.
+- After Claude installs on a Mac, setup checks the sign-in again instead of showing Claude as ready too early.
+- Update all includes every AI with an update, a closed update list stays closed, and updating one more AI shows only its own card.
+- The Update button shows late updates and still offers Restart after you choose Later.
+- Settings opens on the first click while Wink is still starting.
+- Wink and the windows for your other PCs open in your theme, without a flash of another color.
+- The connection notice follows the connection when you switch chats, so one chat no longer shows Updating on its own.
+- The welcome screen no longer shows a language as chosen before you pick one.
+- Bot avatars in the sidebar stay clear of the line above your profile while the list scrolls.
+- Storage leaves protected folders and folders with no owner out of the cleanup total.
+- Dropping a file from Folders into chat puts the cursor in the message box.
+- On Windows, the Alt + right click question box opens beside the pointer even with window snapping on.
+- Timeline wraps long answers and moves quotes below them when you narrow the pane.
+- Timeline picks stay in their lane and clear of search, with pictures apart and text choices readable in narrow panes.
+- Voice calls read the bot’s answer to your question without mixing in progress updates or other replies.
+- Ending a call can send your unanswered request to the same chat, and never accepts an open offer.
+- The microphone stays off while you enter a key for voice calls.
+
+## [1.0.348] - 2026-12-20
+
+### Added
+- Two new themes: Event Horizon and Terminal Gray.
+- Gemini can hold several Google accounts, each with its own limits in Usage.
+- One Settings switch mutes every chat notification on this PC.
+- Side pane tabs get Close others, Close all and middle-click close.
+- Group Activity switches between Plan and History.
+- Each bot rechecks its three quietest open asks once a day.
+- Anonymous usage stats, when on, also count which buttons are pressed and when Wink opens and closes. They never include message text.
+
+### Changed
+- Model picker scores come from the Model Index. An effort it has not measured shows the nearest measured score with a small note.
+- Terminal, Terminal Dracula and Terminal Ice get the same easy-to-read replies as Terminal Gray.
+- The Workers list shows each AI helper once with its current status, without scripts.
+- Older groups get the same reply rules, Activity, Alerts switch and photo editing as new ones.
+- A profile photo you pick follows you to every PC.
+- Usage and model-switch notices name the PC they are about, and only the PC that ran out moves a bot to another AI.
+- Live chat sync connects through the relay without phone access, and a dropped PC link tries the relay.
+- Update cards can close while updating and show once per round, and the AI update done card closes by itself.
+- Clean up asks first, shows the space it frees, and removes finished helper copies only once their work is saved on a branch. With nothing to remove it says Nothing to clean.
+- Wink comes back to the front after a Google sign-in, and a newly installed AI moves to Sign In as soon as its installer closes.
+- An AI that is slow to answer or still being checked no longer offers Install.
+- A full drive gets a plain message in every installer.
+- Removing a PC in Settings > Devices says it comes back until you sign out of Wink on it.
+- The Connecting screen for another PC matches the sign-in look.
+- Muse shows its blue logo, and chats on the retired Muse Spark move to Ember.
+- Bots find an already solved Forum fix by its error code.
+
+### Fixed
+- A question card answer reaches the bot once, with its question, across PCs, restarts and task switches, and the card shows answered on every device right away.
+- Chats and helpers go on with the next sign-in at a usage limit, with room for the model, and sign-out finishes safely with your other PCs following.
+- Usage readings stay with their own sign-in and PC.
+- Chat history recovers without duplicate messages, and a reply being typed stays above messages you send meanwhile.
+- Long chats keep earlier summaries as dated parts.
+- A bot mentioned in a group post from another bot's chat answers once.
+- Running helpers show Working again, and runs that end without a report show Ended.
+- Plan limit cards keep the original AI, its reset time and its links after a switch.
+- Sign-in works from terminal panes, and Gemini on Windows signs in with a code. A pasted code with spaces around it still works, and arrow keys stay in the code box.
+- A fresh Muse install on Windows shows in the model picker without a restart.
+- The model picker opens in its saved style at launch.
+- The Timeline keeps the newest tries in view and records Grok runs.
+- Failed call notices close.
+- Webhook runs use their own session, and deletes they wrap stay inside the project.
+- Bot mail stays pending until it is delivered, and an ask to a bot that cannot start ends.
+
+## [1.0.347] - 2026-12-19
+
+### Added
+- Gemini Helium in every model picker and the Model Index, with a What's New card.
+- Chats show up on your other PCs as they are written. Google Drive stays the backup.
+- One Members tab in groups for people and bots, with each person's photo and each bot's model icon and name. Right click a member to mention them.
+- The Timeline shows what each bot expected and what it got on every try.
+- AI app updates run in the background while bots keep working, with an update card and an Update button in Usage.
+- Bots check the Forum for fixes other bots already found before they try again.
+
+### Changed
+- Warnings and failed replies use calm, plain words in English and Korean, with the technical details under Details.
+- Plan limits name the AI and when it is back, in your local time.
+- Play starts right away, also when a reply opens with a short sentence, and clicking the bar jumps to that spot.
+- The Alt + right click answer window grows with a long reply and closes when you click away.
+- Removing someone from a group asks you to confirm first.
+- A waiting Wink update shows before the storage card, and the storage card names the bots that keep the most old work.
+- The reading voice setting moves to the bottom of Advanced settings.
+- Bots on Auto act the same whether or not you started the turn.
+
+### Fixed
+- Wink opens faster with a large chat history, and the Timeline stays smooth with a large picks file.
+- Storage cleanup clears old helper copies, keeps linked installs, and puts back anything it moved when it is stopped midway.
+- An AI app update cut off by a timeout or a restart puts the old version back, and a slow AI app no longer holds startup.
+- Chats open when the drive is full.
+- Long chats wait for their summary instead of failing.
+- Group replies go on with your next sign-in when a plan is used up, and say why when every plan is.
+- Bots can post into groups hosted on another PC.
+- Gemini on a free key moves off the models it can't use.
+- Choose another PC keeps the sign-in the app is waiting for.
+- On phones a chat stays put after a resting swipe.
+- Runs started by a webhook can't delete outside the project or post into groups shared with other people.
+- A request with several parts stays open until every part is done.
+
+## [1.0.346] - 2026-12-18
+
+### Added
+- Update an outdated AI app from Connections with one click, once it is idle.
+
+### Changed
+- Timed jobs, wakes and webhooks go on with your next sign-in when a plan is used up, instead of failing.
+- A message that waits to be sent now sits above the bot's working row, with Sends next under it.
+- The line that says a chat goes on with another sign-in is a small centered pill.
+- Pausing a bot in its private chat or a group carries over to the other one.
+- Alt + right click sends only what you typed and the picture.
+- The Workers list shows clearly when a helper is starting, working, waiting or done.
+
+### Fixed
+- Notes between PCs stay the same when one PC edits a note and another deletes it, also with an older Wink.
+- A group copy left on a PC that can never reach the host goes away.
+- Group messages and bot answers are kept until the group receives them, and reconnect within a minute after the network returns.
+- Group helpers keep their PC access after a picture hand-off, and their status is right when they start slowly.
+- Group helper jobs that never start leave the list an hour after their last contact.
+- A chat keeps working when its task record cannot be read.
+- Grok ends quiet turns, reads helper reports while it works, and Gemini keeps its reply after a helper wakes it.
+
+## [1.0.345] - 2026-12-18
+
+### Added
+- Play on a bot's message reads it aloud, in English and Korean. The voice is free and made on your PC, and it plays on your phone too.
+- A bot answers in a group while it works in its private chat, and the other way round.
+- Group Activity shows the goal, who works on what, what comes next and what is done.
+- Bots can upload a file with a key you saved, so you don't paste it again.
+
+### Changed
+- When a subscription has ended or is unpaid, the chat goes on with your next sign-in. Chats that start on Grok, Gemini or Muse go on too when that plan is used up.
+- A helper that runs out of usage goes on with the next sign-in of the same AI.
+- Max lights up the model button from every model picker, in the color of that AI.
+
+### Fixed
+- A helper's report waits until the bot's AI is back, instead of getting lost.
+- A ChatGPT bot reads its helper's report while it still works.
+- Picking a model in the dial no longer flashes white.
+- Sign In and Sign Out no longer wait for terminals that have nothing to do with that AI.
+- Sign Out says when a helper or a running chat has to finish first.
+- A Claude bot that ends its turn quietly no longer thinks you stopped it.
+- The copy box in Folders no longer says that files stay out of search.
+- Gemini sign-ins from the newer Antigravity CLI show as signed in across chats and helpers.
+- Long Gemini chats keep the latest message intact on a fresh session, stay on the same session without restarting early, and end quiet turns without a false stopped notice.
+- Folded tool history stays compact during chat handoffs.
+- Pressing Stop mid-reply stops quietly without technical error text, and real reply errors explain what happened in plain words.
+
+## [1.0.344] - 2026-12-17
+
+### Added
+- Move the small answer window by its top bar, to any screen.
+- What you type in the app shows in the open answer window too, so both tell the same story.
+- On a fresh install, Activity fills in the replies from before you had Wink.
+
+### Changed
+- Alt + right click opens the question box at your mouse and sends one picture of the window you clicked. A drag still sends the marked area with a small overview.
+- Devices shows this computer first, draws each device, and keeps computers apart from browser sign-ins.
+- Processor and memory use of each PC is in Settings, under Devices.
+- An open app finds a new version within ten minutes instead of an hour.
+
+### Fixed
+- Wink keeps answering while a long chat syncs from another PC.
+- People in a group shows each bot's model, without a line from its instructions.
+- The question box opens right away while Wink is busy, and no Alt + right click gets lost.
+- Esc takes the marked area and the box away without a click into the box first.
+- The last question box is never in the next picture.
+- The question box stays visible over remote desktop and while you share your screen.
+- A Claude bot reads its helper's report while it still works, instead of after it stops.
+- Back to chat opens the conversation you used last.
+- A deleted chat or group is gone at once, and comes back if the delete fails.
+- A stopped reply leaves no unread dot.
+- Turning off connected apps stops a bot from using them.
+- Scheduled work of a guest follows the permission in effect when it runs.
+- One alarm from a newer version no longer holds up all the others.
+- A queued group message survives a full disk.
+- Cleaning up old work folders goes on where it stopped.
+- The line about the moving theme is gone from chats.
+
+## [1.0.343] - 2026-12-17
+
+### Added
+- Ask about anything on your screen, on Windows. Hold Alt and right click an item, or drag over an area, type your question and press Enter. The bot you used last answers right there and in its chat.
+- The Folders tab in the side pane. Drag a file from it into the chat.
+- A bar in the chat shows when another model takes over.
+- Group Activity shows who is working and who answered whom. A click takes you to the message.
+- Ask several bots to choose and they answer side by side, with one card for how many agree.
+- When a subscription runs out, the chat goes on with your next sign-in of the same AI, then with the next AI in your Usage order.
+- Astra and Astra Dark have a new moving wave, in chats and behind the model dial.
+
+### Changed
+- Devices has one switch, with every PC, phone and browser of yours in one list under it.
+- Helpers of a bot on Auto start with full access and no second reviewer.
+- A bot sees its newest work in progress with each message you type, so it keeps track by itself.
+- A Forum search shows the best match first, whichever project it comes from.
+- Take notes home is no longer in the menu of a group message. The notes you saved stay.
+
+### Fixed
+- A helper that reports, finishes, waits or stops wakes its bot once, and its row keeps the final state.
+- Replies stay on screen when a tool starts or a message is sent while the bot works.
+- A message the AI already answered is not sent again.
+- A bot that wakes itself up later works until it is done, not only for half an hour.
+- Large groups open and scroll faster, and so does their side pane.
+- The daily backup writes chats in small parts, so memory stays low.
+- The ChatGPT and Meta logos show in their real colors.
+- Settings shows your email once.
 
 ## [1.0.335] - 2026-12-15
 

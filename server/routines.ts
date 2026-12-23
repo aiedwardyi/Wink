@@ -5,12 +5,15 @@ import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { isPreview } from "./preview-mode.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 import { redactSecretsInText } from "./redact.ts";
-import type { RoutineRequestOperation, RoutineRequestSchedule } from "../shared/routine-request.ts";
-import { intervalSchedule, nextInterval } from "./routine-interval.ts";
+import { inertMentions } from "./replies.ts";
+import type { GithubProblem, RoutineRequestOperation, RoutineRequestSchedule } from "../shared/routine-request.ts";
+import { githubPrompt, githubTask } from "../shared/github-prompt.ts";
+import { githubSchedule } from "./github-schedule.ts";
+import { GithubReader, githubProblem, githubSlowdown, pullOf, type GithubOptions, type GithubStart, type PullEvent, type PullRead } from "./routine-github.ts";
+import { schemaIssue } from "./schema.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import { activeRunForRoutine, runThread } from "../shared/working-thread.ts";
 import { WAKE_LATE_MS, wakeFireLine } from "./self-wake.ts";
@@ -43,6 +46,7 @@ type RoutineRunStatus =
   | "missed";
 
 export interface Routine {
+  requestedBy?: string[];
   id: string;
   name: string;
   prompt: string;
@@ -50,12 +54,28 @@ export interface Routine {
   runOn: RoutineRunOn;
   enabled: boolean;
   schedule: RoutineSchedule;
+  githubError?: GithubProblem;
+  /** Only GitHub activity after this starts it. */
+  githubFrom?: number;
+  /** githubFrom is on GitHub's clock; until the first answer it is on this PC's. */
+  githubClock?: true;
+  githubDevice?: string;
+  /** A restart reads GitHub from here. */
+  githubScan?: number;
   durationMinutes: number;
   /** Conversation that created this routine in chat. Calendar/import-created
    * routines intentionally have no source, and older files migrate in place. */
   sourceThreadId?: string;
+  /** The card that made it, until the person changes the routine: from then on it is their own. */
+  requestMessageId?: string;
   /** A bot's one-off wake_me: set without a card, gone once it fires. */
   wake?: true;
+  /** Set during a webhook run, so its turn keeps the webhook guard. */
+  webhook?: true;
+  /** A wake set during a turn someone else started: its turn attaches no files either. */
+  guest?: true;
+  /** A wake set during a turn only the owner is behind. */
+  asOwner?: true;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -77,10 +97,16 @@ export interface RoutineRun {
   triggerSource?: RoutineRunTrigger;
   webhookId?: string;
   deliveryId?: string;
+  /** The pull request and the activity on it this run starts with. */
+  github?: { device?: string; pull?: string; events?: string[] };
   /** The chat the run reports to; a local run also fires there. Cloud and
    * webhook runs execute on the separate `threadId`. */
   sourceThreadId?: string;
   wake?: true;
+  /** Set by a webhook run's wake, so its turn keeps the webhook guard. */
+  webhook?: true;
+  guest?: true;
+  asOwner?: true;
   /** A wake that rang after Wink was off at its time. */
   late?: true;
   /** A self-wake accepted for a turn in an owner chat. */
@@ -88,12 +114,16 @@ export interface RoutineRun {
   replyMessageId?: string;
   threadId?: string;
   cardMessageId?: string;
+  /** The newest row of its chat as it started: what the run adds comes after it. */
+  rowsAfter?: string;
   startedAt?: number;
   finishedAt?: number;
   output?: string;
   /** Human-readable reason the detached execution is waiting. */
   attention?: string;
   error?: string;
+  /** The plan limit this run's turn hit, for its card. */
+  usageLimit?: { resetsAt: number | null; driverKind: string };
   cost?: number | null;
   denials?: string[];
   createdAt: number;
@@ -114,6 +144,7 @@ export interface RoutineRequestReceipt {
 }
 
 export interface RoutineRequestCommit {
+  webhook?: true;
   requestId: string;
   messageId: string;
   botId: string;
@@ -136,9 +167,30 @@ export interface RoutineInput {
   durationMinutes?: number;
 }
 
-interface RoutineFile {
+// A newer scheduler can leave raw intervals as well as paused one-time alarms.
+// Keep the original interval and next slot intact for when it reads the file again.
+type StoredRoutine = Omit<Routine, "schedule"> & { schedule: RoutineSchedule | { type: "interval"; minutes: number } };
+
+function compatibleRoutine(routine: StoredRoutine): Routine {
+  const { schedule } = routine;
+  if (schedule.type !== "interval") return { ...routine, schedule };
+  const paused = { type: "once" as const, at: routine.nextRunAt ?? routine.updatedAt, interval: schedule };
+  return { ...routine, schedule: paused, enabled: false };
+}
+
+/** Beside the routines file: versions without GitHub starts cannot show such a routine and drop what they do not know. */
+interface GithubFile {
   version: 1;
   routines: Routine[];
+  deliveries: Record<string, string[]>;
+  waiting: Record<string, PullEvent[]>;
+}
+
+interface RoutineFile {
+  version: 1;
+  /** The chats of runs that left the history: they stay routine chats, never the owner's own. */
+  pastThreads?: string[];
+  routines: StoredRoutine[];
   runs: RoutineRun[];
   /** Durable commit receipts for cross-file confirmation recovery. */
   routineRequestReceipts?: RoutineRequestReceipt[];
@@ -153,6 +205,8 @@ function routineRequestOwnerKey(owner: RoutineRequestOwner): string {
 }
 
 export interface RoutineManagerOptions {
+  github?: GithubOptions;
+  switchedOff?: (threadId: string, people: readonly string[], botId: string) => boolean;
   file?: string;
   now?: () => number;
   /** Keyed frames only: every payload on this bus is `{ kind, … }`, which
@@ -160,7 +214,7 @@ export interface RoutineManagerOptions {
   emit?: (payload: Record<string, unknown>) => void;
   /** `threadId` is the chat a chat run fires in: another member's turn there holds a room run. */
   botState: (botId: string, threadId?: string) => "ready" | "busy" | "missing";
-  createTask: (botId: string, title: string, activate?: boolean) => { threadId: string } | null;
+  createTask: (botId: string, title: string, activate: boolean, claim: (threadId: string) => void) => { threadId: string } | null;
   startTurn: (
     botId: string,
     threadId: string,
@@ -174,17 +228,30 @@ export interface RoutineManagerOptions {
   startChatTurn: (run: RoutineRun, line: string, onDispatchError: (message: string) => void) => Promise<void>;
   interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) => Promise<void>;
   /** Projects every durable transition into the source conversation and says where the card landed. */
-  onRunChanged?: (run: RoutineRun) => { threadId: string; messageId: string } | null | void;
+  onRunChanged?: (run: RoutineRun) => { threadId: string; messageId: string; lastRowId?: string } | null | void;
+  /** False when a hidden wake left nothing to see in its chat. */
+  wakeShown?: (run: RoutineRun) => boolean;
   onRunFailed?: (run: RoutineRun) => void;
+  /** True while a run is moving to another subscription between attempts. */
+  isRunHeld?: (runId: string) => boolean;
+  onRunCancelled?: (run: RoutineRun) => void;
+  onRemoved?: (routine: Routine) => void;
   /** Rides the 10-second timer only, not the event-driven ticks. */
   onInterval?: () => void;
-  /** Wink Preview: regular Wink owns every schedule and queued run in this copied file. Defaults to WINK_PREVIEW. */
-  preview?: boolean;
 }
 
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 const CATCH_UP_MS = 12 * 60 * 60_000;
 const MAX_RUNS = 2_000;
+const GITHUB_RUNS_KEPT = 200;
+const GITHUB_RECEIPTS_KEPT = 2_000;
+const GITHUB_POLL_MS = 60_000;
+const GITHUB_OVERLAP_MS = 180_000;
+const GITHUB_SCAN_SAVE_MS = 600_000;
+const GITHUB_SLOW_MAX_MS = 3_600_000;
+/** Two bots that answer each other on one pull request start at most this often in this time. */
+const GITHUB_BURST = 5;
+const GITHUB_BURST_MS = 3_600_000;
 const ROUTINE_REQUEST_ACTIONS = new Set<RoutineRequestOperation["action"]>([
   "create",
   "update",
@@ -205,7 +272,11 @@ function cleanDays(days: unknown): number[] {
 }
 
 function cleanSchedule(schedule: RoutineSchedule): RoutineSchedule {
-  if (schedule?.type === "interval") return intervalSchedule.parse(schedule);
+  if (schedule?.type === "github") {
+    const parsed = githubSchedule.safeParse(schedule);
+    if (!parsed.success) throw new Error(schemaIssue(parsed.error, "Choose a GitHub repository"));
+    return parsed.data;
+  }
   if (schedule?.type === "once") {
     const at = Number(schedule.at);
     if (!Number.isFinite(at)) throw new Error("Choose a valid date and time");
@@ -221,7 +292,7 @@ function cleanSchedule(schedule: RoutineSchedule): RoutineSchedule {
 
 /** Next wall-clock occurrence in this computer's timezone, strictly after `after`. */
 export function nextOccurrence(schedule: RoutineSchedule, after: number): number | null {
-  if (schedule.type === "interval") return nextInterval(after, schedule.minutes);
+  if (schedule.type === "github") return null;
   if (schedule.type === "once") return schedule.at > after ? schedule.at : null;
   const [hour, minute] = schedule.time.split(":").map(Number);
   const weekdays = new Set(cleanDays(schedule.weekdays));
@@ -265,11 +336,21 @@ function firesInChat(run: RoutineRun): boolean {
   return (run.runOn ?? "maus") === "maus" && run.triggerSource !== "webhook";
 }
 
+const isActive = (run: RoutineRun) => ["queued", "running", "waiting"].includes(run.status);
+
+/** A wake has no limit: nobody picked one, and a cut mid-work loses what the bot was doing. */
 function expired(run: RoutineRun, now: number): boolean {
-  return (run.status === "running" || run.status === "waiting") &&
+  return !run.wake && (run.status === "running" || run.status === "waiting") &&
     run.startedAt != null && run.durationMinutes != null &&
     now >= run.startedAt + run.durationMinutes * 60_000;
 }
+
+const WAKE_RETRY_MINUTES = [1, 2, 5, 10, 30] as const;
+const PERMANENT_WAKE_ERRORS = new Set([
+  "cancelled",
+  "The routine's chat no longer exists",
+  "The routine's room is no longer available",
+]);
 
 function isBusyRejection(error: Error): boolean {
   return "code" in error && error.code === "BOT_BUSY";
@@ -284,6 +365,10 @@ function routineFireLine(run: Pick<RoutineRun, "routineName" | "scheduledFor">, 
   return `[Routine] ${run.routineName} fired at ${time} ${DAYS[at.getDay()]} ${MONTHS[at.getMonth()]} ${at.getDate()}: ${prompt}`;
 }
 
+export function routinePromptLine(run: Pick<RoutineRun, "wake" | "routineName" | "scheduledFor" | "late">, prompt: string, now: number): string {
+  return run.wake ? wakeFireLine(run, prompt, now) : routineFireLine(run, prompt);
+}
+
 export function routineRunCard(run: RoutineRun): RoutineRunCardData {
   const visibleSummary = run.status === "waiting" ? run.attention : run.output;
   const summary = visibleSummary ? visibleSummary.slice(0, 2_000) : undefined;
@@ -296,13 +381,15 @@ export function routineRunCard(run: RoutineRun): RoutineRunCardData {
     runOn: run.runOn ?? "maus",
     scheduledFor: run.scheduledFor,
   };
-  if (run.prompt) card.instruction = run.prompt.slice(0, 2_000);
+  if (run.prompt) card.instruction = (run.github ? githubTask(run.prompt) : run.prompt).slice(0, 2_000);
   if (run.startedAt) card.startedAt = run.startedAt;
   if (run.finishedAt) card.finishedAt = run.finishedAt;
   if (run.threadId) card.executionThreadId = run.threadId;
   if (run.wake) card.wake = true;
   if (summary) card.summary = summary;
   if (error) card.error = error;
+  if (run.github) card.outside = true;
+  if (run.status === "failed" && run.usageLimit) card.usageLimit = run.usageLimit;
   return card;
 }
 
@@ -314,24 +401,40 @@ export class RoutineManager {
   private runs: RoutineRun[] = [];
   // Provider identities are local to this process. A later wake can reuse the same chat.
   private readonly turnIds = new WeakMap<RoutineRun, string>();
+  private readonly wakeRetries = new Map<string, { failures: number; nextAt: number }>();
+  private readonly removedRoutineIds = new Set<string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
-  /** The file was there but did not load; the first save moves it aside instead of writing over it. */
-  private unloaded = false;
+  /** Files that were there but did not load; the first save moves each aside instead of writing over it. */
+  private readonly unloaded = new Set<string>();
+  private readonly githubFile: string;
+  private githubSaved = "";
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
-  private readonly preview: boolean;
+  private readonly github: GithubReader;
+  private githubDeliveries: Record<string, string[]> = {};
+  /** Activity that waits for the run before it on its pull request, or for the hour. */
+  private githubWaiting: Record<string, PullEvent[]> = {};
+  private pastThreads: string[] = [];
+  private readonly githubScans = new Map<string, number>();
+  /** Starts the other PCs have had a pass to hear of. */
+  private githubTold = new Set<string>();
+  private githubSlowed = 0;
+  private polling = false;
+  private nextPoll = 0;
 
   constructor(options: RoutineManagerOptions) {
     this.options = options;
-    this.preview = options.preview ?? isPreview();
-    this.file = options.file ?? join(DATA_DIR, "routines.json");
     this.now = options.now ?? Date.now;
+    this.github = new GithubReader(options.github?.gh, this.now);
+    this.file = options.file ?? join(DATA_DIR, "routines.json");
+    this.githubFile = this.file.replace(/(\.json)?$/, "-github.json");
+    this.githubSaved = this.githubJson();
     try {
       const disk = JSON.parse(readFileSync(this.file, "utf8")) as Partial<RoutineFile>;
       this.routines = Array.isArray(disk.routines)
         ? disk.routines.map((routine) => ({
-            ...routine,
+            ...compatibleRoutine(routine),
             runOn: routine.runOn ?? "maus",
             sourceThreadId: persistedSourceThreadId.parse(routine.sourceThreadId),
           }))
@@ -343,6 +446,7 @@ export class RoutineManager {
             sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
           }))
         : [];
+      this.pastThreads = disk.pastThreads ?? [];
       this.wakeCardsFlagged = disk.wakeCardsFlagged === true;
       this.routineRequestReceipts = Array.isArray(disk.routineRequestReceipts)
         ? disk.routineRequestReceipts.filter((receipt): receipt is RoutineRequestReceipt =>
@@ -361,11 +465,21 @@ export class RoutineManager {
       this.routines = [];
       this.runs = [];
       this.routineRequestReceipts = [];
-      this.unloaded = !(error instanceof Error && "code" in error && error.code === "ENOENT");
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) this.unloaded.add(this.file);
+    }
+    try {
+      const raw = readFileSync(this.githubFile, "utf8");
+      const disk = JSON.parse(raw) as GithubFile;
+      this.routines = [...disk.routines, ...this.routines].sort((a, b) => b.createdAt - a.createdAt);
+      this.githubDeliveries = disk.deliveries;
+      this.githubWaiting = disk.waiting;
+      this.githubSaved = raw;
+      for (const run of this.runs) if (run.github?.events) this.dropWaiting(run.routineId, run.github.events);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) this.unloaded.add(this.githubFile);
     }
     // A local process cannot still own these turns after a full restart.
     const recovered: RoutineRun[] = [];
-    const left: RoutineRun[] = [];
     for (const run of this.runs) {
       if (run.status === "running" || run.status === "waiting") {
         run.status = "failed";
@@ -373,18 +487,10 @@ export class RoutineManager {
         run.attention = undefined;
         run.finishedAt = this.now();
         recovered.push({ ...run });
-      } else if (this.preview && run.status === "queued") {
-        // Regular Wink starts it; Preview only keeps the record.
-        run.status = "cancelled";
-        run.error = "Routines run in Wink, not Wink Preview";
-        run.attention = undefined;
-        run.finishedAt = this.now();
-        left.push({ ...run });
       }
     }
-    if (recovered.length > 0 || left.length > 0) {
+    if (recovered.length > 0) {
       this.save();
-      for (const run of left) this.notifyRunChanged(run);
       for (const run of recovered) {
         this.notifyRunChanged(run);
         this.options.onRunFailed?.(run);
@@ -415,11 +521,55 @@ export class RoutineManager {
       .map((r) => ({ ...r }));
   }
 
+  getRun(id: string): RoutineRun | undefined {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    return run ? { ...run } : undefined;
+  }
+
+  /** The chats runs were given, also of runs that left the history. */
+  runThreads(): string[] {
+    return [...this.pastThreads, ...this.runs.flatMap((run) => run.threadId ? [run.threadId] : [])];
+  }
+
+  /** The routine this chat is a run of, or is running now. */
+  routineOf(botId: string, threadId: string): string | undefined {
+    return this.runs.findLast((run) => run.botId === botId &&
+      (run.threadId ? run.threadId === threadId : run.sourceThreadId === threadId && ["running", "waiting"].includes(run.status)))?.routineId;
+  }
+
+  routinePrompt(routineId: string): string | undefined {
+    return this.routines.find((candidate) => candidate.id === routineId)?.prompt;
+  }
+
+  /** True while a run is live, within its time limit, and its routine has not been deleted. */
+  isRunLive(id: string): boolean {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run || !["running", "waiting"].includes(run.status)) return false;
+    if (this.removedRoutineIds.has(run.routineId)) return false;
+    return !expired(run, this.now());
+  }
+
+  /** Settles a run whose attempt ended and could not move to another subscription. */
+  failHeldRun(id: string): RoutineRun | null {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run || !["running", "waiting"].includes(run.status)) return null;
+    if (expired(run, this.now())) {
+      void this.cancelRun(id);
+      return null;
+    }
+    this.turnIds.delete(run);
+    this.failRun(run, run.error ?? "The bot did not complete this run");
+    queueMicrotask(() => void this.tick());
+    return { ...run };
+  }
+
   /** Preparation can span the deadline between sweeps. Check just before dispatch too. */
   checkCancelled(id: string): boolean {
     const run = this.runs.find((candidate) => candidate.id === id);
     if (!run) return true;
-    if (expired(run, this.now())) void this.cancelRun(id);
+    if (expired(run, this.now()) || (["running", "waiting"].includes(run.status) && this.removedRoutineIds.has(run.routineId) && this.options.isRunHeld?.(run.id) === true)) {
+      void this.cancelRun(id);
+    }
     return run.status === "cancelled";
   }
 
@@ -504,8 +654,8 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> | { threadId: string }, wake?: { threadId: string }): Routine {
-    if (request && "requestId" in request) {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string; webhook?: boolean; guest?: boolean; asOwner?: boolean }): Routine {
+    if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
         const committed = this.routines.find((routine) => routine.id === receipt.resultId);
@@ -519,16 +669,26 @@ export class RoutineManager {
     const routine: Routine = {
       id: randomUUID(),
       ...clean,
-      // Only chat requests and wakes supply a reporting thread.
+      // Only a confirmed chat card supplies `request`; the public calendar
+      // API cannot choose an arbitrary transcript as a reporting target.
       sourceThreadId: request?.threadId ?? wake?.threadId,
-      ...(wake ? { wake: true as const } : {}),
+      ...(request && { requestMessageId: request.messageId }),
+      ...(request?.webhook && { webhook: true }),
+      ...(request?.requestedBy && { requestedBy: request.requestedBy }),
+      ...(clean.schedule.type === "github" && { githubFrom: at, githubDevice: this.options.github?.device }),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
       updatedAt: at,
     };
+    if (wake) {
+      routine.wake = true;
+      if (wake.webhook) routine.webhook = true;
+      if (wake.guest) routine.guest = true;
+      if (wake.asOwner) routine.asOwner = true;
+    }
     this.commitMutation(() => {
       this.routines.unshift(routine);
-      if (request && "requestId" in request) this.rememberRoutineRequest(request, routine.id, at);
+      if (request) this.rememberRoutineRequest(request, routine.id, at);
     });
     this.emitRoutine(routine);
     return { ...routine, schedule: { ...routine.schedule } };
@@ -561,12 +721,29 @@ export class RoutineManager {
     if (this.options.botState(clean.botId) === "missing") throw new Error("That bot no longer exists");
     const cancelledRuns: RoutineRun[] = [];
     this.commitMutation(() => {
+      if (clean.schedule.type !== "github") {
+        delete this.githubWaiting[id];
+        delete routine.githubFrom;
+        delete routine.githubClock;
+        delete routine.githubDevice;
+        delete routine.githubScan;
+        delete routine.githubError;
+      } else if (!routine.enabled || !clean.enabled || routine.botId !== clean.botId ||
+          routine.schedule.type !== "github" || routine.schedule.repo !== clean.schedule.repo || routine.schedule.event !== clean.schedule.event) {
+        delete this.githubWaiting[id];
+        routine.githubFrom = now;
+        delete routine.githubClock;
+        routine.githubDevice ??= this.options.github?.device;
+        delete routine.githubError;
+      }
       Object.assign(routine, clean, {
+        ...(request?.webhook && request.action === "update" && { webhook: true }),
         nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, now) : null,
         // `updatedAt` doubles as the optimistic revision on durable routine
         // confirmation cards. Keep it monotonic even for two writes in one ms.
         updatedAt: Math.max(now, routine.updatedAt + 1),
       });
+      delete routine.requestMessageId;
       if (patch.enabled === false) {
         for (const run of this.runs) {
           if (run.routineId !== routine.id || run.status !== "queued") continue;
@@ -593,21 +770,57 @@ export class RoutineManager {
     }
     const at = this.routines.findIndex((r) => r.id === id);
     if (at === -1) return false;
+    const routine = this.routines[at]!;
     const cancelledRuns: RoutineRun[] = [];
+    const interruptedRuns: RoutineRun[] = [];
     this.commitMutation(() => {
       this.routines.splice(at, 1);
+      delete this.githubWaiting[id];
+      delete this.githubDeliveries[id];
+      this.githubScans.delete(id);
       for (const run of this.runs) {
-        if (run.routineId !== id || run.status !== "queued") continue;
+        if (run.routineId !== id) continue;
+        const queued = run.status === "queued";
+        const held = ["running", "waiting"].includes(run.status) && this.options.isRunHeld?.(run.id) === true;
+        if (!queued && !held) continue;
         run.status = "cancelled";
         run.attention = undefined;
         run.finishedAt = this.now();
         cancelledRuns.push(run);
+        if (held) interruptedRuns.push(run);
       }
       if (request) this.rememberRoutineRequest(request, id, this.now());
     });
-    for (const run of cancelledRuns) this.emitRun(run);
+    this.removedRoutineIds.add(id);
+    const interruptedTurns = interruptedRuns.map((run) => ({ run, turnId: this.turnIds.get(run) }));
+    for (const run of cancelledRuns) {
+      this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
+      this.options.onRunCancelled?.({ ...run });
+      this.emitRun(run);
+    }
+    for (const { run, turnId } of interruptedTurns) {
+      const threadId = runThread(run);
+      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
+    }
+    if (interruptedRuns.length) queueMicrotask(() => void this.tick());
     this.options.emit?.({ kind: "routine.deleted", routineId: id });
+    this.options.onRemoved?.(routine);
     return true;
+  }
+
+  /** The person's other PC keeps this routine. A run that has started here ends as usual. */
+  giveUp(id: string): void {
+    const waiting = this.runs.filter((run) => run.routineId === id && run.status === "queued" && !run.manual).map((run) => run.id);
+    this.commitMutation(() => {
+      this.routines = this.routines.filter((routine) => routine.id !== id);
+      delete this.githubWaiting[id];
+      delete this.githubDeliveries[id];
+      this.githubScans.delete(id);
+      for (const run of this.runs) if (waiting.includes(run.id)) Object.assign(run, { status: "cancelled", finishedAt: this.now() });
+    });
+    for (const run of this.runs) if (waiting.includes(run.id)) this.emitRun(run);
+    this.options.emit?.({ kind: "routine.deleted", routineId: id });
   }
 
   disableForBot(botId: string) {
@@ -623,19 +836,23 @@ export class RoutineManager {
     for (const run of this.runs) {
       if (run.botId !== botId || !["queued", "running", "waiting"].includes(run.status)) continue;
       const threadId = run.status === "queued" ? run.threadId : runThread(run);
+      const turnId = this.turnIds.get(run);
+      this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.status = "cancelled";
       run.attention = undefined;
       run.finishedAt = this.now();
       run.error = "The assigned bot was deleted";
+      this.options.onRunCancelled?.({ ...run });
       this.emitRun(run);
-      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus").catch(() => {});
+      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
       changed = true;
     }
     if (changed) this.save();
   }
 
-  runNow(id: string, request?: RoutineRequestCommitFor<"run_now"> | { threadId: string }): RoutineRun | null {
-    if (request && "requestId" in request) {
+  runNow(id: string, request?: RoutineRequestCommitFor<"run_now">): RoutineRun | null {
+    if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
         const committed = this.runs.find((run) => run.id === receipt.resultId);
@@ -646,7 +863,7 @@ export class RoutineManager {
     if (!routine) return null;
     const existing = activeRunForRoutine(this.runs, id);
     if (existing) {
-      if (request && "requestId" in request) {
+      if (request) {
         this.commitMutation(() => {
           this.rememberRoutineRequest(request, existing.id, this.now());
         });
@@ -656,10 +873,11 @@ export class RoutineManager {
     let run!: RoutineRun;
     this.commitMutation(() => {
       run = this.newRun(routine, this.now(), true);
-      // A chat "run now" reports back to the conversation that
+      // A chat-confirmed "run now" reports back to the conversation that
       // invoked this one run. It must not silently rebind future schedules.
       if (request) run.sourceThreadId = request.threadId;
-      if (request && "requestId" in request) this.rememberRoutineRequest(request, run.id, this.now());
+      if (request?.webhook) run.webhook = true;
+      if (request) this.rememberRoutineRequest(request, run.id, this.now());
     });
     this.emitRun(run);
     queueMicrotask(() => void this.tick());
@@ -670,12 +888,16 @@ export class RoutineManager {
     const run = this.runs.find((r) => r.id === id);
     if (!run || !["queued", "running", "waiting"].includes(run.status)) return null;
     const threadId = run.status === "queued" ? undefined : runThread(run);
+    const turnId = this.turnIds.get(run);
+    this.turnIds.delete(run);
+    this.wakeRetries.delete(run.id);
     run.status = "cancelled";
     run.attention = undefined;
     run.finishedAt = this.now();
     this.save();
+    this.options.onRunCancelled?.({ ...run });
     this.emitRun(run);
-    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", this.turnIds.get(run)).catch(() => {});
+    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
     queueMicrotask(() => void this.tick());
     return { ...run };
   }
@@ -695,8 +917,10 @@ export class RoutineManager {
   start() {
     if (this.timer) return;
     void this.tick();
+    void this.pollGithub();
     this.timer = setInterval(() => {
       void this.tick();
+      void this.pollGithub();
       this.options.onInterval?.();
     }, 10_000);
     this.timer.unref?.();
@@ -705,6 +929,184 @@ export class RoutineManager {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  private isForeign(device: string | undefined): boolean {
+    const here = this.options.github?.device;
+    return Boolean(here && device && device !== here);
+  }
+
+  /** What starts on GitHub activity on this PC. */
+  githubStarts(): GithubStart[] {
+    return this.routines.flatMap((routine) => routine.enabled && routine.schedule.type === "github" && routine.githubClock && !this.isForeign(routine.githubDevice)
+      ? [{ botId: routine.botId, repo: routine.schedule.repo, event: routine.schedule.event, from: routine.githubFrom ?? routine.createdAt }]
+      : []);
+  }
+
+  async pollGithub(): Promise<void> {
+    const options = this.options.github;
+    if (!options) return;
+    options.tell?.(this.githubStarts());
+    if (this.polling || this.now() < this.nextPoll) return;
+    this.polling = true;
+    try {
+      const watches = this.routines.filter((routine) => routine.enabled && routine.schedule.type === "github");
+      for (const routine of watches) if (this.isForeign(routine.githubDevice)) this.deliverGithub(routine, undefined, "device");
+      if (watches.length) this.nextPoll = this.now() + GITHUB_POLL_MS;
+      const own = watches.filter((routine) => !this.isForeign(routine.githubDevice));
+      if (!watches.length) return void this.electGithub([], options, 0);
+      const ready = own.length ? await this.onGithubClock(own, options) : [];
+      const groups = new Map<string, Routine[]>();
+      for (const routine of ready) {
+        if (routine.schedule.type !== "github") continue;
+        const group = groups.get(routine.schedule.repo) ?? [];
+        group.push({ ...routine });
+        groups.set(routine.schedule.repo, group);
+      }
+      let slow = false;
+      for (const [repo, group] of groups) {
+        const events = new Set(group.flatMap((r) => r.schedule.type === "github" ? [r.schedule.event] : []));
+        // Overlap the last read: GitHub can list an update late.
+        const since = Math.min(...group.map((r) => Math.max(r.githubFrom ?? r.createdAt, (this.githubScans.get(r.id) ?? r.githubScan ?? 0) - GITHUB_OVERLAP_MS)));
+        const checks = group.filter((r) => r.schedule.type === "github" && r.schedule.event === "checks");
+        const checksFrom = Math.min(...checks.map((r) => r.githubFrom ?? r.createdAt));
+        const settled = checks.map((r) => new Set(this.githubDeliveries[r.id]));
+        let read: PullRead | undefined;
+        let problem: GithubProblem | undefined = slow ? "slow" : undefined;
+        if (!slow) {
+          try {
+            read = await this.github.read(repo, events, since, checksFrom, (id) => settled.every((seen) => seen.has(id)));
+          } catch (cause) {
+            problem = this.githubTrouble(cause);
+            slow = problem === "slow";
+          }
+        }
+        for (const watch of group) {
+          const routine = this.routines.find((r) => r.id === watch.id && r.updatedAt === watch.updatedAt);
+          if (!routine?.enabled) continue;
+          this.deliverGithub(routine, read, problem);
+          if (read) this.keepScan(routine, read.at);
+        }
+      }
+      if (!slow && groups.size) this.githubSlowed = 0;
+      queueMicrotask(() => void this.tick());
+    } catch (error) {
+      console.error("routine: could not queue GitHub activity", error);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private githubTrouble(cause: unknown): GithubProblem {
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    const wait = githubSlowdown(error, this.now());
+    if (wait === undefined) return githubProblem(error);
+    // One account reads every repository, so all of them wait.
+    this.nextPoll = this.now() + Math.min(GITHUB_SLOW_MAX_MS, Math.max(wait, GITHUB_POLL_MS * 2 ** ++this.githubSlowed));
+    return "slow";
+  }
+
+  /** Puts new starts on GitHub's clock, so two PCs with different clocks agree on the earliest. */
+  private async onGithubClock(watches: Routine[], options: GithubOptions): Promise<Routine[]> {
+    let skew: number;
+    try {
+      skew = await this.github.clockSkew();
+    } catch (cause) {
+      const problem = this.githubTrouble(cause);
+      for (const routine of watches) if (routine.githubError !== "elsewhere") this.deliverGithub(routine, undefined, problem);
+      return [];
+    }
+    const current = watches.filter((routine) => routine.enabled && this.routines.includes(routine));
+    const fresh = current.filter((routine) => !routine.githubClock);
+    for (const routine of fresh) {
+      routine.githubFrom = (routine.githubFrom ?? routine.createdAt) + skew;
+      routine.githubClock = true;
+    }
+    if (fresh.length) {
+      this.save();
+      options.tell?.(this.githubStarts());
+    }
+    return this.electGithub(current, options, skew);
+  }
+
+  /** Of two PCs that hold the same start one keeps it and the other waits. A new start waits one pass for the other PCs to hear of it. */
+  private electGithub(watches: Routine[], options: GithubOptions, skew: number): Routine[] {
+    if (!options.elsewhere) return watches;
+    const taken = options.elsewhere(this.githubStarts());
+    const told = this.githubTold;
+    const keyOf = (routine: Routine) => `${routine.id}/${routine.githubFrom}`;
+    this.githubTold = new Set(watches.map(keyOf));
+    return watches.filter((routine, index) => {
+      if (!taken[index]) {
+        if (routine.githubError !== "elsewhere") return told.has(keyOf(routine));
+        // The other PC started what came until now.
+        routine.githubFrom = Math.max(routine.githubFrom ?? routine.createdAt, this.githubScans.get(routine.id) ?? routine.githubScan ?? 0);
+        this.deliverGithub(routine);
+        return false;
+      }
+      this.deliverGithub(routine, undefined, "elsewhere");
+      this.keepScan(routine, this.now() + skew);
+      return false;
+    });
+  }
+
+  private keepScan(routine: Routine, at: number) {
+    this.githubScans.set(routine.id, at);
+    if (at - (routine.githubScan ?? 0) < GITHUB_SCAN_SAVE_MS) return;
+    routine.githubScan = at;
+    this.save();
+  }
+
+  private dropWaiting(routineId: string, events: string[]) {
+    const left = (this.githubWaiting[routineId] ?? []).filter((event) => !events.includes(event.id));
+    if (left.length) this.githubWaiting[routineId] = left;
+    else delete this.githubWaiting[routineId];
+  }
+
+  private deliverGithub(routine: Routine, read?: PullRead, problem?: GithubProblem) {
+    if (routine.schedule.type !== "github") return;
+    const { event } = routine.schedule;
+    const seen = new Set(this.githubDeliveries[routine.id]);
+    const found = (read?.events ?? []).filter((d) => d.event === event && d.at > (routine.githubFrom ?? routine.createdAt) && !seen.has(d.id));
+    const before = this.githubWaiting[routine.id] ?? [];
+    const closedBy = (pull: string, at: number) => at <= (read?.closed.get(pull) ?? -Infinity);
+    // The PC that keeps the start reads all of it itself.
+    const waiting = problem === "elsewhere" ? [] : [...before, ...found].filter((d) => !closedBy(pullOf(d.id), d.at));
+    const pulls = new Map<string, PullEvent[]>();
+    // Only a read tells which pull requests were closed meanwhile.
+    if (read) for (const d of waiting) pulls.set(pullOf(d.id), [...(pulls.get(pullOf(d.id)) ?? []), d]);
+    const mine = this.runs.filter((run) => run.routineId === routine.id && run.github);
+    for (const pull of pulls.keys()) {
+      const earlier = mine.filter((run) => run.github!.pull === pull);
+      if (earlier.some(isActive) || earlier.filter((run) => (run.startedAt ?? 0) > this.now() - GITHUB_BURST_MS).length >= GITHUB_BURST) pulls.delete(pull);
+    }
+    const late = mine.filter((run) => run.status === "queued" && closedBy(run.github!.pull ?? "", run.scheduledFor));
+    const changed = routine.githubError !== problem;
+    if (!found.length && waiting.length === before.length && !pulls.size && !late.length && !changed) return;
+    const runs: RoutineRun[] = [];
+    this.commitMutation(() => {
+      routine.githubError = problem;
+      this.githubWaiting[routine.id] = waiting;
+      this.dropWaiting(routine.id, []);
+      for (const run of late) Object.assign(run, { status: "cancelled", finishedAt: this.now() });
+      for (const [pull, events] of pulls) {
+        const last = events.at(-1)!;
+        const run = this.newRun(routine, last.at, false);
+        run.triggerSource = "webhook";
+        run.deliveryId = last.id;
+        run.github = { device: routine.githubDevice, pull, events: events.map((d) => d.id) };
+        // Nobody here wrote these words: no "@" in them may name a file of this PC.
+        run.prompt = githubPrompt(routine.prompt, events.map((d) => ({ ...d, data: inertMentions(d.data) })));
+        runs.push(run);
+      }
+      // Receipts outlive the run history, so nothing starts twice.
+      if (found.length) this.githubDeliveries[routine.id] = [...seen, ...found.map((d) => d.id)].slice(-GITHUB_RECEIPTS_KEPT);
+      this.dropRuns(this.runs.filter((run) => run.github && !isActive(run)).slice(0, -GITHUB_RUNS_KEPT));
+    });
+    // Not in the commit: it writes two files, and a stop between them must leave what starts in one of them.
+    for (const run of runs) this.dropWaiting(routine.id, run.github!.events!);
+    if (changed) this.emitRoutine(routine);
+    for (const run of [...late, ...runs]) this.emitRun(run);
   }
 
   async tick(): Promise<void> {
@@ -722,15 +1124,9 @@ export class RoutineManager {
       const rangWakes = new Set<string>();
       const caughtUp: RoutineRun[] = [];
       for (const routine of this.routines) {
-        // Preview's routines are a copy of regular Wink's, which fires them. Run now still works here.
-        if (this.preview || !routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
+        if (!routine.enabled || routine.nextRunAt == null || routine.nextRunAt > now) continue;
         let scheduledFor: number | null = routine.nextRunAt;
         let catchUpAt: number | null = null;
-        // An interval catches up once at the latest due slot, even after a long shutdown.
-        if (routine.schedule.type === "interval") {
-          const period = routine.schedule.minutes * 60_000;
-          scheduledFor += Math.floor((now - scheduledFor) / period) * period;
-        }
         while (scheduledFor !== null && scheduledFor <= now) {
           // a wake is never missed: one overdue past the catch-up window still fires, late
           if (now - scheduledFor > CATCH_UP_MS && !routine.wake) {
@@ -773,16 +1169,19 @@ export class RoutineManager {
       for (const run of caughtUp) this.emitRun(run);
       for (const missed of missedRuns) this.options.onRunFailed?.(missed);
 
-      const queued = this.runs.filter((run) => run.status === "queued").sort((a, b) => a.scheduledFor - b.scheduledFor);
-      this.dropPassedSlots(queued, now);
+      const queued = this.runs
+        .filter((run) => run.status === "queued" && (this.wakeRetries.get(run.id)?.nextAt ?? 0) <= now)
+        .sort((a, b) => a.scheduledFor - b.scheduledFor);
       for (const run of queued) {
-        if (run.status !== "queued") continue;
+        if (run.status !== "queued" || this.isForeign(run.github?.device)) continue;
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
         if (state === "busy") continue;
         if (state === "missing") {
           this.failRun(run, "The assigned bot no longer exists");
           continue;
         }
+        const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
+        if (routine?.requestedBy && routine.sourceThreadId && this.options.switchedOff?.(routine.sourceThreadId, routine.requestedBy, run.botId)) continue;
         if (firesInChat(run)) {
           await this.startChatRun(run);
           continue;
@@ -791,7 +1190,7 @@ export class RoutineManager {
         // chat immediately. Cloud work remains detached and unobtrusive.
         const task = run.threadId
           ? { threadId: run.threadId }
-          : this.options.createTask(run.botId, run.routineName, run.triggerSource === "webhook");
+          : this.options.createTask(run.botId, run.routineName, run.triggerSource === "webhook" && !run.github, (threadId) => { run.threadId = threadId; });
         if (!task) {
           this.failRun(run, "Could not create a task for this run");
           continue;
@@ -827,28 +1226,6 @@ export class RoutineManager {
     }
   }
 
-  /** An interval waits with its latest slot only, so a bot that was busy never runs the earlier ones back to back.
-   * A run from before an edit to other work, another bot or another place to run stays. */
-  private dropPassedSlots(queued: readonly RoutineRun[], now: number) {
-    const latest = new Map<string, RoutineRun>();
-    const passed: RoutineRun[] = [];
-    for (const run of queued) {
-      if (run.triggerSource !== "schedule" || this.routines.find((r) => r.id === run.routineId)?.schedule.type !== "interval") continue;
-      const work = JSON.stringify([run.routineId, run.botId, run.prompt, run.runOn ?? "maus"]);
-      const earlier = latest.get(work);
-      if (earlier) passed.push(earlier);
-      latest.set(work, run);
-    }
-    if (!passed.length) return;
-    for (const run of passed) {
-      run.status = "cancelled";
-      run.attention = undefined;
-      run.finishedAt = now;
-    }
-    this.save();
-    for (const run of passed) this.emitRun(run);
-  }
-
   private async startChatRun(run: RoutineRun) {
     const prompt = run.prompt ?? this.routines.find((r) => r.id === run.routineId)?.prompt;
     if (!prompt) {
@@ -862,13 +1239,17 @@ export class RoutineManager {
     const triggerSource = run.triggerSource ?? (run.manual ? "manual" : "schedule");
     const fail = (message: string) => {
       if (!["running", "waiting"].includes(run.status)) return;
+      if (run.wake && !PERMANENT_WAKE_ERRORS.has(message)) {
+        this.requeueWake(run);
+        return;
+      }
       // it never reached the bot, so its card is no delivery boundary
       run.startedAt = undefined;
       this.failRun(run, message);
       queueMicrotask(() => void this.tick());
     };
     try {
-      const line = run.wake ? wakeFireLine(run, prompt, this.now()) : routineFireLine(run, prompt);
+      const line = routinePromptLine(run, prompt, this.now());
       await this.options.startChatTurn({ ...run, triggerSource }, line, fail);
     } catch (error) {
       if (error instanceof Error && isBusyRejection(error)) this.requeue(run);
@@ -876,11 +1257,20 @@ export class RoutineManager {
     }
   }
 
+  /** Transient start failures put a wake back on a backoff instead of dropping it. */
+  private requeueWake(run: RoutineRun) {
+    const failures = (this.wakeRetries.get(run.id)?.failures ?? 0) + 1;
+    const delay = WAKE_RETRY_MINUTES[Math.min(failures - 1, WAKE_RETRY_MINUTES.length - 1)]! * 60_000;
+    this.wakeRetries.set(run.id, { failures, nextAt: this.now() + delay });
+    this.requeue(run);
+  }
+
   /** Lost a start race: the run waits for the next settle instead of failing. */
   private requeue(run: RoutineRun) {
     if (run.status !== "running") return;
     run.status = "queued";
     run.startedAt = undefined;
+    run.rowsAfter = undefined;
     this.save();
     this.emitRun(run);
   }
@@ -908,10 +1298,14 @@ export class RoutineManager {
     return { ...run };
   }
 
-  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string): RoutineRun | null {
+  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string, hold?: (runId: string) => boolean): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
-    if (event.type === "turn.started" && event.turnId) this.turnIds.set(run, event.turnId);
+    if (event.type === "turn.started") {
+      run.usageLimit = undefined;
+      this.wakeRetries.delete(run.id);
+      if (event.turnId) this.turnIds.set(run, event.turnId);
+    }
     if ((event.type === "turn.started" || event.type === "turn.retrying" || event.type === "request.resolved") && expired(run, this.now())) {
       void this.cancelRun(run.id);
       return null;
@@ -923,11 +1317,25 @@ export class RoutineManager {
       run.output = redactSecretsInText(event.text).trim().slice(0, 2_000);
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(event.message).slice(0, 500);
+      if (event.usageLimit && !event.usageLimit.model) run.usageLimit = { resetsAt: event.usageLimit.resetsAt, driverKind: event.provider };
     } else if (event.type === "turn.retrying") {
       // the driver will relaunch this same run; a transient blip is not a
       // receipt-worthy failure, so keep the run running and stay quiet
       return null;
     } else if (event.type === "turn.completed") {
+      if (!event.ok && expired(run, this.now())) {
+        void this.cancelRun(run.id);
+        return null;
+      }
+      if (!event.ok && hold?.(run.id)) {
+        this.turnIds.delete(run);
+        run.status = "running";
+        run.attention = undefined;
+        run.error = redactSecretsInText(event.stopReason ?? run.error ?? "The bot did not complete this run").slice(0, 500);
+        return null;
+      }
+      this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.cost = event.cost;
       run.denials = event.denials;
       if (!event.ok) {
@@ -939,7 +1347,9 @@ export class RoutineManager {
       if (run.wakeChat && replyMessageId) run.replyMessageId = replyMessageId;
       run.attention = undefined;
       run.finishedAt = this.now();
+      if (run.wakeChat && this.options.wakeShown?.(run) === false) run.seenAt = run.finishedAt;
       run.error = undefined;
+      run.usageLimit = undefined;
     } else {
       return null;
     }
@@ -958,6 +1368,7 @@ export class RoutineManager {
   }
 
   private failRun(run: RoutineRun, message: string) {
+    this.wakeRetries.delete(run.id);
     run.status = "failed";
     run.attention = undefined;
     run.error = redactSecretsInText(message).slice(0, 500);
@@ -992,12 +1403,24 @@ export class RoutineManager {
       manual,
       triggerSource: manual ? "manual" : "schedule",
       sourceThreadId: routine.sourceThreadId,
-      ...(routine.wake ? { wake: true as const } : {}),
       createdAt: this.now(),
     };
+    if (routine.wake) run.wake = true;
+    if (routine.webhook) run.webhook = true;
+    if (routine.guest) run.guest = true;
+    if (routine.asOwner) run.asOwner = true;
     this.runs.push(run);
-    if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
+    if (this.runs.length > MAX_RUNS) {
+      const oldest = this.runs.find((candidate) => !isActive(candidate));
+      if (oldest) this.dropRuns([oldest]);
+    }
     return run;
+  }
+
+  private dropRuns(old: RoutineRun[]) {
+    if (!old.length) return;
+    this.pastThreads = this.pastThreads.concat(old.flatMap((run) => run.threadId ? [run.threadId] : []));
+    this.runs = this.runs.filter((run) => !old.includes(run));
   }
 
   private emitRoutine(routine: Routine) {
@@ -1007,9 +1430,10 @@ export class RoutineManager {
   private emitRun(run: RoutineRun) {
     const card = this.notifyRunChanged(run);
     // A run follows its card: a gone or missing source falls back to the bot's 1:1.
-    if (card && (run.cardMessageId !== card.messageId || run.sourceThreadId !== card.threadId)) {
+    if (card && (run.cardMessageId !== card.messageId || run.sourceThreadId !== card.threadId || card.lastRowId)) {
       run.cardMessageId = card.messageId;
       run.sourceThreadId = card.threadId;
+      run.rowsAfter ??= card.lastRowId;
       this.save();
     }
     this.options.emit?.({ kind: "routine.run", run: { ...run } });
@@ -1063,6 +1487,9 @@ export class RoutineManager {
    */
   private commitMutation(mutate: () => void): void {
     const before = {
+      githubDeliveries: { ...this.githubDeliveries },
+      githubWaiting: { ...this.githubWaiting },
+      pastThreads: this.pastThreads,
       routines: this.routines.map((routine) => ({ ...routine, schedule: { ...routine.schedule } })),
       runs: this.runs.map((run) => ({ ...run, denials: run.denials ? [...run.denials] : undefined })),
       receipts: this.routineRequestReceipts.map((receipt) => ({ ...receipt })),
@@ -1072,21 +1499,46 @@ export class RoutineManager {
       this.save();
     } catch (error) {
       this.routines = before.routines;
+      this.githubDeliveries = before.githubDeliveries;
+      this.githubWaiting = before.githubWaiting;
+      this.pastThreads = before.pastThreads;
       this.runs = before.runs;
       this.routineRequestReceipts = before.receipts;
+      try {
+        this.saveGithub();
+      } catch {}
       throw error;
     }
   }
 
-  private save() {
-    mkdirSync(dirname(this.file), { recursive: true });
-    if (this.unloaded) {
-      setAsideFile(this.file);
-      this.unloaded = false;
-    }
-    writeFileAtomic(this.file, JSON.stringify({
+  private write(file: string, text: string) {
+    mkdirSync(dirname(file), { recursive: true });
+    if (this.unloaded.delete(file)) setAsideFile(file);
+    writeFileAtomic(file, text);
+  }
+
+  private githubJson() {
+    return JSON.stringify({
       version: 1,
-      routines: this.routines,
+      routines: this.routines.filter((routine) => routine.schedule.type === "github"),
+      deliveries: this.githubDeliveries,
+      waiting: this.githubWaiting,
+    } satisfies GithubFile, null, 2);
+  }
+
+  private saveGithub() {
+    const text = this.githubJson();
+    if (text === this.githubSaved) return;
+    this.write(this.githubFile, text);
+    this.githubSaved = text;
+  }
+
+  private save() {
+    this.saveGithub();
+    this.write(this.file, JSON.stringify({
+      version: 1,
+      ...(this.pastThreads.length && { pastThreads: this.pastThreads }),
+      routines: this.routines.filter((routine) => routine.schedule.type !== "github"),
       runs: this.runs,
       routineRequestReceipts: this.routineRequestReceipts,
       ...(this.wakeCardsFlagged ? { wakeCardsFlagged: true as const } : {}),

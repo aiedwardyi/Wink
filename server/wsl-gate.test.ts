@@ -4,7 +4,8 @@
 //
 // No test here spawns a real wsl.exe: the gate's distro listing is injected
 // and procs.execCli is mocked, so the assertions are exact call counts.
-import * as childProcess from "node:child_process";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { createAcpDriver, type AcpSupport } from "./drivers/acp/core.ts";
@@ -14,8 +15,6 @@ import type { ProviderInstance } from "./contracts.ts";
 import { recordEvents } from "./testing/events.ts";
 import * as procs from "./procs.ts";
 import { isWslCommand, setWslGateForTests, wslProbeAllowed } from "./wsl-gate.ts";
-
-vi.mock("node:child_process", async (original) => ({ ...await original<typeof childProcess>() }));
 
 const isWsl = (cli: string) => isWslCommand(cli);
 
@@ -68,8 +67,9 @@ beforeEach(() => {
   });
   vi.spyOn(childProcess, "execFile").mockImplementation((_file, _args, _opts, cb) => {
     cb!(null, "wink-cli-target-missing\n", "");
-    return {} as childProcess.ChildProcess;
+    return new childProcess.ChildProcess();
   });
+  syncBuiltinESMExports();
   setWslGateForTests({ platform: "win32", env: {}, listRunning });
 });
 
@@ -78,6 +78,7 @@ afterEach(async () => {
   instance = null;
   setWslGateForTests(null);
   vi.restoreAllMocks();
+  syncBuiltinESMExports();
 });
 
 describe("wslProbeAllowed", () => {
@@ -120,7 +121,6 @@ describe("snapshot() under the gate", () => {
     expect(isAuthenticated).not.toHaveBeenCalled();
     expect(snapshot).toEqual({
       state: "unavailable",
-      cliMissing: false,
       reason: "Gate Test runs in WSL. Send it a message or press Check again to start WSL.",
     });
   });
@@ -161,7 +161,6 @@ describe("snapshot() under the gate", () => {
     expect(wslResolveCli).not.toHaveBeenCalled();
     expect(snapshot).toEqual({
       state: "unavailable",
-      cliMissing: false,
       reason: "Gate Test runs in WSL, which is disabled by ORBIT_NO_WSL=1.",
     });
   });

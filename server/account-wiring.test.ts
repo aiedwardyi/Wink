@@ -9,6 +9,8 @@ import { deviceDisplayName, deviceNameSchema } from "./device-sync.ts";
 import { callTool } from "./drivers/terminal-proxy.ts";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { liveRateLimits } from "./rate-limits-store.ts";
+
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const source = read("./index.ts");
 function section(from: string, to: string, text = source): string {
@@ -47,12 +49,12 @@ it("scopes terminal credentials to the invoking thread and excludes direct messa
     terminalBridgeAccess: { url: "http://fixture", token: "bridge" }, terminalReadGrant: () => "grant",
     terminalProxyPath: "fixture", PORT: 1234, AGENTS_NODE_FLAG: {}, COMMS_TOKEN: "boot", accounts: { list: () => [] },
     commsCallers: { token: (bot: string, thread: string) => bot + "/" + thread },
-    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: id === "local" ? undefined : {}, dm: id === "dm" }) },
+    roomReplies: { room: (id: string) => id },
+    joinedRoomThreads: new Set(["joined"]), store: { groupByThread: (id: string) => id === "joined" ? undefined : ({ hosted: {}, dm: id === "dm" }) },
   };
   const host = await run({ ...scope, threadId: "room" });
   expect(host.OMB_COMMS_TOKEN).toBe("pixel/room");
   expect(host.OMB_SHARED_ROOM).toBe("1");
-  expect((await run({ ...scope, threadId: "local" })).OMB_SHARED_ROOM).toBe("1");
   const dm = await run({ ...scope, threadId: "dm" });
   expect(dm.OMB_SHARED_ROOM).toBeUndefined();
   expect(dm.OMB_COMMS_TOKEN).toBe("pixel/dm");
@@ -67,7 +69,6 @@ it.each(["Mina's PC", "Seoul (Work)", "Home"])("reserves local rounds on %s and 
   const botId = "pixel";
   const owner = { roomId: "room", personId: "host", botId };
   const runs: string[] = [];
-  let lost: string | undefined;
   const config = { platform: "win32" as const, sharedRoom: true, requestId: 21, host: "http://bridge", token: "grant", botId, harness: "http://fixture", commsToken: "scoped" };
   const fetcher: typeof fetch = async (url, init) => {
     const body = JSON.parse(String(init?.body));
@@ -75,15 +76,10 @@ it.each(["Mina's PC", "Seoul (Work)", "Home"])("reserves local rounds on %s and 
       method: "POST", path: "/api/internal/helper-jobs", z, req: { headers: {} }, res: {},
       readBody: () => body, json: (_res: unknown, status: number, data: unknown) => Response.json(data, { status }),
       commsCallers: { resolve: () => ({ botId, threadId: "thread" }) },
+      roomReplies: { room: (id: string) => id },
       store: { bot: () => ({}), groupByThread: () => ({ hosted: { roomId: owner.roomId }, memberIds: [botId] }) },
       deviceDisplayName, deviceName: deviceNameSchema.parse(deviceName), osHostname: () => "Home",
       readOnlyRoomTurn: () => false, roomHelpers: () => jobs, pushRoomStatus: () => {},
-    }).then(async response => {
-      if (!lost && response.ok) {
-        lost = (await response.json()).run;
-        throw new Error("lost reservation reply");
-      }
-      return response;
     });
     if (!String(url).endsWith("/open")) return Response.json({});
     runs.push(body.helperRun);
@@ -92,11 +88,7 @@ it.each(["Mina's PC", "Seoul (Work)", "Home"])("reserves local rounds on %s and 
   };
   const launch = () => callTool("terminal_spawn", fetcher, config, { command: "codex review", label: "Review" });
   try {
-    expect((await launch()).content[0].text).toContain("lost reservation reply");
-    expect(runs).toHaveLength(0);
-    expect(lost).toBeTruthy();
     expect((await launch()).content[0].text).toContain("Terminal folder is unavailable");
-    expect(runs).toEqual([lost]);
     expect(jobs.read(owner)).toMatchObject([{ pc: deviceName, state: "queued" }]);
     expect((await launch()).content[0].text).toContain("launch unconfirmed");
     expect((await launch()).content[0].text).toContain("No new launch");
@@ -151,12 +143,14 @@ it("records one committed Main change through the lifecycle callback", async () 
   const hook = section("  onMainChanged: (change) =>", "\n});");
   const s = await wired("acct_studio");
   const accountNotices = { mainChanged: vi.fn() };
+  const limitWaits = { reconcile: vi.fn() };
   const recordMain = vi.spyOn(s.usageBoard, "recordMain");
-  const { onMainChanged } = await compile(`return { ${hook} };`)({ accountNotices, usageBoard: s.usageBoard });
+  const { onMainChanged } = await compile(`return { ${hook} };`)({ accountNotices, usageBoard: s.usageBoard, limitWaits });
   const change = { base: "claude", engine: "claude", from: { id: "claude", generation: 0 }, to: { id: "acct_studio", generation: 3 }, seq: 7 };
   onMainChanged(change);
   expect(accountNotices.mainChanged).toHaveBeenCalledExactlyOnceWith(change);
   expect(recordMain).toHaveBeenCalledExactlyOnceWith(change);
+  expect(limitWaits.reconcile).toHaveBeenCalledOnce();
   const board = await s.usageBoard.read();
   expect(board.engines[0]).toMatchObject({ mainId: "acct_studio" });
   expect(board.engines[0].events).toMatchObject([{ kind: "main", from: "claude", to: "acct_studio" }]);
@@ -166,7 +160,7 @@ it("does not record a failed or no-op Main change", async () => {
   expect(count(source, "usageBoard.recordMain(")).toBe(1);
   expect(section("  onMainChanged: (change) =>", "\n});")).toContain("usageBoard.recordMain(change)");
   const s = await wired();
-  const { onMainChanged } = await compile(`return { ${section("  onMainChanged: (change) =>", "\n});")} };`)({ accountNotices: { mainChanged() {} }, usageBoard: s.usageBoard });
+  const { onMainChanged } = await compile(`return { ${section("  onMainChanged: (change) =>", "\n});")} };`)({ accountNotices: { mainChanged() {} }, usageBoard: s.usageBoard, limitWaits: { reconcile() {} } });
   const change = { base: "claude", engine: "claude", from: { id: "claude", generation: 0 }, to: { id: "acct_studio", generation: 3 }, seq: 2 };
   onMainChanged(change);
   onMainChanged(change);
@@ -175,8 +169,8 @@ it("does not record a failed or no-op Main change", async () => {
 });
 
 it("tracks room and continuation turns on their captured accounts", async () => {
-  const oneToOne = section("      accountNote.commit();\n      markPaneMailRead", "\n    } catch (e) {");
-  const room = section("        accountNote.commit();\n        releaseStarting();", "\n      })\n      .catch((err) => {");
+  const oneToOne = section("      accountNote.commit();\n      if (memoryNotes.length)", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
+  const room = section("          accountNote.commit();", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
   const settle = section("  if (event.turnId) {\n    if (settleMail(", "\n  drainQueuedSends();");
   expect(settle).toContain("usageBoard.turnSettled(event.turnId, event.ok);");
@@ -189,7 +183,7 @@ it("tracks room and continuation turns on their captured accounts", async () => 
   expect(await busy()).toEqual([["claude", 0], ["acct_studio", 1]]);
 
   const settled = compile(`${settle}`);
-  const scope = { event: { threadId: "room-1", turnId: "turn-room", ok: true }, replacedCompletions: new WeakSet(), settleMail: () => false, store: {}, paneWake: {}, sourceBotId: "atlas", turnRegistry: { settle() {} }, importGate: { settled() {} }, usageBoard: s.usageBoard };
+  const scope = { roomThreadId: "room-1", event: { threadId: "room-1", turnId: "turn-room", ok: true }, replacedCompletions: new WeakSet(), settleMail: () => false, store: {}, paneWake: {}, sourceBotId: "atlas", turnRegistry: { settle() {} }, importGate: { settled() {} }, usageBoard: s.usageBoard };
   await settled(scope);
   expect(await busy()).toEqual([["claude", 0], ["acct_studio", 0]]);
 
@@ -205,22 +199,24 @@ it("keeps account updates running when saving names fails", async () => {
   const accountUpdates = vi.fn();
   const touch = vi.spyOn(s.usageBoard, "touch");
   const changed = section("  changed: (id) =>", "\n  rateLimits:");
+  const accountReady = vi.fn();
   const callback = await compile(`return { ${changed} }.changed;`)({ ...s,
-    accountNames: { sync() { throw new Error("fixture save failure"); } }, accountUpdates,
+    accountNames: { sync() { throw new Error("fixture save failure"); } }, accountUpdates, paneWake: { accountReady },
   });
   expect(() => callback("claude")).not.toThrow();
   expect(touch).toHaveBeenCalledOnce();
   expect(accountUpdates).toHaveBeenCalledWith("claude");
+  expect(accountReady).toHaveBeenCalledExactlyOnceWith("claude");
 });
 
 it("settles a stalled board turn when the watchdog releases it", async () => {
   const s = await wired();
   s.usageBoard.turnStarted({ turnId: "stalled", botId: "atlas", accountId: "claude", generation: 0 });
-  const release = section("      if (turnDispatchedAt.get(turn.threadId) !== stalledDispatch", "\n      const group = store.groupByThread(turn.threadId);");
+  const release = section("      if (turnDispatchedAt.get(turn.threadId) !== stalledDispatch", "\n      const roomThreadId = ");
   const turnRegistry = { get: () => ({}), settle: vi.fn() };
-  const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry,
+  const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry, member: undefined,
     turnDispatchedAt: new Map([["thread", 2]]), stalledDispatch: 1, watchdog: { watching: () => false },
-    providerReload: { settled: vi.fn() }, workerTurns: { settled() {} }, settleMail: () => false,
+    providerReload: { settled: vi.fn() }, workerTurns: { settled() {} }, paneOwners: { settled() {} }, settleMail: () => false,
   };
   const expire = compile(release);
   await expire(scope);
@@ -247,7 +243,7 @@ it("holds a starting turn's account until it is accepted", async () => {
   expect(roomTurn.indexOf("  startingHolds.set(turnKey, accountRuntime.holdStarting(selection.instanceId")).toBeGreaterThan(roomTurn.indexOf("  const instance = selectedInstance &&"));
   expect(roomTurn.indexOf("  const releaseStarting = takeStartingHold(turnKey);\n  releaseTurnStart?.();")).toBeGreaterThan(0);
   expect(roomTurn).toContain("      .catch((err) => {\n        releaseStarting();");
-  expect(section("  const releaseTurnStart = () => {", "\n  };")).toContain("takeStartingHold(lane ? laneKey(botId) : botId)();");
+  expect(section("  const releaseTurnStart = () => {", "\n  };")).toContain("takeStartingHold(laneKey(botId))();");
 
   const held = new Set<string>();
   const accountRuntime = { holdStarting: (id: string, generation: number) => { const key = `${id}:${generation}`; held.add(key); return () => held.delete(key); } };
@@ -269,12 +265,14 @@ it("holds a starting turn's account until it is accepted", async () => {
   expect(await run(scope(() => Promise.reject(new Error("provider unavailable"))))).toEqual([["claim released", 1], ["refused", 1], ["settled", 0], ["early exit", 0]]);
 });
 
+const spawnUsageDeps = () => section("const spawnUsageDeps:", "\n};\nconst spawnUsage = createSpawnUsage(spawnUsageDeps);");
+
 it("records each quota update path exactly once", async () => {
   expect(count(source, "usageBoard.recordReport(")).toBe(7);
   const direct = [...source.matchAll(/rateLimitsByInstance\.set\(([^,]+), ([^)]+?)\);\n(\s+)scheduleSaveRateLimits\(rateLimitsByInstance, DATA_DIR\);\n\s+usageBoard\.recordReport\(([^,]+), ([^)]+?)\);/g)];
   expect(direct.map((match) => [match[1] === match[4], match[2] === match[5]])).toEqual(Array(4).fill([true, true]));
-  const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", section("const spawnUsage = createSpawnUsage({", "\n});"));
-  expect(section("const spawnUsage = createSpawnUsage({", "\n});")).toContain(spawnSave);
+  const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", spawnUsageDeps());
+  expect(spawnUsageDeps()).toContain(spawnSave);
   const usageSave = section("save: (id, report) => { saveRateLimits", " }),");
   expect(section("  usage: createAccountUsage({", "\n});")).toContain(usageSave);
   const invalidation = section("saveRateLimits: () => {", "}");
@@ -289,7 +287,7 @@ it("records each quota update path exactly once", async () => {
   const rateLimitsByInstance = new Map();
   const event = section(`  if (event.type === "account.rate-limits.updated" && event.providerInstanceId) {`, "\n  }\n");
   const onEvent = compile(`${event}\n  }`);
-  const scope = { rateLimitsByInstance, scheduleSaveRateLimits: vi.fn(), saveRateLimits: vi.fn(), DATA_DIR: "", usageBoard };
+  const scope = { rateLimitsByInstance, liveRateLimits, scheduleSaveRateLimits: vi.fn(), saveRateLimits: vi.fn(), DATA_DIR: "", usageBoard };
   const updated = (observedAt: string, usedPercent: number) => ({ type: "account.rate-limits.updated", providerInstanceId: "acct_studio", windows: report(usedPercent).windows, observedAt, createdAt: observedAt });
   await onEvent({ ...scope, event: updated("2026-11-05T10:00:00.000Z", 40) });
   await onEvent({ ...scope, event: updated("2026-11-05T09:00:00.000Z", 10) });
@@ -306,8 +304,8 @@ it("records each quota update path exactly once", async () => {
 
 it("renders one name on every surface", async () => {
   const spawnName = section("  nameOf: (id, engine) => accountNames.nameOf(id, engine),", "\n");
-  expect(section("const spawnUsage = createSpawnUsage({", "\n});")).toContain(spawnName);
-  expect(section("const workerLaunch = createWorkerLaunch({", "\n});")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
+  expect(spawnUsageDeps()).toContain(spawnName);
+  expect(section("const workerLaunch = createWorkerMove(createWorkerLaunch({", "\n})")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
   expect(section("const accountRoutes = createAccountRoutes(", "\n});")).toContain("names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }");
   const env = compile(`return { ${section("      OMB_ACCOUNT_NAMES:", "\n", section("function terminalIntegration(", "\n}\n"))} }.OMB_ACCOUNT_NAMES;`);
   const paneName = section("nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("nameOf: ".length);

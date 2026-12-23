@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { existsSync, readFileSync } from "node:fs";
+import test, { after } from "node:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -9,6 +9,17 @@ import path from "node:path";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { mailboxGrant, paneWebGrant } from "./terminal-mailbox.mjs";
 import { codexSessionArgs } from "./worker-session.mjs";
+import { removeTempDir } from "../server/testing/cleanup.ts";
+
+// The server modules pick their data folder on load: a new one, never the one of the Wink on this PC.
+const inheritedData = process.env.OMB_DATA_DIR;
+const scratch = mkdtempSync(path.join(os.tmpdir(), "terminal-worker-data-"));
+process.env.OMB_DATA_DIR = path.join(scratch, "data");
+mkdirSync(process.env.OMB_DATA_DIR);
+const { closeMessageDb } = await import("../server/message-db.ts");
+if (inheritedData === undefined) delete process.env.OMB_DATA_DIR;
+else process.env.OMB_DATA_DIR = inheritedData;
+after(() => { closeMessageDb(); return removeTempDir(scratch); });
 
 const workers = await import("./terminal-worker.mjs").catch(() => null);
 const policy = await import("../server/worker-launch.ts").catch(() => null);
@@ -83,6 +94,35 @@ for (const platform of ["linux", "win32"]) {
     assert.equal(child.writes.at(-1), "\r");
   });
 }
+
+for (const mode of ["terminal_spawn", "terminal_send"]) {
+  test(`${mode} lets a signed-out Gemini sign in without starting a worker`, async (t) => {
+    const command = "agy login --no-browser";
+    const prepare = policy.createWorkerLaunch({ enabled: () => true, bases: () => ({ antigravity: { driver: "antigravityAgent" } }),
+      resolveWorkerTurn: () => ({ instanceId: "antigravity", driverKind: "antigravityAgent" }), available: () => false, usage: assert.fail });
+    const runs = [];
+    const f = fixture(prepare, { paneRuns: { started: run => runs.push(run), ended() {} } });
+    t.after(() => f.host.dispose());
+    await assert.rejects(f.host.openForBot("bot-1", { command: "agy -i task" }), /Worker account is unavailable/);
+    const pane = await f.host.openForBot("bot-1", mode === "terminal_spawn" ? { command } : {});
+    if (mode === "terminal_send") await f.host.sendBot("bot-1", { ...pane, text: command + "\r" });
+    assert.deepEqual(f.children[0].writes, [command + "\r"]);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].session, undefined);
+    assert.ok(!runs[0].worker.engine && !runs[0].worker.account);
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    assert.deepEqual(f.host.liveAccountRuns(), []);
+    await assert.rejects(f.host.sendBot("bot-1", { ...pane, text: "agy -i task\r" }), /Managed worker launches/);
+  });
+}
+
+test("Codex login runs as typed with account routing off", async t => {
+  const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => assert.fail("unexpected worker") });
+  const f = fixture(prepare, { workerAccountsEnabled: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: "codex login" });
+  assert.deepEqual(f.children[0].writes, ["codex login\r"]);
+});
 
 test("split engine input on a plain shell is still refused before submission", async (t) => {
   const f = fixture(async (input) => {
@@ -192,7 +232,13 @@ for (const [platform, flag, replacement] of [
   });
 }
 
-test("owner Auto leaves a forced native PowerShell permission request pending", { skip: process.platform !== "win32" }, async t => {
+test("Auto installs only the original session start hook and sends no permission notes", () => {
+  const args = codexSessionArgs(HOME, "win32", false);
+  assert.match(args.join(" "), /hooks\.SessionStart=/);
+  assert.doesNotMatch(args.join(" "), /PermissionRequest|PreModelRequest|Stop|Interrupt/);
+});
+
+for (const approval of ["auto", "ask"]) test(`PowerShell launches ${approval} with permission hooks only for Ask`, { skip: process.platform !== "win32" }, async t => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { randomUUID } = await import("node:crypto");
   const { createPaneRuns } = await import("./pane-runs.mjs");
@@ -200,7 +246,7 @@ test("owner Auto leaves a forced native PowerShell permission request pending", 
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-permission-"));
   const file = path.join(dir, "runs.json");
   const turns = captures.createWorkerTurns();
-  turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" }, () => true);
+  turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval }, () => true);
   const note = Promise.withResolvers();
   const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: turns.resolveWorkerTurn });
   const f = fixture(prepare, {
@@ -217,9 +263,15 @@ test("owner Auto leaves a forced native PowerShell permission request pending", 
   const authorization = "Bearer " + auth;
   assert.equal(f.host.captureWorkerSession(authorization, start), true);
   const writes = child.writes.slice();
-  assert.match(writes[0], /approval_policy=''never''/);
-  assert.match(writes[0], /sandbox_mode=''danger-full-access''/);
-  assert.doesNotMatch(writes[0], /approvals_reviewer=.*auto_review/);
+  assert.match(writes[0], /hooks.SessionStart=/);
+  if (approval === "auto") {
+    assert.match(writes[0], /approval_policy=''never''/);
+    assert.match(writes[0], /sandbox_mode=''danger-full-access''/);
+    assert.doesNotMatch(writes[0], /approvals_reviewer|auto_review|workspace-write|hooks\.(PermissionRequest|PreModelRequest|Stop|Interrupt)=/);
+    return;
+  }
+  assert.match(writes[0], /approvals_reviewer=''user''/);
+  assert.match(writes[0], /hooks.PermissionRequest=/);
   const command = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
   const hook = { ...start, hook_event_name: "PermissionRequest", turn_id: randomUUID(), tool_name: "shell_command", tool_input: { command } };
   // Capture the hook body in memory instead of opening a bridge socket.
@@ -250,18 +302,26 @@ test("later managed engine input on a plain shell is refused before submission",
   assert.deepEqual(f.children[0].writes, []);
 });
 
-test("pending launches block removal until a plain shell is confirmed unrelated", async (t) => {
+test("pending shells hold no login and pending helpers hold only their own engine", async (t) => {
   let release;
   const f = fixture(() => new Promise((resolve) => { release = resolve; }));
   t.after(() => f.host.dispose());
   const opening = f.host.openForBot("bot-1", { label: "shell" });
   try {
-    assert.equal((await f.host.livePanesForAccount?.(THIRD.id)).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount(THIRD.id, "codex")).unknown, 0);
   } finally {
     release?.({ kind: "shell" });
     await opening;
   }
   assert.deepEqual(await f.host.livePanesForAccount(THIRD.id), { count: 0, unknown: 0, generations: {} });
+  const helper = f.host.openForBot("bot-1", { label: "helper", command: "codex" });
+  try {
+    assert.equal((await f.host.livePanesForAccount(THIRD.id, "codex")).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
+  } finally {
+    release(launch());
+    await helper;
+  }
 });
 
 test("managed command serialization preserves prompt text and expands only pane grants", () => {
@@ -410,7 +470,9 @@ for (const shell of ["powershell.exe", path.join(process.env.ProgramFiles ?? "C:
     const results = JSON.parse(output).map(({ sent, received }) => ({ sent: JSON.parse(sent), received: JSON.parse(received) }));
     Object.keys(commands).forEach((label, i) => assert.deepEqual(results[i].received, results[i].sent.slice(ECHO.length), label));
     assert.ok(results[0].received.includes(path.join(BIN, "claude-session.json")));
-    assert.deepEqual(results.at(-2).received.slice(0, 6), ["read sibling files and git status", "--no-daemon", "-c", "approval_policy='never'", "-c", "sandbox_mode='danger-full-access'"]);
+    const auto = results.at(-2).received;
+    assert.deepEqual(auto.slice(0, 6), ["read sibling files and git status", "-c", "approval_policy='never'", "-c", "sandbox_mode='danger-full-access'", "--no-daemon"]);
+    assert.doesNotMatch(auto.join(" "), /approvals_reviewer|auto_review|workspace-write|hooks\.PermissionRequest/);
     assert.deepEqual(results.at(-1).received.slice(0, 8), ["explain -a never", "-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'", "--no-daemon"]);
   });
 }
@@ -526,3 +588,25 @@ for (const platform of ["linux", "win32"]) {
     assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 1, unknown: 0, generations: { "0": 1 } });
   });
 }
+
+test("another chat can read a pane but cannot write or close it", async (t) => {
+  const turns = captures.createWorkerTurns();
+  const { createPaneOwners } = await import("../server/pane-owners.ts");
+  const panes = createPaneOwners({
+    caller: threadId => ({ botId: "bot-1", threadId }),
+    room: id => id,
+    resolve: turns.resolveWorkerTurn,
+  });
+  for (const id of ["private", "room"]) turns.capture("bot-1", id, { instanceId: id, driverKind: "codex" });
+  const { host, children } = fixture(async input => input.mode === "pane" ? { threadId: panes.claim(input) } : null);
+  t.after(() => host.dispose());
+  const pane = await host.openForBot("bot-1", { caller: "room" });
+  const input = { ...pane, sessionId: pane.sessionId.slice(0, 12), text: "check", caller: "private" };
+  assert.equal(host.readBot("bot-1", { sessionId: input.sessionId }).sessionId, pane.sessionId);
+  await assert.rejects(host.sendBot("bot-1", input), /only read/);
+  await assert.rejects(host.closeForBot("bot-1", input.sessionId, false, "private"), /only read/);
+  assert.equal(children[0].writes.length, 0);
+  panes.settled("room");
+  await host.sendBot("bot-1", input);
+  assert.deepEqual(children[0].writes, ["check"]);
+});

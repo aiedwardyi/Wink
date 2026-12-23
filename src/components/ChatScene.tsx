@@ -1,18 +1,17 @@
 // The animated backdrop of the scene themes. Each scene is its own lazy chunk,
 // so other themes load and run none of it.
-import { useEffect, useRef, type RefObject } from "react";
-import type { MessageKey } from "@/lib/i18n-catalog";
-import { reducedMotion } from "@/lib/phone-swipe";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { SKINS, SKIN_CHANGE_EVENT, type SkinId } from "@/lib/skins";
-import { startScene, type SceneHost, type SceneModule } from "@/scenes/scene-host";
-import { offerThemeRow, scenePlayed } from "./WhatsNew";
+import { startScene, type ChatSceneModule, type SceneHost, type SceneModule } from "@/scenes/scene-host";
+import { useWaveCovered, useWaveReady } from "./use-wave-ready";
 import "@/scenes/scenes.css";
 
-export type SceneId = "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves";
+export type SceneId = "astra" | "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves" | "event-horizon" | "sky-palace";
 
-const SCENE_SKINS: Partial<Record<SkinId, SceneId>> = { lagoon: "lagoon", "lagoon-night": "lagoon", snow: "snow", "snow-night": "snow", "neon-grid": "neon-grid",
-  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves" };
-const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
+const SCENE_SKINS: Partial<Record<SkinId, SceneId>> = { astra: "astra", "astra-dark": "astra", lagoon: "lagoon", "lagoon-night": "lagoon", snow: "snow", "snow-night": "snow", "neon-grid": "neon-grid",
+  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves", "event-horizon": "event-horizon", "sky-palace": "sky-palace" };
+const LOAD = {
+  astra: () => import("@/scenes/astra-wave"),
   lagoon: () => import("@/scenes/lagoon"),
   snow: () => import("@/scenes/snow"),
   "neon-grid": () => import("@/scenes/neon-grid"),
@@ -21,22 +20,44 @@ const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   warp: () => import("@/scenes/warp"),
   circuit: () => import("@/scenes/circuit"),
   "glass-waves": () => import("@/scenes/glass-waves"),
-};
-export const SCENE_NAME: Record<SceneId, MessageKey> = { lagoon: "settings.skin.lagoon", snow: "settings.skin.snow", "neon-grid": "settings.skin.neonGrid", "samurai-ink": "settings.skin.samuraiInk", "night-rain": "settings.skin.nightRain", warp: "settings.skin.warp", circuit: "settings.skin.circuit", "glass-waves": "settings.skin.glassWaves" };
+  "event-horizon": () => import("@/scenes/event-horizon"),
+  "sky-palace": () => import("@/scenes/sky-palace"),
+} satisfies Record<SceneId, () => Promise<{ default: ChatSceneModule }>>;
 const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 
 export const sceneOf = (skin: SkinId): SceneId | undefined => SCENE_SKINS[skin];
-export const loadScene = (scene: SceneId): Promise<SceneModule> => LOAD[scene]().then((module) => module.default);
+const loaded: Partial<Record<SceneId, SceneModule>> = {};
+export const loadScene = (scene: SceneId): Promise<SceneModule> => LOAD[scene]().then((module) => (loaded[scene] = module.default));
+
+const skinNow = () => SKINS.find(({ id }) => id === document.documentElement.dataset.skin)?.id;
+
+// Scenes whose chat closed. The next chat takes the last one over before it first paints, so a switch never
+// shows a bare page. At most two chats are open at once (a phone swipe), so there are never more than two scenes.
+let resting: { scene: SceneId; host: SceneHost }[] = [];
+
+function openScene(scene: SceneId, module: SceneModule, layer: HTMLElement, working: boolean): SceneHost {
+  for (let last = resting.pop(); last; last = resting.pop()) {
+    if (last.scene === scene && last.host.enter(layer, working)) return last.host;
+    last.host.stop();
+  }
+  return startScene(layer, module);
+}
+
+function closeScene(scene: SceneId, host: SceneHost) {
+  const skin = skinNow();
+  if (skin && sceneOf(skin) === scene && host.leave()) resting.push({ scene, host });
+  else host.stop();
+}
 
 // A pick owes one play in the next visible chat. The startup apply follows no skin, so it is not a pick.
 let applied = globalThis.document?.documentElement.dataset.skin;
 let owed: SceneId | undefined;
 globalThis.window?.addEventListener?.(SKIN_CHANGE_EVENT, () => {
-  const skin = SKINS.find(({ id }) => id === document.documentElement.dataset.skin)?.id;
-  if (applied && skin && skin !== applied) {
-    owed = sceneOf(skin);
-    offerThemeRow(owed && !reducedMotion() ? owed : null);
-  }
+  const skin = skinNow();
+  const scene = skin && sceneOf(skin);
+  for (const { host } of resting.filter((each) => each.scene !== scene)) host.stop();
+  resting = resting.filter((each) => each.scene === scene);
+  if (applied && skin && skin !== applied) owed = sceneOf(skin);
   applied = skin;
 });
 
@@ -52,38 +73,53 @@ function playOwed(host: SceneHost, scene: SceneId, layer: HTMLElement, turn: { w
     // Snow rests 30s into a turn, and only busy wakes it.
     host.emit({ name: "busy" });
   }
-  if (host.running()) scenePlayed(scene);
 }
 
-type Props = { scene: SceneId; skin: SkinId; working: boolean; threadId: string; hidden: boolean; sendRef: RefObject<((at?: Element) => void) | null> };
+type Props = { scene: SceneId; skin: SkinId; working: boolean; threadId: string; hidden: boolean; sendRef: RefObject<(() => void) | null> };
 
 /** sendRef is filled with this chat's send trigger; the only one besides the turn ending. */
 export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: Props) {
   const layer = useRef<HTMLDivElement>(null);
   const host = useRef<SceneHost | null>(null);
-  const turn = useRef({ working, threadId, hidden });
+  const wave = scene === "astra";
+  const picker = useWaveCovered(wave);
+  const covered = hidden || picker;
+  const turn = useRef({ working, threadId, hidden: covered });
+  const ready = useWaveReady(wave, Boolean(loaded.astra)) || !wave;
+  const drawnSkin = useRef(skin);
 
-  useEffect(() => {
+  // A layout effect: the closing chat's scene is free by now, and this chat has not painted yet.
+  useLayoutEffect(() => {
+    if (!ready) return;
     let live = true;
     let started: SceneHost | undefined;
-    void loadScene(scene).then((module) => {
+    turn.current = { working, threadId, hidden: covered };
+    drawnSkin.current = skin;
+    const start = (module: SceneModule) => {
       if (!live || !layer.current) return;
-      started = host.current = startScene(layer.current, module);
+      started = host.current = openScene(scene, module, layer.current, turn.current.working);
       if (turn.current.working) started.emit({ name: "busy" });
       playOwed(started, scene, layer.current, turn.current);
-    });
+    };
+    const module = loaded[scene];
+    if (module) start(module);
+    else void loadScene(scene).then(start);
     return () => {
       live = false;
-      started?.stop();
+      if (started) closeScene(scene, started);
       host.current = null;
     };
-  }, [scene]);
-
-  useEffect(() => host.current?.emit({ name: "skin" }), [skin]);
+  }, [scene, ready]);
 
   useEffect(() => {
-    sendRef.current = at => {
-      const frame = at ?? layer.current?.parentElement?.querySelector("[data-orbit-composer-frame]");
+    if (drawnSkin.current === skin) return;
+    drawnSkin.current = skin;
+    host.current?.emit({ name: "skin" });
+  }, [skin]);
+
+  useEffect(() => {
+    sendRef.current = () => {
+      const frame = layer.current?.parentElement?.querySelector("[data-orbit-composer-frame]");
       if (frame) host.current?.emit({ name: "send", at: frame });
     };
     return () => {
@@ -93,17 +129,15 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
 
   useEffect(() => {
     const was = turn.current;
-    turn.current = { working, threadId, hidden };
+    turn.current = { working, threadId, hidden: covered };
     const h = host.current;
     if (!h || !layer.current) return;
     if (was.working !== working) {
       const bubbles = was.threadId === threadId ? layer.current.parentElement?.querySelectorAll(BUBBLES) : undefined;
       h.emit(working ? { name: "busy" } : { name: "reply", at: bubbles?.[bubbles.length - 1] });
-      // A turn's own burst in a visible chat is the theme having played.
-      if (!hidden && h.running()) scenePlayed(scene);
     }
     playOwed(h, scene, layer.current, turn.current);
-  }, [working, threadId, hidden, skin, scene]);
+  }, [working, threadId, covered, skin, scene]);
 
-  return <div ref={layer} data-chat-scene="" aria-hidden="true" />;
+  return <div ref={layer} data-chat-scene="" data-covered={wave && covered || undefined} aria-hidden="true" />;
 }

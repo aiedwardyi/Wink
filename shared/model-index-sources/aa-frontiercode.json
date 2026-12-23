@@ -13,7 +13,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -24,7 +24,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -35,18 +35,18 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-1",
       "effort": "xhigh",
       "value": 35.5228787878788,
-      "cost_per_task": 12.647327551285901,
+      "cost_per_task": 12.6473275512859,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -57,7 +57,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -68,7 +68,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -79,7 +79,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -90,7 +90,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -101,7 +101,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -112,117 +112,117 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "low",
-      "value": 15.8378282828283,
-      "cost_per_task": 0.627123863474337,
+      "value": 54.3471212121212,
+      "cost_per_task": 1.2718373699608927,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "medium",
-      "value": 33.0793181818182,
-      "cost_per_task": 1.7093889413950298,
+      "value": 52.9256060606061,
+      "cost_per_task": 1.3863824137268885,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "high",
-      "value": 35.9278535353535,
-      "cost_per_task": 2.4884757770172325,
+      "value": 53.2237626262626,
+      "cost_per_task": 1.83656229567222,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "xhigh",
-      "value": 44.2261111111111,
-      "cost_per_task": 6.493906460101273,
+      "value": 53.2383333333333,
+      "cost_per_task": 3.2734572672159628,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "max",
-      "value": 46.8989141414141,
-      "cost_per_task": 13.455157765196367,
+      "value": 50.8742171717172,
+      "cost_per_task": 13.647613629782208,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "low",
-      "value": 7.12575757575758,
-      "cost_per_task": 0.24950248399035896,
+      "value": 44.5882323232323,
+      "cost_per_task": 0.46763645967992756,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "medium",
-      "value": 10.9708080808081,
-      "cost_per_task": 0.3235497567070719,
+      "value": 48.2468434343434,
+      "cost_per_task": 0.6095245871012874,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "high",
-      "value": 25.5275757575758,
-      "cost_per_task": 0.7604061971175975,
+      "value": 52.3900252525253,
+      "cost_per_task": 1.2291841290139467,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "xhigh",
-      "value": 35.6494696969697,
-      "cost_per_task": 2.7144495443964427,
+      "value": 51.1347727272727,
+      "cost_per_task": 2.1963470863850825,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "max",
-      "value": 41.9350252525253,
-      "cost_per_task": 11.557516178959974,
+      "value": 48.8541161616162,
+      "cost_per_task": 5.224424028775842,
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -233,7 +233,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -244,7 +244,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -255,7 +255,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -266,7 +266,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -277,7 +277,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -288,7 +288,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -299,7 +299,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -310,7 +310,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -321,7 +321,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -332,7 +332,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -343,7 +343,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -354,7 +354,51 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-helium",
+      "effort": "low",
+      "value": 9.56030303030303,
+      "cost_per_task": 0.24338433302670467,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-helium",
+      "effort": "medium",
+      "value": 23.7686616161616,
+      "cost_per_task": 1.3194838359960235,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-helium",
+      "effort": "high",
+      "value": 37.0557575757576,
+      "cost_per_task": 2.904218450953978,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-helium",
+      "effort": "xhigh",
+      "value": 40.1617424242424,
+      "cost_per_task": 3.3153771803568186,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -365,7 +409,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -376,7 +420,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -387,7 +431,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -398,7 +442,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -409,7 +453,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -420,7 +464,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -431,7 +475,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -442,7 +486,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -453,7 +497,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -464,7 +508,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -475,7 +519,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -486,7 +530,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -497,7 +541,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -508,7 +552,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -519,7 +563,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -530,7 +574,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -541,7 +585,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -552,7 +596,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -563,7 +607,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -574,7 +618,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -585,7 +629,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -596,7 +640,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -607,7 +651,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -618,7 +662,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -629,7 +673,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -640,7 +684,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -651,7 +695,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -662,7 +706,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -673,7 +717,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -684,7 +728,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -695,7 +739,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -706,7 +750,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -717,7 +761,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -728,7 +772,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -739,7 +783,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -750,7 +794,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -761,7 +805,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -772,7 +816,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -783,7 +827,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -794,7 +838,29 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "muse-ember-1.1",
+      "effort": "high",
+      "value": 25.9322474747475,
+      "cost_per_task": 0.039037851102727256,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
+      "kind": "independent"
+    },
+    {
+      "model": "muse-ember-1.1",
+      "effort": "xhigh",
+      "value": 26.9986616161616,
+      "cost_per_task": 0.05179528597812125,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -805,7 +871,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -816,7 +882,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -827,7 +893,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -838,7 +904,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -849,7 +915,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     },
     {
@@ -860,7 +926,7 @@
       "cost_benchmark": "aa-frontiercode",
       "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
       "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
-      "retrieved_at": "2026-12-12T05:29:57.921Z",
+      "retrieved_at": "2026-12-22T15:41:11.024Z",
       "kind": "independent"
     }
   ]

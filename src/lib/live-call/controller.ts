@@ -9,7 +9,7 @@ import { bareYes, claimsDone, consentOf, yesToPost } from "./consent";
 import type { LiveEngine, LiveEvents, LiveSession, LiveToolCall } from "./engine";
 import { asksAboutDone, asksAboutWork, asksToRepeat, backchannel, backs, claimOf, echoOf, looksUp, misheard, offLanguage, ON_IT, asksForLanguage, ordersChange, ordersOther, readsBack, reasks, repeatsAsk, restates } from "./guard";
 import { answersCard, GAP_MS, greets } from "./manners";
-import { EarlyMic, OpenLines, takesBack } from "./quick";
+import { EarlyMic, failure, OpenLines, sendPlain, takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
 
 export const MIC_BLOCKED = "Microphone blocked";
@@ -31,8 +31,8 @@ export type CallState = {
   error?: string;
   /** The line being spoken, kept after its turn until the next one starts. */
   caption?: { id: number; who: CallLine["who"]; text: string };
-  /** The last order or ask that never reached the bot, or got no reply. */
-  notice?: { kind: "notSent" | "noReply"; text: string; why?: string };
+  /** A refused request, an uncertain delivery, or a missing reply. */
+  notice?: { kind: "notSent" | "unconfirmed" | "noReply"; text: string; why?: string };
   /** The mic has sent total silence since the call connected or its last sound. */
   micSilent?: true;
   /** The phone would not play the voice: the call asks for a tap instead of talking unheard. */
@@ -56,13 +56,34 @@ export type CallAudioPort = {
   /** The context and the voice's element as the call goes live, for the start stats. */
   sound?(): { ctx: AudioContextState; paused: boolean };
   readonly playing: boolean;
+  onMicEnded?: () => void;
   onIdle: () => void;
   onStart: () => void;
 };
 
 export type Posted = { status: number; data: Record<string, any> };
 
+export type CallEntry = { readonly current: { configured: boolean; allowed: boolean } };
+
+/** Keep early speech on configured calls, but leave the mic off while requesting a key card. */
+export async function openCall<T, E>(
+  call: Pick<LiveCall, "state" | "end">,
+  entry: CallEntry | undefined,
+  token: () => Promise<T | null>,
+  capture: () => Promise<E>,
+) {
+  const allowed = () => entry?.current.allowed !== false;
+  if (!allowed()) return call.end();
+  const mic = entry?.current.configured === false ? undefined : capture();
+  const session = await token();
+  if (mic) return { session, mic };
+  if (!session || call.state().status !== "starting") return;
+  if (!allowed()) return call.end();
+  return { session, mic: capture() };
+}
+
 type Deps = {
+  entry?: CallEntry;
   botId: string;
   botName: string;
   device: "phone" | "desktop";
@@ -118,8 +139,8 @@ const STATUS_MS = 30_000;
 // Speech the voice never stirred at; counted only, since noise gets no answer either.
 const UNHEARD_MS = 8_000;
 // Speech this recent at hang-up may still be on its way back as words.
-const IN_FLIGHT_MS = 3_000;
-// Google sends his transcript apart from its reply, with no end mark: after hang-up, his words are in once this long passes with nothing back.
+export const IN_FLIGHT_MS = 3_000;
+// Some transcripts have no end mark. Only input counts toward the quiet gap.
 const WORDS_MS = 1_000;
 const GREETING = { en: "[Wink] The call just started. Say only \"Hey.\" or \"Hey, I'm here.\" in your calm, normal voice. Nothing else.", ko: "[Wink] The call just started. Say only \"응.\" or \"응, 나야.\" in your calm, normal voice. Nothing else." };
 const TONGUE = { en: "English", ko: "Korean" };
@@ -134,6 +155,47 @@ const wrongTongue = (tongue: string) => `[Wink] Wrong language: speak only ${ton
 const misheardMsg = (tongue: string) => `not sent: that line was in another language, so it is likely a mis-hear. In ${tongue}, ask them in one short line to say that again`;
 // What the bot wrote after these answers them, not the person.
 const BACKGROUND = new Set<Message["kind"]>(["note", "routine.run"]);
+
+function requestRow(row: Message) {
+  return isSentByPerson(row) && !isVoiceLine(row) && row.quick?.state !== "asked" && !row.queued && Boolean(row.text?.trim());
+}
+
+// A steer shares the running turn. Only a fresh request separates typed work from a call.
+function callReplies(messages: Message[], callId: string | undefined, sent: ReadonlyMap<string, string>) {
+  const replies = new Map<Message, string | undefined>();
+  const peers = new Set<string>();
+  const requests = new Set<string>();
+  let previous: Message | undefined;
+  let mixed = false;
+  for (const row of messages) {
+    if (requestRow(row)) {
+      if (!row.steered) {
+        requests.clear();
+        mixed = false;
+      } else if (previous && previous.call?.id !== row.call?.id) mixed = true;
+      requests.add(row.id);
+      previous = row;
+    }
+    if (row.role !== "bot" || row.kind !== "text" || row.call) continue;
+    // Only the first visible block of a peer turn carries its stamp.
+    if (row.comm || row.from || row.author || row.roomEcho || row.takenHome || row.roomEntryId || row.turnLineId || row.roomReplyId || row.webhook) {
+      if (row.replyTurnId) peers.add(row.replyTurnId);
+      continue;
+    }
+    if ((row.replyTurnId && peers.has(row.replyTurnId)) || row.placeholder || row.queued || row.stopped || row.summarized || !row.text?.trim()) continue;
+    if (row.replySource && row.replySource !== "answer" && row.replySource !== "final_answer") continue;
+    // A quick answer can also cover earlier typed lines.
+    const shared = row.quick ? "covers" in row.quick && Array.isArray(row.quick.covers) && row.quick.covers.length > 0 : mixed;
+    const unrelated = row.replyToId && (row.quick ? row.replyToId !== row.quick.askId : !requests.has(row.replyToId));
+    // A tagged final from this call must follow a request this session actually sent.
+    // Older engines also provide ordinary untagged replies and typed chat readback.
+    const unlinked = row.replyTurnId && previous?.call && previous.call.id === callId &&
+      (previous.call.order || previous.call.ask) && (!previous.sendId || sent.get(previous.sendId) !== previous.text);
+    replies.set(row, shared || unrelated || unlinked ? undefined : row.text);
+  }
+  return replies;
+}
+
 // An order from a call this recent is still his when he calls back to hear how it went.
 const CARRY_MS = 10 * 60_000;
 const MISSED = "[Wink] The chat line above landed after your last answer. Say ONE short line: \"Update: that just changed,\" then its fact in one clause. Nothing else.";
@@ -149,7 +211,7 @@ const mayRepeat = (line: string, said: string) => {
   const open = !/[\s\p{P}]$/u.test(said);
   return now.length <= was.length && now.every((word, i) => word === was[i] || (open && i === now.length - 1 && was[i]!.startsWith(word)));
 };
-const reached = (result: string) => result === "sent" || result === "queued";
+export const reached = (result: string) => result === "sent" || result === "queued";
 const HEARD = "They already heard you answer: say nothing more.";
 const CHANGE_ASK = "not sent: this changes something, so offer it with propose_work and wait for a yes";
 const READ_NEXT = "not needed: they asked to hear the newest chat message, and it is read out to them next. Say nothing";
@@ -181,13 +243,6 @@ export function asRequest(order: string): string {
     return `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.`;
   }
   return text.replace(/\s?드릴까요\s*\?*$/, "줘.").replace(/할까요\s*\?*$/, "해줘.");
-}
-
-/** Why a receipt says the send never reached the bot, if it does. */
-function failure(sent: Posted): string | undefined {
-  if (sent.status >= 400) return `not sent: ${String(sent.data.error ?? sent.status)}`;
-  if (sent.data.cancelled) return "not sent: cancelled";
-  if (sent.data.dispatchFailed) return `not sent: ${sent.data.error ?? "dispatch failed"}`;
 }
 
 const NOTICE = {
@@ -241,6 +296,7 @@ export class LiveCall {
   private readonly now: () => number;
   private engine: LiveEngine | null = null;
   private listeners = new Set<() => void>();
+  private revoked = false;
   private snapshot: CallState = { status: "starting", muted: false };
   private callId?: string;
   private tapAt = 0;
@@ -289,6 +345,7 @@ export class LiveCall {
   // Sends whose wait already ended, so a late receipt or failure never counts them again.
   private over = new Set<string>();
   private sendOf = new Map<string, string>();
+  private sentRequests = new Map<string, string>();
   // A sent row lands before the bot prepares its turn, so it is the receipt.
   private landing = new Map<string, () => void>();
   // Queued sends have no row until they run; a cancel is their only end, and can beat the receipt.
@@ -339,7 +396,10 @@ export class LiveCall {
   private mic?: Promise<unknown>;
   private early?: EarlyMic = new EarlyMic();
   private open = new OpenLines();
-  private voiceAt = 0;
+  private voiceAt?: number;
+  private missingWords = false;
+  private partial = false;
+  private drainUntil = 0;
   private draining?: LiveEngine;
   // A new voice, style or language: its session opens beside the live one and takes over in the next quiet.
   private standby?: { engine: LiveEngine; ready: boolean; app: "en" | "ko"; picks: string; handle?: string };
@@ -354,6 +414,7 @@ export class LiveCall {
   private holdTimer?: ReturnType<typeof setTimeout>;
   private wordsTimer?: ReturnType<typeof setTimeout>;
   private lateFinish?: (engine: LiveEngine | null) => void;
+  private lateHeard = "";
   private app: "en" | "ko" = "en";
   // His last line was in another language: the next turn is held until its words show the app's.
   private offTongue = false;
@@ -364,6 +425,7 @@ export class LiveCall {
   private closed: string[] = [];
   private answer_ = "";
   private echoed = "";
+  private callerConfirmed = false;
   private checkAsk = false;
   // The newest bot message in the chat, and the turn already answering a read-back ask from memory, which is thrown away.
   private newest?: string;
@@ -389,6 +451,7 @@ export class LiveCall {
     this.now = deps.now ?? Date.now;
     this.prefs = deps.prefs;
     if (deps.gate) deps.gate.onSpeech = (speaking, at) => this.speech(speaking, at);
+    deps.audio.onMicEnded = () => this.revoke(MIC_MISSING);
     deps.audio.onStart = () => {
       // Queued is not heard: a suspended context or a paused output plays nothing.
       const sound = deps.audio.sound?.();
@@ -436,21 +499,25 @@ export class LiveCall {
     return this.snapshot.status === "ended" || this.snapshot.status === "failed";
   }
 
-  async start() {
-    this.tapAt = this.now();
-    this.app = activeLocale() === "ko" ? "ko" : "en";
-    this.set({ status: "starting", error: undefined });
-    // The mic opens on the tap, beside the token, so words said while the call connects are kept.
-    // A voice that will not play yet waits on a tap; only the mic's own refusal fails the call.
-    const mic = (this.mic ??= this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
+  private capture() {
+    return this.mic ??= this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
       if (played === false) {
         this.stalled = true;
         this.begin.noSound = true;
         this.set({ noSound: true });
       }
       return null;
-    }, (error) => error ?? new Error("mic failed")));
-    const session = await this.token(false);
+    }, (error) => error ?? new Error("mic failed"));
+  }
+
+  async start() {
+    if (this.ended) return;
+    this.tapAt = this.now();
+    this.app = activeLocale() === "ko" ? "ko" : "en";
+    this.set({ status: "starting", error: undefined });
+    const opened = await openCall(this, this.deps.entry, () => this.token(false), () => this.capture());
+    if (!opened) return;
+    const { session, mic } = opened;
     if (!session) {
       if (this.snapshot.status === "needsKey") {
         this.mic = undefined;
@@ -470,6 +537,7 @@ export class LiveCall {
   }
 
   private frame(pcm: ArrayBuffer) {
+    if (this.ended) return;
     this.frameAt = this.now();
     this.micMisses = 0;
     if (this.deps.audio.micLevel() > MIC_SILENT_RMS) {
@@ -500,6 +568,10 @@ export class LiveCall {
   private speech(speaking: boolean, at: number) {
     if (speaking) {
       this.unanswered = at > this.answeredHeard && !this.generating && !this.deps.audio.playing;
+      if (this.unanswered && !spokenText(this.heardBuf)) {
+        this.missingWords = true;
+        this.voiceAt = this.now();
+      }
       return;
     }
     if (!this.unanswered || at < this.loudHeard) return;
@@ -598,7 +670,8 @@ export class LiveCall {
       this.fail(error instanceof Error ? error.message : String(error));
       return null;
     }
-    if (posted.status === 409 && !this.callId) {
+    if (this.ended && !this.lateFinish) return null;
+    if (posted.status === 409 && !this.callId && !this.ended) {
       this.set({ status: "needsKey" });
       return null;
     }
@@ -635,10 +708,11 @@ export class LiveCall {
     return {
       ready: () => {
         if (draining() && this.early && this.lateFinish) {
+          this.missingWords = this.early.talked;
           for (const pcm of this.early.frames) engine.sendAudio(pcm);
           this.early = undefined;
-          engine.audioPaused();
-          return this.hold(engine, this.lateFinish, IN_FLIGHT_MS);
+          this.hold(engine, this.lateFinish, IN_FLIGHT_MS);
+          return engine.audioPaused();
         }
         if (!mine()) return;
         clearTimeout(this.readyTimer);
@@ -655,6 +729,8 @@ export class LiveCall {
         this.refresh();
         const early = this.early;
         this.early = undefined;
+        if (early?.spoke) this.voiceAt = this.now();
+        this.missingWords = Boolean(early?.talked);
         for (const pcm of early?.frames ?? []) {
           engine.sendAudio(pcm);
           this.hear(pcm, loud(pcm));
@@ -679,23 +755,25 @@ export class LiveCall {
         else this.deps.audio.play(pcm);
       },
       heard: (text) => {
-        if (draining()) {
-          this.mark("heardMs");
-          this.heardBuf += text;
-          return this.awaitWords(WORDS_MS);
-        }
-        if (!mine()) return;
+        const late = draining();
+        if (!late && !mine()) return;
+        if (spokenText(text)) this.missingWords = false;
         this.mark("heardMs");
+        if (late) {
+          this.lateHeard += text;
+          if (!this.partial) this.awaitWords(WORDS_MS);
+          return;
+        }
         this.stir();
         this.heardBuf += text;
-        // The voice's own words back through a phone speaker are not his, however many chunks they come in.
-        const echo = this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(this.echoed + this.heardBuf), `${this.lastSaid} ${this.saidBuf}`) : "no";
+        const echo = this.heardEcho(this.echoed + this.heardBuf);
         if (echo === "echo") {
           this.echoed += this.heardBuf;
           this.heardBuf = "";
           return;
         }
         this.echoed = "";
+        this.callerConfirmed = echo === "no";
         // His words can arrive after the voice starts answering them.
         // A late bare yes is the answer already acked, so the second ack stays held.
         if (spokenText(this.heardBuf) && !(this.ackEcho && bareYes(spokenText(this.heardBuf)))) {
@@ -709,6 +787,16 @@ export class LiveCall {
           this.deps.audio.flush();
         }
         this.settle();
+      },
+      transcription: (finished) => {
+        if (!mine() && !draining()) return;
+        this.partial = !finished;
+        if (finished && spokenText(this.heardBuf + this.lateHeard)) {
+          this.voiceAt = undefined;
+          this.drained?.();
+        } else if (draining() && !finished) {
+          this.awaitWords(this.drainUntil - this.now());
+        }
       },
       said: (text) => {
         if (!mine()) return;
@@ -741,7 +829,6 @@ export class LiveCall {
         }
       },
       answering: () => {
-        if (draining()) return this.awaitWords(WORDS_MS);
         if (!mine()) return;
         this.mark("answerMs");
         this.unanswered = false;
@@ -756,11 +843,10 @@ export class LiveCall {
         this.readNext = false;
         this.checkAsk = this.checkAsk && this.closed.length > 0;
         this.echo = this.pending || this.sends.size || this.ackEcho || this.lastLine || this.offTongue || this.checkAsk ? [] : undefined;
-        this.replyTo = this.stats.userLines;
+        this.replyTo = this.playing?.item.greet ? 0 : this.stats.userLines;
         if (this.cutHold === "heard") this.cutHold = "answering";
       },
       turnDone: () => {
-        if (draining()) return this.awaitWords(WORDS_MS);
         if (!mine()) return;
         this.stats.turns += 1;
         this.rejectWork(spokenText(this.saidBuf), true);
@@ -853,7 +939,10 @@ export class LiveCall {
       usage: (total) => { this.stats.usage += total; },
       closed: (code, reason) => {
         if (this.stats.closeCodes.length < 32) this.stats.closeCodes.push(code);
-        if (draining()) return this.drained?.();
+        if (draining()) {
+          if (code !== 1000) this.partial = true;
+          return this.drained?.();
+        }
         if (this.engine !== engine || this.ended) return;
         if (QUOTA.test(reason)) return this.outOfVoice();
         this.connected = false;
@@ -1083,12 +1172,11 @@ export class LiveCall {
   private send(text: string, tag: { order: true } | { ask: true }, sendId = crypto.randomUUID()): Promise<string> {
     this.turnSent = true;
     const req = this.req;
-    const upto = this.stats.userLines;
     const run = this.deliver(text, tag, sendId);
-    // A lost receipt may have reached the bot, so a hang-up never sends it again.
+    // A failed send has its own notice. End must never replay it as a new order.
+    this.open.settle(this.stats.userLines);
     void run.then((result) => {
       if (reached(result)) req.accepted = true;
-      if (!result.startsWith("not sent")) this.open.settle(upto);
     });
     this.sends.add(run);
     void run.finally(() => this.sends.delete(run));
@@ -1096,11 +1184,13 @@ export class LiveCall {
   }
 
   // A negative 202 or a 4xx never reached the bot; only a lost receipt is retried, with the same body.
-  private async deliver(text: string, tag: { order: true } | { ask: true }, sendId: string): Promise<string> {
+  private async deliver(text: string, tag: { order: true } | { ask: true } | "plain", sendId: string): Promise<string> {
     const threadId = this.threadId;
     // The bot reads the call lines before the prompt, so the heard line must land first.
     await Promise.all([...this.writes]);
-    const body = { text, sendId, ...(threadId ? { threadId } : {}), call: { id: this.callId, ...tag } };
+    if (tag === "plain") return this.revoked ? "not sent: call ended" : sendPlain(this.deps.post, this.deps.botId, threadId, text, sendId);
+    const body = { text, sendId, threadId, call: { id: this.callId, ...tag } };
+    this.sentRequests.set(sendId, text);
     const landed = new Promise<"landed">((resolve) => this.landing.set(sendId, () => resolve("landed")));
     let reason = "";
     try {
@@ -1109,6 +1199,7 @@ export class LiveCall {
           this.stats["order" in tag ? "orders" : "asks"].retried += 1;
           await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
         }
+        if (this.revoked) return "not sent: call ended";
         const posting = this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/messages`, body);
         let sent: Posted | "landed";
         try {
@@ -1252,11 +1343,17 @@ export class LiveCall {
     this.set({ caption: { id: this.lineIds[who], who, text } });
   }
 
+  private heardEcho(text: string) {
+    return this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(text), `${this.lastSaid} ${this.saidBuf}`) : "no";
+  }
+
   // Speech cut off mid-line (a reconnect) is kept as a line but never answers a card or an offer.
   private flushHeard(ended = true) {
+    if (this.partial) return;
     const text = spokenText(this.heardBuf);
     this.heardBuf = "";
     this.echoed = "";
+    this.callerConfirmed = false;
     this.talkedOver = false;
     this.lineIds.user = 0;
     if (!text) return;
@@ -1332,7 +1429,7 @@ export class LiveCall {
     }
     if (!this.pending || !ended || offTongue) return;
     const reply = consentOf(text);
-    const consent = reply === "yes" && ordersOther(text, this.pending.order) ? null : reply;
+    const consent = reply === "yes" && (takesBack(text) || ordersOther(text, this.pending.order)) ? null : reply;
     if (consent === "yes") req.accounted = true;
     if (consent) void this.answer(consent === "yes", true);
   }
@@ -1352,9 +1449,11 @@ export class LiveCall {
 
   /** Every call row goes through here. */
   private postLines(lines: CallLine[]) {
-    if (!this.callId) return;
+    if (!this.callId || this.revoked) return;
     this.since?.push(...lines);
-    const write = this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/lines`, { callId: this.callId, lines }).catch(() => {});
+    const write = this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/lines`, { callId: this.callId, lines }).then(({ status }) => {
+      if ([403, 404, 412].includes(status)) this.revoke();
+    }).catch(() => {});
     this.writes.add(write);
     void write.finally(() => this.writes.delete(write));
   }
@@ -1369,7 +1468,9 @@ export class LiveCall {
       this.landing.get(row.sendId)?.();
       this.queuedSends.delete(row.sendId);
     }
-    this.newest = input.messages.findLast((row) => row.role === "bot" && row.kind === "text" && !isVoiceLine(row) && row.text?.trim())?.text;
+    const answers = callReplies(input.messages, this.callId, this.sentRequests);
+    const newest = input.messages.findLast((row) => row.role === "bot" && row.kind === "text" && !isVoiceLine(row) && row.text?.trim());
+    this.newest = newest && answers.get(newest);
     if (input.busy && this.awaiting) this.ran = true;
     if (!this.connected || this.snapshot.startedAt === undefined || this.ended) return this.refresh();
     const startedAt = this.snapshot.startedAt;
@@ -1378,14 +1479,15 @@ export class LiveCall {
     for (const row of input.messages) {
       if (row.role === "user" && row.call?.ask && row.call.id === this.callId) asks.add(row.id);
       const askId = row.quick?.state === "answer" ? row.quick.askId : undefined;
-      if (row.role === "bot" && askId && asks.has(askId) && row.text?.trim() && !this.reported.has(row.id)) {
+      if (askId && asks.has(askId) && answers.has(row) && !this.settled.has(askId) && !this.reported.has(row.id)) {
         this.reported.add(row.id);
         this.answered(input.messages, [askId], row);
-        void this.report(row.text, [askId]);
+        void this.report(answers.get(row), [askId]);
       }
     }
     if (!input.busy) {
       const replies = new Map<Message | undefined, { reply: Message; orders: Message[] }>();
+      const seen = new Map<string, Set<string>>();
       let asked: Message | undefined;
       let orders: Message[] = [];
       let replied = false;
@@ -1394,7 +1496,7 @@ export class LiveCall {
       for (const row of input.messages) {
         // A reply that landed before this call is no longer news once he wrote or called again after it.
         if (isVoiceLine(row) ? row.call?.id !== this.callId : isSentByPerson(row)) backs = backs.filter((back) => back.at >= startedAt);
-        if (isSentByPerson(row) && !isVoiceLine(row) && row.quick?.state !== "asked" && !row.queued && row.text?.trim()) {
+        if (requestRow(row)) {
           if (!row.steered || !orders.length) {
             asked = row;
             orders = [];
@@ -1407,8 +1509,14 @@ export class LiveCall {
             asked = undefined;
             orders = [];
           }
-        } else if (row.role === "bot" && row.kind === "text" && !isVoiceLine(row) && !row.quick && row.text?.trim()) {
+        } else if (!row.quick && answers.has(row)) {
           replied = true;
+          if (row.replyTurnId) {
+            const texts = seen.get(row.replyTurnId) ?? new Set<string>();
+            if (texts.has(row.text!)) continue;
+            texts.add(row.text!);
+            seen.set(row.replyTurnId, texts);
+          }
           if (this.reported.has(row.id)) continue;
           if (!orders.length && asked && asked.at < startedAt && carried(asked)) {
             backs.push(row);
@@ -1421,26 +1529,28 @@ export class LiveCall {
         }
       }
       for (const [order, { reply, orders: replyOrders }] of replies) {
+        const text = answers.get(reply);
         if (!replyOrders.length) {
           // Only what was asked in this call is read out.
-          if (order && order.at >= startedAt) void this.report(reply.text!, []);
-          else this.remember(reply.text!);
+          if (order && order.at >= startedAt) void this.report(text, []);
+          else if (text) this.remember(text);
           continue;
         }
         // A settled order can be asked for again later in the call.
         for (const row of replyOrders) this.sent.delete(orderKey(row.text!));
         this.answered(replyOrders, replyOrders.map((row) => row.id), reply);
-        void this.report(reply.text!, replyOrders.map((row) => row.id), replyOrders.some((row) => row.call?.order));
+        void this.report(text, replyOrders.map((row) => row.id), replyOrders.some((row) => row.call?.order));
       }
       // The call back reads out the newest reply to his last call's order; older ones stay context.
       const back = backs.pop();
       for (const row of backs) {
         this.reported.add(row.id);
-        if (row.at >= startedAt) this.remember(row.text!);
+        const text = answers.get(row);
+        if (text && row.at >= startedAt) this.remember(text);
       }
       if (back) {
         this.reported.add(back.id);
-        void this.report(back.text!, []);
+        void this.report(answers.get(back), []);
       }
       if (this.ran) this.stopped(input.messages, openQuestion({ messages: input.messages })?.at, Boolean(input.needs && !this.toldNeeds.has(input.needs.id)));
     }
@@ -1450,7 +1560,8 @@ export class LiveCall {
       this.toldNeeds.add(input.needs.id);
       this.held.push({ text: `[Wink] ${this.deps.botName} needs you in chat: ${input.needs.short}` });
     }
-    this.statusNow(callStatus(this.deps.botName, input.busy, input.messages, false, false));
+    const statusRows = input.busy ? input.messages.filter((row) => !row.steered || row.call) : input.messages;
+    this.statusNow(callStatus(this.deps.botName, input.busy, statusRows, false, false));
     this.release();
     this.refresh();
   }
@@ -1542,12 +1653,16 @@ export class LiveCall {
     this.release();
   }
 
-  private async report(text: string, orders: string[], offerPost = false) {
+  private async report(text: string | undefined, orders: string[], offerPost = false) {
     for (const id of orders) {
       if (this.settled.has(id)) continue;
       this.settled.add(id);
       this.finish(this.sendOf.get(id));
       this.awaiting = Math.max(0, this.awaiting - 1);
+    }
+    if (!text) {
+      this.held.push({ text: "[Wink] There is a reply in the selected chat. Do not describe its contents or assume success." });
+      return;
     }
     // Later replies still speak after their orders have settled.
     let speakable = text.slice(0, REPORT_CHARS);
@@ -1819,11 +1934,22 @@ export class LiveCall {
     this.set({ status: "failed", error });
   }
 
+  /** Access loss must never drain speech or open a late socket. */
+  revoke(error?: string) {
+    this.revoked = true;
+    this.early = undefined;
+    this.lateFinish = undefined;
+    if (this.ended) return this.drained?.();
+    this.clearPending();
+    this.teardown();
+    this.set(error ? { status: "failed", error } : { status: "ended" });
+  }
+
   end() {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
       if (this.wasLive && !this.snapshot.muted) this.deps.audio.boop();
-      this.teardown(true);
+      this.teardown(!this.wasLive || this.connected);
     }
     this.set({ status: "ended" });
   }
@@ -1846,10 +1972,14 @@ export class LiveCall {
     clearInterval(this.micTimer);
     clearTimeout(this.readyTimer);
     clearTimeout(this.closeTimer);
+    // Words from the speaker can still come back after close clears playback.
+    if (hangUp) this.talkedOver ||= this.deps.audio.playing;
     this.deps.audio.close();
     this.deps.gate?.close();
+    if (this.revoked) return engine?.close();
     const finish = (heard: LiveEngine | null) => {
       heard?.close();
+      if (this.revoked) return;
       void this.wrapUp(Boolean(heard), share, at, hangUp);
     };
     // Hung up while it connected: what he said is still heard once the voice is ready.
@@ -1859,10 +1989,9 @@ export class LiveCall {
       return;
     }
     // His last words can still be on their way: the mic is off, the socket stays open for them a moment.
-    if (!hangUp || !engine || !live || this.snapshot.muted || !this.voiceAt || at - this.voiceAt > IN_FLIGHT_MS) return finish(engine);
+    if (!hangUp || !engine || !live || this.snapshot.muted || this.voiceAt === undefined || at - this.voiceAt > IN_FLIGHT_MS) return finish(engine);
+    this.hold(engine, finish, !this.partial && spokenText(this.heardBuf) ? WORDS_MS : IN_FLIGHT_MS);
     engine.audioPaused();
-    // Words already back mean Google is keeping up; none yet, its first ones get longer.
-    this.hold(engine, finish, spokenText(this.heardBuf) ? WORDS_MS : IN_FLIGHT_MS);
   }
 
   // READY_MS from the hang-up or, once his audio is all sent (firstWordsMs), from then.
@@ -1874,9 +2003,20 @@ export class LiveCall {
       clearTimeout(this.holdTimer);
       clearTimeout(this.wordsTimer);
       this.draining = this.drained = this.lateFinish = undefined;
+      // A matching start can belong to the caller once the rest of the words arrive.
+      if (this.lateHeard) {
+        const heard = this.heardBuf + this.lateHeard;
+        const confirmed = this.callerConfirmed && spokenText(this.heardBuf);
+        const echo = !confirmed && spokenText(this.lateHeard) && this.heardEcho(this.echoed + heard) === "echo";
+        this.heardBuf = echo ? "" : heard;
+        this.lateHeard = "";
+      }
       finish(engine);
     };
-    if (firstWordsMs) this.awaitWords(firstWordsMs);
+    if (firstWordsMs) {
+      this.drainUntil = this.now() + IN_FLIGHT_MS;
+      this.awaitWords(firstWordsMs);
+    }
   }
 
   private awaitWords(ms: number) {
@@ -1903,10 +2043,15 @@ export class LiveCall {
     // A send already on its way may still land, so its words are not called unsent before it does.
     await Promise.all([...this.sends]);
     const left = this.open.text();
-    const words = hangUp ? left : "";
-    if (this.pending && !words) {
+    if (this.revoked) return;
+    const incomplete = this.partial || this.missingWords;
+    const words = hangUp && !incomplete ? left : "";
+    const offer = this.pending;
+    if (offer) {
       this.stats.orders.dropped += 1;
-      this.postLines([{ who: "notice", text: `${notice().callEnded}: ${this.pending.order}`, at }]);
+      if (!words) this.postLines([{ who: "notice", text: `${notice().callEnded}: ${offer.order}`, at }]);
+    } else if (hangUp && incomplete) {
+      this.postLines([{ who: "notice", text: notice().callEnded, at }]);
     } else if (!hangUp && left) {
       // A drop is no yes: his words stay on screen, unsent.
       this.postLines([{ who: "notice", text: `${notice().callEnded}: ${left}`, at }]);
@@ -1914,7 +2059,7 @@ export class LiveCall {
     }
     this.pending = undefined;
     if (words) {
-      const result = await this.send(words, { order: true });
+      const result = offer ? await this.deliver(words, "plain", crypto.randomUUID()) : await this.send(words, { order: true });
       if (!reached(result)) this.postLines([{ who: "notice", text: told(result, words), at: this.now() }]);
     }
     // Hung up before it connected, the call still ends on the server, timed from the tap.

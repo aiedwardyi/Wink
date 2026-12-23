@@ -1366,6 +1366,30 @@ describe("phone removal that fails to save", () => {
     expect(new PhoneDevices(dir, clock).authenticate(paired.token)).toBeNull();
   });
 
+  it("answers Remove of a Tailscale phone with success while nothing can be saved, and saves it once that works", async () => {
+    const { dir, cleanup } = tempDataDir();
+    worlds.push(async () => cleanup());
+    const clock = new FakeClock();
+    const onTailnetRemoved = vi.fn();
+    const access = new PhoneAccess({ dataDir: dir, env: {}, staticDir: null, config: () => undefined, saveEnabled: () => {}, clock, onTailnetRemoved });
+    expect(access.admitTailnet("iPhone", "wkt_made-up")).toBe(true);
+    const id = access.tailnetPhone("wkt_made-up")!.id;
+    addPushSubscription(dir, { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "BA", auth: "AA" } }, id);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const full = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => {
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    const path = `/api/phone/devices/${id}`;
+    const remove = exchange(path, "DELETE");
+    expect(await access.handle(remove.req, remove.res, path, "DELETE", true)).toBe(true);
+    expect(remove.res.statusCode).toBe(200);
+    expect(onTailnetRemoved).toHaveBeenCalledOnce();
+    expect(access.tailnetPhone("wkt_made-up")).toBeNull();
+    full.mockRestore();
+    clock.advance(60_000);
+    expect(new PhoneDevices(dir, clock).list()).toEqual([]);
+  });
+
   it("ends a linked page's grant even when the sign-out write fails", async () => {
     const w = await world();
     const session = await pairPhone(w);
@@ -1674,7 +1698,7 @@ describe("setup codes", () => {
 
 describe("Google join", () => {
   /** A PC with no relay set up, signed in to Google, whose build names the team relay. */
-  async function joiner(options: { teamBase?: string | null; sub?: string | null; enrolled?: boolean; config?: PhoneRelayConfig; port?: number } = {}) {
+  async function joiner(options: { teamBase?: string | null; sub?: string | null; enrolled?: boolean; config?: PhoneRelayConfig; port?: number; googleEnroll?: PhoneAccessOptions["googleEnroll"] } = {}) {
     const r = await rig({ enroll: options.enrolled === true });
     const issuer = new FakeGoogle();
     const config: PhoneRelayConfig = { ...(options.enrolled ? r.config : { acmeDirectories: r.config.acmeDirectories }), ...options.config };
@@ -1700,10 +1724,11 @@ describe("Google join", () => {
       start: (relayOptions) =>
         createPhoneRelay(relayOptions, { clock: new FakeClock(), env: {}, connector: r.relay.connector(), ctSource: null, acmeInsecureDirectories: true }),
       enroll: (enrollOptions) => enrollWith(enrollOptions, { https: { ca: r.relay.ca.certPem, port: r.relay.port, lookup: loopbackLookup }, env: {} }),
-      googleEnroll: (joinOptions) => enrollWithGoogle(joinOptions, { https: { ca: r.relay.ca.certPem, port: options.port ?? r.relay.port, lookup: loopbackLookup } }),
+      googleEnroll: options.googleEnroll ?? ((joinOptions) => enrollWithGoogle(joinOptions, { https: { ca: r.relay.ca.certPem, port: options.port ?? r.relay.port, lookup: loopbackLookup } })),
       google: { webClientId: WEB_CLIENT, sub: () => sub, idToken: () => google.held, freshIdToken: fresh, name: () => "Desk PC", keys: issuer.keys },
+      liveSync: async (_req, res) => { res.writeHead(204).end(); },
     });
-    await access.start(() => {});
+    await access.start((req, res) => access.gate(req, res));
     worlds.push(async () => {
       await access.stop();
       await r.close();
@@ -1724,6 +1749,35 @@ describe("Google join", () => {
     const status = async () => (await call("GET", "/api/phone-relay/status")).body;
     return { r, access, config, saves, statuses, issuer, google, fresh, call, join, status };
   }
+
+  it("keeps a full local drive distinct from a full relay when turning on Devices", async () => {
+    const pc = await joiner({ googleEnroll: async () => { throw Object.assign(new Error("write private path"), { code: "ENOSPC" }); } });
+    expect(await pc.join()).toEqual({ status: 507, body: { error: "disk_full" } });
+    expect(pc.saves).toEqual([]);
+  });
+
+  it("keeps one PC label when phone access takes over from live sync and hands it back", async () => {
+    const pc = await joiner();
+    pc.access.syncRelay.recheck(true, OWNER);
+    await vi.waitFor(() => expect(pc.access.syncRelay.host()).toBeTruthy(), { timeout: 5_000 });
+    const host = pc.access.syncRelay.host()!;
+    expect(await pc.status()).toMatchObject({ state: "off", configured: false, enabled: false, host: null, joinable: true });
+    expect(pc.saves).toEqual([]);
+    expect(readTicket(pc.r.dataDir).kind).toBe("missing");
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(503);
+    expect((await pc.join()).status).toBe(200);
+    await pc.statuses.until((s) => s.state === "connected");
+    expect(pc.access.syncRelay.host()).toBeNull();
+    expect(pc.access.presenceHost()).toBe(host);
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(200);
+    expect((await viaRelay(pc.r, "/api/live-sync/feed", { host })).status).toBe(204);
+    expect((await pc.call("PUT", "/api/phone-relay", { enabled: false })).status).toBe(200);
+    await vi.waitFor(() => expect(pc.access.syncRelay.host()).toBe(host), { timeout: 5_000 });
+    expect(await pc.status()).toMatchObject({ state: "off", enabled: false, host: null });
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(503);
+    expect((await viaRelay(pc.r, "/api/live-sync/feed", { host })).status).toBe(204);
+    expect(pc.r.relay.googleEnrollBodies).toHaveLength(2);
+  });
 
   it("joins the team relay with one click, then connects and lists this PC for its Google account", async () => {
     const pc = await joiner();

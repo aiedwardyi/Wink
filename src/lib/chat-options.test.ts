@@ -99,6 +99,18 @@ describe("laterUserAnswer", () => {
     ).toBe("a");
   });
 
+  it("reads a choice that went to another list or another name as no pick here", () => {
+    const list = (id: string) => ({ id, role: "bot", kind: "text", text: "Pick?\n- a\n- b" });
+    type Extra = { text?: string; answersCard?: string; replyToId?: string; mentionIds?: string[] };
+    const said = (extra: Extra) => [list("b1"), list("b2"), { id: "u1", role: "user", kind: "text", text: "a", ...extra }];
+    const read = (extra: Extra) => ["b1", "b2"].map((id) => laterUserAnswer(said(extra), id));
+    expect(read({})).toEqual(["", "a"]);
+    expect(read({ answersCard: "b1" })).toEqual(["a", ""]);
+    expect(read({ replyToId: "b1" })).toEqual(["a", ""]);
+    expect(read({ mentionIds: ["other"] })).toEqual(["", ""]);
+    expect(read({ text: "neither" })).toEqual(["neither", "neither"]);
+  });
+
   it("returns null when nobody has answered yet", () => {
     expect(laterUserAnswer([{ id: "b1", role: "bot", kind: "text", text: "Pick?" }], "b1")).toBeNull();
   });

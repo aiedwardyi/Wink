@@ -60,6 +60,9 @@ posixOnly("dispatch after Stop (fake ACP hang)", () => {
   beforeAll(async () => {
     chmodSync(FAKE_CLI, 0o755);
     home = createFixtureHome("omb-dispatch-window-");
+    // Grok is signed in here: without a login, its sends are refused once the first engine check lands.
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
     dump = join(home, "fake-hang-dump.json");
     mkdirSync(join(home, ".orbit"), { recursive: true });
     writeFileSync(

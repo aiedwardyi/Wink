@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usageBoardFixture, usageBoardNow } from "@/lib/usage-board.fixture";
 import type { UsageBoard } from "@/lib/usage-board";
+import * as stats from "@/lib/usage-stats";
 import { setUsageMode } from "@/lib/usage-preferences";
 import { usageOrderHost } from "@/lib/usage-order.test-host";
 
@@ -399,7 +400,10 @@ it.each(["en", "ko"] as const)("toggles the chat card on click and preserves bot
   await mount(createElement(ChatPlanMeters, { instanceId: "claude", windows: [], now: usageBoardNow, onOpenUsage: open }));
   expect(q("[data-usage-meter]")!.getAttribute("aria-label")).toBe(locale === "en" ? "Usage for Claude. Open quick view" : "Claude 사용량. 빠른 보기 열기");
   expect(q("[data-usage-meter]")!.getAttribute("aria-expanded")).toBe("false");
+  const press = vi.spyOn(stats, "trackButton");
   await click("[data-usage-meter]");
+  expect(press).toHaveBeenCalledExactlyOnceWith("usage-open", "quick", "ok");
+  press.mockRestore();
   expect(open).not.toHaveBeenCalled();
   expect(document.querySelector("[data-usage-quick]")).not.toBeNull();
   expect(q("[data-usage-meter]")!.getAttribute("aria-expanded")).toBe("true");
@@ -442,13 +446,33 @@ it.each(["en", "ko"] as const)("refreshes the open quick view's accounts on Alt+
   expect(button.hasAttribute("disabled")).toBe(true);
   expect(await altR(), "ignored while pending").toBe(false);
   await act(async () => fails.forEach((fail) => fail(new Error("offline"))));
-  expect(document.querySelector("[data-usage-quick] [role=alert]")?.textContent).toBe(locale === "en" ? "Could not refresh usage. Try again." : "사용량을 새로 고치지 못했습니다. 다시 시도하세요.");
+  expect(document.querySelector("[data-usage-quick] [role=alert]")?.textContent).toBe(locale === "en" ? "Could not refresh usage. Try again." : "사용량을 새로 고치지 못했어요. 다시 시도하세요.");
   await click("[data-usage-meter]");
   expect(await altR(), "closing").toBe(false);
   await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));
   expect(document.querySelector("[data-usage-quick]")).toBeNull();
   expect(await altR(), "closed").toBe(false);
   expect(posts()).toHaveLength(claude.length);
+});
+
+it("refreshes on Option+R in a text box on a Mac, unless this keyboard types something else there", async () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const box = document.body.appendChild(document.createElement("textarea"));
+  try {
+    await mount(createElement(ChatPlanMeters, { instanceId: "claude", windows: [], now: usageBoardNow, onOpenUsage: () => {} }));
+    await click("[data-usage-meter]");
+    const optionR = async (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, code: "KeyR", altKey: true, bubbles: true, cancelable: true });
+      await act(async () => { box.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    box.focus();
+    expect(await optionR("ř")).toBe(false);
+    expect(await optionR("®")).toBe(true);
+  } finally {
+    box.remove();
+    platform.mockRestore();
+  }
 });
 
 it.each(["en", "ko"] as const)("shows a Sign In button, not Connected, for a signed-out account in the chat card (%s)", async (locale) => {

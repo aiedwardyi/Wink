@@ -119,12 +119,35 @@ describe("phone Settings navigation", () => {
     expect(pane.textContent).not.toContain("Sync");
   });
 
-  it.each(["en", "ko"])("fits phone Account to its content while keeping taller content scrollable in %s", async (locale) => {
-    await open(locale);
-    await tap(locale === "ko" ? "계정" : "Account");
-    expect(dialog()!.classList.contains("h-auto")).toBe(true);
+  it("keeps one size on the list and every page, and scrolls inside it", async () => {
+    await open();
+    const size = () => [dialog()!.className, dialog()!.getAttribute("style"), dialog()!.parentElement!.className];
+    const list = size();
+    expect(dialog()!.classList.contains("max-md:h-[640px]")).toBe(true);
     expect(dialog()!.classList.contains("max-h-full")).toBe(true);
-    expect(dialog()!.querySelector("[data-settings-page] .overflow-y-auto")).not.toBeNull();
+    const names = [...dialog()!.querySelectorAll("nav button")].filter((node) => node.querySelector(".lucide-chevron-right")).map((node) => node.textContent!);
+    expect(names).toEqual(expect.arrayContaining(["Account", "Devices", "Model Index"]));
+    for (const name of names) {
+      await tap(name);
+      expect(size(), name).toEqual(list);
+      expect(dialog()!.querySelector("[data-settings-page] > .overflow-y-auto"), name).not.toBeNull();
+      await act(async () => button("Back")!.click());
+      expect(size(), `${name} to the list`).toEqual(list);
+    }
+  });
+
+  // A phone keeps the last tapped row in hover; a swipe or its own back button never moves it off.
+  it.each([
+    ["swipe", swipe],
+    ["the phone's back button", () => act(async () => { window.dispatchEvent(new PopStateEvent("popstate", { state: { depth: window.history.state.depth - 1 } })); })],
+  ])("leaves no row lit after going back by %s", async (_, goBack) => {
+    await open();
+    await tap("Usage");
+    await goBack();
+    expect(button("Back")).toBeNull();
+    const row = button("Usage")!;
+    // hover: is for a mouse only, see src/sticky-hover.test.ts
+    expect(row.className).not.toMatch(/(?<!hover:)\bbg-control/);
   });
 
   it("gives the list and page X a 44px touch area without growing it", async () => {
@@ -137,12 +160,6 @@ describe("phone Settings navigation", () => {
     touchArea(button("Close Settings")!);
     await tap("General");
     touchArea(dialog()!.querySelector<HTMLButtonElement>('[data-settings-page] button[aria-label="Close Settings"]')!);
-  });
-
-  it("keeps the other phone Settings pages at their fixed height", async () => {
-    await open();
-    await tap("General");
-    expect(dialog()!.classList.contains("h-[560px]")).toBe(true);
   });
 
   it("keeps Vibration in one row without its help text", async () => {
@@ -191,6 +208,32 @@ describe("phone Settings navigation", () => {
     expect(readTerminalMatch()).toBe(true);
     saveTerminalPopups(false);
     applyTerminalMatch(false);
+  });
+
+  it.each([false, true])("places Reading voice last in Advanced and opens its license dialog (phone=%s)", async (isPhone) => {
+    phone = isPhone;
+    await open();
+    if (isPhone) await tap("General");
+    expect(dialog()!.textContent).not.toContain("Reading voice");
+    expect(dialog()!.textContent).not.toContain("Free AI voice, made on your PC.");
+    await tap("Advanced");
+    const rows = [...dialog()!.querySelectorAll<HTMLElement>("[data-settings-preferences] .divide-y > *")];
+    const last = rows.at(-1)!;
+    expect(last.textContent).toContain("Reading voice");
+    expect(last.textContent).toContain("Free AI voice, made on your PC.");
+    expect(last.className).not.toContain("bg-card");
+    const licenseButton = [...last.querySelectorAll("button")].find((node) => node.textContent === "License")!;
+    expect(licenseButton).toBeDefined();
+    const licenseDialog = last.querySelector<HTMLDialogElement>("dialog")!;
+    expect(licenseDialog).not.toBeNull();
+    expect(licenseDialog.open).toBe(false);
+    await act(async () => licenseButton.click());
+    expect(licenseDialog.open).toBe(true);
+    expect(licenseDialog.textContent).toContain("BigScience Open RAIL-M License");
+    const closeButton = [...licenseDialog.querySelectorAll("button")].find((node) => node.textContent === "Close")!;
+    expect(closeButton).toBeDefined();
+    await act(async () => closeButton.click());
+    expect(licenseDialog.open).toBe(false);
   });
 
   it("pushes a page and pops with the button before Escape closes Settings", async () => {

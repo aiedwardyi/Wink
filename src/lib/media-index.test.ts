@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 
 import { DATA_DIR } from "../../server/config.ts";
+import { withMessageTransaction } from "../../server/message-db.ts";
 import { Store } from "../../server/store.ts";
 import { createThreadRoutes } from "../../server/thread-routes.ts";
 
@@ -28,6 +29,11 @@ describe("media index", () => {
       { id: "p1", name: "image.png", type: "image/png", bytes: 10 },
       { id: "v1", name: "clip.mp4", type: "video/mp4", bytes: 4096 },
     ];
+    const text = [{ id: "h1", name: "trip.html", type: "text/plain", bytes: 9 }, { id: "s1", name: "logo.svg", type: "text/plain", bytes: 9 }];
+    const page = "/api/rooms/room-1/files/h1/page";
+    const drawing = "/api/rooms/room-1/files/s1/page";
+    expect(roomMedia("t1", "room-1", text.map((file) => ({ ...file, at })))).toMatchObject([{ src: page, tap: { src: page, path: "trip.html" } }, { src: drawing, image: true }]);
+    expect(chatMedia("t1", [{ id: "m1", at, role: "user", kind: "text", text: "", roomFiles: text } as Message], "room-1").map((file) => file.src).sort()).toEqual([page, drawing]);
     const message = { id: "m1", at, role: "user", kind: "text", text: "", roomFiles } as Message;
     const picture = "/api/rooms/room-1/files/p1/preview";
     const clip = "/api/rooms/room-1/files/v1";
@@ -39,6 +45,17 @@ describe("media index", () => {
     expect(decodeMedia("t1", wire)).toEqual(chatMedia("t1", [message], "room-1"));
     // a chat that is no hosted group's has no room to read from
     expect(chatMedia("t1", [message])).toEqual([]);
+  });
+
+  it("downloads a page or a drawing whose bytes are neither, from its plain address", () => {
+    const at = AT * 1000;
+    const roomFiles = ["trip.html", "logo.svg"].map((name, id) => ({ id: `x${id}`, name, type: "application/zip", bytes: 9 }));
+    const src = roomFiles.map((file) => `/api/rooms/room-1/files/${file.id}`);
+    const live = chatMedia("t1", [{ id: "m1", at, role: "user", kind: "text", text: "", roomFiles } as Message], "room-1");
+    for (const files of [roomMedia("t1", "room-1", roomFiles.map((file) => ({ ...file, at }))), live]) {
+      expect(files.map((file) => file.src).sort()).toEqual(src);
+      expect(files.map((file) => [file.image, tapOpen(file.tap!)])).toEqual([[undefined, "download"], [undefined, "download"]]);
+    }
   });
 
   it("opens a hosted group's room clip by the type its room sniffed, as the room's own list does", () => {
@@ -95,7 +112,9 @@ describe("media index", () => {
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
     const { threadId } = store.createBot({}, { seedMessages: false });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "[old.png](C:\\w\\old.png)" });
-    for (let n = 0; n < 1_000; n++) store.appendMessage(threadId, { role: "user", kind: "text", text: `note ${n}` });
+    withMessageTransaction(() => {
+      for (let n = 0; n < 1_000; n++) store.appendMessage(threadId, { role: "user", kind: "text", text: `note ${n}` });
+    });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "[new.png](C:\\w\\new.png)" });
     const route = createThreadRoutes({ dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn() } as unknown as Parameters<typeof createThreadRoutes>[0]);
     mock.request.mockImplementation(async (path: string) => {

@@ -3,7 +3,7 @@ import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { WEB_READ_OWN_TOOL, WEB_READ_PAGE_MARK, WEB_READ_SEARCH_ONLY, WEB_READ_STOP } from "../shared/web-read.ts";
-import { CACHE_ROWS, createWebReader, GUEST_READS_PER_MINUTE, PAUSE_429_MS, READ_DEADLINE_MS, readTokens, ROBOTS_ROWS, SITE_BUDGET, siteKey, webReadRoute, youtubeId } from "./web-read.ts";
+import { CACHE_ROWS, createWebReader, GUEST_READS_PER_MINUTE, PAUSE_429_MS, READ_DEADLINE_MS, READ_STOP_TOKENS, READ_WARN_TOKENS, readStop, readTokens, ROBOTS_ROWS, SITE_BUDGET, siteKey, webReadRoute, youtubeId } from "./web-read.ts";
 import { parseRobots, robotsAllows } from "./web-read-robots.ts";
 import { guardedLookup, POST_URLS, privateAddress, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { challengeReason, htmlToText, PART_CHARS, pdfToText, TEXT_CAP } from "./web-read-text.ts";
@@ -1492,9 +1492,12 @@ await import(${JSON.stringify(new URL("./web-read-pdf-worker.ts", import.meta.ur
   it("counts UTF-8 bytes, so a Korean part costs about 3x the same chars of English", () => {
     expect(readTokens("가".repeat(300))).toBe(300);
     expect(readTokens("a".repeat(300))).toBe(100);
+    expect(readStop()).toBe(READ_STOP_TOKENS);
+    expect(readStop(1_000_000)).toBe(64_000);
+    expect(readStop(16_384)).toBe(4_096);
   });
 
-  describe("independent web reads", () => {
+  describe("one read stop per bot reply", () => {
     const BIG = "https://big.example/dump.txt";
     const dump = Array.from({ length: 30_000 }, (_, i) => `Row ${i} of the export lists one plain record with a few fields.`).join("\n").slice(0, 2_000_000);
 
@@ -1509,37 +1512,55 @@ await import(${JSON.stringify(new URL("./web-read-pdf-worker.ts", import.meta.ur
       return { call, requests, close: () => new Promise((resolve) => server.close(resolve)) };
     }
 
-    it("keeps reading sequential and parallel parts in the same reply", async () => {
+    it("a bot looping p1..p250 of a 2 MB page stops at the cap; cached parts count; the next reply reads again", async () => {
+      let turnId = "reply-1";
+      const own = await serve(() => ({ turnId, contextWindow: 1_000_000 }));
+      let tokens = 0;
+      let served = 0;
+      let stopped = 0;
+      let warned = 0;
+      for (let part = 1; part <= 250; part++) {
+        const r = await own.call(`${BIG}#p${part}`);
+        if (r.route === "read-budget") {
+          stopped++;
+          expect(r.text).toMatch(/^\[Stopped reading: this reply has read ~\d+k tokens of web pages\./);
+          continue;
+        }
+        served++;
+        tokens += readTokens(r.text);
+        if (r.text.includes("Open more parts only if the answer needs them")) warned++;
+        if (part > 1) expect(r.text).toMatch(/\n\[Web pages read this reply: ~[\d.]+k tokens\.( Open more parts only if the answer needs them\.)?\]$/);
+      }
+      expect(served).toBeGreaterThan(10);
+      expect(served).toBeLessThan(40);
+      expect(stopped).toBe(250 - served);
+      expect(tokens).toBeLessThanOrEqual(READ_STOP_TOKENS);
+      expect(warned).toBe(1);
+      expect(own.requests).toEqual([BIG]);
+      turnId = "reply-2";
+      expect((await own.call(`${BIG}#p5`)).status).toBe("ok");
+      await own.close();
+    });
+
+    it("a 16k-window bot gets a quarter of its window (4,096), cut where it ran out with a pointer to go on", async () => {
       const own = await serve(() => ({ turnId: "local", contextWindow: 16_384 }));
-      try {
-        for (let part = 1; part <= 26; part++) {
-          const page = await own.call(`${BIG}#p${part}`);
-          expect(page.status).toBe("ok");
-          expect(page.text).not.toContain("Web pages read this reply");
-        }
-        const reads = await Promise.all([1, 2, 3, 4].map(part => own.call(`${BIG}#p${part}`)));
-        expect(reads.every(page => page.status === "ok")).toBe(true);
-        expect(own.requests).toEqual([BIG]);
-      } finally {
-        await own.close();
-      }
+      const reads = [await own.call(BIG), await own.call(`${BIG}#p2`), await own.call(`${BIG}#p3`)];
+      expect(reads.map((r) => r.status)).toEqual(["ok", "ok", "blocked"]);
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(readTokens(reads[0]!.text) + readTokens(reads[1]!.text)).toBeLessThanOrEqual(4_096);
+      expect(reads[1]!.text).toMatch(/\n\[Cut at this reply's read stop\. Continue at https:\/\/big\.example\/dump\.txt#p2 in a later reply\.\]/);
+      await own.close();
     });
 
-    it("cuts oversized pages independently with a visible notice", async () => {
-      const own = await serve(() => ({ turnId: "small", contextWindow: 1024 }));
-      try {
-        for (const url of [BIG, BIG + "#p2"]) {
-          const page = await own.call(url);
-          expect(page.status).toBe("ok");
-          expect(page.text).toMatch(/\n\[Page cut .*context window\.\]$/);
-          expect(readTokens(page.text)).toBeLessThanOrEqual(1024);
-        }
-      } finally {
-        await own.close();
-      }
+    it("parallel reads share one stop: what they deliver together stays within it", async () => {
+      const own = await serve(() => ({ turnId: "fan-out", contextWindow: 16_384 }));
+      const reads = await Promise.all([1, 2, 3, 4].map((part) => own.call(`${BIG}#p${part}`)));
+      expect(reads.some((r) => r.status === "ok")).toBe(true);
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
+      await own.close();
     });
 
-    it("keeps borrowed answers and cached pages available on repeated reads", async () => {
+    it("a borrowed reader's answer counts against the reply before the bot sees it, and so does a later cache hit", async () => {
       const PAGE = "https://terminal.example/times";
       const { transport } = fake({ [BIG]: { type: "text/plain", body: dump }, [PAGE]: { html: `<title>Ferry terminal</title><meta name="description" content="Use the lower south gate."><main>The side entrance opens at 06:40.</main><script defer src="/dashboard.js"></script>` } });
       const reader = createWebReader({ transport, readers: () => [{ botId: "c1", name: "Coder", engine: "codex", busy: false }] });
@@ -1557,13 +1578,23 @@ await import(${JSON.stringify(new URL("./web-read-pdf-worker.ts", import.meta.ur
       expect(reads[0]).toMatchObject({ status: "ok", route: "reader:codex" });
       expect(reads[0]!.text).toContain("Public ferry schedules");
       expect(reads[0]!.text).toContain("The side entrance opens at 06:40.");
-      expect(reads.map(read => read.status)).toEqual(["ok", "ok", "ok"]);
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
     });
 
     it("a 1M-window bot reads a whole 97k-char page in one reply (en.wikipedia.org/wiki/Seoul size)", async () => {
       const own = await serve(() => ({ turnId: "big", contextWindow: 1_000_000 }));
       const parts = Math.ceil(97_214 / PART_CHARS);
       for (let part = 1; part <= parts; part++) expect((await own.call(`${BIG}#p${part}`)).status, `part ${part}`).toBe("ok");
+      await own.close();
+    });
+
+    it(`a first read of a short page carries no meter; a later part does, and the reply warns once past ${READ_WARN_TOKENS}`, async () => {
+      const own = await serve(() => ({ turnId: "meter" }));
+      expect((await own.call(BIG)).text).not.toContain("Web pages read this reply");
+      expect((await own.call(`${BIG}#p2`)).text).toMatch(/\[Web pages read this reply: ~5\.\dk tokens\.\]$/);
+      expect((await own.call(`${BIG}#p3`)).text).toMatch(/Open more parts only if the answer needs them\.\]$/);
+      expect((await own.call(`${BIG}#p4`)).text).not.toContain("Open more parts");
       await own.close();
     });
   });

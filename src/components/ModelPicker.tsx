@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
 import { shownModelSelection, useStore, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { usageAccount } from "@/lib/accounts";
+import { sameModelSelection } from "../../shared/model-selection";
 import { modelLimitReached } from "../../shared/usage-limits.ts";
 import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
 import { useVisibleClock } from "@/lib/use-visible-clock";
@@ -18,7 +19,7 @@ import { useBackLayer } from "@/lib/use-back-layer";
 import { noReplySource, switchFromNoReply } from "@/lib/no-reply-switch";
 import type { AcceptedSend } from "@/lib/send-accept";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { EngineSetup, engineBadge, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineBadge, engineOffline, needsSignIn } from "./EngineSetup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
@@ -32,9 +33,9 @@ import { ModelDial, useDialFontWarm, useDialWarm, useModelDialFits, type ModelDi
 import { ModelChart } from "./ModelChart";
 import { PickerStyleButton, PickerStyleStrip } from "./PickerStyleStrip";
 import "./ModelPicker.css";
-import { switchVia, trackScreen } from "@/lib/usage-stats";
+import { trackButton, switchVia, trackScreen } from "@/lib/usage-stats";
 import { switchHeld } from "../../server/pending-model.ts";
-import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
+import { SHORTCUTS, optionTypes, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
 const SCREENS = { dial: "model-dial", chart: "model-chart", quick: "model-quick", list: "model-picker" } as const;
@@ -52,9 +53,9 @@ type ModelPickerProps = {
 };
 
 type PickerStore = {
-  state: Pick<ReturnType<typeof useStore>["state"], "instances" | "selectedId"> & Partial<Pick<ReturnType<typeof useStore>["state"], "pendingQueued">>;
+  state: Pick<ReturnType<typeof useStore>["state"], "instances" | "selectedId"> & Partial<Pick<ReturnType<typeof useStore>["state"], "pendingQueued" | "config">>;
   dispatch: ReturnType<typeof useStore>["dispatch"];
-  refreshInstances: (mode?: "passive") => Promise<void>;
+  refreshInstances: () => Promise<unknown>;
 };
 
 function EngineBadge({ instances, instance, model, custom }: {
@@ -73,7 +74,7 @@ function EngineBadge({ instances, instance, model, custom }: {
   const kind = badge === "ready" && !custom && modelLimitReached(windows, model, Date.now()) ? "limit" : badge;
   const color = kind === "checking" ? "bg-control text-ink-secondary" : kind === "limit" ? "bg-danger/10 text-danger"
     : kind === "unavailable" || kind === "not-installed" || (kind === "sign-in" && !custom) ? "bg-warning/10 text-warning" : "bg-success/10 text-success";
-  return <span title={kind === "unavailable" ? instance.snapshot.reason : undefined} className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
+  return <span className={cn("rounded-full px-2 py-0.5", color)}>{engineBadgeText(instance.snapshot, kind, t)}</span>;
 }
 
 export function ModelPicker(props: ModelPickerProps) {
@@ -82,7 +83,7 @@ export function ModelPicker(props: ModelPickerProps) {
 }
 
 export function ModelPickerControl({
-  bot, className, contained = false, label, defaultOpen = false, store, accepted, switchControl, onSwitching, onRerunSettled, dial = false,
+  bot, className, contained = false, label, defaultOpen = false, store, accepted, switchControl, onSwitching, onRerunSettled, dial: configuredDial = false,
 }: ModelPickerProps & { store: PickerStore; accepted?: readonly AcceptedSend[] }) {
   const { t } = useI18n();
   const skin = useSkin();
@@ -90,6 +91,8 @@ export function ModelPickerControl({
   const look = shownPickerLook(picked, skin);
   const light = isLightPickerLook(look);
   const { state, dispatch, refreshInstances } = store;
+  // Use the server default for the first open, but wait for config before warming the dial.
+  const dial = configuredDial || state.config === null;
   const shortcutEnabled = !contained && state.selectedId === bot.id;
   const selection = shownModelSelection(bot);
   const active = state.instances.find((instance) => instance.instanceId === selection.instanceId);
@@ -116,9 +119,9 @@ export function ModelPickerControl({
   const chartView = shown === "chart";
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
-  useDialFontWarm(dial, open);
+  useDialFontWarm(configuredDial, open);
   const dialSurface = look === "light" ? "silk" : look === "dark" ? undefined : look;
-  const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open, dialSurface === "silk" || dialSurface === "astra-dark");
+  const warmDial = useDialWarm(configuredDial && dialFits && loadModelPickerView() === "dial", open, dialSurface);
   const warmStageRef = useRef<HTMLDivElement>(null);
   const warmDialRef = useRef<ModelDialHandle>(null);
   useEffect(() => {
@@ -161,7 +164,7 @@ export function ModelPickerControl({
   const rows = pickerRows(state.instances, selection, draft);
   const resolvedSelection = withPickerEffort(active, selection);
   const closedFlowTier = selectionFlowTier(rows, resolvedSelection);
-  const maxStillGlow = quickView && !open && closedFlowTier === "max";
+  const maxStillGlow = dial && !contained && !open && closedFlowTier === "max";
   useEffect(() => {
     if (!maxStillGlow) setFlourishId(0);
   }, [maxStillGlow, flourishId]);
@@ -170,7 +173,7 @@ export function ModelPickerControl({
   const cell = row?.cells[column];
   const instance = row?.instance;
   const isCustom = instance?.models.options.some((option) => option.id === draft.model && option.custom);
-  const blocked = Boolean(instance && (engineOffline(instance) || (!isCustom && needsSignIn(instance))));
+  const badge = instance && engineBadge(instance);
   const canCommit = (candidate: ModelSelection) => {
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
     if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return !engineOffline(target ?? active);
@@ -203,6 +206,7 @@ export function ModelPickerControl({
   const show = (switching = false, tryView: ModelPickerView | null = null) => {
     const next = tryView ?? loadModelPickerView();
     setTriedView(tryView);
+    trackButton("model-picker-open", bot.id, "ok");
     trackScreen(SCREENS[drawn(next)]);
     setDraft(selection);
     setCustomOpen(false);
@@ -219,7 +223,7 @@ export function ModelPickerControl({
   const close = () => {
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = 0;
-    if (quickView && pickedMaxWhileOpenRef.current && !reducedMotion()) {
+    if (pickedMaxWhileOpenRef.current && !reducedMotion()) {
       setFlourishId((id) => id + 1);
     }
     pickedMaxWhileOpenRef.current = false;
@@ -230,10 +234,14 @@ export function ModelPickerControl({
     if (returnFocus === "trigger") triggerRef.current?.focus({ preventScroll: true });
     else if (returnFocus === "composer") focusComposerOnActivation({ activatedElement: triggerRef.current });
   };
-  const commitQuick = (candidate: ModelSelection) => {
-    if (!canCommit(candidate)) return;
+  const recordMaxPick = (candidate: ModelSelection) => {
+    if (!dial || contained) return;
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
     pickedMaxWhileOpenRef.current = selectionFlowTier(rows, withPickerEffort(target, candidate)) === "max";
+  };
+  const commitQuick = (candidate: ModelSelection) => {
+    if (!canCommit(candidate)) return;
+    recordMaxPick(candidate);
     setDraft(candidate);
     if (switchingRef.current) {
       switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
@@ -258,7 +266,16 @@ export function ModelPickerControl({
     }
   };
   const save = (candidate: ModelSelection = draft, fromKeyboard = false, closeDelay = 0) => {
-    if (saveTimerRef.current || !canCommit(candidate)) return false;
+    if (saveTimerRef.current) return false;
+    if (!canCommit(candidate)) {
+      if (fromKeyboard && sameModelSelection(candidate, resolvedSelection)
+        && !bot.pendingModelSelection && !switchingRef.current) {
+        focusComposerAfterCloseRef.current = !contained;
+        finishSave();
+      }
+      return false;
+    }
+    recordMaxPick(candidate);
     focusComposerAfterCloseRef.current = !contained && (fromKeyboard || !switchingRef.current);
     if (switchingRef.current) switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
     else {
@@ -300,7 +317,7 @@ export function ModelPickerControl({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== shortcutCode("model")) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== shortcutCode("model") || optionTypes(event)) return;
       // Only picker and trapping dialogs block Alt+M (prevents a second
       // picker over its own dialog, and keeps the Team Library's
       // capture-phase focus trap intact). Compatible dialogs such as
@@ -324,7 +341,7 @@ export function ModelPickerControl({
 
   useEffect(() => {
     if (!open || quickView) return;
-    void refreshInstances("passive");
+    void refreshInstances();
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : triggerRef.current;
     previousFocusRef.current = previous;
     dialogRef.current?.focus();
@@ -453,8 +470,8 @@ export function ModelPickerControl({
   );
 
   const setup = <>
-    {chartView && instance && engineBadge(instance) === "unavailable" && <span role="status" title={instance.snapshot.reason}>{t("engines.unavailable")}</span>}
-    {blocked && instance && (needsCli(instance) || needsSignIn(instance)) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
+    {chartView && instance && (badge === "checking" || badge === "unavailable") && <span role="status">{engineBadgeText(instance.snapshot, badge, t)}</span>}
+    {instance && (badge === "not-installed" || (!isCustom && badge === "sign-in")) && <EngineSetup instance={instance} intent={isCustom ? "inject" : "cloud"} />}
     {custom.length > 0 && <button type="button" className="text-xs text-ink-secondary hover:text-ink" aria-expanded={customOpen} onClick={() => setCustomOpen(!customOpen)}>{t("model.useLocalCount", { count: custom.length })}</button>}
     {customOpen && instance && <div className="model-cross-custom">
       <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("model.searchLocal")} placeholder={t("model.searchLocal")} className="w-full rounded-lg bg-inset px-3 py-2 text-base sm:text-sm text-ink" />
@@ -492,7 +509,7 @@ export function ModelPickerControl({
           // focus lingers in the fading dialog for a frame; let Alt+M through to reopen it
           if (presence.closing) return;
           event.stopPropagation();
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || optionTypes(event)) return;
           if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
             event.preventDefault();
             if (event.repeat) return;
@@ -557,7 +574,8 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial surface={dialSurface} rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {/* Releasing the wave canvas while the closing dial is still visible can flash white. */}
+        {dialView ? <ModelDial open={presence.mounted} surface={dialSurface} rows={rows} current={selection} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>
@@ -591,7 +609,7 @@ export function ModelPickerControl({
                     title={shortContrib ? fullName : option.options.map((model) => model.id).join("\n")}
                     onClick={() => { if (selected) save(); else pick(selectPickerModel(item.instance, id, draft)); }}
                   >
-                    <ModelIcon size={30} strokeWidth={1.1} aria-hidden />
+                    {item.instance.driverKind === "museAgent" ? <ProviderBrandMark driverKind={item.instance.driverKind} size={30} /> : <ModelIcon size={30} strokeWidth={1.1} aria-hidden />}
                     <span className="model-cross-engine">{gpt ? gpt[1]!.replace("gpt-", "GPT ") : item.label}</span>
                     <span className="model-cross-name">{gpt ? gpt[2]![0]!.toUpperCase() + gpt[2]!.slice(1) : shortName}</span>
                     {shortContrib && <span className="model-cross-badge">Contrib</span>}

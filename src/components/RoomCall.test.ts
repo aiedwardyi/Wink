@@ -12,7 +12,7 @@ import type { Message } from "@/state/store-types";
 import { CallHostSlot } from "./CallSlots";
 import { TeamRoomView } from "./TeamRoomView";
 
-type Fakes = { engines: Array<{ events: LiveEvents; texts: string[]; contexts: string[] }>; bots: Bot[]; sse?: { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } };
+type Fakes = { engines: Array<{ events: LiveEvents; texts: string[]; contexts: string[]; closed: boolean }>; bots: Bot[]; sse?: { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } };
 const fakes = vi.hoisted((): Fakes => ({ engines: [], bots: [] }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Markdown highlighting is not what this test checks.
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
@@ -30,7 +30,8 @@ vi.mock("@/lib/live-call/gemini", () => ({
     sendText(text: string) { this.texts.push(text); }
     sendContext(text: string) { this.contexts.push(text); }
     sendToolResult() {}
-    close() {}
+    close() { this.closed = true; }
+    closed = false;
   },
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- no audio device in the test; calls stay silent.
@@ -107,7 +108,7 @@ async function mount(bots: Bot[] = [bot("first"), bot("Wink", true)], phone = fa
   await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:1" }), lastEventId: "qa:1" }));
   await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured: true, introSeen: true }, features: { voiceCalls: true } }), lastEventId: "qa:2" }));
   unmount = async () => { await act(async () => root.unmount()); host.remove(); };
-  return { host, render, sse: (frame: { kind: string; threadId: string; message: Partial<Message> }, n: number) => act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ cursor: `qa:${n}`, ...frame }), lastEventId: `qa:${n}` })) };
+  return { host, render, sse: <T extends { kind: string }>(frame: T, n: number) => act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ cursor: `qa:${n}`, ...frame }), lastEventId: `qa:${n}` })) };
 }
 
 const callButton = (host: HTMLElement, name: string) => host.querySelector<HTMLButtonElement>(`[data-orbit-composer-frame] button[aria-label="Call ${name}"]`);
@@ -138,6 +139,21 @@ describe("voice call in a team room", () => {
     await act(async () => [...offer.querySelectorAll("button")].find((button) => button.textContent === "Yes")!.click());
     expect(posts.filter((post) => post.path.endsWith("/send"))).toEqual([{ path: "/api/rooms/room-launch/send", body: { text: "Wink: Found a cookie setting.", sendId: expect.any(String) } }]);
     expect(host.querySelector("[data-room-transcript]")?.textContent ?? "").not.toMatch(/Found a cookie|Check Safari/);
+  });
+
+  it.each(["lead", "room"])("cuts the room feed after losing the %s", async loss => {
+    const { host, render, sse } = await mount();
+    await vi.waitFor(() => expect(callButton(host, "Wink")).not.toBeNull());
+    await act(async () => callButton(host, "Wink")!.click());
+    await vi.waitFor(() => expect(fakes.engines).toHaveLength(1));
+    const engine = fakes.engines[0]!;
+    await act(async () => engine.events.ready());
+    await render();
+    await sse(loss === "lead" ? { kind: "bot.deleted", botId: "Wink" } : { kind: "group.deleted", groupId: "launch" }, 3);
+    expect(engine.closed).toBe(true);
+    await sse({ kind: "message", threadId: "room-thread", message: minji("m2", "Private update") }, 4);
+    expect(engine.contexts.join("")).not.toContain("Private update");
+    expect(fakes.engines).toHaveLength(1);
   });
 
   it("keeps hearing the room it was placed from after the caller opens another chat", async () => {

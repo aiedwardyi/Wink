@@ -29,11 +29,13 @@ const BOT_ID = /^[\w-]{1,128}$/;
 const bridgeErrorSchema = z.object({ error: z.string().optional() }).catch({});
 const bridgeSnapshotSchema = z.record(z.string(), z.unknown()).catch({});
 const paneCountsSchema = z.object({
+  scripts: z.record(z.string(), z.boolean()).optional(),
+  sessions: z.record(z.string(), z.array(z.string().uuid())).optional(),
   counts: z.record(z.string(), z.number()).optional(),
   panes: z.record(z.string(), z.array(z.string())).optional(),
 });
 
-export type PaneCounts = { counts: Record<string, number>; panes: Record<string, string[]> };
+export type PaneCounts = { counts: Record<string, number>; panes: Record<string, string[]>; sessions?: Record<string, string[]>; scripts?: Record<string, boolean> };
 
 /** Drops anything the bridge did not prove is a live worker pane. Counts follow the label lists. */
 export function acceptedPaneCounts(body: { counts?: Record<string, number>; panes?: Record<string, string[]> }): PaneCounts {
@@ -72,7 +74,10 @@ export async function terminalPaneCountsResponse(
   if (!res.ok) return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
   const parsed = paneCountsSchema.safeParse(await res.json().catch(() => ({})));
   if (!parsed.success) return { status: 502, body: { error: "terminal bridge: bad pane counts" } };
-  return { status: 200, body: acceptedPaneCounts(parsed.data) };
+  const body = acceptedPaneCounts(parsed.data);
+  if (parsed.data.scripts) body.scripts = parsed.data.scripts;
+  if (parsed.data.sessions) body.sessions = parsed.data.sessions;
+  return { status: 200, body };
 }
 
 /** Read-only terminal snapshot for clients without the Electron preload (remote browsers). */
@@ -81,12 +86,14 @@ export async function terminalSnapshotResponse(
   botId: string,
   sessionId?: string | null,
   fetchImpl: typeof fetch = fetch,
-  options: { panesOnly?: boolean } = {},
+  options: { panesOnly?: boolean; viewed?: boolean } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
   const params = new URLSearchParams();
   if (sessionId) params.set("sessionId", sessionId);
   if (options.panesOnly) params.set("panes", "1");
+  // Someone has this terminal on their screen.
+  if (options.viewed) params.set("viewed", "1");
   const qs = params.size ? `?${params}` : "";
   let res: Response;
   try {
@@ -105,6 +112,21 @@ export async function terminalSnapshotResponse(
     return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
   }
   return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
+}
+
+const REMINDED = 4;
+const finishedPanesSchema = z.object({ panes: z.array(z.object({ finished: z.boolean().optional(), label: z.string().nullish(), sessionId: z.string() })) });
+
+/** One line naming the bot's finished helpers whose terminals are still open; empty when there are none or the bridge can't say. */
+export async function finishedPanesNotice(access: TerminalBridgeAccess | null, botId: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  // A desktop that is slow to answer must not hold up the reply.
+  const quick: typeof fetch = (url, init) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(1_000) });
+  const answer = await terminalSnapshotResponse(access, botId, null, quick, { panesOnly: true }).catch(() => null);
+  const parsed = finishedPanesSchema.safeParse(answer?.body);
+  const names = parsed.success ? parsed.data.panes.filter((pane) => pane.finished).map((pane) => pane.label?.split("|")[0].trim().slice(0, 20) || pane.sessionId.slice(0, 8)) : [];
+  if (!names.length) return "";
+  const more = names.length > REMINDED ? ` and ${names.length - REMINDED} more` : "";
+  return `Finished and still open: ${names.slice(0, REMINDED).join(", ")}${more}. Check their work, then close them with terminal_close.`;
 }
 
 /** Starts the bot's main shell on the desktop for a remote browser; answers its snapshot. */

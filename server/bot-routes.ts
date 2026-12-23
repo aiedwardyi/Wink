@@ -1,7 +1,6 @@
 import { unlinkSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { rankSchema } from "../shared/sidebar-rank.ts";
 
 import { BOT_AVATAR_PICKER_ORDER, botAvatarChoiceSchema, botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
@@ -27,13 +26,16 @@ import { validateProjectNotes, type createProjectNotesCheck } from "./project-no
 import { sectionKey, type BotRecord, type Message, type Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { timelinePicks } from "./timeline-picks.ts";
+import { botTries, chatProject } from "./tries.ts";
 import { isMemoryTopicName, listMemoryTopics, MEMORY_FILE_MAX_BYTES, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir } from "./workspace.ts";
 
 type BotRouteDeps = {
+  preparing?: (botId: string) => boolean;
   cancelUsageWait?: (botId: string) => void;
   cfg: AppConfig;
   registry: ProviderRegistry;
   accountBots?: BotAccounts;
+  MAX_WORKSPACE_BOTS: number;
   defaultSelection: (current?: ModelSelection) => Promise<ModelSelection>;
   botJobSchema: z.ZodString;
   checkedModelSelection: (raw: unknown, existing?: boolean, requireAvailableModel?: boolean) => { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string };
@@ -58,6 +60,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
   const {
     cfg,
     registry,
+    MAX_WORKSPACE_BOTS,
     defaultSelection,
     botJobSchema,
     checkedModelSelection,
@@ -137,6 +140,11 @@ export function createBotRoutes(deps: BotRouteDeps) {
         const checked = checkedModelSelection(body.modelSelection, false, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
         selection = checked.selection.mode === "automatic" ? await defaultSelection(checked.selection) : checked.selection;
+      }
+      // Keep the capacity check immediately beside the synchronous write.
+      // Awaiting provider discovery before this point cannot race the cap.
+      if (store.bots.length >= MAX_WORKSPACE_BOTS) {
+        return json(res, 409, { error: `this workspace is limited to ${MAX_WORKSPACE_BOTS} bots` });
       }
       const palette = [
         "green",
@@ -236,7 +244,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.on) {
         resumePaneWakes(bot.id);
         keepGoing.enable(bot.id, bot.threadId, taskPacketForWrite(bot.threadId));
-      } else keepGoing.disable(bot.id, true);
+      } else keepGoing.disable(bot.id);
       const visible = wireBot(bot);
       broadcast({ kind: "bot", bot: visible });
       return json(res, 200, { bot: visible });
@@ -346,11 +354,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
         else if (typeof body.pinnedMessageId === "string" && /^[\w-]+$/.test(body.pinnedMessageId)) {
           patch.pinnedMessageId = body.pinnedMessageId;
         } else return json(res, 400, { error: "pinnedMessageId must be a message id" });
-      }
-      if (body.rank !== undefined) {
-        const rank = rankSchema.safeParse(body.rank);
-        if (!rank.success) return json(res, 400, { error: "Invalid rank" });
-        patch.rank = rank.data;
       }
       if (section !== undefined) patch.section = section ?? undefined;
       if (body.chiefOfStaff === false) patch.chiefOfStaff = false;
@@ -474,7 +477,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       // After the awaits above, so the pick sees the bot's busy state now.
       if (normalizedSelection && existingBot) {
         if (!sameModelSelection(existingBot.pendingModelSelection ?? existingBot.modelSelection, normalizedSelection)) deps.cancelUsageWait?.(existingBot.id);
-        Object.assign(patch, modelPickPatch(existingBot, normalizedSelection));
+        Object.assign(patch, modelPickPatch(existingBot, normalizedSelection, existingBot.busy || deps.preparing?.(existingBot.id)));
         // Switching back clears the pending pick. Keep the fresh selection
         // object so beginStop can distinguish this Switch from an earlier Stop.
         if (body.holdForSwitch === true && existingBot.pendingModelSelection && !patch.pendingModelSelection) {
@@ -553,8 +556,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       // Decode before validating: a UI-sent name arrives percent-encoded
       // ("my notes.md" → "my%20notes.md"), and an encoded traversal
       // ("..%2F..") must be judged by what it decodes TO, not slip through
-      // as an opaque token. The name gate then rejects anything that is not
-      // a single plain-markdown path segment.
+      // as an opaque token. Nested topics use encoded slashes.
       let name: string;
       try {
         name = decodeURIComponent(m[2]);
@@ -573,6 +575,13 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (name !== PICKS_FILE) return json(res, 200, { name, text });
       const entries = timelinePicks(timelineEntries(parseTimeline(text).entries), bot, store);
       return json(res, 200, { name, text, entries });
+    },
+    /** The Timeline's Tries lane: the bot's kept tries, and the project the open chat's tries are saved under. Reads only. */
+    tries: async (res: ServerResponse, m: RegExpMatchArray, chat: string | null) => {
+      const bot = store.bot(m[1]);
+      if (!bot) return json(res, 404, { error: "no such bot" });
+      const project = chatProject(bot, chat ? store.taskByThread(bot.id, chat) : undefined);
+      return json(res, 200, { project, problems: await botTries(bot.id) });
     },
   };
 }

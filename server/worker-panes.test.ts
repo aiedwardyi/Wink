@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
+import { hasAccountSelectorAssignment, readWorkerCommand } from "../electron/worker-selector.mjs";
 import { terminalPaneCountsGrant } from "./terminal-grant.ts";
 import * as panes from "./worker-panes.ts";
 
@@ -14,8 +15,10 @@ it("checks engine starts from an idle shell without intercepting running command
   const workerLaunch = vi.fn(async () => { throw new Error("updating"); });
   const write = vi.fn();
   const session = { worker: false, shellExecuting: false, commandInput: "gr" };
-  const send = new Function("person", "workerLaunch", "workerAccountsEnabled", "botId", "input", "session", "terminalEnvironment", "env", "botWrite", "snapshot", body);
-  const run = async () => send(false, workerLaunch, false, "bot", { text: "ok\r" }, session, () => ({}), {}, write, () => ({}));
+  const send = new Function("person", "workerLaunch", "workerAccountsEnabled", "botId", "input", "session", "terminalEnvironment", "env", "botWrite", "snapshot",
+    "readWorkerCommand", "windows", "hasAccountSelectorAssignment", body);
+  const run = async () => send(false, workerLaunch, false, "bot", { text: "ok\r" }, session, () => ({}), {}, write, () => ({}),
+    readWorkerCommand, true, hasAccountSelectorAssignment);
   await expect(run()).rejects.toThrow("updating");
   expect(write).not.toHaveBeenCalled();
   session.shellExecuting = true;
@@ -32,15 +35,6 @@ it("counts local openings and active panes without blocking on remote engines", 
   const remote = { ...local, key: "there", id: "2", engine: "claude", remote: { host: "work" } };
   const active = new Map([[local.key, local.id], [remote.key, remote.id]]);
   expect(engines([{ engine: "muse" }], [local, remote], active)).toEqual(["muse", "grok"]);
-});
-
-it("checks workers across engines and skips updates if the desktop cannot confirm", async () => {
-  const workers = async () => Response.json({ engines: ["muse", "agy", "grok"] });
-  expect(await panes.workerEngineInUse(ACCESS, "muse", workers)).toBe(true);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", workers)).toBe(false);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => Response.json({}))).toBe(true);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => { throw Error(); })).toBe(true);
-  expect(await panes.workerEngineInUse(null, "muse", workers)).toBe(false);
 });
 
 describe("live worker runs", () => {

@@ -5,10 +5,12 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
+import { createCloseGuard } from "./close-guard.mjs";
 import { callQuitAndInstall, completeQuitAfterCleanup, hideWindowsForQuit } from "./app-quit.mjs";
 
-function quitFixture(pendingUpdateInstall = true) {
+function quitFixture(pendingUpdateInstall = true, closeGuard = { leave() {}, handleQuit() {} }) {
   const calls = [];
+  const exits = [];
   const timers = [];
   let releaseDispose;
   const disposed = new Promise((resolve) => { releaseDispose = resolve; });
@@ -23,23 +25,25 @@ function quitFixture(pendingUpdateInstall = true) {
   const cleanup = source.slice(source.indexOf("const CUA_STOP_TIMEOUT_MS ="));
   assert.ok(cleanup.startsWith("const CUA_STOP_TIMEOUT_MS ="));
   runInNewContext(cleanup, {
-    app, process: { once() {} }, closeGuard: { leave() {} }, googleAccount: { cancel() {} }, keepAwake: { stop() {} }, nativeActions: {},
+    app, process: { once() {} }, closeGuard, startFreshRequested: false, googleAccount: { cancel() {} }, keepAwake: { stop() {} }, nativeActions: {},
     errorReports: { stop() {} },
     BrowserWindow: { getAllWindows: () => windows }, mainWindow: windows[0], hideWindowsForQuit,
     isUpdateInstallPending: () => pendingUpdateInstall, connectingPageHref: (_background, key) => key,
-    terminalHost: { dispose() { calls.push("dispose"); return disposed; } }, serverProc: null,
+    terminalHost: { dispose() { calls.push("dispose"); return disposed; } }, serverProc: { kill() {} },
+    quitting: false, reportDesktopExit: (what, reason) => exits.push({ what, reason }),
     stopUtilityChild: async () => {}, stopCua: async () => {}, terminalBridge: { close: async () => {} }, stopDesktopCompanion: async () => {},
     consumePendingUpdateInstall: () => pendingUpdateInstall, applyPendingUpdateInstall: () => { calls.push("install"); return true; }, completeQuitAfterCleanup,
     setTimeout(callback, ms) { timers.push({ callback, ms }); return { unref() {} }; },
   });
-  const quit = () => app.emit("before-quit", { preventDefault() {} });
-  return { calls, timers, quit, releaseDispose };
+  const quit = () => app.emit("before-quit", { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  return { calls, exits, timers, quit, releaseDispose };
 }
 
 for (const pendingUpdateInstall of [true, false]) {
   test(`main waits for terminal disposal before ${pendingUpdateInstall ? "install" : "quit"}`, async () => {
     const f = quitFixture(pendingUpdateInstall);
     f.quit();
+    assert.deepEqual(f.exits, [{ what: "app-close", reason: pendingUpdateInstall ? "update" : "quit" }]);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(f.calls.includes("install") || f.calls.includes("quit"), false);
     f.releaseDispose();
@@ -58,6 +62,27 @@ test("an update quit keeps the main window up with the updating line", () => {
   const f = quitFixture();
   f.quit();
   assert.deepEqual(f.calls.slice(0, 3), ["load-0 packaged.updating", "hide-1", "dispose"]);
+});
+
+test("nothing is stopped while the Mac quit question is open or after Cancel, and all of it after Close", async () => {
+  let answer;
+  const guard = createCloseGuard({
+    platform: "darwin", workerCount: () => 1, botBusy: () => false,
+    confirm: () => new Promise((resolve) => { answer = resolve; }),
+  });
+  const f = quitFixture(false, guard);
+  f.quit();
+  answer(false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([f.calls, f.exits, f.timers], [[], [], []]);
+
+  f.quit();
+  answer(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.calls, ["quit"]);
+  f.quit();
+  assert.deepEqual(f.calls.slice(1), ["hide-0", "hide-1", "dispose"]);
+  assert.deepEqual(f.exits, [{ what: "app-close", reason: "quit" }]);
 });
 
 test("main waits for disposal until the existing 2.5 second cleanup cap", async () => {
@@ -135,6 +160,13 @@ test("callQuitAndInstall returns false when the updater emits error without thro
   updater.quitAndInstall = () => {
     updater.emit("error", new Error("No update filepath provided, can't quit and install"));
   };
+  assert.equal(callQuitAndInstall(updater), false);
+});
+
+test("callQuitAndInstall reports no install when macOS has no update ready", () => {
+  const updater = new EventEmitter();
+  updater.squirrelDownloadedUpdate = false;
+  updater.quitAndInstall = () => assert.fail("it would wait for an update that never comes");
   assert.equal(callQuitAndInstall(updater), false);
 });
 

@@ -1,6 +1,6 @@
 // Circuit: thin, faint traces across the whole board, lit traces round the walls and the composer, and pulses
 // racing along them while working. Every pixel is computed, so a still costs nothing and a frame stays cheap.
-import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 const PERIOD = 600;
@@ -146,7 +146,7 @@ const FRAME_UNIFORMS = ["uSize", "uBuf", "uCut", "uT", "uFlow", "uLaneX", "uLane
 function create(api: SceneApi) {
   const canvas = document.createElement("canvas");
   api.layer.append(canvas);
-  const main = api.layer.parentElement;
+  let main = api.layer.parentElement;
   let width = 0;
   let height = 0;
   let clock = 0;
@@ -198,7 +198,7 @@ function create(api: SceneApi) {
     gl.uniform1f(U.uT, clock);
     gl.uniform1f(U.uFlow, flow);
     // The board dims under the transcript so timestamps and actions stay readable over it.
-    const col = sceneColumn(main);
+    const col = main?.querySelector("[data-orbit-transcript] > div");
     const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
@@ -257,15 +257,26 @@ function create(api: SceneApi) {
       }
       if (event.name === "reply") roll(api.time() + 1400);
     },
+    leave: () => sizes.disconnect(),
+    enter(working) {
+      if (!ready || gl?.isContextLost()) return false;
+      main = api.layer.parentElement;
+      flowTarget = 0;
+      settleAt = -1;
+      capAt = Infinity;
+      if (!working) flow = 0;
+      sizes.observe(api.layer);
+      return true;
+    },
     dispose() {
       sizes.disconnect();
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       canvas.remove();
       api.layer.style.background = "";
     },
-  } satisfies ReturnType<SceneModule["create"]>;
+  } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
 // A turn can run for minutes, so it also rests while the window is in the background.
-const circuit: SceneModule = { pauseOnBlur: true, create };
+const circuit: ChatSceneModule = { pauseOnBlur: true, create };
 export default circuit;

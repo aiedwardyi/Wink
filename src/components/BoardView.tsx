@@ -9,7 +9,7 @@ import {
 } from "@/lib/board";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
+import { DRAWER_HEADER_LEFT, DRAWER_HEADER_MIDDLE_LEFT, DRAWER_HEADER_MIDDLE_RIGHT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { draftRevision, markDraftEdited, restoreComposerDraft, useDraft } from "@/lib/drafts";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
@@ -496,7 +496,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
       hidden={hidden}
       className="md:animate-panel-slide relative flex h-full min-w-0 flex-1 flex-col bg-app [--panel-dx:-28px] data-closing:z-20 data-closing:w-(--board-w) data-closing:-mr-(--board-w) data-closing:flex-none"
     >
-      <div className={cn("flex min-h-[3.25rem] items-center px-5 py-2 md:min-h-[76px] md:animate-fade-in", open ? (sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT) : cn(DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT))}>
+      <div className={cn("flex min-h-[3.25rem] items-center px-5 py-2 md:min-h-[76px] md:animate-fade-in", open ? (sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT) : sidebarOnRight ? DRAWER_HEADER_MIDDLE_RIGHT : DRAWER_HEADER_MIDDLE_LEFT)}>
         <div className="mx-auto flex w-full max-w-[640px] min-w-0 justify-center">
           {open ? <span className="mr-auto md:-ml-1.5"><BackButton label={t("chrome.forum")} ariaLabel={t("board.back")} onClick={close} className={FORUM_BACK} /></span> : (
             <div className="flex min-w-0 flex-col items-center text-center">

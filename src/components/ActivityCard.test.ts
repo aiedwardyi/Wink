@@ -104,6 +104,20 @@ it("paints the last result on the first frame and refreshes behind it", async ()
   }
 });
 
+it("refreshes mounted squares without putting device history in the browser cache", async () => {
+  const { host, unmount } = await renderCard(weeks(() => 0));
+  try {
+    const saved = localStorage.getItem("omb-activity");
+    const merged = { ...activityOf(weeks(day => day === 7 ? 2 : 0)), localOnly: true };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(merged))));
+    await act(async () => { window.dispatchEvent(new Event("orbit:activity-changed")); });
+    expect(squaresOf(host)[7]!.className).toContain("bg-accent");
+    expect(localStorage.getItem("omb-activity")).toBe(saved);
+  } finally {
+    await unmount();
+  }
+});
+
 it("paints warmed numbers on the first open with nothing saved", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(activityOf(weeks((day) => (day === 7 ? 9 : 0)))))));
   await warmActivity();

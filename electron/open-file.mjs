@@ -17,6 +17,15 @@ const isInside = (root, target) => target === root || target.startsWith(root + p
 // Explorer opens a folder named "x.{CLSID}" as that shell view (Control Panel and the like).
 const SHELL_VIEW_NAME = /\.\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
 
+// macOS starts or installs these folders; any other bundle holds Contents/Info.plist.
+const MAC_PROGRAM_NAME = /\.(?:app|action|workflow|scptd|wdgt|prefpane|saver|m?pkg)$/i;
+
+const isProgramFolder = async (folder, fsp, platform) => {
+  if (platform === "win32") return SHELL_VIEW_NAME.test(path.basename(folder));
+  if (platform !== "darwin") return false;
+  return MAC_PROGRAM_NAME.test(folder) || fsp.stat(path.join(folder, "Contents", "Info.plist")).then(() => true, () => false);
+};
+
 // Paths come from model-rendered markdown, so they are untrusted. The policy
 // reads the real path, so a .pdf symlink to an .exe is revealed, not run. A
 // UNC path would authenticate to a remote host before anything is checked, and
@@ -35,7 +44,7 @@ export async function resolveOpenTarget(rawPath, { base, fsp = fs.promises, plat
     if (!root || !isInside(root, filePath)) throw new Error("That file is outside the bot's folder");
   }
   const stat = await fsp.stat(filePath);
-  if (stat.isDirectory()) return { filePath, directory: true, action: platform === "win32" && SHELL_VIEW_NAME.test(path.basename(filePath)) ? "reveal" : "folder" };
+  if (stat.isDirectory()) return { filePath, directory: true, action: await isProgramFolder(filePath, fsp, platform) ? "reveal" : "folder" };
   if (!stat.isFile()) throw new Error("That path is not a file");
   const ext = path.extname(filePath).slice(1).toLowerCase();
   return { filePath, directory: false, action: OPENABLE_EXTENSIONS.has(ext) ? "open" : "reveal" };

@@ -5,8 +5,12 @@ import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { committedRoomText, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { committedRoomText, ownerRequest, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
+import type { GuestClient, GuestResult, PostedLines } from "./rooms/guest-client.ts";
+import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
+import type { HostedGroup } from "./rooms/asks.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
+import { createPostLooks } from "./rooms/post-look.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { APP_REPO } from "./unlanded.ts";
 
@@ -33,10 +37,22 @@ const fixSchema = z.object({
 type RoomFix = z.infer<typeof fixSchema>;
 
 export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
+const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
+export type GroupPostContext = {
+  threadId?: string;
+  webhook?: boolean;
+  /** The posting turn traces back to a webhook. */
+  unshared?: boolean;
+  /** Only this PC's owner is behind the posting turn. */
+  asOwner?: boolean;
+  turnRootId?: string;
+  onPosted?: (group: GroupRecord, text: string, messageId: string) => void;
+  signal?: AbortSignal;
+};
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
-type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
+type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "messagesFor" | "row" | "activePath" | "activePathBack" | "tasks"> & { groups: readonly GroupRecord[] };
 
 export type RoomFixDeps = {
   dataDir: string;
@@ -45,6 +61,15 @@ export type RoomFixDeps = {
   pane: (botId: string, sessionId: string) => Promise<{ sessionId: string; cwd: string } | null>;
   git: (cwd: string, args: string[]) => Promise<string>;
   gh: (cwd: string, args: string[]) => Promise<string>;
+  /** Posts as this PC's bot into a joined room through the guest client; omitted in hosted-only tests. */
+  botSend?: (roomId: string, id: string, text: string, syncId?: string, unshared?: boolean, share?: (posted: PostedLines) => void, asOwner?: boolean) => Promise<GuestResult<JoinedEntry | null>>;
+  localBotId?(syncId: string): string | undefined;
+  /** The routine this chat is a run of, or is running now. */
+  routineOf?: (botId: string, threadId: string) => string | undefined;
+  fileClient?: () => Pick<GuestClient, "upload" | "botFiles" | "discard">;
+  /** Copies the files a post links as they are now; what each returns puts them behind the links of the line it became. */
+  shareHostLinks?(group: HostedGroup, botId: string, threadId: string, text: string): (entryId: string) => void;
+  shareMemberLinks?(roomId: string, botId: string, threadId: string, text: string): ((posted: PostedLines) => void) | undefined;
   now?: () => number;
 };
 
@@ -77,11 +102,52 @@ function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, 
   return here && !here.dm && here.memberIds.includes(bot.id) ? { group: here } : { error: "This turn is not in a room. Pass room: the name of the room the report came from." };
 }
 
-function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string): void {
-  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
-  linkRoomEntry(store, group, row);
-  store.patchGroup(group.id, { unread: true });
+export type PostTarget =
+  | { kind: "hosted"; group: GroupRecord }
+  | { kind: "joined"; room: JoinedBotGroup };
+
+function hasOtherPeople(target: PostTarget): boolean {
+  if (target.kind === "hosted") return Boolean(target.group.hosted && roomPeople(target.group.hosted.roomId).length > 0);
+  const room = joinedRoom(target.room.roomId);
+  return !room?.me.host || (room.state?.people.length ?? 0) > 0;
 }
+
+function groupForPost({ store, botSend, localBotId }: RoomFixDeps, bot: BotRecord, name: string): PostTarget | { error: string } {
+  const wanted = name.trim().toLowerCase();
+  const hosted = store.groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
+  const remote = botSend ? joinedBotGroups(bot.id, localBotId) : [];
+  const active: PostTarget[] = [
+    ...hosted.map((group): PostTarget => ({ kind: "hosted", group })),
+    ...remote.filter((room) => room.status === "joined").map((room): PostTarget => ({ kind: "joined", room })),
+  ];
+  const label = (target: PostTarget) => (target.kind === "hosted" ? target.group.name : target.room.name);
+  const named = active.filter((target) => label(target).trim().toLowerCase() === wanted);
+  if (named.length === 1) return named[0]!;
+  if (named.length > 1) return { error: `Several of your groups are named "${name}".` };
+  const ended = remote.filter((room) => room.status !== "joined" && room.name.trim().toLowerCase() === wanted);
+  if (ended.length) {
+    const why = ended.every((room) => room.status === "removed") ? "this PC was removed from the group" : "this PC left the group";
+    return { error: `Can't post in "${ended[0]!.name}": ${why}, so it is read-only.` };
+  }
+  return { error: `You have no group named "${name}". Your groups: ${active.map(label).join(", ") || "none"}.` };
+}
+
+function joinedPostError(name: string, result: Extract<GuestResult<unknown>, { ok: false }>): string {
+  if (result.status === 401) return `Can't post in "${name}": this PC was removed from the group, so it is read-only.`;
+  if (result.status === 403) return `Can't post in "${name}": the host refused this bot as a member.`;
+  if (result.status === 404) return `Can't post in "${name}": the group was removed on its host PC.`;
+  if (result.status === 409 && result.error === "this room is read-only") return `Can't post in "${name}": this group is read-only.`;
+  return `Couldn't post in "${name}": ${result.error}.`;
+}
+
+function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string, webhook = false, turnRootId?: string, unshared?: boolean, fromThreadId?: string, requestIds?: string[]) {
+  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, ...(webhook && { webhook: true }), ...(fromThreadId !== group.threadId && { posted: true }), from: { botId: bot.id, name: bot.name, color: bot.color } });
+  linkRoomEntry(store, group, row, turnRootId, unshared, requestIds);
+  store.patchGroup(group.id, { unread: true });
+  return row.id;
+}
+
+const roomPostId = (store: RoomFixStore, group: GroupRecord, id: string) => store.row(group.threadId, id)?.roomEntryId ?? id;
 
 /** The branch a pane's newest DONE report names, from its `branch=` header field. */
 function reportedBranch(messages: readonly Message[], sessionId: string): string | null {
@@ -100,6 +166,7 @@ function reportedBranch(messages: readonly Message[], sessionId: string): string
 export function createRoomFixes(deps: RoomFixDeps) {
   const now = deps.now ?? Date.now;
   const fixes = readFixes(deps.dataDir);
+  const looks = createPostLooks(deps.dataDir, deps.store, now, deps.routineOf);
   let queue: Promise<void> = Promise.resolve();
   const save = () => {
     // links with nothing left to post go first, so a full file keeps the ones waiting for a release
@@ -114,7 +181,7 @@ export function createRoomFixes(deps: RoomFixDeps) {
     const { catalogs } = await import("../src/lib/i18n-catalog.ts");
     let text: string = catalogs[fix.lang][key];
     for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, () => value);
-    postRoomText(deps.store, group, bot, text);
+    return postRoomText(deps.store, group, bot, text);
   };
   const shipped = async (fix: RoomFix, version: string): Promise<boolean> => {
     const bot = deps.store.bot(fix.botId);
@@ -146,15 +213,48 @@ export function createRoomFixes(deps: RoomFixDeps) {
     }
   };
   return {
-    postToGroup(botId: string, input: GroupPost): { text: string } | { error: string } {
+    async postToGroup(botId: string, input: GroupPost, context?: GroupPostContext): Promise<{ text: string } | { error: string; skipped?: true }> {
       const bot = deps.store.bot(botId);
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
       if (!text) return { error: "post_to_group needs nonblank text." };
-      const found = roomFor(deps.store, bot, input.group);
-      if ("error" in found) return found;
-      postRoomText(deps.store, found.group, bot, text);
-      return { text: `Posted in "${found.group.name}".` };
+      const target = groupForPost(deps, bot, input.group);
+      if ("error" in target) return target;
+      if (context?.webhook && (hasOtherPeople(target) || (target.kind === "joined" && target.room.syncId))) {
+        const name = target.kind === "hosted" ? target.group.name : target.room.name;
+        const threadId = context.threadId ?? bot.threadId;
+        const activity: Omit<Message, "id" | "at"> = {
+          role: "bot",
+          kind: "activity",
+          tool: { name: `Skipped while you were away: post_to_group ${name.slice(0, 100)}`, ok: false },
+        };
+        if (deps.store.groupByThread(threadId)) activity.from = { botId: bot.id, name: bot.name, color: bot.color };
+        deps.store.appendMessage(threadId, activity);
+        return { error: WEBHOOK_GROUP_POST_DENY_NOTE, skipped: true };
+      }
+      const look = looks.of(bot.id, context?.threadId ?? bot.threadId, target);
+      const unseen = look?.unseen();
+      if (unseen) return { text: unseen };
+      const shares = !context?.webhook && !context?.unshared;
+      const from = context?.threadId ?? bot.threadId;
+      if (target.kind === "hosted") {
+        const root = context?.threadId === target.group.threadId ? context.turnRootId : undefined;
+        const share = shares && target.group.hosted ? deps.shareHostLinks?.(target.group as HostedGroup, bot.id, from, text) : undefined;
+        const id = postRoomText(deps.store, target.group, bot, text, context?.webhook, root, context?.unshared, context?.threadId, context?.asOwner && target.group.hosted ? ownerRequest(target.group.hosted.roomId) : undefined);
+        const entryId = roomPostId(deps.store, target.group, id);
+        share?.(entryId);
+        look?.sent(entryId);
+        context?.onPosted?.(target.group, text, id);
+        return { text: `Posted in "${target.group.name}".` };
+      }
+      const { roomId, roomBotId, syncId } = target.room;
+      look?.sending(text);
+      const share = shares ? deps.shareMemberLinks?.(roomId, bot.id, from, text) : undefined;
+      const sent = await deps.botSend!(roomId, roomBotId, text, syncId, context?.unshared, share, context?.asOwner);
+      if (!sent.ok || sent.value) look?.sent(sent.ok ? sent.value?.id : undefined, text);
+      if (!sent.ok) return { error: joinedPostError(target.room.name, sent) };
+      if (!sent.value) return { text: `Queued for "${target.room.name}": the host is offline right now, so your post waits and goes out automatically when it is back.` };
+      return { text: `Posted in "${target.room.name}".` };
     },
     async link(input: RoomFixLink): Promise<{ text: string } | { error: string }> {
       const bot = deps.store.bot(input.botId);
@@ -173,7 +273,8 @@ export function createRoomFixes(deps: RoomFixDeps) {
       if (APP_REMOTE.test(remotes)) fix.repo = APP_REPO;
       fixes.push(fix);
       save();
-      await post(fix, "room.fixStarted", { title });
+      const posted = await post(fix, "room.fixStarted", { title });
+      if (posted) looks.of(bot.id, input.threadId, { kind: "hosted", group })?.sent(roomPostId(deps.store, group, posted));
       if (!fix.repo) return { text: `Posted the fix start in "${group.name}". This pane is not in a checkout of Wink's repo, so no release line will follow.` };
       return { text: `Posted the fix start in "${group.name}". Wink posts the release there once an update offered to the user contains the merged work; never post either line yourself.` };
     },
@@ -183,6 +284,7 @@ export function createRoomFixes(deps: RoomFixDeps) {
       queue = queue.then(() => check(version)).catch(() => {});
       return queue;
     },
+    looksSaved: looks.saved,
   };
 }
 

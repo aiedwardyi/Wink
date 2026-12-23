@@ -116,7 +116,7 @@ it.each(["en", "ko"] as const)("marks a promo account in Connections: %s", async
   accounts = codex.accounts.map((account) => ({ ...accounts[0]!, instanceId: account.id, accountOf: "codex", driverKind: "codex", displayName: "Codex" }));
   await mount({ locale });
   const row = host.querySelector('[data-connection-account="codex"]');
-  expect(row?.textContent).toContain(locale === "en" ? "Unavailable for Codex: API credit promo" : "Codex 사용 불가: API 크레딧 프로모션");
+  expect(row?.textContent).toContain(locale === "en" ? "Codex can't use this key's free credit" : "Codex는 이 키의 무료 크레딧을 쓸 수 없어요");
 });
 
 it("keeps account identities inside Connections account rows", async () => {
@@ -292,7 +292,7 @@ it("clears a nickname with an empty name", async () => {
   expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(`${canary.local} 1`);
 });
 
-it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
+it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["gemini", "antigravityAgent", "Gemini"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
   accounts = [{ ...accounts[0]!, instanceId: id, accountOf: id, driverKind, displayName }];
   reply = async () => Response.json({ id, number: 1, nickname: "Studio", name: "Studio" });
   await mount();
@@ -512,6 +512,15 @@ it.each([[false, "en"], [true, "ko"]] as const)("gives a signed-out row a signed
   expect(row()).toBeNull();
 });
 
+it("writes a waiting sign-in's steps in its row's text size", async () => {
+  accounts[1] = { ...accounts[1]!, loginState: "pending" };
+  routes[`/api/accounts/${accounts[1]!.instanceId}/sign-in`] = { state: "pending", url: "https://auth.example/sign-in", inputGeneration: 7 };
+  await mount();
+  const row = host.querySelector(`[data-connection-account="${accounts[1]!.instanceId}"]`)!;
+  expect(row.querySelector("[data-account-head]")).not.toBeNull();
+  expect([...row.querySelector("form")!.parentElement!.classList]).toContain("text-[12px]");
+});
+
 it.each([false, true])("offers no Remove on a lone signed-out base, which nothing would clear (phone=%s)", async (phone) => {
   accounts = [Object.assign(accounts[0]!, { accountMain: true, snapshot: { state: "available", authenticated: false } })];
   board.engines[0]!.accounts = board.engines[0]!.accounts.filter((account) => account.id === "claude");
@@ -563,6 +572,20 @@ it("reloads the engine rows once when the board shows one login replaced by anot
   await act(async () => m.client.usageBoardFrame(board.revision));
   await settle();
   expect(reloads()).toBe(before + 1);
+});
+
+it("signs out the last Google Main directly when the signed-out base is hidden", async () => {
+  const group = board.engines[0]!;
+  const main = group.accounts[1]!;
+  Object.assign(group, { engine: "gemini", base: "antigravity", accounts: [{ ...main, main: true }], duplicates: ["antigravity"], mainId: main.id });
+  accounts = accounts.slice(0, 2).map((account, i) => ({ ...account, driverKind: "antigravityAgent", displayName: "Gemini",
+    instanceId: i ? main.id : "antigravity", accountOf: "antigravity", accountMain: Boolean(i),
+    snapshot: i ? account.snapshot : { state: "available", authenticated: false } }));
+  await mount();
+  expect(host.querySelectorAll("[data-connection-account]")).toHaveLength(1);
+  expect(button("Sign Out")?.disabled).toBe(false);
+  await click(button("Sign Out"));
+  expect(calls.find(call => call.path === `/api/accounts/${main.id}/sign-out`)?.init?.body).toBe(JSON.stringify({ login: canary.address }));
 });
 
 it("shows a base signed in as an added account once, as Usage does", async () => {

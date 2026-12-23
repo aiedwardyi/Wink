@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant } from "./terminal-grant.ts";
-import { acceptedPaneCounts, botClosedPanes, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { acceptedPaneCounts, botClosedPanes, finishedPanesNotice, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 
@@ -127,6 +127,17 @@ describe("terminal snapshot relay", () => {
     expect(calls).toEqual([`http://127.0.0.1:52150/v1/bots/bot-1/terminal?${sessionId ? "sessionId=worker&" : ""}panes=1`]);
   });
 
+  it("tells the desktop that a person's screen shows the terminal, and only then", async () => {
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (url) => {
+      calls.push(String(url));
+      return Response.json({ botId: "bot-1" });
+    };
+    await terminalSnapshotResponse(ACCESS, "bot-1", "worker", fetchImpl, { viewed: true });
+    await terminalSnapshotResponse(ACCESS, "bot-1", "worker", fetchImpl);
+    expect(calls).toEqual(["viewed=1", ""].map((viewed) => `${ACCESS.url}/v1/bots/bot-1/terminal?sessionId=worker${viewed && `&${viewed}`}`));
+  });
+
   it("passes sessionId through as a query param and relays panes and label", async () => {
     const calls: Array<{ url: string }> = [];
     const fetchImpl = (async (url: string | URL | Request) => {
@@ -189,10 +200,10 @@ describe("terminal snapshot relay", () => {
   });
 
   it("routes GET /api/bots/:id/terminal through the bot lookup and normal /api auth", () => {
-    const route = server.slice(server.indexOf("/terminal$/);"), server.indexOf("/terminal$/);") + 400);
+    const route = server.slice(server.indexOf("/terminal$/);"), server.indexOf("/terminal$/);") + 450);
     expect(route).toContain('method === "GET"');
     expect(route).toContain('json(res, 404, { error: "no such bot" })');
-    expect(route).toContain('terminalSnapshotResponse(terminalBridgeAccess, bot.id, url.searchParams.get("sessionId"), undefined, { panesOnly: url.searchParams.get("panes") === "1" })');
+    expect(route).toContain('terminalSnapshotResponse(terminalBridgeAccess, bot.id, url.searchParams.get("sessionId"), undefined, { panesOnly: url.searchParams.get("panes") === "1", viewed: true })');
     expect(cookieOpens("/api/bots/bot-1/terminal")).toBe(true);
   });
 });
@@ -430,6 +441,54 @@ describe("pane attention relay", () => {
     expect(route).toContain("raisePaneAttention(terminalBridgeAccess, scope.bot, scope.pane, kind, text)");
     expect(delivery).toContain("void deps.attention(scope, kind);");
     expect(delivery).toContain("await deps.attention(scope, kind, input.text);");
+  });
+});
+
+describe("finished panes reminder", () => {
+  const pane = (label: string | null, finished?: boolean) => ({ sessionId: `0123456789-${label}`, generation: 1, label, main: false, ...(finished && { finished }) });
+  const reply = (panes: object[], seen: string[] = []): typeof fetch => async (url) => { seen.push(String(url)); return new Response(JSON.stringify({ botId: "bot-1", panes })); };
+
+  it("names what is finished and still open, from the light pane list alone", async () => {
+    const seen: string[] = [];
+    expect(await finishedPanesNotice(ACCESS, "bot-1", reply([pane("A | model | high", true), pane("AT WORK"), pane("B", true)], seen)))
+      .toBe("Finished and still open: A, B. Check their work, then close them with terminal_close.");
+    expect(seen).toEqual([`${ACCESS.url}/v1/bots/bot-1/terminal?panes=1`]);
+    expect(await finishedPanesNotice(ACCESS, "bot-1", reply([pane(null, true)]))).toContain("still open: 01234567.");
+  });
+
+  it("says nothing when there is none or the desktop can't say", async () => {
+    expect(await finishedPanesNotice(null, "bot-1", reply([pane("A", true)]))).toBe("");
+    expect(await finishedPanesNotice(ACCESS, "bot-1", reply([]))).toBe("");
+    expect(await finishedPanesNotice(ACCESS, "bot-1", reply([pane("AT WORK")]))).toBe("");
+    expect(await finishedPanesNotice(ACCESS, "bot-1", async () => new Response("{}", { status: 503 }))).toBe("");
+    expect(await finishedPanesNotice(ACCESS, "bot-1", async () => { throw new TypeError("fetch failed"); })).toBe("");
+    expect(await finishedPanesNotice(ACCESS, "bot-1", async () => new Response(JSON.stringify({ panes: "none" })))).toBe("");
+  });
+
+  it("stays under 60 tokens however many there are", async () => {
+    const note = await finishedPanesNotice(ACCESS, "bot-1", reply(Array.from({ length: 30 }, (_, index) => pane(`LONG-HELPER-NAME-${index}-351-1222`, true))));
+    expect(note).toContain("LONG-HELPER-NAME-3-3 and 26 more. Check");
+    // Names in capitals and digits run at about 3 characters a token.
+    expect(note.length / 3).toBeLessThan(60);
+  });
+
+  it("gives up on a desktop that does not answer", async () => {
+    const silent: typeof fetch = (_url, init) => new Promise((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)); });
+    expect(await finishedPanesNotice(ACCESS, "bot-1", silent)).toBe("");
+  });
+
+  it("rides a bot's own and group turns once, asked for before the turn's other setup", () => {
+    for (const [from, to, sent] of [
+      ["async function startClaimedTurn(", "async function runClaimedGroupMemberTurn(", "...(finishedNotice ? [finishedNotice] : [])"],
+      ["async function runClaimedGroupMemberTurn(", "\n}\n", "topics, atWork, text, finishedNotice, roomPauseNotice()"],
+    ] as const) {
+      const start = server.indexOf(from);
+      const turn = server.slice(start, server.replaceAll("\r", "").length === server.length ? server.indexOf(to, start) : server.indexOf(to.replaceAll("\n", "\r\n"), start));
+      const ask = turn.indexOf("const finishedPanes = integrations.terminal && ");
+      expect(ask).toBeGreaterThan(0);
+      expect(turn.indexOf("const finishedNotice = await finishedPanes;")).toBeGreaterThan(ask);
+      expect(turn.split(sent)).toHaveLength(2);
+    }
   });
 });
 

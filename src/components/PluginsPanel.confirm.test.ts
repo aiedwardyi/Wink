@@ -91,7 +91,7 @@ it.each(["live", "offline"])("rechecks disk inventory after a failed preload wit
     expect.soft(checks()).toHaveLength(1);
     expect.soft(host.textContent).toContain("work");
     expect.soft(host.textContent).not.toContain("Checking connected apps");
-    expect.soft(host.textContent).toContain("Showing the last known connections");
+    expect.soft(host.textContent).toContain("Showing the connections Wink saw last");
     expect.soft(localStorage.getItem(CONNECTED_APPS_CACHE_KEY)).toBe(snapshot);
     await act(async () => {
       if (result === "live") resolve({ services: {} });
@@ -100,11 +100,11 @@ it.each(["live", "offline"])("rechecks disk inventory after a failed preload wit
     });
     if (result === "live") {
       expect.soft(host.textContent).not.toContain("work");
-      expect.soft(host.textContent).not.toContain("Showing the last known connections");
+      expect.soft(host.textContent).not.toContain("Showing the connections Wink saw last");
       expect.soft(JSON.parse(localStorage.getItem(CONNECTED_APPS_CACHE_KEY)!).services).toEqual({});
     } else {
       expect.soft(host.textContent).toContain("work");
-      expect.soft(host.textContent).toContain("Showing the last known connections");
+      expect.soft(host.textContent).toContain("Showing the connections Wink saw last");
       expect.soft(localStorage.getItem(CONNECTED_APPS_CACHE_KEY)).toBe(snapshot);
     }
     await act(async () => root.render(null));

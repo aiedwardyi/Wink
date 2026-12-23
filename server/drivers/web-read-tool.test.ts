@@ -149,7 +149,7 @@ describe("web_read tool", () => {
     expect(h.asks).toEqual([]);
   });
 
-  it("the same limit covers the cache write after a borrowed reader answers; an answer the server never returned is not shown", async () => {
+  it("the same limit covers the cache write after a borrowed reader answers; an answer the server never counted is not shown", async () => {
     const api = async (_path: string, init?: RequestInit) => (JSON.parse(String(init?.body)).remember ? new Promise<Record<string, unknown>>(() => undefined) : blocked as unknown as Record<string, unknown>);
     const started = Date.now();
     const result = await webRead({ url: blocked.url, own_tool_failed: true }, api, async () => ({ text: "The library opens at nine on Saturday and closes at noon.", replied: true }), false, 200);
@@ -157,6 +157,15 @@ describe("web_read tool", () => {
     const out = JSON.parse(result.text);
     expect(out).toMatchObject({ status: "blocked", route: "stop", text: WEB_READ_STOP });
     expect(out.text).not.toContain("The library opens");
-    expect(out.tried.at(-1)).toMatch(/answer unavailable \(no reply within web_read's 0 s limit\)/);
+    expect(out.tried.at(-1)).toMatch(/answer not counted against this reply, so not shown \(no reply within web_read's 0 s limit\)/);
+  });
+
+  it("shows the server's stop when the borrowed answer would pass the reply's read stop", async () => {
+    const stop = { status: "blocked", url: blocked.url, route: "read-budget", text: "[Stopped reading: this reply has read ~4.1k tokens of web pages.]", tried: ["read budget: ~4.1k tokens of web text per reply, used up"] };
+    const api = async (_path: string, init?: RequestInit) => (JSON.parse(String(init?.body)).remember ? stop : blocked) as unknown as Record<string, unknown>;
+    const out = JSON.parse((await webRead({ url: blocked.url, own_tool_failed: true }, api, async () => ({ text: "The library opens at nine on Saturday.", replied: true }))).text);
+    expect(out).toMatchObject({ status: "blocked", route: "read-budget", text: stop.text });
+    expect(out.text).not.toContain("The library opens");
+    expect(out.tried.at(-1)).toBe(stop.tried[0]);
   });
 });

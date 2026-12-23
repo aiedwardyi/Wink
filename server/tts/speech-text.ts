@@ -63,16 +63,18 @@ const ENDS_SENTENCE = /[.!?:;]\s*$/;
  * is both fast enough to run per token-flush and easy to reason about when
  * one of them misfires on a real transcript.
  */
-export function speakable(input: string): string {
+export function speakable(input: string, preserveBreaks = false): string {
   if (!input) return "";
   let text = input;
 
+  const mention = (description: string) => preserveBreaks ? description.replace(/^\./, "") : description;
+
   // fenced code first — everything inside must survive none of the rules below
-  text = text.replace(/```([^\n]*)\n[\s\S]*?(?:```|$)/g, (_m, fence: string) => describeCodeBlock(fence));
-  text = text.replace(/~~~([^\n]*)\n[\s\S]*?(?:~~~|$)/g, (_m, fence: string) => describeCodeBlock(fence));
+  text = text.replace(/```([^\n]*)\n[\s\S]*?(?:```|$)/g, (_m, fence: string) => mention(describeCodeBlock(fence)));
+  text = text.replace(/~~~([^\n]*)\n[\s\S]*?(?:~~~|$)/g, (_m, fence: string) => mention(describeCodeBlock(fence)));
 
   // images before links — the syntax differs by one character
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => (alt ? `. (image: ${alt}) ` : ". (an image) "));
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) => mention(alt ? `. (image: ${alt}) ` : ". (an image) "));
   // [label](url) → label; a bare url becomes a noun rather than an alphabet soup
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
   text = text.replace(/<https?:\/\/[^>\s]+>/g, " a link ");
@@ -92,9 +94,19 @@ export function speakable(input: string): string {
   // inline code: keep short identifiers (they carry meaning), drop long ones
   text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => (code.length <= 40 ? code : " that snippet "));
 
+  if (preserveBreaks) {
+    // A soft wrap belongs to the same sentence. Keep paragraph and list boundaries.
+    const lines = text.split(/\r?\n/);
+    const block = /^\s*(?:#{1,6}|[-*+]|\d+[.)])\s/;
+    text = lines.map((line,i) => {
+      const next = lines[i+1];
+      return line + (!line.trim() || !next?.trim() || block.test(next) || /^\s*#/.test(line) ? "\n" : " ");
+    }).join("");
+  }
+
   // headings become sentences so the voice pauses instead of running on
   text = text.replace(/^\s{0,3}#{1,6}\s+(.*)$/gm, (_m, head: string) =>
-    ENDS_SENTENCE.test(head) ? head : `${head.trim()}.`,
+    preserveBreaks || ENDS_SENTENCE.test(head) ? head : `${head.trim()}.`,
   );
 
   // list scaffolding: the marker is visual, the pause is what matters
@@ -122,6 +134,7 @@ export function speakable(input: string): string {
   );
 
   // a blank line is a paragraph break — make it an audible one
+  if (preserveBreaks) return text.split("\n").map(line => line.replace(/\s+/g, " ").trim()).join("\n");
   text = text.replace(/\n{2,}/g, ". ");
   text = text.replace(/\n/g, ". ");
 

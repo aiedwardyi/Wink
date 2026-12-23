@@ -1,12 +1,15 @@
 // Scoped terminal MCP proxy. The bot id is injected by Orbit and is never
 // accepted as a tool argument, so a model cannot switch its terminal target.
 import { existsSync } from "node:fs";
-import { desktopSupportDir } from "../data-dir.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
+import { isEngineSignIn } from "../../electron/worker-selector.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
+import { parseWorkerLabel } from "../../src/lib/worker-runs.ts";
+import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { TERMINAL_KEYS, type TerminalKey } from "../terminal-keys.ts";
@@ -30,6 +33,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const SPAWN_TIMEOUT_MS = 30_000;
 // Over the harness's 3 s cap on a usage refresh.
 const USAGE_TIMEOUT_MS = 5_000;
+// An AI update ends within its installer's deadline (5 min, then 10 s to stop it).
+const ENGINE_UPDATE_WAIT_MS = 330_000;
 const READ_WAIT_DEFAULT_MS = 15_000;
 const READ_WAIT_MAX_MS = 60_000;
 const READ_WAIT_HTTP_MARGIN_MS = 5_000;
@@ -48,9 +53,9 @@ const CLAUDE_BUSY_RE = /^[·✢✳✶✻✽*][\s─]+\S[^\n]*…(?:\s+\(|\s*$)/m
 const CLAUDE_PROMPT_RE = /^──[^\n]*\n(?:❯|>(?!>))/mu;
 const MUSE_SCREEN_RE = /^\s*Muse Code\b|^── Voice input \(Alt\+V to start\) ─/mu;
 // Where electron/main.mjs installs orbit-msg.
-const ORBIT_MSG_PS1 = join(desktopSupportDir(), "bin", "orbit-msg.ps1").replace(/\\/g, "/");
+const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/");
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
-const CLAUDE_WORKER_SETTINGS = join(desktopSupportDir(), "bin", "claude-worker.json").replace(/\\/g, "/");
+const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
 
 // orbit-msg is installed on Windows only, so elsewhere no report arrives on its own.
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {
@@ -58,16 +63,18 @@ export function workerReportText(platform: NodeJS.Platform, claudeSettings = exi
     ? {
         claude: claudeSettings ? `--settings ${quoteWindows(CLAUDE_WORKER_SETTINGS)} ` : "",
         agy: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; ",
+        muse: "$env:MUSE_NO_AUTO_UPDATE='1'; ",
         // A shared daemon would start shells with its own environment.
         env: `--no-daemon ${CODEX_PANE_ENV.map((setting) => `-c "${setting}" `).join("")}`,
         // Windows PowerShell 5.1 strips double quotes from native arguments, so the TOML uses only single quotes.
         notify: `-c ${quoteWindows(`notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''${ORBIT_MSG_PS1}''','--notify','last-assistant-message']`)} `,
         read: "Reports can arrive as pane notes. Missing evidence means unknown.",
-        spawn: `To send a report as a pane note, run orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> --plain "<sentence>" "<text>". Verify job exit separately.`,
+        spawn: `Every card, Claude included, ends with the line the worker runs last: orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> "<text>". Verify job exit separately.`,
       }
     : {
         claude: "",
         agy: "",
+        muse: "",
         env: "",
         notify: "",
         read: "orbit-msg is not installed on this platform, so a worker's final report does not arrive on its own; read its pane for it.",
@@ -81,20 +88,21 @@ const REPORT_TEXT = workerReportText(process.platform);
 export const WORKER_GEMINI_FAMILIES = [
   { name: "Gemini 4 Carbon", id: "gemini-4-carbon" },
   { name: "Gemini 4 Neon", id: "gemini-4-neon" },
+  { name: "Gemini Helium", id: "gemini-helium" },
   { name: "Gemini 4 Hydrogen", id: "gemini-4-hydrogen" },
 ];
 export const WORKER_GEMINI_EFFORTS = ["high", "medium", "low"];
 // Picker rows only; "Claude " and "Meta " prefixes are dropped to keep the list short.
 export function workerModelsText(): string {
-  const line = (engine: string, catalog: ModelCatalog, effort = "") =>
-    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
+  const line = (engine: string, catalog: ModelCatalog, effort = "", keep: (id: string) => boolean = () => true) =>
+    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id) && keep(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
   return [
     "Worker models to launch in panes (not bots):",
     line("Claude", STATIC_CLAUDE_MODELS),
     line("Codex", STATIC_CODEX_MODELS),
-    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`),
+    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`, (id) => id.startsWith("muse-ember-")),
     line("Grok", STATIC_GROK_MODELS, ` (effort ${grokSupport.effortLevels?.join("/")})`),
-    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon and Hydrogen also have xhigh).`,
+    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon, Helium and Hydrogen also have xhigh).`,
   ].join(" ");
 }
 
@@ -114,15 +122,15 @@ export function claudeState(screenText = ""): "busy" | "idle" | undefined {
 // Handed out by terminal_playbook: only a session that launches workers pays for it.
 export const WORKER_LAUNCH_TEXT =
   "Shared Windows Claude and Codex rounds register automatically. Keep the returned jobId for retries. To queue a successor, set after to the first ID. Check list_bots with groupJobs true. Retry the queued ID and command after successful exit to launch it. Missing evidence means unknown. " +
-  "Use a short label and an optional absolute working folder. Replace placeholders and quote the prompt. " +
-  `Claude: claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${REPORT_TEXT.claude}'<prompt>'. Wink answers the folder-trust menu itself. ` +
-  `Codex: codex --model <model-id> -c model_reasoning_effort=<effort> -c "projects={'<cwd>'={trust_level='trusted'}}" ${REPORT_TEXT.env}${REPORT_TEXT.notify}'<prompt>'. Use the pane's absolute native cwd in the trust table. ` +
-  "Muse: muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'. " +
+  "To run a worker: cwd is a git worktree, never the live checkout, except one editing worker in place for a plain folder or a checkout with uncommitted changes, after a safety copy (a read-only review of a plain folder runs in a scratch copy of it, never in place); label is \"NICKNAME | MODEL | EFFORT\". Wrap the prompt in single quotes, fill every <...> slot, never use \\\" escapes. " +
+  `Claude: claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${REPORT_TEXT.claude}'Read <card path> and do it.' Never send /effort in a pane: it changes the user's own default. Wink answers the folder-trust menu itself. ` +
+  `Codex: codex --model <model-id> -c model_reasoning_effort=<effort> -c "projects={'<cwd>'={trust_level='trusted'}}" ${REPORT_TEXT.env}${REPORT_TEXT.notify}'<prompt>'. Use the pane's absolute native cwd in the trust table. Leave sandbox and approval settings to Wink and Codex. ` +
+  `Muse: ${REPORT_TEXT.muse}muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'. ` +
   "Grok: grok -m <model-id> --effort <effort> --always-approve --trust '<prompt>' (it may ask a y/n trust question first; send y). " +
   `Gemini: ${REPORT_TEXT.agy}agy --model <model-id> --dangerously-skip-permissions -i '<prompt>'. ` +
   `${workerModelsText()} ` +
   "Engine CLIs run in the PowerShell pane; check them there, not from another shell. " +
-  "Only when the user requests an account, prefix with $env:CODEX_HOME='Usage name or known home'; or $env:CLAUDE_CONFIG_DIR='Usage name or known home'; otherwise workers use Main. Accounts marked unavailable in Usage cannot run Codex workers. " +
+  "Only when the user requests an account, prefix with $env:CODEX_HOME='Usage name or known home'; or $env:CLAUDE_CONFIG_DIR='Usage name or known home'; or $env:AGY_HOME='Usage name or known home'; otherwise workers use Main. Accounts marked unavailable in Usage cannot run Codex workers. " +
   REPORT_TEXT.spawn;
 
 export const TOOLS = [
@@ -163,13 +171,14 @@ export const TOOLS = [
   {
     name: "terminal_spawn",
     description:
-      "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Low memory adds a warning. " +
+      "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Max 128 live panes per bot; a new one needs up to 0.6 GB free. " +
       "Panes with host run Claude or Codex on that PC. The shell is PowerShell on Windows. " +
-      "The first worker launch returns the playbook. Use terminal_playbook for launch commands and model ids.",
+      "To run a worker, call terminal_playbook first: it returns each engine's launch command, the model ids and the card rules. A worker launch is held until this session has read it.\n" +
+      CARD_RULES_TEXT,
     inputSchema: {
       type: "object",
       properties: {
-        label: { type: "string", description: "Short pane label shown on its tab. Max 40 characters." },
+        label: { type: "string", description: "Short pane label shown on its tab, e.g. \"NICKNAME | MODEL | EFFORT\". Max 40 characters." },
         cwd: { type: "string", description: "Absolute working folder. Omit for the bot's terminal folder." },
         command: { type: "string", description: "Optional first command; Enter is added." },
         host: { type: "string", description: "Enabled PC alias for a one-line Claude or Codex command. Use that PC's native cwd." },
@@ -199,13 +208,13 @@ export const TOOLS = [
   {
     name: "terminal_playbook",
     description:
-      "Return the worker playbook with launch commands and model ids.",
+      "Return the worker playbook's on-demand part: cards, token budget, audit cards, worktrees, clean up, verify before push, reports and panes, then each engine's launch command and the worker model ids. Call it before you write a card or launch a worker, when a worker report arrives, and before you verify, land, push or clean up a worker's result. Skip it when that text is already in this conversation. A worker launch is held until this session has read it.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ] as const;
 
-type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined; sharedRoom?: boolean; platform?: NodeJS.Platform; requestId?: string | number };
+type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined; sharedRoom?: boolean; platform?: NodeJS.Platform; requestId?: string | number; signal?: AbortSignal };
 
 function roundId(config: TerminalConfig) {
   // RPC ids belong to one client connection. A fresh client can start again at 1.
@@ -279,15 +288,17 @@ function readDeadlineMs(route: { waitFor?: string; timeoutMs?: number }): number
 }
 
 class LaunchRejected extends Error {}
+/** Wink closed this finished pane; a line sent to it opens its conversation again. */
+class ClosedPane extends Error {}
 
-async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
+async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; reopen?: boolean; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
   const host = config.host ?? HOST;
   const token = config.token ?? TOKEN;
   const botId = config.botId ?? BOT_ID;
   if (!host || !token || !botId) throw new LaunchRejected("the shared terminal is not enabled for this bot");
   const url = `${host}/v1/bots/${encodeURIComponent(botId)}/terminal`;
   const post = route.send ? { path: "send", body: route.send } : route.spawn ? { path: "open", body: route.spawn } : route.close ? { path: "close", body: route.close } : null;
-  const signal = AbortSignal.timeout(route.spawn ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
+  const signal = AbortSignal.timeout(route.spawn || route.reopen ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
   const query = new URLSearchParams();
   if (route.sessionId) query.set("sessionId", route.sessionId);
   if (route.waitFor) query.set("waitFor", route.waitFor);
@@ -298,7 +309,7 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
     ? await fetchImpl(`${url}/${post.path}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(post.body),
+      body: JSON.stringify(process.env.OMB_THREAD_ID && COMMS_TOKEN ? { ...post.body, caller: COMMS_TOKEN } : post.body),
       signal,
     })
     : await fetchImpl(queryString ? `${url}?${queryString}` : url, { headers: { authorization: `Bearer ${token}` }, signal });
@@ -310,6 +321,8 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
       ? (payload as { error: string }).error
       : `terminal host: HTTP ${response.status}`;
     if (route.spawn && payload && typeof payload === "object" && "notDispatched" in payload && payload.notDispatched === true) throw new LaunchRejected(message);
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The error body is untyped HTTP input.
+    if (payload && typeof payload === "object" && "reopens" in payload && payload.reopens === true) throw new ClosedPane(message);
     throw new Error(message);
   }
   // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The proxy accepts the documented terminal envelopes.
@@ -330,10 +343,7 @@ function spawnInput(args: Record<string, unknown>): SpawnInput {
   return { label, cwd, command, host };
 }
 
-type Reservation = { jobId: string; attempt: string; automatic?: boolean; after?: unknown; host?: unknown };
-const pendingReservations = new Map<string, { attempt: string; busy: boolean }>();
-
-async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: Reservation | { jobId: string; release: string } | { lookup: unknown }) {
+async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: { jobId: string; after?: unknown; host?: unknown; nick?: string } | { jobId: string; release: string } | { lookup: unknown }) {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) throw new Error("Shared job status unavailable");
@@ -342,34 +352,14 @@ async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, arg
     body: JSON.stringify(args ?? {}), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Shared job unavailable (HTTP ${response.status})`);
-  const data = await response.json() as { run?: unknown; helpers?: unknown; ok?: unknown; ordinary?: unknown } | null;
+  const data = await response.json() as { run?: unknown; helpers?: unknown; ok?: unknown } | null;
   if (args && "release" in args) {
     if (data?.ok !== true) throw new Error("Missing release confirmation");
     return { released: true };
   }
   if (args && "jobId" in args && typeof data?.run === "string" && /^[a-f0-9-]{36}$/.test(data.run)) return { run: data.run };
-  if (args && "automatic" in args && args.automatic && data?.ordinary === true) return { ordinary: true };
   if (!Array.isArray(data?.helpers)) throw new Error("Missing job confirmation");
   return { text: JSON.stringify(data.helpers) };
-}
-
-async function reserveHelper(fetchImpl: typeof fetch, config: TerminalConfig, jobId: string, automatic: boolean, host?: unknown, after?: unknown): Promise<{ run?: string; text?: string; ordinary?: boolean }> {
-  const key = JSON.stringify([config.botId ?? BOT_ID, jobId]);
-  const pending = pendingReservations.get(key);
-  if (pending?.busy) return { text: `Reservation in progress for ${jobId}.` };
-  const request = { attempt: pending?.attempt ?? randomUUID(), busy: true };
-  pendingReservations.set(key, request);
-  try {
-    const job = await groupHelpers(fetchImpl, config, {
-      jobId, host, after, attempt: request.attempt, automatic: !pending && automatic ? true : undefined,
-    });
-    // Consume the attempt before /open, even if its reply never arrives.
-    pendingReservations.delete(key);
-    return job;
-  } catch (error) {
-    request.busy = false;
-    throw new Error(`Shared jobId ${jobId}: reservation unconfirmed. ${error instanceof Error ? error.message : String(error)}`);
-  }
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
@@ -395,6 +385,12 @@ function onePaneSend<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
+const openForLine = (args: Record<string, unknown>) => (error: Error): null => {
+  if (error instanceof ClosedPane && lineSubmitted(args)) return null;
+  throw error;
+};
+
+// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (before: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
   const { text, key, sessionId, generation } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- key is checked as an own TERMINAL_KEYS name before the lookup.
@@ -409,7 +405,12 @@ async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof
   const write = (data: string) => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: data } });
   const read = () => readTerminalSnapshot(fetchImpl, config, sessionId);
   // A prefix and the full id name one pane, so both queue on the full id.
-  const before = await read();
+  const before = await read().catch(openForLine(args));
+  if (!before) {
+    const opened = await onePaneSend(sessionId, () => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: typed! }, reopen: true }));
+    onWritten?.(opened, 0);
+    return opened;
+  }
   const pane = before.sessionId ?? sessionId;
   return onePaneSend(pane, () => typeIntoPane(key, keyText, typed, read, write, (submittedAgo) => onWritten?.(before, submittedAgo)));
 }
@@ -450,7 +451,7 @@ async function typeIntoPane(key: unknown, keyText: string | undefined, typed: st
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 function lineSubmitted(args: Record<string, unknown>): boolean {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
-  return args.key === undefined && typeof args.text === "string" && args.text.endsWith("\n");
+  return args.key === undefined && typeof args.text === "string" && args.text.endsWith("\n") && !isEngineSignIn(args.text);
 }
 
 function sentToMain(snapshot: Snapshot): boolean {
@@ -460,12 +461,12 @@ function sentToMain(snapshot: Snapshot): boolean {
 }
 
 // Best effort: a missing chat row must never fail the spawn or the send.
-async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, sessionId: string, resumed = false, submittedAgo = 0): Promise<void> {
+async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, sessionId: string, resumed = false, submittedAgo = 0, helperId?: string): Promise<void> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return;
   const fromBotId = config.botId ?? BOT_ID;
-  const payload = resumed ? { fromBotId, sessionId, resumed: true, submittedAgo } : { fromBotId, sessionId };
+  const payload = resumed ? { fromBotId, sessionId, resumed: true, submittedAgo } : { fromBotId, sessionId, helperId };
   await fetchImpl(`${harness}/api/internal/launch-note`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -476,28 +477,28 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string; playbook?: string }> {
+async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
-  return launchCheck(fetchImpl, config, { label, command, cwd });
+  return launchCheck(fetchImpl, config, { label, command, cwd }, wait);
 }
 
-async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string; playbook?: string }> {
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return {};
   const response = await fetchImpl(`${harness}/api/internal/spawn-usage`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch }),
-    signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
+    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch, ...(wait && { wait }) }),
+    signal: wait ? AbortSignal.any([AbortSignal.timeout(ENGINE_UPDATE_WAIT_MS), ...(config.signal ? [config.signal] : [])]) : AbortSignal.timeout(USAGE_TIMEOUT_MS),
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented hold/line envelope before reading it.
-  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; playbook?: unknown } : undefined;
+  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; updating?: unknown } : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Each field is checked as a string before the model sees it.
-  return { playbook: typeof body?.playbook === "string" ? formatPlaybook(body.playbook) : undefined, hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined };
+  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined, updating: body?.updating === true };
 }
 
 async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): Promise<string> {
@@ -515,27 +516,19 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
   const text = payload && typeof payload === "object" ? (payload as { text?: unknown }).text : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The field is checked as a string before the model sees it.
   if (!response.ok || typeof text !== "string" || !text) throw new Error(`worker playbook: HTTP ${response.status}`);
-  return formatPlaybook(text);
-}
-
-function formatPlaybook(text: string) {
-  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}`;
+  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n${CARD_RULES_TEXT}`;
 }
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));
-const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy|gemini)(?:\.(?:exe|cmd|ps1))?$/i;
+const ENGINE = /(?:^|[\\/])(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?$/i;
 // A zsh "%" prompt, not an engine footer's "100%".
 const SHELL_PROMPT = /[$#>]$|(?<!\d)%$/;
 
 // An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; quoted text and --version do not.
 function launchLine(text: string): boolean {
+  if (isEngineSignIn(text)) return false;
   for (const command of text.match(/(?:'[^']*'|"[^"]*"|[^;&|\r\n'"])+/g) ?? []) {
-    const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
-    if (/^(?:npx|pnpm|npm|bunx)$/i.test(words[0] ?? "")) {
-      words.shift();
-      if (words[0] === "exec") words.shift();
-    }
-    const [first, ...rest] = words;
+    const [first, ...rest] = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
     if (first && ENGINE.test(first.replace(/^(['"])(.*)\1$/, "$2")) && !(rest.length && rest.every((arg) => /^(?:-v|-h|--version|--help)$/.test(arg)))) return true;
   }
   return false;
@@ -562,24 +555,35 @@ export async function callTool(
       return { content: [{ type: "text", text: status.text ?? "Unknown" }] };
     }
     if (name === "terminal_spawn") {
-      const usage = await spawnUsage(fetchImpl, config, args);
-      if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
       const spawn = spawnInput(args);
+      const signIn = isEngineSignIn(spawn.command ?? "");
+      let usage = signIn ? {} : await spawnUsage(fetchImpl, config, args);
+      // The pane launch has only seconds, so a spawn waits out an update of its AI here.
+      if (usage.updating) usage = await spawnUsage(fetchImpl, config, args, true);
+      config.signal?.throwIfAborted();
+      if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
       const automatic = (config.sharedRoom ?? (process.env.OMB_SHARED_ROOM === "1")) && (config.platform ?? process.platform) === "win32"
         && typeof args.command === "string" && /^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command);
+      let helperId: string | undefined;
       const jobId = args.jobId ?? (automatic ? roundId(config) : undefined);
-      if (jobId !== undefined || args.after !== undefined) {
+      if (!signIn && (jobId !== undefined || args.after !== undefined)) {
         if (typeof jobId !== "string" || !jobId || typeof args.command !== "string" || !/^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command)) throw new Error("Use a direct Claude or Codex command for a shared round");
-        const job = await reserveHelper(fetchImpl, config, jobId, args.jobId === undefined && args.after === undefined, args.host, args.after);
-        if (!job.run && !job.ordinary) return { content: [{ type: "text", text: `No new launch. Last confirmation: ${job.text}` }] };
-        spawn.helperRun = job.run;
+        // An automatic round only adds shared status: when the room can't reserve it, the worker still launches on this PC.
+        const nick = args.jobId === undefined ? parseWorkerLabel(spawn.label).nick?.slice(0, 40) : undefined;
+        const job = await groupHelpers(fetchImpl, config, { jobId, after: args.after, host: args.host, nick })
+          .catch((error: unknown) => { if (args.jobId === undefined && args.after === undefined) return null; throw error; });
+        if (job && !job.run) return { content: [{ type: "text", text: `No new launch. Last confirmation: ${job.text}` }] };
+        if (job?.run) {
+          spawn.helperRun = job.run;
+          helperId = jobId;
+        }
       }
       const run = spawn.helperRun;
       const release = async () => {
         if (!run || typeof jobId !== "string") return false;
         return groupHelpers(fetchImpl, config, { jobId, release: run }).then(() => true, () => false);
       };
-      type Opened = { sessionId: string; generation: number; hold?: string; line?: string; warning?: string };
+      type Opened = { sessionId: string; generation: number; hold?: string; line?: string };
       const pane = await terminalRequest<Opened>(fetchImpl, config, { spawn }).catch(async error => {
         if (!run) throw error;
         // A timeout or a lost reply can hide a successful write. Only an explicit refusal permits a retry.
@@ -590,10 +594,10 @@ export async function callTool(
         await release();
         return { content: [{ type: "text", text: pane.hold }] };
       }
-      void postLaunchNote(fetchImpl, config, pane.sessionId);
+      if (!signIn) void postLaunchNote(fetchImpl, config, pane.sessionId, false, 0, helperId);
       const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}).${run ? ` Shared jobId ${jobId}. Check status for execution evidence.` : ""} Use terminal_read and terminal_send with this sessionId.`;
       const line = pane.line ?? usage.line;
-      return { content: [{ type: "text", text: [opened, line, pane.warning, usage.playbook].filter(Boolean).join("\n") }] };
+      return { content: [{ type: "text", text: line ? `${opened}\n${line}` : opened }] };
     }
     if (name === "terminal_playbook") return { content: [{ type: "text", text: await workerPlaybook(fetchImpl, config) }] };
     if (name === "terminal_close") {
@@ -602,18 +606,16 @@ export async function callTool(
       return { content: [{ type: "text", text }] };
     }
     if (name === "terminal_send") {
-      let playbook: string | undefined;
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
       if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
-        const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId);
-        const check = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
-        if (check.hold) return { content: [{ type: "text", text: check.hold }] };
-        playbook = check.playbook;
+        const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId).catch(openForLine(args));
+        const { hold } = pane && barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
+        if (hold) return { content: [{ type: "text", text: hold }] };
       }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
         if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
       });
-      return { content: [{ type: "text", text: [terminalSnapshotText(snapshot, config.nameOf, true), playbook].filter(Boolean).join("\n") }] };
+      return { content: [{ type: "text", text: terminalSnapshotText(snapshot, config.nameOf, true) }] };
     }
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
     const sessionId = typeof args.sessionId === "string" && args.sessionId ? args.sessionId : undefined;
@@ -637,6 +639,8 @@ const ok = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result }
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- JSON-RPC ids are opaque protocol values.
 const rpcError = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
+const calls = new Map<unknown, AbortController>();
+
 async function handle(message: Json) {
   const id = message.id;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON-RPC method is parsed as a string at dispatch.
@@ -646,8 +650,10 @@ async function handle(message: Json) {
   if (method === "initialize") {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON-RPC protocolVersion is optional string metadata.
     ok(id, { protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "orbit-terminal", version: "1" } });
-  } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
+  } else if (method === "notifications/initialized") {
     return;
+  } else if (method === "notifications/cancelled") {
+    calls.get(params.requestId)?.abort();
   } else if (method === "ping") {
     ok(id, {});
   } else if (method === "tools/list") {
@@ -658,7 +664,13 @@ async function handle(message: Json) {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- Tool arguments are narrowed to a record before validation.
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Json : {};
     const requestId = typeof id === "string" || typeof id === "number" ? id : undefined;
-    ok(id, await callTool(params.name, fetch, { requestId, nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
+    const controller = new AbortController();
+    calls.set(id, controller);
+    try {
+      ok(id, await callTool(params.name, fetch, { requestId, signal: controller.signal, nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
+    } finally {
+      calls.delete(id);
+    }
   } else if (id !== undefined) {
     rpcError(id, -32601, `Method not found: ${method}`);
   }

@@ -342,7 +342,7 @@ it("does no work before opening, refreshes from real edit events, and stops on c
   const againAbort = new AbortController();
   const again = await fetch(`${url}/live`, { signal: againAbort.signal });
   const first = new TextDecoder().decode((await again.body!.getReader().read()).value);
-  expect(JSON.parse(first.split("\n\n")[0].slice(6)).workers[0].files).toEqual([{ path: "file.ts", added: 1, removed: 1, ranges: [[1, 1]], editedAt: expect.any(Number) }]);
+  expect(JSON.parse(first.split("\n\n")[0].slice(6)).workers[0].files).toEqual([{ path: "file.ts", added: 1, removed: 1, ranges: [[1, 1]], stamp: expect.any(String) }]);
   againAbort.abort();
 });
 
@@ -367,10 +367,9 @@ it("opens with every live worker in its first snapshot instead of adding them on
   expect(first.workers.map(worker => [worker.nick, worker.files.length])).toEqual([["PANE-A", 1], ["PANE-B", 1], ["PANE-C", 1]]);
 });
 
-async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
+async function open(workers: MapPaneRecord[], flows?: string, folder?: string, shared?: ReturnType<typeof createMapPane>) {
   let listener = () => {};
-  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined,
-    project: (_bot, thread) => thread === "chat" ? folder : undefined });
+  const feature = shared ?? createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -401,41 +400,15 @@ async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
   return { url, seen, until, chat: () => listener(), close: () => abort.abort() };
 }
 
-it("shows the picked helper's files and launch diff for two separate checkouts", async () => {
-  const bot = repo();
-  const workers = ["alpha", "beta"].map(sessionId => {
-    const { root, git, base } = repo();
-    writeFileSync(join(root, "file.ts"), `const ${sessionId} = 2;\n`);
-    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "edit");
-    writeFileSync(join(root, sessionId + ".txt"), sessionId);
-    return { sessionId, cwd: root, baseHead: base };
-  });
-  const map = await open(workers, undefined, bot.root);
-  await map.until(snapshot => snapshot.workers.length === 2);
-  const project = map.url + "/project?threadId=chat";
-  for (const { sessionId } of workers) {
-    const url = project + "&worker=" + sessionId;
-    const diff = await fetch(url);
-    expect(await diff.json()).toMatchObject({ patch: expect.stringContaining(`+const ${sessionId} = 2;`), added: [{ name: sessionId + ".txt" }] });
-    expect((await fetch(url, { headers: { "If-None-Match": diff.headers.get("etag")! } })).status).toBe(304);
-    const files = await fetch(url + "&files=1").then(res => res.json());
-    expect(files).toMatchObject({ paths: expect.arrayContaining([sessionId + ".txt", "file.ts"]) });
-    expect(files).toHaveProperty("paths.length", 2);
-    expect(await fetch(url + "&path=file.ts").then(res => res.json())).toMatchObject({ contents: `const ${sessionId} = 2;\n` });
-  }
-  expect((await fetch(project + "&worker=missing")).status).toBe(404);
-  expect((await fetch(map.url + "/project?threadId=other&worker=alpha")).status).toBe(404);
-  expect(await fetch(project + "&files=1").then(res => res.json())).toMatchObject({ paths: ["file.ts"] });
-  map.close();
-});
-
 it("reopens on the last snapshot and file list at once, then sends the fresh read", async () => {
   const { root, base } = repo();
   writeFileSync(join(root, "file.ts"), "const first = 2;\n");
   const folder = mkdtempSync(join(tmpdir(), "wink-map-plain-"));
   roots.push(folder);
   writeFileSync(join(folder, "a.txt"), "x\n");
-  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => () => {} });
+  let disconnected!: () => void;
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
+  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => disconnected });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -463,7 +436,9 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   expect(await listed()).toMatchObject({ paths: ["file.ts"] });
   expect(await listed("pane-b")).toMatchObject({ paths: ["a.txt"] });
   first.close();
-  await vi.waitFor(async () => expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404));
+  // Polling /repo before disconnect starts a background read that replaces the cached list.
+  await closed;
+  expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404);
   writeFileSync(join(root, "added.ts"), "const added = 1;\n");
   writeFileSync(join(folder, "b.txt"), "x\n");
   const again = await live();
@@ -476,56 +451,57 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   again.close();
 });
 
-it("stamps a rewrite that keeps a file's line counts and its mtime anew, and keeps that stamp after other edits and a reopen", async () => {
+it("stamps a rewrite that keeps a file's line counts and edit time anew, also while Code is closed, and leaves the other files' stamps", async () => {
   const { root, base } = repo();
+  const time = new Date(Math.floor(Date.now() / 1000) * 1000 - 9_750);
+  const write = (text: string) => { writeFileSync(join(root, "file.ts"), text); utimesSync(join(root, "file.ts"), time, time); };
   writeFileSync(join(root, "other.ts"), "const other = 1;\n");
-  // A tool that restores the mtime, or a file system with 2 s mtimes: both writes carry one mtime.
-  const tick = new Date(Math.floor(Date.now() / 2000) * 2000 - 10_000);
-  const write = (text: string) => { writeFileSync(join(root, "file.ts"), text); utimesSync(join(root, "file.ts"), tick, tick); };
+  utimesSync(join(root, "other.ts"), time, time);
   write("const v1 = 1;\n");
-  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }], subscribe: () => () => {} });
-  const server = createServer((req, res) => {
-    const url = new URL(req.url!, "http://localhost");
-    if (url.pathname === "/live") streams.push(res);
-    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
-  });
-  servers.push(server);
-  const url = `http://127.0.0.1:${await listenLocal(server)}`;
-  const live = async () => {
-    const abort = new AbortController();
-    const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
-    let buffered = "";
-    const next = async (): Promise<MapSnapshot> => {
-      while (!buffered.includes("\n\n")) buffered += new TextDecoder().decode((await reader.read()).value);
-      const end = buffered.indexOf("\n\n");
-      const data = JSON.parse(buffered.slice(6, end));
-      buffered = buffered.slice(end + 2);
-      return data;
-    };
-    return { next, close: () => abort.abort() };
-  };
-  const stamp = (data: MapSnapshot) => data.workers[0]?.files.find(file => file.path === "file.ts")?.editedAt;
-  const first = await live();
-  let last = await first.next();
-  const edit = async (change: () => void) => {
-    const before = last.workers[0].editedAt;
-    change();
-    do last = await first.next(); while (last.workers[0].editedAt <= before);
-    return stamp(last);
-  };
-  const v1 = stamp(last);
-  expect(v1).toBeTypeOf("number");
-  // The compared commit goes with the stamps: a diff changes when it moves even if the file does not.
-  expect(last.workers[0].fork).toBe(base);
-  const v2 = await edit(() => write("const v2 = 1;\n"));
-  expect(v2).not.toBe(v1);
-  expect(await edit(() => writeFileSync(join(root, "other.ts"), "const other = 2;\n"))).toBe(v2);
-  first.close();
-  await vi.waitFor(async () => expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404));
-  const again = await live();
-  expect(stamp(await again.next())).toBe(v2);
-  expect(stamp(await again.next())).toBe(v2);
+  const workers = [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }];
+  let disconnected = () => {};
+  const feature = createMapPane({ panes: async () => workers, subscribe: () => () => disconnected() });
+  const live = await open(workers, undefined, undefined, feature);
+  const stamps = (data: MapSnapshot) => ["file.ts", "other.ts"].map(path => data.workers[0].files.find(file => file.path === path)?.stamp);
+  const [v1, other] = stamps(await live.until(() => true));
+  expect(v1).toBeTypeOf("string");
+  write("const v2 = 1;\n");
+  const [v2, same] = stamps(await live.until(data => stamps(data)[0] !== v1));
+  expect(same).toBe(other);
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
+  live.close();
+  await closed;
+  write("const v3 = 1;\n");
+  const again = await open(workers, undefined, undefined, feature);
+  const [v3, still] = stamps(await again.until(data => stamps(data)[0] !== v2));
+  expect(v3).not.toBe(v1);
+  expect(still).toBe(other);
   again.close();
+});
+
+it.each(["its own repo", "a linked worktree"])("re-reads a helper's changes in %s when the commit they are compared against moves with no file edit", async (where) => {
+  const main = repo();
+  const commit = (git: typeof main.git, message: string) => git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", message);
+  main.git("branch", "-M", "main");
+  let { root } = main;
+  if (where === "a linked worktree") {
+    root = `${main.root}-linked`;
+    roots.push(root);
+    main.git("worktree", "add", "-q", "-b", "work", root);
+  } else main.git("checkout", "-qb", "work");
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8" }).trim();
+  writeFileSync(join(root, "file.ts"), "const mine = 2;\n");
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: main.base }]);
+  const stamp = (data: MapSnapshot) => data.workers[0].files.find(file => file.path === "file.ts")?.stamp;
+  const first = stamp(await map.until(data => data.workers[0].files.length === 1));
+  commit(git, "helper commit");
+  writeFileSync(join(root, "later.ts"), "const later = 1;\n");
+  expect(stamp(await map.until(data => data.workers[0].files.length === 2))).toBe(first);
+  // The trunk takes the helper's commit: no file on disk changes.
+  git("update-ref", "refs/heads/main", "HEAD");
+  const taken = await map.until(data => !stamp(data));
+  expect(taken.workers[0].files.map(file => file.path)).toEqual(["later.ts"]);
+  map.close();
 });
 
 it("marks only the worker whose folder is gone and still opens the others", async () => {

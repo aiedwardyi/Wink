@@ -367,10 +367,7 @@ describe("unlanded wiring", () => {
 
   it("refreshes a task's list as soon as a worker report is stored, so an idle bot's next typed turn has it", () => {
     const route = source.slice(source.indexOf('path === "/api/mailbox"'), source.indexOf('path.startsWith("/api/")', source.indexOf('path === "/api/mailbox"')));
-    const reported = route.match(/reported: \(scope, text, source\) => \{([^}]*)\}/)?.[1];
-    expect(reported).toContain("usageStats.workerReported(scope.pane, text);");
-    expect(reported).toContain("localHelperReport(scope.bot, scope.pane, text);");
-    expect(reported).toContain("void unlandedWork.refresh(source.id, source.threadId);");
+    expect(route).toContain("reported: (scope, text, source) => { usageStats.workerReported(scope.pane, text); void unlandedWork.refresh(source.id, source.threadId); },");
     const delivery = readFileSync(new URL("./mailbox-delivery.ts", import.meta.url), "utf8");
     const stored = delivery.indexOf("deps.store.appendMessage(source.threadId, row);");
     expect(stored).toBeGreaterThan(0);

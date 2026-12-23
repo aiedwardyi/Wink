@@ -38,13 +38,22 @@ export function runThread(run: { threadId?: string; sourceThreadId?: string }): 
   return run.threadId ?? run.sourceThreadId;
 }
 
-/** On a routine's execution thread, where "Back to chat" lands: the
- * conversation the routine reports to, else the bot's newest non-routine
- * task. A room source also moves the bot off the run thread. */
+type ChatTask = { threadId: string; createdAt?: number; lastMessageAt?: number | null };
+
+function latestChat(tasks: readonly ChatTask[]): string | null {
+  let latest: ChatTask | undefined;
+  for (const task of tasks) {
+    if (!latest || (task.lastMessageAt ?? -Infinity) > (latest.lastMessageAt ?? -Infinity) ||
+        (latest.lastMessageAt == null && (task.createdAt ?? 0) > (latest.createdAt ?? 0))) latest = task;
+  }
+  return latest?.threadId ?? null;
+}
+
+/** Return to the routine's source when possible. A room source also moves the bot off the run thread. */
 export function routineThreadReturn(input: {
   botId: string;
   viewedThreadId: string;
-  tasks: readonly { threadId: string; notesFrom?: unknown }[] | undefined;
+  tasks: readonly (ChatTask & { notesFrom?: unknown })[] | undefined;
   runs: readonly { routineName: string; status: string; threadId?: string; sourceThreadId?: string }[];
   groups: readonly { id: string; threadId: string; memberIds: readonly string[]; tasks?: readonly { threadId: string }[] }[];
 }): { name: string; live: boolean; botThreadId: string | null; group: { id: string; threadId: string } | null } | null {
@@ -55,7 +64,7 @@ export function routineThreadReturn(input: {
   const source = run.sourceThreadId;
   const base = { name: run.routineName, live: LIVE.has(run.status) };
   if (source && tasks.some((task) => task.threadId === source)) return { ...base, botThreadId: source, group: null };
-  const fallback = tasks[0]?.threadId ?? null;
+  const fallback = latestChat(tasks);
   const group = source
     ? input.groups.find(
       (candidate) =>
@@ -66,16 +75,15 @@ export function routineThreadReturn(input: {
   return { ...base, botThreadId: fallback, group: group && source ? { id: group.id, threadId: source } : null };
 }
 
-/** A group's notes chat on screen: its group, and the bot's first chat to go back to. */
+/** A group's notes chat on screen and the bot's latest conversation to go back to. */
 export function notesThreadReturn(input: {
   viewedThreadId: string;
-  tasks: readonly { threadId: string; notesFrom?: { name: string } }[] | undefined;
+  tasks: readonly (ChatTask & { notesFrom?: { name: string } })[] | undefined;
   runs: readonly { threadId?: string }[];
 }): { name: string; live: false; botThreadId: string | null; group: null; notes: true } | null {
   const notes = input.tasks?.find((task) => task.threadId === input.viewedThreadId)?.notesFrom;
   if (!notes) return null;
   const routineThreads = new Set(input.runs.map((run) => run.threadId));
-  // newest first, and room and routine tasks come later, so the oldest left is the chat itself
-  const chat = input.tasks?.findLast((task) => !task.notesFrom && !routineThreads.has(task.threadId));
-  return { name: notes.name, live: false, botThreadId: chat?.threadId ?? null, group: null, notes: true };
+  const tasks = (input.tasks ?? []).filter((task) => !task.notesFrom && !routineThreads.has(task.threadId));
+  return { name: notes.name, live: false, botThreadId: latestChat(tasks), group: null, notes: true };
 }

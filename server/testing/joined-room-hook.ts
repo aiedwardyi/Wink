@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { join } from "node:path";
 
 import { GuestClient as DoorClient, type GuestClientDeps, type GuestResult } from "../rooms/guest-client.ts";
-import { addJoinedEntries, joinedEntries, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry, type JoinedState } from "../rooms/joined.ts";
+import { addJoinedEntries, joinedEntries, keepSentLine, personLineKey, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry, type JoinedState } from "../rooms/joined.ts";
 
 export { movedHosts, roomCodeHost, uploadDeadline } from "../rooms/guest-client.ts";
 
@@ -56,6 +56,8 @@ export class GuestClient extends DoorClient {
       return;
     }
     const entry = { ...command.entry, seq: nextSeq(command.roomId), at: Date.now() };
+    // a line of this PC's person counts as theirs because this PC sent it
+    if (command.mine) keepSentLine(command.roomId, entry.id, personLineKey(entry.text, entry.replyToId, entry.files?.map((file) => file.id)));
     addJoinedEntries(command.roomId, [entry], entry.seq);
     if (command.mine) this.local.onSent?.(command.roomId, entry);
     else this.local.onLine?.(command.roomId, entry);

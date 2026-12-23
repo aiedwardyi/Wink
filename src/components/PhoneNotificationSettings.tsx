@@ -2,12 +2,44 @@ import { fallbackError } from "@/lib/error-text";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { disableWebPush, enableWebPush, readWebPushState, testWebPush, type WebPushState } from "@/lib/web-push";
+import { allNotificationsOn, setAllNotifications, useAllNotificationsOn } from "@/lib/room-alerts";
+import { disableWebPush, enableWebPush, readWebPushState, syncWebPushRooms, testWebPush, webPushSupported, type WebPushState } from "@/lib/web-push";
 import { useStore } from "@/state/store";
+import { DETAILS_BOX, SwitchRow } from "./BotDetailsRows";
+
+export function AllNotificationsRow() {
+  const { t } = useI18n();
+  const on = useAllNotificationsOn();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const toggle = async () => {
+    setError("");
+    setSaving(true);
+    try {
+      setAllNotifications(!on);
+      if (webPushSupported()) await syncWebPushRooms();
+    } catch (cause) {
+      setError(fallbackError(cause, t("settings.notifications.saveError")));
+      if (allNotificationsOn() !== on) setAllNotifications(on);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className={DETAILS_BOX}>
+      <SwitchRow label={t("settings.notifications.all")} hint={t("settings.notifications.allHelp")} on={on} disabled={saving} onToggle={toggle}>
+        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+      </SwitchRow>
+    </div>
+  );
+}
 
 export function PhoneNotificationSettings() {
   const { t } = useI18n();
   const { state: app } = useStore();
+  const on = useAllNotificationsOn();
   const [state, setState] = useState<WebPushState | null>(null);
   const [note, setNote] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +82,7 @@ export function PhoneNotificationSettings() {
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <span data-web-push-state={state} className="min-w-0 flex-1 text-[13px] text-ink-secondary">
-          {t(`settings.phoneNotifications.state.${state}`)}
+          {state === "on" && !on ? t("settings.phoneNotifications.paused") : t(`settings.phoneNotifications.state.${state}`)}
         </span>
         {state === "off" ? (
           <button
@@ -66,7 +98,7 @@ export function PhoneNotificationSettings() {
           <>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !on}
               onClick={() =>
                 void run(async () => {
                   await testWebPush(app.selectedId);

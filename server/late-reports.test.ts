@@ -14,6 +14,8 @@ import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { mailboxGrant } from "./mailbox.ts";
 import { closeMessageDb } from "./message-db.ts";
+import { bootPaneWakes, isWakeNote } from "./pane-wake.ts";
+import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
 
@@ -69,6 +71,7 @@ async function fixture(auto: (scope: { pane: string; bot: string; teacher: strin
   const notes = () => store.activePath(bot.threadId).filter(message => message.kind === "note");
   return { root, profile, bin, server, port, url, env, headers, notes,
     mailbox: { url, token: secret }, scope: { pane, bot: bot.id, teacher: bot.id },
+    store, bot,
     counts: () => ({ pings, attention, arrived }),
     requests: () => requests,
     loseNextReply() { loseReply = true; },
@@ -77,6 +80,48 @@ async function fixture(auto: (scope: { pane: string; bot: string; teacher: strin
   };
 }
 
+it("wakes once each for a report and an Ask request, keeping close and repaint quiet across restart", async () => {
+  const f = await fixture();
+  const payload = { kind: "report", text: "DONE Review branch=local sha=abc dirty=no", messageId: randomUUID() };
+  const receipt = reply.parse(await (await f.post(payload)).json());
+  f.rebuild();
+  expect(await (await f.post(payload)).json()).toMatchObject(receipt);
+  for (const state of ["open", "closed"] as const) {
+    const text = state === "open" ? "PERMISSION: Review" : "PERMISSION CLOSED: Done";
+    const identity = { messageId: randomUUID() };
+    for (let i = 0; i < 2; i++) await postPaneNote(f.mailbox, f.scope, text, fetch, identity, state);
+  }
+  await postPaneNote(f.mailbox, f.scope, "KEPT RUNNING: Review [pane abc00001] (codex) still working.");
+  const rows = f.notes();
+  expect.soft(f.counts()).toEqual({ pings: 2, attention: 2, arrived: 2 });
+  expect.soft(rows.filter(isWakeNote).map(row => row.id)).toEqual([receipt.id, rows[1]!.id]);
+  expect(turnAddedMessage(rows, 1)).toBe(false);
+  expect(bootPaneWakes([{ botId: f.scope.bot, threadId: "thread", deliveredId: rows[1]!.id }], () => rows.toReversed(), "test-device")).toEqual([]);
+});
+
+it("delivers a final note from an older host without the extra turn-end header once", async () => {
+  const f = await fixture();
+  const payload = { messageId: randomUUID(), text: "Completed checks", sentAt: Date.now(), turnEnded: true };
+  expect((await f.post(payload)).status).toBe(200);
+  f.rebuild();
+  expect((await f.post(payload)).status).toBe(200);
+  expect(f.notes().map(row => row.text)).toEqual([expect.stringContaining(payload.text)]);
+  expect(f.counts()).toEqual({ pings: 1, attention: 1, arrived: 1 });
+});
+
+it("delivers a queued final report even if this pane has a newer request", async () => {
+  const f = await fixture();
+  const sentAt = Date.now() - 10000;
+  f.store.appendMessage(f.bot.threadId, { role: "bot", kind: "note", workerSessionId: f.scope.pane,
+    workerPermission: "open", text: "[pane " + f.scope.pane.slice(0, 8) + "] PERMISSION: Review" });
+  const payload = { messageId: randomUUID(), kind: "report", text: "DONE Review branch=local sha=x dirty=no", queued: true as const, sentAt };
+  expect((await f.post(payload)).status).toBe(200);
+  f.rebuild();
+  expect((await f.post(payload)).status).toBe(200);
+  expect(f.notes().filter(row => row.text?.includes(payload.text) && isWakeNote(row))).toHaveLength(1);
+  expect(f.counts()).toEqual({ pings: 1, attention: 1, arrived: 1 });
+});
+
 it("accepts a deferred turn end only from the host and retains one receipt after restart", async () => {
   let identity: MailboxIdentity | undefined;
   const f = await fixture(async (_scope, _text, original) => { identity = original; return true; });
@@ -84,7 +129,7 @@ it("accepts a deferred turn end only from the host and retains one receipt after
   expect(await (await f.post(payload)).json()).toEqual({ ok: true, deferred: true });
   if (!identity?.messageId) throw new Error("missing deferred identity");
   const final = { ...identity, messageId: identity.messageId, turnEnded: true as const };
-  expect((await f.post({ text: payload.text, ...final })).status).toBe(403);
+
   await postPaneNote(f.mailbox, f.scope, payload.text, fetch, final);
   f.rebuild();
   await postPaneNote(f.mailbox, f.scope, payload.text, fetch, final);

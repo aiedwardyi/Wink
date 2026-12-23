@@ -1,34 +1,60 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { cachedSignIn } from "./auth-status.ts";
 import { runKeyringTool, type KeyringExec } from "./os-keyring.ts";
 
-/** Where agy saves its sign-in: the OS keyring entry service "gemini", account "antigravity". */
-export const ANTIGRAVITY_KEYRING = "gemini:antigravity";
+const SIGN_INS = [
+  { target: "gemini:antigravity", token: "antigravity-oauth-token", sessions: [] },
+  { target: "gemini:antigravity-unified", token: "antigravity-oauth-token-unified",
+    sessions: ["antigravity-unified-session", "antigravity-cli/antigravity-oauth-token-unified-session"] },
+] as const;
+export const GEMINI_SIGNED_OUT = "Gemini is not signed in.";
+export const ANTIGRAVITY_KEYRINGS = Object.freeze(SIGN_INS.map(entry => entry.target));
+export const ANTIGRAVITY_TOKEN_FILES = Object.freeze(SIGN_INS.map(entry => entry.token));
+type Target = typeof ANTIGRAVITY_KEYRINGS[number];
+type KeyringEntries = { found: Target[]; unknown: boolean };
 
-export function probeAntigravitySignIn(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean | undefined> {
-  if (platform !== "win32" && platform !== "darwin") return Promise.resolve(undefined);
-  const file = platform === "win32" ? "cmdkey.exe" : "security";
-  const args = platform === "win32" ? ["/list"] : ["find-generic-password", "-s", "gemini", "-a", "antigravity"];
-  return new Promise((resolve) => {
-    run(file, args, { windowsHide: true, timeout: 3000, encoding: "utf8" }, (error, stdout) => {
-      if (error) {
-        resolve(platform === "darwin" && error.code === 44 ? false : undefined);
-        return;
-      }
-      resolve(platform === "darwin" || /(?:^|\s)LegacyGeneric:target=gemini:antigravity\s*$/m.test(stdout));
-    });
-  });
+function macArgs(action: "find" | "delete", target: Target) {
+  const [service, account] = target.split(":");
+  return [action + "-generic-password", "-s", service, "-a", account];
 }
 
-/** Deletes agy's saved sign-in from the OS keyring, and no other entry: any other name is refused.
- * False where there is none to delete or it fails. */
-export function forgetAntigravitySignIn(target: typeof ANTIGRAVITY_KEYRING, platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean> {
-  if (target !== ANTIGRAVITY_KEYRING || (platform !== "win32" && platform !== "darwin")) return Promise.resolve(false);
+/** Windows lists all entries at once. On macOS only a missing item (44) rules an account out. */
+export async function readAntigravityKeyring(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<KeyringEntries> {
+  const options = { windowsHide: true, timeout: 3000, encoding: "utf8" } as const;
+  if (platform === "win32") {
+    return new Promise((resolve) => {
+      run("cmdkey.exe", ["/list"], options, (error, stdout) => {
+        if (error) return resolve({ found: [], unknown: true });
+        const targets = new Set(Array.from(stdout.matchAll(/(?:^|\s)LegacyGeneric:target=(\S+)\s*$/gm), match => match[1]));
+        resolve({ found: ANTIGRAVITY_KEYRINGS.filter(target => targets.has(target)), unknown: false });
+      });
+    });
+  }
+  if (platform !== "darwin") return { found: [], unknown: true };
+  const results = await Promise.all(ANTIGRAVITY_KEYRINGS.map(target => new Promise<boolean | undefined>((resolve) => {
+    run("security", macArgs("find", target), options, (error) => resolve(!error ? true : error.code === 44 ? false : undefined));
+  })));
+  return { found: ANTIGRAVITY_KEYRINGS.filter((_, i) => results[i]), unknown: results.includes(undefined) };
+}
+
+function signedIn({ found, unknown }: KeyringEntries) {
+  if (found.length) return true;
+  return unknown ? undefined : false;
+}
+
+export async function probeAntigravitySignIn(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean | undefined> {
+  return signedIn(await readAntigravityKeyring(platform, run));
+}
+
+/** Delete only an exact Gemini sign-in, even when called from JavaScript. */
+export function forgetAntigravitySignIn(target: Target, platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean> {
+  if (!ANTIGRAVITY_KEYRINGS.includes(target) || (platform !== "win32" && platform !== "darwin")) return Promise.resolve(false);
   const file = platform === "win32" ? "cmdkey.exe" : "security";
-  const args = platform === "win32" ? ["/delete:gemini:antigravity"] : ["delete-generic-password", "-s", "gemini", "-a", "antigravity"];
+  const args = platform === "win32" ? ["/delete:" + target] : macArgs("delete", target);
   return new Promise((resolve) => {
     run(file, args, { windowsHide: true, timeout: 5000, encoding: "utf8" }, (error) => resolve(!error));
   });
@@ -42,11 +68,14 @@ export interface SignedOutMark {
   write(signedOutAt: number | undefined): void;
 }
 
-function markTime(path: string): number | undefined {
+type Refusal = { at: number; confirmed: boolean };
+
+function readMark(path: string): Refusal | undefined {
   try {
-    const text = readFileSync(path, "utf8").trim();
+    const [text, status, extra] = readFileSync(path, "utf8").trim().split("\n");
+    if (extra !== undefined || (status !== undefined && status !== "confirmed")) return undefined;
     const at = Date.parse(text);
-    if (Number.isFinite(at) && new Date(at).toISOString() === text) return at;
+    if (Number.isFinite(at) && new Date(at).toISOString() === text) return { at, confirmed: status === "confirmed" };
   } catch {
     return undefined;
   }
@@ -55,24 +84,26 @@ function markTime(path: string): number | undefined {
 
 /** The mark as a file holding when Wink signed out. A sign-in or delete that cannot remove it (another process holds
  * it open) writes when it ended beside it, so the next run knows the mark is older than that. */
-export function signedOutMarkFile(path: string): SignedOutMark {
+export function signedOutMarkFile(path: string) {
   const cleared = `${path}.cleared`;
+  const readRefusal = () => {
+    const mark = readMark(path);
+    if (!mark || (readMark(cleared)?.at ?? -Infinity) < mark.at) return mark;
+    try {
+      rmSync(path, { force: true });
+      rmSync(cleared, { force: true });
+    } catch (error) {
+      console.warn("[antigravity] could not remove an old signed-out mark for agy", error);
+    }
+    return undefined;
+  };
   return {
-    read: () => {
-      const at = markTime(path);
-      if (at === undefined || (markTime(cleared) ?? -Infinity) < at) return at;
-      try {
-        rmSync(path, { force: true });
-        rmSync(cleared, { force: true });
-      } catch (error) {
-        console.warn("[antigravity] could not remove an old signed-out mark for agy", error);
-      }
-      return undefined;
-    },
-    write: (signedOutAt) => {
+    read: () => readRefusal()?.at,
+    readRefusal,
+    write: (signedOutAt: number | undefined, confirmed = false) => {
       if (signedOutAt !== undefined) {
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, `${new Date(signedOutAt).toISOString()}\n`);
+        writeFileSync(path, `${new Date(signedOutAt).toISOString()}\n${confirmed ? "confirmed\n" : ""}`);
         return;
       }
       try {
@@ -215,7 +246,7 @@ const LOG_MAX_BYTES = 8 * 1024 * 1024;
 // glog's line head: month, day and local time, no year.
 const LOG_LINE_TIME = /^[A-Z](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/;
 /** A sign-in (its email) or a logout (null), and when agy logged it. */
-type LogEvent = { account: string | null; at: number };
+type LogEvent = { account: string | null; consumer?: boolean; at: number; index: number };
 const logResults = new Map<string, { identity: string; last: LogEvent | undefined }>();
 
 /** When a log line was written: the year comes from the log's name, which is when its run started. */
@@ -242,38 +273,49 @@ function logEvent(path: string, stamp: string): LogEvent | undefined {
     let found: RegExpMatchArray | undefined;
     for (const match of text.matchAll(LOG_EVENT)) found = match;
     const index = found?.index ?? 0;
-    if (found) last = { account: found[1] ?? null, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp) };
+    if (found) {
+      const consumer = /^\s*authMethod=consumer,\s*quotaProject=\s*$/.test(text.slice(index + found[0].length).split("\n", 1)[0]);
+      last = { account: found[1] ?? null, consumer, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp), index };
+    }
   }
   logResults.set(path, { identity, last });
   return last;
 }
 
-const appDir = (env: Record<string, string | undefined>) => join(env.HOME || env.USERPROFILE || homedir(), ".gemini", "antigravity-cli");
+export const geminiDir = (env: Record<string, string | undefined>) => join(env.HOME || env.USERPROFILE || homedir(), ".gemini");
+const appDir = (env: Record<string, string | undefined>) => join(geminiDir(env), "antigravity-cli");
 const logDir = (env: Record<string, string | undefined>) => join(appDir(env), "log");
 
-/** agy's saved sign-in: the OS keyring, or the token file it writes instead over SSH (the phone sign-in sets SSH_CONNECTION); agy reads both. */
-export function antigravityCredentialStore(env: Record<string, string | undefined> = process.env, keyring = {
-  probe: () => probeAntigravitySignIn(),
-  forget: () => forgetAntigravitySignIn(ANTIGRAVITY_KEYRING),
-}) {
-  const path = join(appDir(env), "antigravity-oauth-token");
-  const hasFile = () => {
-    try {
-      return statSync(path).size > 0;
-    } catch {
-      return false;
-    }
-  };
+export function hasAntigravityToken(path: string) {
+  try {
+    return statSync(path).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Over SSH agy saves its sign-in to a token file. A session marker alone is never a sign-in. */
+export function antigravityCredentialStore(env: Record<string, string | undefined> = process.env, keyring: {
+  read: () => Promise<KeyringEntries>;
+  forget: (target: Target) => Promise<boolean>;
+} = { read: readAntigravityKeyring, forget: forgetAntigravitySignIn }) {
+  const paths = ANTIGRAVITY_TOKEN_FILES.map(token => join(appDir(env), token));
+  const markers = SIGN_INS.flatMap(entry => entry.sessions.map(session => join(geminiDir(env), session)));
+  const hasFile = () => paths.some(hasAntigravityToken);
   return {
-    path,
+    paths,
+    markers,
     hasFile,
-    async has(): Promise<boolean | undefined> { return hasFile() || keyring.probe(); },
+    async has(): Promise<boolean | undefined> { return hasFile() || signedIn(await keyring.read()); },
     /** True once neither place holds a sign-in. */
     async clear(): Promise<boolean> {
       const hadFile = hasFile();
-      rmSync(path, { force: true });
-      const keyed = await keyring.probe();
-      return keyed === false || await keyring.forget() || (hadFile && keyed === undefined);
+      for (const path of paths) rmSync(path, { force: true });
+      const { found, unknown } = await keyring.read();
+      // Preserve file-only sign-out when the keyring is unavailable.
+      if (!found.length) return (!unknown || hadFile) && !hasFile();
+      await Promise.all(found.map(target => keyring.forget(target)));
+      return signedIn(await keyring.read()) === false && !hasFile();
     },
     account: () => readAntigravityAccount(env),
   };
@@ -320,8 +362,14 @@ function latestLogEvent(env: Record<string, string | undefined>, written = false
 }
 
 /** agy keeps no account file; its own logs name the email on every sign-in, subscription or Cloud project. */
-export function readAntigravityAccount(env: Record<string, string | undefined> = process.env): string | undefined {
-  return latestLogEvent(env)?.account ?? undefined;
+export function readAntigravityAccount(env: Record<string, string | undefined> = process.env, cutoff?: number): string | undefined {
+  const event = latestLogEvent(env, cutoff !== undefined);
+  return event && (cutoff === undefined || event.at >= cutoff) ? event.account ?? undefined : undefined;
+}
+
+export function antigravitySubscription(env: Record<string, string | undefined>) {
+  const last = latestLogEvent(env);
+  return last?.consumer ? last.account : undefined;
 }
 
 /** Sign-in as agy's logs last recorded it, for platforms whose keyring cannot be probed. */
@@ -337,25 +385,140 @@ export function readAntigravitySignedInAt(env: Record<string, string | undefined
   return last?.account ? last.at : undefined;
 }
 
+const AUTH_NETWORK_ERROR = /dial tcp|no such host|i\/o timeout|connection re(?:set|fused)|connectex|wsarecv|network is unreachable|TLS handshake|proxyconnect|x509|deadline exceeded|cannot fetch token: (?:429|5\d\d)/i;
+
+type Env = Record<string, string | undefined>;
+
+/** Every agy log in one home, by name, oldest start first. */
+function logNames(env: Env): string[] {
+  try {
+    const stamp = (name: string) => LOG_NAME.exec(name)![1];
+    return readdirSync(logDir(env)).filter((name) => LOG_NAME.test(name)).sort((a, b) => stamp(a).localeCompare(stamp(b)) || a.localeCompare(b));
+  } catch (error) {
+    // SAFETY: Filesystem failures expose Node's errno code.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Whether a run opened Google's sign-in page by itself and nobody finished it, by the logs that were not there `before` it.
+ * Offline, agy opens it too: that says nothing about the saved sign-in. A log that names another helper's `folder` is not this run's. */
+function waitedForSignIn(env: Env, before: string[], folder?: string): boolean {
+  return logNames(env).some((name) => {
+    const path = join(logDir(env), name);
+    if (before.includes(name) || statSync(path).size > LOG_MAX_BYTES) return false;
+    const text = readFileSync(path, "utf8");
+    const owner = /omb-agy-summary-\w+/.exec(text)?.[0];
+    const [silent, page] = text.split("Print mode: triggering interactive OAuth");
+    return page !== undefined && (!owner || owner === folder) && !AUTH_NETWORK_ERROR.test(silent) && !page.includes("applyAuthResult: email=");
+  });
+}
+
+/** The token files and session markers by what is in them, never by date: a failed run can write the same token again. */
+function savedSignIn(env: Env): string {
+  const { paths, markers } = antigravityCredentialStore(env);
+  return [...paths, ...markers].map((path) => {
+    if (!statSync(path, { throwIfNoEntry: false })) return "";
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  }).join();
+}
+const loggedSignIns = (env: Env) => logNames(env).flatMap((name) => {
+  const event = logEvent(join(logDir(env), name), LOG_NAME.exec(name)![1]);
+  return event ? [`${name}:${event.index}`] : [];
+});
+
+/** Per hold file, how often a chat, Sign In or Sign Out settled its sign-in: a run that started before that says nothing about it. */
+const settled = new Map<string, number>();
+
+/** Stops work nobody pressed once such a run opened Google's page and nobody finished it, until anything about the sign-in saved
+ * for that home differs. `path` is the only record, so entries on one home agree. Unknown means run. */
+export function antigravitySignInHold(path: string, env: () => Env, usesGoogle: () => boolean, keyringNames: () => Promise<string[]>) {
+  const failed = (error: unknown) => console.warn("[antigravity] could not update the hold on background work", error);
+  const names = () => keyringNames().catch(() => []);
+  const end = () => {
+    try { rmSync(path, { force: true }); } catch (error) { failed(error); }
+  };
+  const begin = (keyring: string[]) => {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify({ saved: savedSignIn(env()), keyring, logged: loggedSignIns(env()) }));
+  };
+  const settle = () => {
+    settled.set(path, (settled.get(path) ?? 0) + 1);
+    end();
+  };
+  const unchanged = async () => {
+    try {
+      const held = JSON.parse(readFileSync(path, "utf8")) as { saved: string; keyring: string[]; logged: string[] };
+      const logged = loggedSignIns(env());
+      // an old log that was cleaned up is no change: only a new entry or a missing last one is
+      return savedSignIn(env()) === held.saved && logged.at(-1) === held.logged.at(-1) && logged.every((entry) => held.logged.includes(entry)) &&
+        (await names()).every((name) => held.keyring.includes(name));
+    } catch {
+      return false;
+    }
+  };
+  return {
+    worked() {
+      if (usesGoogle()) settle();
+    },
+    signedOut() {
+      if (!usesGoogle()) return;
+      settle();
+      // another entry's sign-out leaves this home's own token file
+      if (antigravityCredentialStore(env()).hasFile()) return;
+      try { begin([]); } catch (error) { failed(error); }
+    },
+    /** Answers at once while there is no hold, so a turn nobody pressed still starts in the same moment. */
+    refused(): boolean | Promise<boolean> {
+      if (!usesGoogle() || !existsSync(path)) return false;
+      return unchanged().then((held) => {
+        if (!held) end();
+        return held;
+      });
+    },
+    /** Call before a run nobody pressed, with agy's home for it; call what it returns once that run failed. */
+    watch(run: Env, folder?: string): () => Promise<void> {
+      // only a run in agy's own home can have changed the saved sign-in itself
+      const now = () => JSON.stringify([settled.get(path), latestLogEvent(env(), true), logDir(run) !== logDir(env()) && savedSignIn(env())]);
+      try {
+        if (!usesGoogle()) return async () => {};
+        const before = logNames(run);
+        const started = now();
+        return async () => {
+          try {
+            if (!waitedForSignIn(run, before, folder)) return;
+            const keyring = await names();
+            if (now() === started) begin(keyring);
+          } catch (error) {
+            failed(error);
+          }
+        };
+      } catch {
+        return async () => {};
+      }
+    },
+  };
+}
+
 /** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds, across restarts through `refusal`,
- * until agy signs in after it (`signedInAt`) or `record(true)`. */
+ * until agy signs in after it (`signedInAt`) or `record` settles the sign-in. */
 export function antigravitySignIn(
   probe = probeAntigravitySignIn,
   unprobed: () => boolean | undefined = () => undefined,
   signedInAt: () => number | undefined = () => undefined,
   now: () => number = Date.now,
-  refusal?: SignedOutMark,
+  refusal?: ReturnType<typeof signedOutMarkFile>,
 ) {
   let revision = 0;
   let applied = 0;
   let authenticated: boolean | undefined;
-  let refusedAt = refusal?.read();
+  let mark = refusal?.readRefusal();
   const listeners = new Set<(authenticated: boolean | undefined) => void>();
-  const current = () => refusedAt === undefined ? authenticated : false;
-  const refused = (at: number | undefined) => {
-    refusedAt = at;
+  const current = () => mark ? false : authenticated;
+  const refused = (next: Refusal | undefined) => {
+    mark = next;
     try {
-      refusal?.write(at);
+      refusal?.write(next?.at, next?.confirmed);
     } catch (error) {
       console.warn("[antigravity] could not save agy's refused sign-in", error);
     }
@@ -376,22 +539,23 @@ export function antigravitySignIn(
   return {
     async check(refresh = false) {
       await check(refresh);
-      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refused(undefined);
+      if (mark && (signedInAt() ?? -Infinity) > mark.at) refused(undefined);
       return current();
     },
     record(signedIn: boolean) {
       const before = current();
       applied = ++revision;
       authenticated = signedIn;
-      if (signedIn && refusedAt !== undefined) refused(undefined);
+      if (mark) refused(undefined);
       changed(before);
     },
     /** agy said it cannot sign in with what is saved. */
-    refuse() {
+    refuse(confirmed = true) {
       const before = current();
-      refused(now());
+      refused({ at: now(), confirmed });
       changed(before);
     },
+    canRecoverSignOut: () => !mark || mark.confirmed,
     /** record() or refuse() changed what check() reads. */
     onChange(listener: (authenticated: boolean | undefined) => void) {
       listeners.add(listener);

@@ -272,7 +272,6 @@
     background: var(--color-bubble-user);
   }
 
-  [data-room-speaker].orbit-message-speaker,
   [data-orbit-message="bot"] .orbit-message-speaker {
     display: block;
     margin: 0 0 5px 16px;

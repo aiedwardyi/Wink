@@ -5,7 +5,6 @@ import type { InstanceInfo } from "@/state/store";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
 import { STATIC_GROK_MODELS } from "../../server/drivers/acp/grok.ts";
-import { STATIC_MUSE_MODELS } from "../../server/drivers/acp/muse.ts";
 import { STATIC_CODEX_MODELS } from "../../server/drivers/codex-catalog.ts";
 import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 import { catalogModelLabel } from "./model-chip";
@@ -13,35 +12,6 @@ import { catalogModelLabel } from "./model-chip";
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 
 describe("picker catalogs", () => {
-  it("shows the regular engine order, model order and labels for a full native catalog", () => {
-    const catalogs: [string, InstanceInfo["models"]][] = [
-      ["claudeAgent", STATIC_CLAUDE_MODELS], ["codex", STATIC_CODEX_MODELS], ["grokAgent", STATIC_GROK_MODELS],
-      ["antigravityAgent", STATIC_ANTIGRAVITY_MODELS], ["museAgent", STATIC_MUSE_MODELS],
-    ];
-    const regular: InstanceInfo[] = catalogs.map(([kind, models]) => ({ instanceId: kind, driverKind: kind, displayName: kind,
-      snapshot: { state: "available" }, models }));
-    const native = regular.toReversed().map(instance => ({ ...instance, models: { ...instance.models, nativeCatalog: true,
-      options: [...instance.models.options, { id: "gemini-pro-orchestrator-high", label: "Orchestrator" },
-        { id: "gemini-4-argon-high", label: "Argon" }, { id: "gpt-5.5", label: "GPT-5.5" }].reverse() } }));
-    const visible = (instances: InstanceInfo[]) => pickerRows(instances, { instanceId: "codex", model: "gpt-6.3-astra" })
-      .map(row => [row.label, row.cells.map(cell => cell.label)]);
-    expect(visible(native)).toEqual(visible(regular));
-    const gemini = pickerRows(native, { instanceId: "", model: "" })[3]!;
-    expect(pickerEfforts(gemini, gemini.cells[1]!).map(level => level.label)).toEqual(["low", "medium", "high", "xhigh"]);
-  });
-
-  it("keeps hidden native models current with just their supported efforts", () => {
-    const saved = { instanceId: "codex", model: "gpt-5.5", effort: "medium" as const };
-    const instance: InstanceInfo = { instanceId: "codex", driverKind: "codex", displayName: "Codex", snapshot: { state: "available" },
-      models: { ...STATIC_CODEX_MODELS, nativeCatalog: true, options: [...STATIC_CODEX_MODELS.options,
-        { id: saved.model, label: "GPT-5.5", effortLevels: ["medium"] }] } };
-    const row = pickerRows([instance], saved)[0]!;
-    const cell = row.cells.at(-1)!;
-    expect(cell).toMatchObject({ label: "GPT-5.5", offList: true });
-    expect(pickerEfforts(row, cell).map(level => level.label)).toEqual(["medium"]);
-    expect(selectPickerModel(instance, saved.model, saved)).toBe(saved);
-  });
-
   it("offers exactly five effort levels for GPT-6.3 Astra", () => {
     const instance: InstanceInfo = {
       instanceId: "codex", driverKind: "codex", displayName: "Codex",
@@ -65,7 +35,7 @@ describe("picker catalogs", () => {
   it("uses Main readiness while preserving the engine id and catalog", () => {
     const base: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
       snapshot: { state: "available", authenticated: false }, pickerSnapshot: { state: "available", authenticated: true },
-      models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Opus" }] } };
+      models: { default: "claude-opus-5-6", options: [{ id: "claude-opus-5-6", label: "Opus" }] } };
     const row = pickerRows([base], { instanceId: "claude", model: base.models.default })[0]!;
     expect(row.instance).toEqual({ ...base, snapshot: base.pickerSnapshot });
     expect(row.instance.models).toBe(base.models);
@@ -76,7 +46,7 @@ describe("picker catalogs", () => {
 
   it("excludes managed accounts even when the saved selection names one", () => {
     const base: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Opus" }] } };
+      models: { default: "claude-opus-5-6", options: [{ id: "claude-opus-5-6", label: "Opus" }] } };
     const managed = { ...base, instanceId: "acct_7d6e234b-8046-4a5a-9354-2cf05f27d775", accountOf: "claude" };
     for (const instanceId of [base.instanceId, managed.instanceId]) {
       const rows = pickerRows([base, managed], { instanceId, model: base.models.default });
@@ -107,7 +77,7 @@ describe("picker catalogs", () => {
   });
 
   it.each(["antigravityAgent", "museAgent"])("never adds an effort field for %s", (driverKind) => {
-    const model = driverKind === "antigravityAgent" ? "gemini-3.8-flash-low" : "muse-spark-1.3";
+    const model = driverKind === "antigravityAgent" ? "gemini-3.8-flash-low" : "muse-ember-1.1";
     const instance: InstanceInfo = {
       instanceId: "engine", driverKind, displayName: "Engine", snapshot: { state: "available" },
       models: { default: model, options: [{ id: model, label: model }] },
@@ -116,22 +86,46 @@ describe("picker catalogs", () => {
     expect(withPickerEffort(instance, selection)).toBe(selection);
   });
 
+  it.each(["opus", "sonnet"])("offers Claude %s 5.6 at all five efforts", (family) => {
+    const instance: InstanceInfo = {
+      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
+      models: STATIC_CLAUDE_MODELS, capabilities: { effortLevels: ["low", "medium", "high", "xhigh", "max"] },
+    };
+    const model = `claude-${family}-5-6`;
+    const row = pickerRows([instance], { instanceId: "claude", model: "claude-fable-5-2", mode: "pinned" })[0]!;
+    const cell = row.cells.find((cell) => cell.options[0]!.id === model);
+    expect(cell, model).toBeDefined();
+    expect(pickerEfforts(row, cell!).map((effort) => effort.id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
   it("orders the model column frontier-first without changing the catalog default", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-sonnet-5-5", options: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"].map((id) => ({ id, label: id })) },
+      models: { default: "claude-sonnet-5-6", options: ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"].map((id) => ({ id, label: id })) },
     };
     const before = JSON.stringify(instance.models);
-    const rows = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+    const rows = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" });
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]);
     expect(JSON.stringify(instance.models)).toBe(before);
+  });
+
+  it.each(["opus", "sonnet"])("resolves a saved %s 5.5 pick without an off-list cell", (family) => {
+    const instance: InstanceInfo = {
+      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" }, models: STATIC_CLAUDE_MODELS,
+    };
+    const saved = { instanceId: "claude", model: `claude-${family}-5-5`, mode: "pinned" as const, effort: "max" as const };
+    const model = `claude-${family}-5-6`;
+    expect(withPickerEffort(instance, saved)).toEqual({ ...saved, model });
+    expect(catalogModelLabel(instance, saved.model)).toBe(catalogModelLabel(instance, model));
+    expect(pickerRows([instance], saved)[0]!.cells.some((cell) => cell.offList)).toBe(false);
+    expect(PICKER_MODEL_IDS).not.toContain(saved.model);
   });
 
   it("never offers Fable 5", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" }, models: STATIC_CLAUDE_MODELS,
     };
-    const row = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" })[0]!;
+    const row = pickerRows([instance], { instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" })[0]!;
     expect(row.cells.flatMap((cell) => cell.options.map((option) => option.id))).not.toContain("claude-fable-5");
     expect(PICKER_MODEL_IDS).not.toContain("claude-fable-5");
   });
@@ -194,7 +188,7 @@ describe("picker catalogs", () => {
   it("defaults a Haiku 5.5 pick to high effort and keeps Haiku 4.5 off the grid", () => {
     const instance: InstanceInfo = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" },
-      models: { default: "claude-sonnet-5-5", options: ["claude-haiku-5-5", "claude-haiku-4-5"].map((id) => ({ id, label: id })) },
+      models: { default: "claude-sonnet-5-6", options: ["claude-haiku-5-5", "claude-haiku-4-5"].map((id) => ({ id, label: id })) },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh", "max"] },
     };
     const row = pickerRows([instance], { instanceId: "claude", model: "claude-haiku-4-5", mode: "pinned" })[0]!;
@@ -238,7 +232,7 @@ describe("picker catalogs", () => {
     expect(JSON.stringify(instance.models)).toBe(before);
   });
 
-  it("serves exactly the three Meta Muse models with the required labels", () => {
+  it("offers only Ember even when a stale catalog lists Spark", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
@@ -254,16 +248,8 @@ describe("picker catalogs", () => {
     const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
     expect(rows).toHaveLength(1);
     expect(rows[0]!.label).toBe("Meta Muse");
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
-      "muse-ember-1.1",
-    ]);
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.label)).toEqual([
-      "Meta Muse 1.3",
-      "Meta Muse 1.3 Contributor",
-      "Meta Muse Ember 1.1",
-    ]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.label)).toEqual(["Meta Muse Ember 1.1"]);
   });
 
   it("omits a missing Meta Muse id without substitution", () => {
@@ -275,10 +261,20 @@ describe("picker catalogs", () => {
       },
     };
     const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-spark-1.3"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([]);
   });
 
-  it("keeps a retired Meta Muse pick as an off-list cell", () => {
+  it("does not restore missing Muse Contributor choices from saved or preview ids", () => {
+    const instance: InstanceInfo = {
+      instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
+    };
+    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3-contributor" },
+      { instanceId: "muse", model: "muse-spark-1.2-contributor" });
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+  });
+
+  it("does not restore a retired Meta Muse pick as an off-list cell", () => {
     const retired = "muse-spark-1.2";
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
@@ -287,18 +283,15 @@ describe("picker catalogs", () => {
         options: [
           { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
           { id: retired, label: retired },
         ],
       },
     };
     const rows = pickerRows([instance], { instanceId: "muse", model: retired });
     const cells = rows[0]!.cells;
-    expect(cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
-      retired,
-    ]);
-    expect(cells.at(-1)).toMatchObject({ offList: true, options: [{ id: retired }] });
+    expect(cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+    expect(cells.some((cell) => cell.offList)).toBe(false);
   });
 
   it.each(RETIRED_KINDS)("hides a retired %s row without changing the saved selection", (driverKind) => {
@@ -332,11 +325,11 @@ describe("picker catalogs", () => {
   it("collapses a duplicated roster entry to one row", () => {
     const muse = (): InstanceInfo => ({
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
     });
-    const rows = pickerRows([muse(), muse()], { instanceId: "muse", model: "muse-spark-1.3" });
+    const rows = pickerRows([muse(), muse()], { instanceId: "muse", model: "muse-ember-1.1" });
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-spark-1.3"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
     expect(rows[0]!.cells.some((cell) => cell.offList)).toBe(false);
   });
 
@@ -344,21 +337,20 @@ describe("picker catalogs", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
-        default: "muse-spark-1.3",
+        default: "muse-ember-1.1",
         options: [
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
         ],
       },
     };
-    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
+    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-ember-1.1" });
     expect(rows).toHaveLength(1);
     expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
+      "muse-ember-1.1",
     ]);
   });
 
@@ -407,13 +399,13 @@ describe("picker catalogs", () => {
     };
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] },
     };
     const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" as const, effort: "high" as const,
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" as const, effort: "high" as const,
     });
   });
 
@@ -445,7 +437,7 @@ describe("picker catalogs", () => {
   it("drops an Antigravity id-encoded tier when the target has no effort levels", () => {
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: {},
     };
     const antigravity: InstanceInfo = {
@@ -463,7 +455,7 @@ describe("picker catalogs", () => {
     const current = { instanceId: "antigravity", model: "gemini-3.8-flash-high", mode: "pinned" as const };
     const rows = pickerRows([muse, antigravity], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" as const,
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" as const,
     });
   });
 
@@ -475,17 +467,17 @@ describe("picker catalogs", () => {
     };
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: {},
     };
     const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned",
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned",
     });
   });
 
-  it("shows Gemini 4 Carbon, Neon and Hydrogen cells (with Hydrogen XHigh), never Argon or 3.8 Flash", () => {
+  it("shows Gemini 4 Carbon, Neon, Helium and Hydrogen cells (with XHigh), never Argon or 3.8 Flash", () => {
     const instance: InstanceInfo = {
       instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", snapshot: { state: "available" },
       models: {
@@ -493,6 +485,7 @@ describe("picker catalogs", () => {
         options: [
           "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
           "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-neon-xhigh",
+          "gemini-helium-high", "gemini-helium-medium", "gemini-helium-low", "gemini-helium-xhigh",
           "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh",
           "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
           "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
@@ -502,15 +495,18 @@ describe("picker catalogs", () => {
     };
     const row = pickerRows([instance], { instanceId: "antigravity", model: "gemini-4-carbon-low" })[0]!;
     expect(row.cells.filter((cell) => !cell.offList).map((cell) => cell.label)).toEqual([
-      "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini 4 Hydrogen",
+      "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini Helium", "Gemini 4 Hydrogen",
     ]);
     expect(row.cells[0]!.options.map((option) => option.id)).toEqual(["gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low"]);
     expect(row.cells[1]!.options.map((option) => option.id)).toEqual(["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-neon-xhigh"]);
     expect(pickerEfforts(row, row.cells[1]!).map((effort) => effort.model)).toEqual(["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]);
-    expect(row.cells[2]!.options.map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh"]);
-    expect(pickerEfforts(row, row.cells[2]!).map((effort) => effort.model)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]);
+    expect(row.cells[2]!.options.map((option) => option.id)).toEqual(["gemini-helium-high", "gemini-helium-medium", "gemini-helium-low", "gemini-helium-xhigh"]);
+    expect(pickerEfforts(row, row.cells[2]!).map((effort) => effort.model)).toEqual(["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"]);
+    expect(row.cells[3]!.options.map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh"]);
+    expect(pickerEfforts(row, row.cells[3]!).map((effort) => effort.model)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]);
     expect(row.cells.some((cell) => cell.offList)).toBe(false);
     expect(PICKER_MODEL_IDS).toContain("gemini-4-hydrogen");
+    expect(PICKER_MODEL_IDS).toContain("gemini-helium");
     expect(PICKER_MODEL_IDS).toContain("gemini-4-carbon");
     expect(PICKER_MODEL_IDS).toContain("gemini-4-neon");
     expect(PICKER_MODEL_IDS).not.toContain("gemini-3.8-flash");
@@ -557,7 +553,7 @@ describe("picker catalogs", () => {
     ]);
   });
 
-  it("offers the six CLI efforts for Meta Muse, Contributor and Ember", () => {
+  it("offers the six CLI efforts after switching from Spark to Ember", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
@@ -577,7 +573,7 @@ describe("picker catalogs", () => {
     }
     for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"] as const) {
       const current = { instanceId: "muse", model, mode: "pinned" as const, effort: "xhigh" as const };
-      expect(movePicker(rows, current, "ArrowRight")).toEqual({ ...current, effort: "max" });
+      expect(movePicker(rows, withPickerEffort(instance, current), "ArrowRight")).toEqual({ ...current, model: "muse-ember-1.1", effort: "max" });
     }
   });
 

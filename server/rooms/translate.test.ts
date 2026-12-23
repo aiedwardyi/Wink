@@ -2,16 +2,23 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Readable } from "node:stream";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { json } from "../http-helpers.ts";
 import { relayVerdict } from "../phone-auth.ts";
-import type { Message } from "../store.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, saveRoomTranslation } from "./db.ts";
-import { addJoinedEntries, closeJoinedDb, resetJoined, saveJoined, saveJoinedTranslation, setJoinedState } from "./joined.ts";
+import { closeMessageDb, replaceThread } from "../message-db.ts";
+import { Store, type Message } from "../store.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, roomTranslations } from "./db.ts";
+import { addJoinedEntries, closeJoinedDb, joinedTranslations, resetJoined, saveJoined, setJoinedState } from "./joined.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
+import { protectTranslationNames } from "./translation-names.ts";
 
+const { save: saveRoomTranslation } = roomTranslations;
+const { save: saveJoinedTranslation } = joinedTranslations;
+const roomTranslation = (...key: Parameters<typeof roomTranslations.saved>) => roomTranslations.saved(...key)?.text;
+const joinedTranslation = (...key: Parameters<typeof joinedTranslations.saved>) => joinedTranslations.saved(...key)?.text;
 const modulePath = "./translate.ts";
 const translate = existsSync(join(import.meta.dirname, modulePath)) ? await import(modulePath) : null;
 const generateText = vi.fn(async (..._args: unknown[]) => "The launch is ready.");
@@ -22,12 +29,21 @@ let server: Server;
 let base: string;
 let roomId: string;
 let entryId: string;
+let key = "";
+
+interface Sample { kind: string; nonce: string; people: string[]; source: string; answer: string }
+// SAFETY: the fixture is checked in beside these tests and every row has these fields.
+const samples = JSON.parse(readFileSync(join(import.meta.dirname, "../testing/fixtures/translate-samples.json"), "utf8")) as { tagged: Sample[]; respelled: Omit<Sample, "kind" | "nonce"> };
+const sample = (kind: string) => samples.tagged.find((row) => row.kind === kind)!;
+const plain = (text: string) => text.replace(/<\/?name_[^>]+>/g, "");
+/** The sample's answer as the AI would give it to this ask, whose tags carry their own nonce. */
+const answering = (row: Sample) => async (...args: unknown[]) => row.answer.replaceAll(row.nonce, /name_([a-f0-9]{16})_/.exec(String(args[0]))?.[1] ?? row.nonce);
 
 beforeAll(async () => {
   mkdirSync(DATA_DIR, { recursive: true });
   server = createServer(async (req, res) => {
     if (await translate?.translateRoute(req, res, req.method!, req.url!, {
-      store: { groups, messagesFor: (threadId: string) => messages.get(threadId) ?? [] }, instances, key: "", hostName: "Edward",
+      store: { groups, row: (threadId: string, id: string) => messages.get(threadId)?.find((message) => message.id === id) }, instances, key, hostName: "Edward",
     })) return;
     json(res, 404, { error: "not found" });
   });
@@ -37,14 +53,16 @@ beforeAll(async () => {
 
 beforeEach(() => {
   generateText.mockReset().mockResolvedValue("The launch is ready.");
+  instances.length = 1;
   instances[0]!.enabled = true;
+  key = "";
   messages.clear();
   roomId = createPeopleOnlyRoom("Private room title").id;
   groups.push({ hosted: { roomId }, memberIds: [] });
   entryId = appendRoomEntry(roomId, { author: { kind: "person", id: "p1", name: "Private name" }, text: "출시 준비 끝났어요." }).id;
 });
 
-afterEach(() => { closeRoomsDb(); closeJoinedDb(); });
+afterEach(() => { closeRoomsDb(); closeJoinedDb(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
 async function call(path: string, lang: unknown = "en", bot = false) {
@@ -77,6 +95,17 @@ describe("room translation", () => {
     first.text = "내용을 수정했어요.";
     generateText.mockResolvedValue("The content has changed.");
     expect((await call(path)).body).toEqual({ text: "The content has changed." });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it("translates the live rows of two bots answering at once, each once and with its own words", async () => {
+    groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";
+    const row = (id: string, botId: string, text: string, more: Partial<Message> = {}): Message => ({ id, role: "bot", kind: "text", at: Date.now(), text, from: { botId, name: botId, color: "blue" }, ...more });
+    messages.set("held-thread", [row("film", "b1", "영상을 자르고 있어요."), row("cover", "b2", "그림을 그렸어요.", { roomReplyId: "r1" })]);
+    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).includes("영상") ? "Cutting the film." : "The picture is drawn.");
+    const ask = (id: string) => call(`/api/rooms/${roomId}/entries/m-${id}/translate`);
+    const [film, cover, again] = await Promise.all([ask("film"), ask("cover"), ask("film")]);
+    expect([film!.body, cover!.body, again!.body]).toEqual([{ text: "Cutting the film." }, { text: "The picture is drawn." }, { text: "Cutting the film." }]);
     expect(generateText).toHaveBeenCalledTimes(2);
   });
 
@@ -126,9 +155,9 @@ describe("room translation", () => {
     entryId = appendRoomEntry(roomId, { author: { kind: "person", id: "p1", name: "이서연" }, text: "이서연입니다." }).id;
     generateText.mockResolvedValue("I am Lee Seoyeon.");
     expect(await call(hostPath())).toEqual({ status: 502, body: { error: "translation failed" } });
-    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).match(/<message>\n([\s\S]*)\n<\/message>/)![1]!);
-    expect((await call(hostPath())).body).toEqual({ text: "이서연입니다." });
-    expect(generateText).toHaveBeenCalledTimes(2);
+    generateText.mockImplementation(async (...args: unknown[]) => `I am ${String(args[0]).match(/<message>\n([\s\S]*)입니다\.\n<\/message>/)![1]!}.`);
+    expect((await call(hostPath())).body).toEqual({ text: "I am 이서연." });
+    expect(generateText).toHaveBeenCalledTimes(3);
   });
 
   it("restores repeated and overlapping names without changing mentions or suffixes", async () => {
@@ -143,8 +172,8 @@ describe("room translation", () => {
 
   it("protects the host name supplied by the viewer's profile", async () => {
     entryId = appendRoomEntry(roomId, { author: { kind: "person", id: "p1", name: "Mina" }, text: "Edward, 감사합니다." }).id;
-    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).match(/<message>\n([\s\S]*)\n<\/message>/)![1]!.replace("Edward", "에드워드"));
-    expect((await call(hostPath())).body).toEqual({ text: "Edward, 감사합니다." });
+    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).match(/<message>\n([\s\S]*)\n<\/message>/)![1]!.replace("Edward", "에드워드").replace("감사합니다", "thank you"));
+    expect((await call(hostPath())).body).toEqual({ text: "Edward, thank you." });
   });
 
   it("translates a host's held teammate line", async () => {
@@ -295,6 +324,9 @@ describe("room translation", () => {
     for (const url of [hostPath(), joinedPath()]) {
       expect(relayVerdict({ method: "POST", url, rawHeaders: ["host", "pc.wink.test", "origin", "https://pc.wink.test"] }, "pc.wink.test").kind).toBe("app");
     }
+    for (const method of ["POST", "PUT"]) for (const url of [hostPath(), `/api/rooms/${roomId}/translate`, `/api/joined/rooms/${roomId}/translate`]) {
+      expect(relayVerdict({ method, url, rawHeaders: ["host", "pc.wink.test", "origin", "https://pc.wink.test"] }, "pc.wink.test").kind).toBe("app");
+    }
   });
 
   it("mounts before catch-all room routes, bots included", () => {
@@ -303,6 +335,612 @@ describe("room translation", () => {
     expect(start).toBeGreaterThan(0);
     expect(start).toBeLessThan(source.indexOf("await joinedFileRoute("));
     expect(source.slice(start, source.indexOf("\n", start))).not.toContain("botCaller");
+  });
+});
+
+describe.each([false, true])("translations that stay and come by themselves: joined=%s", (joined) => {
+  const room = () => `/api/${joined ? "joined/" : ""}rooms/${roomId}`;
+  const send = async (method: string, path: string, body?: { lang?: string; ids?: string | string[]; auto?: boolean | string; shown?: boolean }) => {
+    const response = await fetch(`${base}${room()}${path}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    // SAFETY: every answer of these routes is one of these fields; each test checks the ones it reads.
+    return { status: response.status, body: await response.json() as { lines: Record<string, { text: string; shown: boolean }>; wanted?: string[]; text?: string } };
+  };
+  let seq: number;
+  /** A line that comes in, a minute after the one before it. */
+  const say = (text: string, author: { kind: "person" | "host" | "bot"; id: string; name: string } = { kind: "person", id: "p1", name: "Teammate" }): string => {
+    const at = Date.now() + ++seq * 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(at);
+    const { id } = appendRoomEntry(roomId, { author, text });
+    vi.mocked(Date.now).mockRestore();
+    if (joined) addJoinedEntries(roomId, [{ seq: seq + 1, id, at, author, text }]);
+    return id;
+  };
+  const restart = () => { closeRoomsDb(); closeJoinedDb(); };
+  const look = (ids: string[], lang = "en") => send("POST", "/translate", { lang, ids });
+  const translateNew = (ids: string[], lang = "en") => send("POST", "/translate", { lang, ids, auto: true });
+  /** An AI that answers every message of an ask in that message's own tags. */
+  const answerAll = (answer = (text: string) => `Ready ${text.match(/\d+/)?.[0] ?? ""}`.trim()) => generateText.mockImplementation(async (...args: unknown[]) => {
+    const prompt = String(args[0]);
+    const rows = [...prompt.matchAll(/<(m_[a-f0-9]+_\d+)>\n([\s\S]*?)\n<\/\1>/g)];
+    return rows.length ? rows.map(([, tag, text]) => `<${tag}>${answer(text!)}</${tag}>`).join("\n") : answer(prompt.split("<message>\n")[1]!);
+  });
+
+  beforeEach(() => { seq = 0; if (joined) joinRoom(); });
+
+  it("gives back a tapped translation after a restart without asking an AI", async () => {
+    expect((await look([entryId])).body).toEqual({ lines: {}, wanted: [] });
+    await send("POST", `/entries/${entryId}/translate`, { lang: "en" });
+    restart();
+    expect((await look([entryId])).body).toEqual({ lines: { [entryId]: { text: "The launch is ready.", shown: true } }, wanted: [] });
+    expect((await look([entryId], "ko")).body.lines).toEqual({});
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers Show original across a restart, and a tap shows the saved words again", async () => {
+    await send("POST", `/entries/${entryId}/translate`, { lang: "en" });
+    expect((await send("PUT", `/entries/${entryId}/translate`, { lang: "en", shown: false })).status).toBe(200);
+    restart();
+    expect((await look([entryId])).body.lines).toEqual({ [entryId]: { text: "The launch is ready.", shown: false } });
+    await send("POST", `/entries/${entryId}/translate`, { lang: "en" });
+    expect((await look([entryId])).body.lines[entryId].shown).toBe(true);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not turn on a translation saved before this was remembered", async () => {
+    (joined ? saveJoinedTranslation : saveRoomTranslation)(roomId, entryId, "en", "The launch is ready.");
+    expect((await look([entryId])).body.lines).toEqual({});
+  });
+
+  it("is off until switched on, belongs to one room and survives a restart", async () => {
+    const status = async () => (await send("GET", "/translate")).body;
+    expect(await status()).toEqual({ available: true });
+    const early = say("일찍 온 메시지예요.");
+    expect((await look([early])).body.wanted).toEqual([]);
+    expect((await translateNew([early])).body.lines).toEqual({});
+    expect((await send("PUT", "/translate", { auto: true })).body).toEqual({ available: true, auto: true });
+    restart();
+    expect(await status()).toEqual({ available: true, auto: true });
+    const other = createPeopleOnlyRoom("Another room").id;
+    groups.push({ hosted: { roomId: other }, memberIds: [] });
+    expect(await (await fetch(`${base}/api/rooms/${other}/translate`)).json()).toEqual({ available: true });
+    expect((await send("PUT", "/translate", { auto: false })).body).toEqual({ available: true });
+    expect((await send("PUT", "/translate", { auto: "yes" })).status).toBe(400);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it("wants only new messages from others in another language that hold words", async () => {
+    await send("PUT", "/translate", { auto: true });
+    const wanted = [say("새 메시지예요."), say("봇도 끝냈어요.", { kind: "bot", id: "b1", name: "Helper" })];
+    const left = [
+      entryId, say("Already in English."), say("```\nconst 값 = 1;\n```"), say("https://example.com/한국어"), say("👍🎉"),
+      joined ? say("제가 쓴 글이에요.", { kind: "person", id: "me", name: "Viewer" }) : say("제가 쓴 글이에요.", { kind: "host", id: "host", name: "Host" }),
+    ];
+    expect((await look([...wanted, ...left])).body).toEqual({ lines: {}, wanted });
+    answerAll();
+    expect(Object.keys((await translateNew([...wanted, ...left])).body.lines)).toEqual(wanted);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("translates several messages in one ask, once for all of a person's devices", async () => {
+    await send("PUT", "/translate", { auto: true });
+    const ids = Array.from({ length: 5 }, (_, index) => say(`${index + 1}번 준비 끝났어요.`));
+    answerAll();
+    const [pc, phone, tap] = await Promise.all([translateNew(ids), translateNew(ids), send("POST", `/entries/${ids[2]}/translate`, { lang: "en" })]);
+    const lines = Object.fromEntries(ids.map((id, index) => [id, { text: `Ready ${index + 1}`, shown: true }]));
+    expect(pc!.body).toEqual({ lines });
+    expect(phone!.body).toEqual({ lines });
+    expect(tap!.body.text).toBe("Ready 3");
+    const asked = generateText.mock.calls.map(([prompt]) => String(prompt)).join("\n");
+    for (let index = 1; index <= 5; index++) expect(asked.split(`${index}번 준비`)).toHaveLength(2);
+    expect(generateText.mock.calls.length).toBeLessThanOrEqual(2);
+    generateText.mockClear();
+    expect((await look(ids)).body).toEqual({ lines, wanted: [] });
+    expect((await translateNew(ids)).body).toEqual({ lines });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it("asks again alone for a message whose answer is missing or still the source", async () => {
+    await send("PUT", "/translate", { auto: true });
+    const ids = [say("1번 준비 끝났어요."), say("2번 준비 끝났어요.")];
+    let first = true;
+    answerAll((text) => { if (text.includes("2번") && first) { first = false; return text; } return `Ready ${text[0]}`; });
+    expect((await translateNew(ids)).body.lines).toEqual({ [ids[0]!]: { text: "Ready 1", shown: true }, [ids[1]!]: { text: "Ready 2", shown: true } });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the messages as they were when the AI is out of usage", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await send("PUT", "/translate", { auto: true });
+    const ids = [say("하나 끝났어요."), say("둘 끝났어요."), say("셋 끝났어요.")];
+    generateText.mockRejectedValue(new Error("You've hit your usage limit"));
+    expect(await translateNew(ids)).toEqual({ status: 200, body: { lines: {} } });
+    expect(generateText).toHaveBeenCalledTimes(1);
+    generateText.mockReset().mockResolvedValue("One is done.");
+    expect((await send("POST", `/entries/${ids[0]}/translate`, { lang: "en" })).body).toEqual({ text: "One is done." });
+  });
+
+  /** An AI that answers only the first message of a shared ask, and holds the second one's own ask until `finish`. */
+  const answersFirst = () => {
+    const asks: string[] = [];
+    let finish!: () => void;
+    const held = new Promise<string>((resolve) => { finish = () => resolve("Ready 2"); });
+    generateText.mockImplementation(async (...args: unknown[]) => {
+      const prompt = String(args[0]);
+      const tag = /<(m_[a-f0-9]+_0)>/.exec(prompt)?.[1];
+      const line = /\d번/.exec(prompt)![0];
+      asks.push(tag ? "all" : line);
+      return tag ? `<${tag}>Ready 1</${tag}>` : line === "2번" ? held : `Ready ${line[0]}`;
+    });
+    return { asks, finish, second: () => vi.waitFor(() => expect(asks).toEqual(["all", "2번"])) };
+  };
+  const threeLines = async () => {
+    await send("PUT", "/translate", { auto: true });
+    return [1, 2, 3].map((each) => say(`${each}번 준비 끝났어요.`));
+  };
+  const tapLine = (id: string) => send("POST", `/entries/${id}/translate`, { lang: "en" });
+
+  it("asks once for each line left out of a shared answer, also when someone taps it meanwhile", async () => {
+    const ids = await threeLines();
+    const { asks, finish, second } = answersFirst();
+    const all = translateNew(ids);
+    await second();
+    expect(await tapLine(ids[2]!)).toEqual({ status: 200, body: { text: "Ready 3" } });
+    const tap = tapLine(ids[1]!);
+    await send("GET", "/translate");
+    finish();
+    expect(await tap).toEqual({ status: 200, body: { text: "Ready 2" } });
+    expect((await all).body.lines).toEqual(Object.fromEntries(ids.map((id, index) => [id, { text: `Ready ${index + 1}`, shown: true }])));
+    expect(asks).toEqual(["all", "2번", "3번"]);
+  });
+
+  it("gives a tap the line's own answer when the shared answer it waited for left the line out", async () => {
+    const ids = (await threeLines()).slice(0, 2);
+    let answer!: () => void;
+    generateText.mockImplementationOnce((...args: unknown[]) => new Promise((resolve) => {
+      const tag = /<(m_[a-f0-9]+_0)>/.exec(String(args[0]))![1]!;
+      answer = () => resolve(`<${tag}>Ready 1</${tag}>`);
+    })).mockResolvedValue("Ready 2");
+    const all = translateNew(ids);
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(1));
+    const tap = tapLine(ids[1]!);
+    await send("GET", "/translate");
+    answer();
+    expect(await tap).toEqual({ status: 200, body: { text: "Ready 2" } });
+    expect((await all).body.lines[ids[1]!]).toEqual({ text: "Ready 2", shown: true });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for no further line once Auto is off, except one somebody tapped", async () => {
+    for (const tapped of [false, true]) {
+      const ids = await threeLines();
+      const { asks, finish, second } = answersFirst();
+      const all = translateNew(ids);
+      await second();
+      const tap = tapped ? tapLine(ids[2]!) : null;
+      await send("GET", "/translate");
+      await send("PUT", "/translate", { auto: false });
+      finish();
+      await all;
+      expect((await tap)?.body.text).toBe(tapped ? "Ready 3" : undefined);
+      expect(asks).toEqual(tapped ? ["all", "2번", "3번"] : ["all", "2번"]);
+    }
+  });
+
+  /** Two taps that keep both places of the AI until `free`; every other ask is answered at once. */
+  const fullAi = async () => {
+    const held = [say("7번 먼저예요."), say("8번 먼저예요.")];
+    let free!: () => void;
+    const wait = new Promise<void>((resolve) => { free = resolve; });
+    answerAll();
+    const answer = generateText.getMockImplementation()!;
+    generateText.mockImplementation(async (...args: unknown[]) => { if (/[78]번/.test(String(args[0]))) await wait; return answer(...args); });
+    const taps = held.map(tapLine);
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(2));
+    return { asked: () => generateText.mock.calls.slice(2).map(([prompt]) => String(prompt).match(/\d번/g)), free: async () => { free(); await Promise.all(taps); } };
+  };
+
+  it("asks nothing for lines still waiting for their turn when Auto goes off, except one somebody tapped", async () => {
+    for (const tapped of [false, true]) {
+      generateText.mockReset();
+      const ids = await threeLines();
+      const { asked, free } = await fullAi();
+      const all = translateNew(ids);
+      await send("GET", "/translate");
+      const tap = tapped ? tapLine(ids[1]!) : null;
+      await send("GET", "/translate");
+      await send("PUT", "/translate", { auto: false });
+      await free();
+      expect((await all).body.lines).toEqual(tapped ? { [ids[1]!]: { text: "Ready 2", shown: true } } : {});
+      expect((await tap)?.body.text).toBe(tapped ? "Ready 2" : undefined);
+      expect(asked()).toEqual(tapped ? [["2번"]] : []);
+    }
+  });
+
+  it("asks nothing for a waiting line somebody set back to its original once Auto goes off, also after a tap", async () => {
+    for (const tapped of [false, true]) {
+      generateText.mockReset();
+      const ids = await threeLines();
+      const { asked, free } = await fullAi();
+      const all = translateNew(ids);
+      await send("GET", "/translate");
+      const tap = tapped ? tapLine(ids[1]!) : null;
+      await send("PUT", `/entries/${ids[1]!}/translate`, { lang: "en", shown: false });
+      await send("PUT", "/translate", { auto: false });
+      await free();
+      await tap;
+      expect((await all).body.lines).toEqual({});
+      expect(asked()).toEqual([]);
+    }
+  });
+
+  it("leaves a line translated while the others waited for their turn out of the question, each answer on its own line", async () => {
+    const ids = await threeLines();
+    const { asked, free } = await fullAi();
+    const all = translateNew(ids);
+    await send("GET", "/translate");
+    (joined ? saveJoinedTranslation : saveRoomTranslation)(roomId, ids[0]!, "en", "Saved 1", false);
+    await free();
+    expect((await all).body.lines).toEqual({
+      [ids[0]!]: { text: "Saved 1", shown: false }, [ids[1]!]: { text: "Ready 2", shown: true }, [ids[2]!]: { text: "Ready 3", shown: true },
+    });
+    expect(asked()).toEqual([["2번", "3번"]]);
+  });
+
+  it("asks for no line that was translated meanwhile, and leaves that one as it is", async () => {
+    const ids = await threeLines();
+    const { asks, finish, second } = answersFirst();
+    const all = translateNew(ids);
+    await second();
+    (joined ? saveJoinedTranslation : saveRoomTranslation)(roomId, ids[2]!, "en", "Saved 3", false);
+    finish();
+    expect((await all).body.lines[ids[2]!]).toEqual({ text: "Saved 3", shown: false });
+    expect(asks).toEqual(["all", "2번"]);
+  });
+
+  it("keeps Show original chosen while the line was being translated, also after a restart", async () => {
+    const ids = await threeLines();
+    const { finish, second } = answersFirst();
+    const all = translateNew(ids);
+    await second();
+    for (const id of ids.slice(1)) await send("PUT", `/entries/${id}/translate`, { lang: "en", shown: false });
+    finish();
+    const lines = Object.fromEntries(ids.map((id, index) => [id, { text: `Ready ${index + 1}`, shown: index === 0 }]));
+    expect((await all).body.lines).toEqual(lines);
+    restart();
+    expect((await look(ids)).body.lines).toEqual(lines);
+    await tapLine(ids[1]!);
+    expect((await look(ids)).body.lines[ids[1]!]!.shown).toBe(true);
+  });
+
+  /** Opens the chat as a window does: what is saved, then what Auto translate still wants. */
+  const openChat = async (ids: string[], lang = "ko") => {
+    const { wanted } = (await look(ids, lang)).body;
+    if (wanted?.length) await translateNew(wanted, lang);
+    return generateText.mock.calls.length;
+  };
+
+  it("asks once for lines the AI gives back unchanged, not each time the chat opens", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await send("PUT", "/translate", { auto: true });
+    const ids = [say("git pull"), say("Zoom"), say("npm run build:all")];
+    answerAll((text) => text.replace("\n</message>", ""));
+    const asks = await openChat(ids);
+    restart();
+    expect([await openChat(ids), await openChat(ids), await openChat([ids[1]!])]).toEqual([asks, asks, asks]);
+    expect((await look(ids, "ko")).body).toEqual({ lines: {}, wanted: [] });
+    generateText.mockReset().mockResolvedValue("깃 풀");
+    expect((await send("POST", `/entries/${ids[0]}/translate`, { lang: "ko" })).body).toEqual({ text: "깃 풀" });
+    expect((await look(ids, "ko")).body.lines).toEqual({ [ids[0]!]: { text: "깃 풀", shown: true } });
+  });
+
+  it("asks no more for a line given back unchanged while a later line is still being asked", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await send("PUT", "/translate", { auto: true });
+    const ids = [say("First step"), say("git pull"), say("Last step")];
+    let finish!: () => void;
+    const held = new Promise<string>((resolve) => { finish = () => resolve("마지막"); });
+    generateText.mockImplementation(async (...args: unknown[]) => {
+      const tag = /<(m_[a-f0-9]+_0)>/.exec(String(args[0]))?.[1];
+      return tag ? `<${tag}>처음</${tag}>` : String(args[0]).includes("git pull") ? "git pull" : held;
+    });
+    const all = translateNew(ids, "ko");
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(4));
+    const asks = await openChat([ids[1]!]);
+    finish();
+    await all;
+    expect([asks, await openChat(ids)]).toEqual([4, 4]);
+  });
+
+  it.each(["You've hit your usage limit", "request timed out", "fetch failed"])("asks again later for a line that met: %s", async (message) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await send("PUT", "/translate", { auto: true });
+    const ids = [say("git pull")];
+    generateText.mockResolvedValueOnce("git pull").mockRejectedValue(new Error(message));
+    await openChat(ids);
+    generateText.mockReset().mockResolvedValue("I can only translate chat messages");
+    await openChat(ids);
+    generateText.mockReset().mockResolvedValue("깃 풀");
+    expect(await openChat(ids)).toBe(1);
+    expect((await look(ids, "ko")).body.lines).toEqual({ [ids[0]!]: { text: "깃 풀", shown: true } });
+  });
+
+  it("never asks more than it has to", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await send("PUT", "/translate", { auto: true });
+    const count = async (work: () => Promise<number | void>) => { generateText.mockClear(); await work(); return generateText.mock.calls.length; };
+    const three = (text: string) => [1, 2, 3].map((each) => say(`${text} ${each}`));
+    const thrice = (ids: string[]) => async () => { for (let open = 0; open < 3; open++) await openChat(ids); };
+    generateText.mockImplementation(async (...args: unknown[]) => {
+      const tag = /<(m_[a-f0-9]+_0)>/.exec(String(args[0]))?.[1];
+      return tag ? `<${tag}>하나 끝` + `</${tag}>` : "모두 끝";
+    });
+    const oneAnswered = await count(() => openChat(three("Launch step")));
+    answerAll((text) => text.replace("\n</message>", ""));
+    const unchanged = await count(thrice(three("git pull")));
+    answerAll((text) => text.includes("3") ? text.replace("\n</message>", "") : "끝났어요");
+    const oneUnchanged = await count(thrice(three("Review step")));
+    answerAll(() => "끝났어요");
+    const oneByOne = await count(async () => { for (let each = 0; each < 10; each++) await openChat([say(`Ship part ${each}`)]); });
+    expect({ oneAnswered, unchanged, oneUnchanged, oneByOne }).toEqual({ oneAnswered: 3, unchanged: 2, oneUnchanged: 3, oneByOne: 10 });
+  });
+
+  it("refuses ids and switches it does not know", async () => {
+    for (const ids of [undefined, "x", ["../x"], Array.from({ length: 101 }, (_, index) => `e${index}`)]) expect((await send("POST", "/translate", { lang: "en", ids })).status).toBe(400);
+    expect((await send("POST", "/translate", { lang: "fr", ids: [entryId] })).status).toBe(400);
+    expect((await send("PUT", `/entries/${entryId}/translate`, { lang: "en" })).status).toBe(400);
+    expect((await send("PUT", "/entries/nobody/translate", { lang: "en", shown: false })).status).toBe(404);
+  });
+});
+
+it("starts Auto translate now in a joined group whose lines are not here yet", async () => {
+  saveJoined(roomId, "unreachable.example", { id: "me", name: "Viewer" }, "private-guest-key");
+  const send = async (method: string, body: { auto: boolean } | { lang: string; ids: string[] }) => (await fetch(`${base}/api/joined/rooms/${roomId}/translate`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
+  expect(await send("PUT", { auto: true })).toEqual({ available: true, auto: true });
+  const author = { kind: "person" as const, id: "p1", name: "Author" };
+  addJoinedEntries(roomId, [
+    { seq: 1, id: "before", at: Date.now() - 60_000, author, text: "예전에 끝난 일이에요." },
+    { seq: 2, id: "after", at: Date.now() + 60_000, author, text: "방금 시작한 일이에요." },
+  ]);
+  expect(await send("POST", { lang: "en", ids: ["before", "after"] })).toEqual({ lines: {}, wanted: ["after"] });
+});
+
+describe("a bot's local bubble", () => {
+  it("is not asked for once its words changed", async () => {
+    groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";
+    const bubbles = [1, 2, 3].map((each): Message => ({ id: `b${each}`, role: "bot", kind: "text", at: Date.now() + 60_000, text: `${each}번 준비 끝났어요.`, from: { botId: "b1", name: "Helper", color: "blue" } }));
+    messages.set("held-thread", bubbles);
+    roomTranslations.setAuto(roomId, Date.now());
+    const asks: string[] = [];
+    let finish!: (text: string) => void;
+    generateText.mockImplementation(async (...args: unknown[]) => {
+      const tag = /<(m_[a-f0-9]+_0)>/.exec(String(args[0]))?.[1];
+      asks.push(tag ? "all" : /\d번/.exec(String(args[0]))![0]);
+      return tag ? `<${tag}>Ready 1</${tag}>` : asks.length === 2 ? new Promise((resolve) => { finish = resolve; }) : "Ready 3";
+    });
+    const all = fetch(`${base}/api/rooms/${roomId}/translate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lang: "en", auto: true, ids: ["m-b1", "m-b2", "m-b3"] }) });
+    await vi.waitFor(() => expect(asks).toEqual(["all", "2번"]));
+    bubbles[2]!.text = "3번 내용을 수정했어요.";
+    finish("Ready 2");
+    expect(await (await all).json()).toEqual({ lines: { "m-b1": { text: "Ready 1", shown: true }, "m-b2": { text: "Ready 2", shown: true } } });
+    expect(asks).toEqual(["all", "2번"]);
+  });
+
+  it("is looked up as one row, without loading its chat", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
+    onTestFinished(closeMessageDb);
+    const from = { botId: "b1", name: "Helper", color: "blue" };
+    const rows = Array.from({ length: 300 }, (_, index): Message => ({ id: `row${index}`, parentId: index ? `row${index - 1}` : null, role: "bot", kind: "text", at: index + 1, text: `${index}번 끝났어요.`, from }));
+    replaceThread("long-thread", rows, "row299");
+    Object.assign(store, { groups: [{ hosted: { roomId }, memberIds: [], threadId: "long-thread" }] });
+    roomTranslations.setAuto(roomId, 0);
+    const answer = { writeHead: vi.fn(), end: vi.fn() };
+    const req = Readable.from([Buffer.from(JSON.stringify({ lang: "en", ids: ["m-row299", "m-row5", "m-gone"] }))]);
+    await translate!.translateRoute(req, answer, "POST", `/api/rooms/${roomId}/translate`, { store, instances, hostName: "Edward" });
+    expect(JSON.parse(answer.end.mock.calls[0]![0])).toEqual({ lines: {}, wanted: ["m-row299", "m-row5"] });
+    expect(store.loaded("long-thread")).toBe(false);
+  });
+
+  it("drops its remembered translation when its words change", async () => {
+    groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";
+    const bubble: Message = { id: "edited", role: "bot", kind: "text", at: Date.now(), text: "준비를 모두 마쳤어요.", from: { botId: "b1", name: "Helper", color: "blue" } };
+    messages.set("held-thread", [bubble]);
+    const look = async () => (await fetch(`${base}/api/rooms/${roomId}/translate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lang: "en", ids: ["m-edited"] }) })).json();
+    await call(`/api/rooms/${roomId}/entries/m-edited/translate`);
+    expect(await look()).toHaveProperty("lines", { "m-edited": { text: "The launch is ready.", shown: true } });
+    bubble.text = "내용을 수정했어요.";
+    expect(await look()).toHaveProperty("lines", {});
+  });
+});
+
+describe("an answer that can't be shown", () => {
+  const post = (text: string, people: readonly string[], joined = false) => {
+    for (const name of people) addPerson(roomId, name, []);
+    entryId = appendRoomEntry(roomId, { author: { kind: "person", id: "p1", name: "Author" }, text }).id;
+    if (!joined) return hostPath();
+    saveJoined(roomId, "unreachable.example", { id: "me", name: "Viewer" }, "private-guest-key");
+    setJoinedState(roomId, { version: 1, roomName: "Title", instructions: "", host: "Host", me: { id: "me", name: "Viewer" }, people: people.map((name, index) => ({ id: `p${index + 2}`, name })), bots: [] });
+    addJoinedEntries(roomId, [{ seq: 1, id: entryId, at: Date.now(), author: { kind: "person", id: "p1", name: "Author" }, text }]);
+    return joinedPath();
+  };
+  const nextAi = (answer: (...args: unknown[]) => Promise<string>) => {
+    const next = vi.fn(answer);
+    instances.push({ driverKind: "grokAgent", enabled: true, generateText: next });
+    return next;
+  };
+  const savedTexts = (joined: boolean, text: string, people: readonly string[], lang = "en") => {
+    const names = protectTranslationNames(text, people);
+    return (joined ? joinedTranslation : roomTranslation)(roomId, entryId, names.hasNames ? `${lang}:names-v1:${names.cacheKey}` : lang);
+  };
+
+  it.each([false, true])("shows and saves a translation that names a repeated person once: joined=%s", async (joined) => {
+    const row = sample("repeat-left-out");
+    const path = post(plain(row.source), row.people, joined);
+    generateText.mockImplementation(answering(row));
+    expect(await call(path)).toEqual({ status: 200, body: { text: plain(row.answer) } });
+    expect((await call(path)).body).toEqual({ text: expect.stringContaining("will appear on your PC once synced") });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["complete", "three-people"])("still shows the %s sample from one ask", async (kind) => {
+    const row = sample(kind);
+    const path = post(plain(row.source), row.people);
+    generateText.mockImplementation(answering(row));
+    expect(await call(path)).toEqual({ status: 200, body: { text: plain(row.answer) } });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("asks again when the answer is the Korean source: joined=%s", async (joined) => {
+    const good = sample("complete");
+    const path = post(plain(good.source), good.people, joined);
+    generateText.mockImplementationOnce(answering(sample("untranslated"))).mockImplementation(answering(good));
+    expect(await call(path)).toEqual({ status: 200, body: { text: plain(good.answer) } });
+    expect(savedTexts(joined, plain(good.source), good.people)).toBe(plain(good.answer));
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["en", "감사합니다"], ["en", "Summer BeachWalk album 확인했어요"], ["en", "내일 오전/오후 모두 가능해요"],
+    ["ko", "HELLO"],
+    ["ko", "Launch is ready"], ["ko", "Please check the 폴더 again"],
+  ])("never shows or saves the source as its own %s translation: %s", async (lang, text) => {
+    const path = post(text, []);
+    generateText.mockResolvedValue(text);
+    expect(await call(path, lang)).toEqual({ status: 502, body: { error: "translation failed" } });
+    expect(savedTexts(false, text, [], lang)).toBeUndefined();
+    generateText.mockResolvedValue(lang === "en" ? "All done" : "모두 끝났어요");
+    expect((await call(path, lang)).status).toBe(200);
+  });
+
+  it.each([
+    ["en", "이서연"], ["en", "@이서연님"], ["en", "https://example.com/출시/준비"], ["en", "`준비()`"], ["en", "C:\\사진\\바다"], ["en", "보고서.pdf"],
+    ["en", "ㅋㅋㅋㅋ"], ["ko", "https://example.com/launch"], ["ko", "Mina Park"], ["ko", "`npm test`"], ["ko", "12:30 👍"], ["ko", "OK, LGTM"],
+  ])("keeps a line with nothing to translate for %s in one ask: %s", async (lang, text) => {
+    const path = post(text, ["이서연", "Mina Park"]);
+    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).match(/<message>\n([\s\S]*)\n<\/message>/)![1]!);
+    expect(await call(path, lang)).toEqual({ status: 200, body: { text } });
+    expect((await call(path, lang)).status).toBe(200);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again with the names hidden when a person is left out, then shows what comes", async () => {
+    const path = post("이서연님, 파일 보냈어요.", ["이서연"]);
+    generateText.mockResolvedValue("I sent the file.");
+    expect(await call(path)).toEqual({ status: 200, body: { text: "I sent the file." } });
+    const prompts = generateText.mock.calls.map(([prompt]) => String(prompt));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("이서연");
+    expect(prompts[1]).not.toContain("이서연");
+    expect(prompts[1]).toMatch(/<name_[a-f0-9]{16}_0\/>님, 파일 보냈어요\./);
+  });
+
+  it("puts a hidden name back exactly", async () => {
+    const path = post("이서연님, 파일 보냈어요.", ["이서연"]);
+    generateText.mockResolvedValueOnce("Seoyeon, I sent the file.")
+      .mockImplementation(async (...args: unknown[]) => `${/<name_[a-f0-9]+_0\/>/.exec(String(args[0]))?.[0]}, I sent the file.`);
+    expect(await call(path)).toEqual({ status: 200, body: { text: "이서연, I sent the file." } });
+  });
+
+  it("never shows the romanized sample", async () => {
+    const { source, people, answer } = samples.respelled;
+    const path = post(source, people);
+    generateText.mockResolvedValue(answer);
+    expect((await call(path)).status).toBe(502);
+    expect(savedTexts(false, source, people)).toBeUndefined();
+  });
+
+  it.each([
+    ["en", "이서연님, 끝났어요. 이서연님 PC에 보여요.", "이서연", "It is done. It shows on Seo-yeon's PC."],
+    ["ko", "Edward, it is done. It shows on Edward's PC.", "Edward", "끝났어요. 에드워드님 PC에 보여요."],
+  ])("refuses a second mention respelled in %s", async (lang, text, name, rest) => {
+    const path = post(text, [name]);
+    generateText.mockImplementationOnce(async (...args: unknown[]) => `${/<name_[^>]+>[^<]+<\/name_[^>]+>/.exec(String(args[0]))![0]}, ${rest}`)
+      .mockResolvedValue(`${name}: ${lang === "en" ? "all done." : "모두 끝났어요."}`);
+    expect(await call(path, lang)).toEqual({ status: 200, body: { text: `${name}: ${lang === "en" ? "all done." : "모두 끝났어요."}` } });
+  });
+
+  it.each([
+    ["Account text rate limit", 1], ["Claude Code is not logged in", 1], ["API Error: 529 overloaded_error", 2],
+  ])("moves to the next signed-in AI in the same tap after: %s", async (message, asks) => {
+    generateText.mockRejectedValue(new Error(message));
+    const next = nextAi(async () => "Launch prep is done.");
+    expect(await call(hostPath())).toEqual({ status: 200, body: { text: "Launch prep is done." } });
+    expect(generateText).toHaveBeenCalledTimes(asks);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves to the next AI after two answers it can't show", async () => {
+    generateText.mockResolvedValue("출시 준비 끝났어요.");
+    const next = nextAi(async () => "Launch prep is done.");
+    expect((await call(hostPath())).body).toEqual({ text: "Launch prep is done." });
+    expect(generateText).toHaveBeenCalledTimes(2);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a busy AI a second try when it is the only one", async () => {
+    generateText.mockRejectedValueOnce(new Error("503 Service Unavailable"));
+    expect((await call(hostPath())).body).toEqual({ text: "The launch is ready." });
+  });
+
+  it.each([[403, 1], [429, 1], [503, 2]])("falls back from the saved Gemini key to a signed-in AI after HTTP %i", async (status, asks) => {
+    key = "saved-key";
+    const real = globalThis.fetch;
+    const google = vi.fn(async () => new Response("{}", { status }));
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => input.startsWith(base) ? real(input, init) : google());
+    expect(await call(hostPath())).toEqual({ status: 200, body: { text: "The launch is ready." } });
+    expect(google).toHaveBeenCalledTimes(asks);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nobody else once the thirty seconds are over", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const next = nextAi(async () => "late");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    generateText.mockImplementation((...args: unknown[]) => new Promise((_resolve, reject) => {
+      // SAFETY: every ask carries the tap's abort signal in its options.
+      (args[1] as { signal: AbortSignal }).signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }));
+    const pending = call(hostPath());
+    await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(1));
+    vi.advanceTimersByTime(30_000);
+    expect((await pending).status).toBe(502);
+    expect(next).not.toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join("\n")).toContain('"code":"timeout"');
+  });
+
+  it.each([false, true])("fetches a real translation over an untranslated one saved earlier: joined=%s", async (joined) => {
+    const row = sample("complete");
+    const text = plain(row.source);
+    const path = post(text, row.people, joined);
+    const lang = `en:names-v1:${protectTranslationNames(text, row.people).cacheKey}`;
+    (joined ? saveJoinedTranslation : saveRoomTranslation)(roomId, entryId, lang, text);
+    generateText.mockRejectedValueOnce(new Error("offline"));
+    expect((await call(path)).status).toBe(502);
+    generateText.mockImplementation(answering(row));
+    expect((await call(path)).body).toEqual({ text: plain(row.answer) });
+    expect((await call(path)).body).toEqual({ text: plain(row.answer) });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a good translation saved earlier", async () => {
+    saveRoomTranslation(roomId, entryId, "en", "Launch prep is finished.");
+    expect((await call(hostPath())).body).toEqual({ text: "Launch prep is finished." });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it("logs why each answer was refused, with no text or names", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const path = post("이서연님, 파일 보냈어요.", ["이서연"]);
+    generateText.mockResolvedValue("이서연님, 파일 보냈어요.");
+    nextAi(async () => { throw new Error("private provider detail for 이서연: 429 usage limit reached"); });
+    expect((await call(path)).status).toBe(502);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0]![0]);
+    expect(JSON.parse(line.replace("[room-translate] ", ""))).toEqual({
+      result: "failed", lang: "en", code: "limit", ms: expect.any(Number),
+      tries: [{ ai: "claudeAgent", code: "untranslated" }, { ai: "claudeAgent", code: "untranslated" }, { ai: "grokAgent", code: "limit" }],
+    });
+    expect(line).not.toMatch(/이서연|파일|private/);
   });
 });
 

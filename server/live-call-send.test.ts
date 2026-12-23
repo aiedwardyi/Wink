@@ -53,6 +53,23 @@ it("an idle order starts a turn with the call tag and the same text", async () =
   expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined }]);
 });
 
+it("keeps a reviewed send through queue drain without accepting reply evidence from the caller", async () => {
+  const h = harness();
+  h.busy();
+  const sendId = "openai-" + crypto.randomUUID();
+  const call = { ...CALL, order: true };
+  const spoof = { voiceAnswer: { answerIds: ["old"] }, replySource: "final_answer", replyTurnId: "old" };
+  const { data } = await h.send({ text: "How many?", sendId, deliver: "after", call: { ...call, ...spoof }, ...spoof });
+  h.store.setActivity(h.bot.id, "idle");
+  const run = vi.fn();
+  drainSteeredMessages(h.store, run);
+  const row = h.last();
+  expect(row).toMatchObject({ sendId, queueId: data.queueId, text: "How many?" });
+  expect(row.call).toEqual(call);
+  expect(JSON.stringify(row)).not.toMatch(/voiceAnswer|replySource|replyTurnId/);
+  expect(run).toHaveBeenCalledWith(h.bot.id, h.bot.threadId, row.text, row, [row.id]);
+});
+
 it("a steered order keeps the tag; the steer prompt is byte-identical", async () => {
   const h = harness();
   h.busy();

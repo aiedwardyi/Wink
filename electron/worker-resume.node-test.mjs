@@ -311,6 +311,9 @@ test("a successful replacement keeps its claim", (t) => {
   assert.equal(f.runs.claim(row.id), false);
 });
 
+// Opening a pane first files it under a chat; the launch is the second call.
+const filed = (launch, filings = []) => (input) => input.mode === "pane" ? (filings.push(input), { kind: "pane" }) : launch(input);
+
 for (const failure of ["launch", "start", "hold"]) {
   test(`${failure} releases a claimed recovery durably before retry`, async (t) => {
     const row = record();
@@ -319,13 +322,13 @@ for (const failure of ["launch", "start", "hold"]) {
     let launches = 0;
     const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
       paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3,
-      workerLaunch: async () => {
+      workerLaunch: filed(async () => {
         launches++;
         assert.ok(JSON.parse(fs.readFileSync(f.file, "utf8"))[0].recovery?.claimedAt);
         if (failure === "launch") throw new Error("launch failed");
         if (failure === "hold") return { kind: "hold", hold: "usage low" };
         return { kind: "managed", executable: "codex", args: [], environment: {}, account: { id: "codex", generation: 0 } };
-      },
+      }),
       loadPty: () => ({ spawn() { throw new Error("start failed"); } }),
     });
     t.after(() => host.dispose());
@@ -367,11 +370,11 @@ test("zero-account recovery claims its run and resumes it in the same unrouted p
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT, workerAccountsEnabled: false,
     paneRuns: f.runs, platform: "win32", env: { PATH: "C:/fixture/bin", CLAUDE_CONFIG_DIR: "C:/fixture/claude" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh", binDir: "C:/bin" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       inputs.push(input);
       return { kind: "unrouted", executable: "claude", args: ["--model", "fixture", "-r", row.session.nativeId, NUDGE], workerSettings: true, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }),
     loadPty: () => ({ spawn(_shell, args, options) {
       const child = { args, options, writes: [], onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write(text) { this.writes.push(text); }, resize() {}, kill() {} };
       children.push(child);
@@ -400,15 +403,16 @@ test("managed recovery preserves teacher and binds a new pane, generation and fr
   const row = record("claude");
   const f = fixture(t, [row]);
   const children = [];
+  const filings = [];
   const owner = { id: 1, isDestroyed: () => false, send() {} };
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       assert.equal(input.resume.nativeId, row.session.nativeId);
       return { kind: "managed", executable: "claude", args: ["-r", row.session.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }, filings),
     loadPty: () => ({ spawn(_shell, _args, options) {
       const child = { options, onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write() {}, resize() {}, kill() {} };
       children.push(child);
@@ -418,6 +422,7 @@ test("managed recovery preserves teacher and binds a new pane, generation and fr
   t.after(() => host.dispose());
   const pane = await host.openForBot(row.botId, { label: row.label, cwd: ROOT, command: "claude" }, row);
   assert.notEqual(pane.sessionId, row.id);
+  assert.deepEqual(filings.map((pane) => [pane.paneId, pane.recoveredFrom]), [[pane.sessionId, row.id]]);
   assert.equal(children[0].options.env.ORBIT_TEACHER, "teacher");
   assert.equal(host.workerResumeStatus(pane.sessionId), "pending");
   const env = children[0].options.env;
@@ -438,11 +443,11 @@ test("a recovered BLOCKED worker launches with its question", async (t) => {
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       inputs.push(input);
       return { kind: "managed", executable: "claude", args: ["-r", row.session.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }),
     loadPty: () => ({ spawn() { return { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} }; } }),
   });
   t.after(() => host.dispose());
@@ -451,16 +456,58 @@ test("a recovered BLOCKED worker launches with its question", async (t) => {
   assert.equal(JSON.parse(fs.readFileSync(f.file, "utf8")).find((run) => run.id === pane.sessionId).blocked, "FIX-B which key?");
 });
 
+for (const cancel of [false, true]) {
+  test(`a recovery asked for while its AI updates waits for the update, then resumes (cancelled: ${cancel})`, async (t) => {
+    const row = record("codex");
+    const f = fixture(t, [row]);
+    const owner = { id: 1, isDestroyed: () => false, send() {} };
+    const children = [];
+    const inputs = [];
+    let finish;
+    const update = new Promise((resolve) => { finish = resolve; });
+    const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
+      paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
+      mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
+      workerLaunch: filed(async (input) => {
+        inputs.push(input);
+        if (!input.wait) return { kind: "updating" };
+        await update;
+        return { kind: "managed", executable: "codex", args: ["resume", row.session.nativeId, NUDGE], environment: {}, account: { id: "codex", generation: 0 },
+          session: { engine: "codex", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
+      }),
+      loadPty: () => ({ spawn() {
+        const child = { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} };
+        children.push(child);
+        return child;
+      } }),
+    });
+    t.after(() => host.dispose());
+    const opening = host.openForBot(row.botId, { label: row.label, cwd: ROOT, command: "codex" }, row);
+    while (inputs.length < 2) await Promise.race([opening, new Promise((resolve) => setImmediate(resolve))]);
+    assert.deepEqual(inputs.map((input) => [input.resume.nativeId, input.wait]), [[row.session.nativeId, undefined], [row.session.nativeId, true]]);
+    if (cancel) host.dispose();
+    finish();
+    if (cancel) {
+      await assert.rejects(opening, /shutting down/);
+      assert.equal(children.length, 0);
+      assert.equal(f.runs.claim(row.id), true);
+    } else {
+      assert.ok((await opening).sessionId);
+      assert.equal(children.length, 1);
+    }
+  });
+}
+
 function gatedRecovery(t, count, freeMemory) {
   const rows = Array.from({ length: count }, (_, index) => record("claude", { label: `W${index + 1}` }));
   const f = fixture(t, rows);
-  const g = { ...f, rows, children: [], warnings: [], clock: 0, opens: 0 };
+  const g = { ...f, rows, children: [], clock: 0, opens: 0 };
   const owner = { id: 1, isDestroyed: () => false, send() {} };
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT, now: () => g.clock,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => freeMemory(g), setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => ({ kind: "managed", executable: "claude", args: ["-r", input.resume.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
-      session: { engine: "claude", nativeId: input.resume.nativeId, launchGeneration: randomUUID(), template: input.resume.template } }),
+    workerLaunch: filed(async (input) => ({ kind: "managed", executable: "claude", args: ["-r", input.resume.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
+      session: { engine: "claude", nativeId: input.resume.nativeId, launchGeneration: randomUUID(), template: input.resume.template } })),
     loadPty: () => ({ spawn() {
       const child = { onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write() {}, resize() {}, kill() {} };
       g.children.push(child);
@@ -469,40 +516,33 @@ function gatedRecovery(t, count, freeMemory) {
   });
   t.after(() => host.dispose());
   g.options = { ...f.options, wait: async (ms) => { f.waits.push(ms); g.clock += ms; },
-    host: {
-      async openForBot(...args) {
-        g.opens += 1;
-        const pane = await host.openForBot(...args);
-        if (pane.warning) g.warnings.push(pane.warning);
-        return pane;
-      },
-      workerResumeStatus: () => "resumed", closeForBot: (...args) => host.closeForBot(...args),
-    } };
+    host: { openForBot: (...args) => { g.opens += 1; return host.openForBot(...args); }, workerResumeStatus: () => "resumed", closeForBot: (...args) => host.closeForBot(...args) } };
   return g;
 }
 
-test("all 16 workers resume on the first attempt even when memory readings lag", async (t) => {
+test("recovered workers refused only while earlier ones load wait for them, and all 16 resume", async (t) => {
   assert.ok(recovery);
   // The reading lags: no resumed worker has loaded yet, so it stays at 6 GB.
   const g = gatedRecovery(t, 16, () => 6 * 1024 ** 3);
   await recovery.recoverWorkers(g.options);
   assert.equal(g.children.length, 16);
-  assert.equal(g.opens, 16);
-  assert.equal(g.clock, 30_000);
-  assert.match(g.warnings.at(-1), /Low memory/);
+  assert.equal(g.opens, 16 + 20);
+  assert.equal(g.clock, 70_000);
   assert.equal(g.notes.length, 1);
   assert.equal(g.notes[0].text, `RESUMED: ${g.rows.map((row) => `${row.label} (claude)`).join(", ")}.`);
 });
 
-test("a low-memory warning does not prevent the last worker from resuming", async (t) => {
+test("a recovered worker that still does not fit once the others have loaded is listed with the memory reason", async (t) => {
   assert.ok(recovery);
   const g = gatedRecovery(t, 3, (run) => (1.5 - run.children.length * 0.6) * 1024 ** 3);
   await recovery.recoverWorkers(g.options);
-  assert.equal(g.children.length, 3);
-  assert.equal(g.opens, 3);
-  assert.equal(g.clock, 4_000);
-  assert.match(g.warnings.at(-1), /Low memory \(0\.3 GB free/);
-  assert.equal(g.notes[0].text, "RESUMED: W1 (claude), W2 (claude), W3 (claude).");
+  assert.equal(g.children.length, 2);
+  assert.equal(g.clock, 124_000);
+  const [resumed, heading, listed, guidance] = g.notes[0].text.split("\n");
+  assert.equal(resumed, "RESUMED: W1 (claude), W2 (claude).");
+  assert.match(heading, /^RESTARTED: /);
+  assert.match(listed, /^- W3 \(resume failed: not enough free memory\) \[pane /);
+  assert.match(guidance, /Spawn a FRESH worker to continue, or tell the user\.$/);
   assert.equal(g.runs.restarted().size, 0);
 });
 

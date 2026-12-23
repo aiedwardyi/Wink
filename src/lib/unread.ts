@@ -1,4 +1,5 @@
 import { isShownMessage } from "./shown-message";
+import { isWakeCard } from "../../shared/routine-run";
 import { isVoiceLine, type CallTag } from "../../shared/live-call";
 import { listedGroups } from "./sidebar-order";
 import type { Message } from "../state/store-types";
@@ -12,7 +13,10 @@ export function unreadConversationCount(
   joined: ReadonlyArray<CountedJoinedRoom> = [],
 ): number {
   return bots.filter((bot) => !bot.hidden && bot.unread).length
-    + listedGroups(groups).reduce((count, group) => count + (group.hosted ? unreadReplyCount(group.unread, group.readAt, group.messages ?? []) : Number(Boolean(group.unread))), 0)
+    + listedGroups(groups).reduce((count, group) => {
+      const replies = groupUnreadCount(group);
+      return count + (group.hosted ? replies : Math.min(1, replies));
+    }, 0)
     + joined.reduce((count, room) => count + (room.unread ?? 0), 0);
 }
 
@@ -33,6 +37,33 @@ export function collapsedUnreadCount(
 type CountedMessage = { role?: string; kind?: string; summarized?: boolean; at?: number; call?: CallTag; author?: { kind: string } };
 
 const isReply = (message: CountedMessage) => (message.role === "bot" || message.author?.kind === "person") && message.kind === "text" && !isVoiceLine(message) && isShownMessage(message);
+const readBoundary = (message: CountedMessage, readAt?: number) => readAt === undefined
+  ? message.role === "user" && message.author?.kind !== "person"
+  : (message.at ?? Infinity) <= readAt;
+
+/** Older snapshots can claim an unread solely for a hidden wake. Keep other unread reasons intact. */
+export function groupUnreadCount(group: CountedRoom): number {
+  if (!group.unread) return 0;
+  const messages = group.messages ?? [];
+  let wake = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (readBoundary(message, group.readAt)) {
+      if (group.readAt === undefined) break;
+      // A run can finish after the read marker while its card stays anywhere before it.
+      if (message.kind !== "routine.run" || (message.routineRun?.finishedAt ?? 0) <= group.readAt) continue;
+    }
+    if (isWakeCard(message)) {
+      wake = true;
+      continue;
+    }
+    if (!isShownMessage(message) || message.kind === "compaction" || message.quick) continue;
+    if (message.role === "bot" && message.kind === "text" && !message.text?.trim() && !message.roomFiles?.length) continue;
+    if (message.kind === "activity" && !message.comm && message.tool?.ok !== false && !message.tool?.name.startsWith("error:")) continue;
+    return unreadReplyCount(true, group.readAt, messages);
+  }
+  return wake ? 0 : unreadReplyCount(true, group.readAt, messages);
+}
 
 /** Shown replies since the chat was last read (since your last message for records without readAt); unread with none still shows 1. */
 export function unreadReplyCount(
@@ -44,7 +75,7 @@ export function unreadReplyCount(
   let count = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (readAt === undefined ? message.role === "user" && message.author?.kind !== "person" : (message.at ?? Infinity) <= readAt) break;
+    if (readBoundary(message, readAt)) break;
     if (isReply(message)) count += 1;
   }
   return Math.max(1, count);

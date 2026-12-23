@@ -10,7 +10,7 @@ it("sends a tab whose relay session ended to the page a reload reaches", async (
   const replace = vi.fn();
   vi.stubGlobal("location", { replace });
   vi.stubGlobal("fetch", reply(401, { error: "unauthorized", code: "SIGNED_OUT" }));
-  await expect(api("/api/bots")).rejects.toThrow("unauthorized");
+  await expect(api("/api/bots")).rejects.toThrow("This device needs to connect to Wink again.");
   expect(replace).toHaveBeenCalledWith("/pair");
 });
 
@@ -47,7 +47,7 @@ it("translates safe catch-all codes rather than showing the server's English", a
 
 it("keeps route errors and cancellations intact", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "this workspace is limited to 100 bots" }), { status: 400 })));
-  await expect(api("/api/bots")).rejects.toThrow("this workspace is limited to 100 bots");
+  await expect(api("/api/bots")).rejects.toThrow("This workspace is full. Remove a bot to add a new one.");
   const cancelled = new DOMException("cancelled", "AbortError");
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(cancelled));
   await expect(api("/api/bots")).rejects.toBe(cancelled);

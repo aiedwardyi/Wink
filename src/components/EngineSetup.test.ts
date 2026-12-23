@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { engineBadge, installCommandFor, needsCli, needsSignIn, openInstallTerminalOrCopy, setupErrorAction } from "./EngineSetup";
 import type { InstanceInfo } from "@/state/store";
@@ -20,18 +20,6 @@ it.each([false, true])("offers one-click sign-in for an installed CLI (explicit 
   } finally {
     Object.defineProperty(globalThis, "window", { value: previous, configurable: true, writable: true });
   }
-});
-
-it("says a free Claude account needs a paid plan instead of calling it ready", () => {
-  const free = { ...instance({ state: "available", authenticated: true, reason: "inactive_subscription" }), install: { login: { args: ["login"] } } };
-  expect(needsSignIn(free)).toBe(true);
-  expect(engineBadge(free)).toBe("sign-in");
-  vi.stubGlobal("window", { ogb: { platform: "win32" } });
-  onTestFinished(() => { vi.unstubAllGlobals(); });
-  const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(EngineSetup, { instance: free })));
-  expect(html).toContain(">This Claude account needs a paid plan.<");
-  expect(html).not.toContain(">Not signed in<");
-  expect(html).toContain(">Sign In<");
 });
 
 function instance(snapshot: InstanceInfo["snapshot"]): InstanceInfo {

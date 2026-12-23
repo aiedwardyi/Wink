@@ -2,7 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BriefcaseBusiness, ChevronRight, FolderInput, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { sameName, validName, type BinItem } from "../../shared/folders-pane";
 import { binItems, byName, copyDropped, dateText, deleteEntry, fileType, folderTree, moveEntry, nameOf, parentOf, pathText, renameEntry, restoreEntry, sizeText, within, type Dropped } from "@/lib/folders-pane";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
+import { serverWords } from "@/lib/server-error-text";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 export type Problem = "folders.invalid" | "folders.inUse" | "folders.busy" | "folders.failed";
@@ -14,7 +16,7 @@ export type Names = (folder: string) => readonly string[] | undefined;
 
 /** The words for a failed call; the server answers with a code. */
 function problemOf(error: unknown): Problem {
-  const code = error instanceof Error ? error.message : "";
+  const code = serverWords(error);
   return code === "busy" ? "folders.busy" : code === "exists" ? "folders.inUse" : code === "invalid" ? "folders.invalid" : "folders.failed";
 }
 
@@ -182,7 +184,7 @@ export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: str
       onRestored((await restoreEntry(botId, item.id)).path);
     } catch (error) {
       setBusy(false);
-      const code = error instanceof Error ? error.message : "";
+      const code = serverWords(error);
       setWarn((all) => ({ ...all, [item.id]: code === "exists" ? "folders.restoreTaken" : code === "gone" ? "folders.restoreGone" : problemOf(error) }));
     }
   };
@@ -194,7 +196,7 @@ export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: str
           <div key={item.id} className="folders-bin-row">
             <div className="folders-bin-line">
               <Subject name={nameOf(item.path)} dir={false} where={`${pathText(botName, parentOf(item.path))} · ${dateText(item.deleted, locale)}`} />
-              <button type="button" className="folders-restore" disabled={item.gone || busy} onClick={() => void restore(item)}><RotateCcw size={14} aria-hidden="true" />{t("folders.restore")}</button>
+              <button type="button" className={`${CARD_BUTTON} folders-restore`} disabled={item.gone || busy} onClick={() => void restore(item)}><RotateCcw size={14} aria-hidden="true" />{t("folders.restore")}</button>
             </div>
             {item.gone && !warn[item.id] && <p className="folders-message">{t("folders.restoreGone")}</p>}
             {warn[item.id] && <p className="folders-warning" role="alert">{t(warn[item.id])}</p>}
@@ -226,7 +228,7 @@ export function CopySheet({ drop, botId, botName, names, onDone, onCancel }: { d
       onDone((await copyDropped(botId, drop.to, drop.dropped)).path);
     } catch (error) {
       setBusy(false);
-      if (error instanceof Error && error.message === "exists") setTaken(true);
+      if (serverWords(error) === "exists") setTaken(true);
       else setFailed(problemOf(error));
     }
   };

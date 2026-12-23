@@ -20,16 +20,16 @@ test("only the private host bearer can enable worker account enforcement", async
 
 test("account pane counts require the fleet grant and preserve unknown uses", async (t) => {
   const calls = [];
-  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, livePanesForAccount(id) { calls.push(id); return { count: 2, unknown: 1, generations: { "3": 2 } }; } } });
+  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, livePanesForAccount(id, engine) { calls.push([id, engine]); return { count: 2, unknown: 1, generations: { "3": 2 } }; } } });
   t.after(() => bridge.close());
   const access = await bridge.start();
-  const url = `${access.url}/v1/terminal/account-panes?accountId=acct_third`;
+  const url = `${access.url}/v1/terminal/account-panes?accountId=acct_third&engine=codex`;
   const denied = await fetch(url, { headers: { authorization: `Bearer ${terminalReadGrant(access.token, "bot")}` } });
   assert.equal(denied.status, 401);
   const response = await fetch(url, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { count: 2, unknown: 1, generations: { "3": 2 } });
-  assert.deepEqual(calls, ["acct_third"]);
+  assert.deepEqual(calls, [["acct_third", "codex"]]);
 });
 
 test("older hosts cannot enable accounts or claim an empty account pane count", async (t) => {
@@ -39,5 +39,5 @@ test("older hosts cannot enable accounts or claim an empty account pane count", 
   const enabled = await fetch(`${access.url}/v1/terminal/worker-accounts`, { method: "POST", headers: { authorization: `Bearer ${access.token}` } });
   assert.equal(enabled.status, 503);
   const counts = await fetch(`${access.url}/v1/terminal/account-panes?accountId=codex`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
-  assert.deepEqual(await counts.json(), { count: 0, unknown: 1, generations: {} });
+  assert.equal(counts.status, 503);
 });

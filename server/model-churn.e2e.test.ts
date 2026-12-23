@@ -26,12 +26,12 @@ const file = (name: string) => join(home, name);
 const lines = (name: string) => existsSync(file(name)) ? readFileSync(file(name), "utf8").split("\n").filter(Boolean) : [];
 const receipts = () => lines("receipts").map((line): { reply: string; prompt: string; pid: number } => JSON.parse(line));
 const gate = (name: string) => writeFileSync(file(name), "");
-const claude = { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned", effort: "low" } as const;
+const claude = { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned", effort: "low" } as const;
 const codex = { instanceId: "codex", model: "gpt-6.2-sol", mode: "pinned", effort: "high" } as const;
 const others: ModelSelection[] = [
   { instanceId: "gemini", model: "gemini-4-hydrogen-high", mode: "pinned" },
   { instanceId: "grok", model: "grok-4.7", mode: "pinned" },
-  { instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" },
+  { instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" },
 ];
 let base: string;
 let child: ChildProcess;
@@ -87,6 +87,8 @@ beforeAll(async () => {
   tracker.listen(port + 2, "127.0.0.1");
   await once(tracker, "listening");
   base = "http://127.0.0.1:" + port;
+  mkdirSync(file(".grok"), { recursive: true });
+  writeFileSync(file(".grok/auth.json"), JSON.stringify({ account: { key: "test-key" } }));
   mkdirSync(file(".orbit/about-you"), { recursive: true });
   gate(".orbit/about-you/declined");
   const engine = (id: string, driver: string, cli: string, env = {}) => ({
@@ -216,6 +218,35 @@ async function record(bot: Bot) {
   }, senderToken());
 }
 
+it.each([claude, others[2]!])("keeps each model switch with the message it answered during a burst ending on $instanceId", async last => {
+  const bot = await create(codex);
+  const previous = ticket();
+  await post(bot, "messages", { text: previous });
+  await idle(bot, ack(previous, codex));
+  await pick(bot, claude);
+  const before = receipts().length;
+  const [first, second, third] = [ticket(), ticket(), ticket()];
+  const { message } = await post(bot, "messages", { text: first + " hold:" + first });
+  try {
+    await stream.until(f => f.message?.id === message.id);
+    const live = stream.frames.find(f => f.message?.id === message.id)?.message;
+    for (const row of [message, live]) expect(row?.turnModel).toEqual({ instanceId: claude.instanceId, model: claude.model, effort: claude.effort });
+    await pick(bot, codex);
+    expect(await post(bot, "messages", { text: second })).toMatchObject({ queued: true, waited: true });
+    await pick(bot, last);
+    expect(await post(bot, "messages", { text: third })).toMatchObject({ queued: true, waited: true });
+  } finally {
+    gate(first);
+  }
+  const state = await idle(bot, ack(third, last));
+  const wire = receipts().slice(before);
+  expect(wire.map(r => r.reply)).toEqual([ack(first, claude), ack(second, codex), ack(third, last)]);
+  const users = state.messages.filter(m => m.role === "user");
+  expect(users).toMatchObject([codex, claude, codex, last].map(({ instanceId, model }) => ({ turnModel: { instanceId, model } })));
+  for (const row of state.messages.filter(m => m.role === "bot")) expect(row).not.toHaveProperty("turnModel");
+  expect(wire.every(r => !r.prompt.includes("turnModel"))).toBe(true);
+});
+
 it("delivers every queued request once across streamed text, tools and effort changes", async () => {
   let random = seed;
   const draw = (n: number) => {
@@ -244,7 +275,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
     inputs.push(source.text);
     expected.push(ack(first, claude));
     const high = { ...claude, effort: "high" } as const;
-    const burst = [high, { ...high, model: "claude-opus-5-5" }, others[draw(others.length)], codex].slice(0, remaining);
+    const burst = [high, { ...high, model: "claude-opus-5-6" }, others[draw(others.length)], codex].slice(0, remaining);
     for (const model of burst) {
       expect((await pick(bot, model)).busy).toBe(true);
       remaining--;
@@ -274,7 +305,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
         rmSync(file("tool"), { force: true });
       }
     }
-    expected.push(ack(third, last));
+    expected.push(ack(third, next));
     const state = await idle(bot, expected.at(-1));
     expect(state.modelSelection).toMatchObject(last);
     expect(state.pendingModelSelection).toBeFalsy();
@@ -288,7 +319,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
     expect(packet?.asks).toMatchObject([{ id: "A1", ask, status: "open" }]);
     // A resumed session already has the packet. Check each actual handoff,
     // including the return to Claude on subsequent rounds.
-    const route = [claude.instanceId, next.instanceId, last.instanceId];
+    const route = [claude.instanceId, next.instanceId, next.instanceId];
     for (const [i, r] of wire.slice(-3).entries()) {
       if (route[i] === previous) continue;
       previous = route[i];
@@ -322,6 +353,7 @@ it("Stop returns the queue in order, cancels the partial reply and leaves the ne
   }
   const state = await read(bot);
   expect(state.messages.filter(m => m.role === "user").map(m => m.text)).toEqual([source.text, ...queue]);
+  expect(state.messages.filter(m => m.role === "user")).toMatchObject([claude, codex, codex].map(({ model }) => ({ turnModel: { model } })));
   expect(state.messages.filter(m => m.stopped).map(m => m.text)).toEqual(["working"]);
   expect(replies(state)).toEqual(queue.map(text => ack(text, codex)));
   // Windows taskkill is asynchronous. Opening the gate after Stop can
@@ -383,7 +415,9 @@ it("switches back to the running model on a silent turn after an earlier Stop", 
   expect({ stopped: stop.stopped, busy: (await read(bot)).busy }).toEqual({ stopped: true, busy: false });
   gate(tag);
   expect((await editForSwitch(bot, message, claude)).status).toBe(202);
-  expect(replies(await idle(bot, ack(tag, claude)))).toEqual([ack(tag, claude)]);
+  const edited = await idle(bot, ack(tag, claude));
+  expect(replies(edited)).toEqual([ack(tag, claude)]);
+  expect(edited.messages.filter(m => m.role === "user").at(-1)).toMatchObject({ turnModel: { model: claude.model } });
 });
 
 async function switchWithJob() {

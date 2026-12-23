@@ -1,10 +1,16 @@
 import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
 import { groupLineResponders, HOST_LABELS, roomResponders, type RoomPersonTag } from "../../shared/room-routing";
 
+import { worksInGroup } from "./group-speakers";
 import { t, type Translate } from "./i18n";
 import { openQuestion, type OpenedChat } from "./open-question";
 import type { AcceptedSend } from "./send-accept";
 import { roomHost, roomPeople, roomTeamBots } from "./team-rooms";
+
+export function withGroupResponder(group: Group): Group {
+  if (group.defaultResponder) return group;
+  return { ...group, defaultResponder: { kind: group.dm ? "mentions" : "everyone" } };
+}
 
 /** Be defensive around rooms loaded while an older server is still running,
  * and around a lead removed by another client before the group patch arrives. */
@@ -87,6 +93,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   send: GroupPresenceSend | undefined,
   group: Group,
   members: T[],
+  rooms?: readonly Pick<Group, "threadId" | "busyBotId" | "replying">[],
 ): { responder?: T | TeamBot; waitForRoomSpeaker?: true } {
   if (!send?.text) return {};
   if (send.waitForRoomSpeaker) return { waitForRoomSpeaker: true };
@@ -108,7 +115,10 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
   const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
   const first = responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
-  // the server queues a member busy elsewhere and starts the next one, unless its engine takes a room lane the client can't see
-  const queued = send.waitForRoomSpeaker ?? (responders.length > 1 && members.some((member) => member === first && member.busy && member.workingThreadId !== group.threadId));
-  return queued ? { waitForRoomSpeaker: true } : { responder: first };
+  // Capture the uncertainty at send time so a private turn ending cannot change the face mid-send.
+  if (rooms && responders.length > 1 && first && (
+    members.some(member => member === first && member.busy && member.workingThreadId !== group.threadId) ||
+    rooms.some(room => room.threadId !== group.threadId && worksInGroup(room, first.id))
+  )) return { waitForRoomSpeaker: true };
+  return { responder: first };
 }

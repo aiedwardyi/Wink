@@ -8,7 +8,7 @@ import { basename, join, resolve } from "node:path";
 
 import { z } from "zod";
 
-import { labelFromHost } from "../shared/relay-protocol.ts";
+import { LABEL_RE, labelFromHost } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { pcLoadSchema, type createPcLoadReceipts, type PcLoad, type ReceivedPcLoad } from "./pc-load.ts";
 import { isSeatKey } from "./rooms/seat-key.ts";
@@ -21,26 +21,40 @@ const MAX_DEVICE_FILES = 64;
 const LEGACY_MACHINE_KEY_LENGTH = 16;
 
 export const deviceNameSchema = z.string().trim().min(1).max(64);
+const relayAddress = z.string().max(253).regex(/^[a-z2-7]{16}(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/).optional().catch(undefined);
 
 const deviceSchema = z.object({
   deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/),
   name: deviceNameSchema,
-  host: z.string().max(253).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/),
+  host: z.string().max(253).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/).or(z.literal("")),
   /** `<label>.<base>` when this PC is enrolled with the phone relay. A relay-only PC repeats it as `host`. */
-  relayHost: z.string().max(253).regex(/^[a-z2-7]{16}(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/).optional().catch(undefined),
+  relayHost: relayAddress,
+  syncRelayHost: relayAddress,
   lastSeen: z.number().int().nonnegative(),
   laptop: z.boolean().optional(),
   chatSync: z.literal(2).optional(),
   machine: z.string().regex(/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/).optional().catch(undefined),
   loadKey: z.custom<string>(isSeatKey).optional().catch(undefined),
+  /** This PC's chat sync writer id, so other PCs take live chat changes only from the PC that wrote them. */
+  syncWriter: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/).optional().catch(undefined),
+  /** This PC's public device key for live chat sync; the same key as `loadKey`, published even without a tailnet. */
+  syncKey: z.custom<string>(isSeatKey).optional().catch(undefined),
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
   removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
+  /** Proven relay labels of the members who may make bots work in the groups this PC hosts. */
+  memberLabels: z.array(z.string().regex(LABEL_RE)).optional().catch(undefined),
   load: pcLoadSchema.optional().catch(undefined),
-});
+  /** Bots this PC starts on GitHub activity, by start key, with since when. */
+  prStarts: z.record(z.string().regex(/^[0-9a-f]{16}$/), z.number().int().nonnegative()).optional().catch(undefined),
+}).refine((device) => device.host || (device.syncWriter && device.syncKey));
 
 export type DeviceRecord = z.infer<typeof deviceSchema>;
 export type DeviceListItem = Omit<DeviceRecord, "load"> & { current: boolean; offline: boolean; checking?: boolean; unreachable?: boolean; load?: ReceivedPcLoad };
+
+export function stillListed(devices: DeviceListItem[], self: DeviceListItem | undefined): boolean {
+  return !!self && !devices.some((device) => (device.removed?.[self.deviceId] ?? -1) >= self.lastSeen);
+}
 
 function readDeviceRecord(path: string, readLoad?: (deviceId: string, sample: PcLoad) => ReceivedPcLoad | undefined) {
   const { load: sample, ...device } = deviceSchema.parse(JSON.parse(readFileSync(path, "utf8")));
@@ -62,7 +76,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, syncRelayHost: record.syncRelayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, memberLabels: record.memberLabels?.length ? record.memberLabels : undefined, load: record.load, prStarts: record.prStarts });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);
@@ -146,7 +160,7 @@ function samePc(a: DeviceRecord, b: DeviceRecord): boolean {
     if (a.machine.slice(0, LEGACY_MACHINE_KEY_LENGTH) !== b.machine.slice(0, LEGACY_MACHINE_KEY_LENGTH)) return false;
   }
   // A relay host is per install.
-  return a.host !== a.relayHost && a.host === b.host;
+  return !!a.host && a.host !== a.relayHost && a.host === b.host;
 }
 
 export function readOsMachineId(): string | undefined {
@@ -199,7 +213,8 @@ export function heldRemovals(folder: string, removed: Record<string, number>): R
  * This PC's own app also gets the trusted relay host of a PC it opens on the tailnet, for that window's pairing page.
  */
 export function pickerDevices(items: DeviceListItem[], relayBase: string | null, teamBase: string | null = null, now = Date.now(), localDesktop = false): Omit<DeviceListItem, "unreachable">[] {
-  return items.flatMap(({ relayHost, unreachable, ...item }) => {
+  return items.flatMap(({ relayHost, syncRelayHost: _syncRelayHost, memberLabels: _memberLabels, unreachable, ...item }) => {
+    if (!item.host) return [];
     if (relayBase === null) {
       const team = teamBase !== null && relayHost !== undefined && labelFromHost(relayHost, teamBase) !== null;
       if (item.host === relayHost) return team ? [item] : [];

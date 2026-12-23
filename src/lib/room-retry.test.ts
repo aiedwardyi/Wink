@@ -16,6 +16,28 @@ const everyoneGroup = { defaultResponder: { kind: "everyone" as const } };
 const mentionsGroup = { defaultResponder: { kind: "mentions" as const } };
 
 describe("roomRetry", () => {
+  const post = msg({ id: "post", from: { botId: "b2", name: "Bob", color: "blue" }, text: "@Alice check this" });
+  const error = msg({ id: "error", kind: "activity", from: { botId: "b1", name: "Alice", color: "blue" },
+    tool: { name: "error: signed out", signIn: true, ok: false }, turnLineId: post.id });
+
+  it("retries the post that started the turn even after another line arrives", () => {
+    const newer = msg({ id: "new", role: "user", text: "@Alice do something else" });
+    expect(roomRetry([post, newer, error], members, everyoneGroup, "room")?.text).toBe(post.text);
+  });
+
+  it("never falls back to the lead or an older request for an unaddressed post", () => {
+    const older = msg({ id: "old", role: "user", text: "@Alice add a row" });
+    expect(roomRetry([older, { ...post, text: "Done." }, error], members, leadGroup, "room")).toBeNull();
+  });
+
+  it("keeps a direct request retryable through partial text but never past a completed answer", () => {
+    const user = msg({ id: "user", role: "user", text: "@Alice add a row" });
+    const partial = msg({ from: error.from, turnLineId: user.id, text: "Adding..." });
+    const failure = { ...error, turnLineId: user.id };
+    expect(roomRetry([user, partial, failure], members, leadGroup, "room")?.text).toBe(user.text);
+    expect(roomRetry([user, { ...partial, turnEnd: true }, failure], members, leadGroup, "room")).toBeNull();
+  });
+
   it("the last message is an error activity: returns its id and the last user message's text", () => {
     const messages: Message[] = [
       msg({ id: "u1", role: "user", kind: "text", text: "translate this", replyToId: "r0", at: 1 }),

@@ -3,6 +3,7 @@
 // new features until it reloads. Both paths reload once onto the new build.
 import { createContext, createElement, useContext, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { STALE_RELOAD_KEY, staleReloadAllowed } from "../../shared/stale-reload";
+import { markBuildReload } from "./stats-journey";
 import { holdReloadOpen, onHoldReleased, reloadHeld, workHeld } from "./reload-hold";
 
 type GuardStore = Pick<Storage, "getItem" | "setItem"> | undefined;
@@ -23,6 +24,7 @@ export function reloadOnce(store = sessionStore(), reload = () => location.reloa
   } catch {
     return false;
   }
+  markBuildReload(store);
   reload();
   return true;
 }
@@ -139,7 +141,7 @@ export function watchUiBuild(page: UiBuildPage) {
   return { check, stop: stopWaiting };
 }
 
-const TEXT_FIELD =
+export const TEXT_FIELD =
   'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="password"], input[type="tel"], input[type="number"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], select';
 
 function browserPage(): UiBuildPage {

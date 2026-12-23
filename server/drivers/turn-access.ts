@@ -1,16 +1,16 @@
 import type { SendTurnInput } from "../contracts.ts";
 import { inertMentions } from "../replies.ts";
 
-/** free: never asks. auto: Wink answers the engine's asks. ask: the user answers. own: the engine's own config decides. off: blocked. */
+/** free: never asks. auto: Wink answers the engine's asks, except risky ones. ask: the user answers. own: the engine's own config decides. off: blocked. */
 type Grant = "free" | "auto" | "ask" | "own" | "off";
 export interface TurnAccess {
   edits: Grant;
   commands: Grant;
 }
-export type AccessTurn = Pick<SendTurnInput, "approval" | "readOnly" | "ownerText" | "cwd" | "leanStartup" | "integrations">;
+export type AccessTurn = Pick<SendTurnInput, "approval" | "readOnly" | "cwd" | "leanStartup" | "integrations">;
 export const FREE_ACCESS: TurnAccess = { edits: "free", commands: "free" };
 /** A read-only turn on someone else's words (a room guest, a bot, a joined room): no file of this PC may reach it. */
-export const guestText = (turn: Pick<SendTurnInput, "readOnly" | "ownerText">) => turn.readOnly === true && turn.ownerText !== true;
+export const guestText = (turn: Pick<SendTurnInput, "readOnly">) => turn.readOnly === true;
 /** A guest turn's every prompt text, whichever builder made it (the ask, a replay, the task record): no "@" in it names a file. */
 export function guestTurnInput(turn: SendTurnInput): SendTurnInput {
   if (!guestText(turn)) return turn;
@@ -31,7 +31,7 @@ export function routedAccess(turn: AccessTurn): TurnAccess {
 
 const HOW: Record<Grant, string> = {
   free: "without asking",
-  auto: "with Auto approval",
+  auto: "without asking (Wink asks the user only for risky ones)",
   ask: "once the user approves; just call the tool to ask them",
   own: "as your own sandbox and approval settings allow",
   off: "",
@@ -61,5 +61,5 @@ export function accessRules(access: TurnAccess = FREE_ACCESS, integrations: Send
   const web = commands === "off" ? "" : " Commands can also fetch web pages (curl).";
   const wink = [...new Set(Object.keys(integrations ?? {}).map((key) => WINK_TOOLS[key as keyof typeof WINK_TOOLS]).filter(Boolean))];
   const tools = wink.length ? `built-in plus Wink tools for: ${wink.join("; ")}` : "built-in";
-  return ` What you can do here: ${level}${web} Your tools are exactly your tool list (${tools}).`;
+  return ` What you can do here: ${level}${web} Your tools are exactly your tool list (${tools}). Answer what-can-you-do questions from this, not from beliefs about your model.`;
 }

@@ -45,7 +45,10 @@ const python = (threadId: string) => ({
   modelSelection: { instanceId: "muse", model: "muse-spark" },
   tasks: [
     { threadId: "run-thread", title: "Tool to try", createdAt: 3 },
-    { threadId: "main-thread", title: "Python", createdAt: 1 },
+    { threadId: "notes", title: "Notes", createdAt: 4, notesFrom: { id: "room", name: "Design" }, lastMessageAt: 10 },
+    { threadId: "old", title: "hi", createdAt: 2, lastMessageAt: 2 },
+    { threadId: "main-thread", title: "Python", createdAt: 1, lastMessageAt: 9 },
+    ...[1, 2, 3].map(id => ({ threadId: `empty-${id}`, title: "New task", createdAt: 0, lastMessageAt: null })),
   ],
   messages: [],
 });
@@ -90,6 +93,19 @@ const backButton = (host: HTMLElement) =>
   [...host.querySelectorAll("button")].find((button) => button.textContent === "Back to chat");
 
 describe("ChatView routine run thread", () => {
+  it("returns from saved notes to the latest conversation past empty sync tasks and removes the bar", async () => {
+    const { host, fetchMock, unmount } = await mountApp("notes");
+    try {
+      await vi.waitFor(() => expect(backButton(host)).toBeDefined());
+      await act(async () => backButton(host)!.click());
+      expect(fetchMock.mock.calls.map(([path]) => path).filter(path => path.startsWith("/api/bots/py/tasks/")))
+        .toEqual(["/api/bots/py/tasks/main-thread"]);
+      await vi.waitFor(() => expect(backButton(host)).toBeUndefined());
+    } finally {
+      await unmount();
+    }
+  });
+
   it("shows a back bar on a run thread and switches to the chat it reports to", async () => {
     const { host, fetchMock, unmount } = await mountApp("run-thread");
     try {

@@ -1,7 +1,7 @@
 // Phone notifications over Web Push, for Orbit opened in a phone browser (never the desktop app).
 import { api } from "@/state/store";
 import type { NotificationTarget } from "./notify";
-import { roomAlertsOff } from "./room-alerts";
+import { allNotificationsOn, roomAlertsOn } from "./room-alerts";
 import { joinedSelection } from "./team-rooms";
 import { trackFeature, trackSetting } from "./usage-stats";
 
@@ -52,14 +52,15 @@ export async function enableWebPush(): Promise<WebPushState> {
   return "on";
 }
 
-/** The PC sends the push, so it keeps each phone's muted rooms with its subscription. */
+/** The PC sends the push, so it keeps the rooms each phone switched on with its subscription. */
 export async function syncWebPushRooms(): Promise<void> {
   const subscription = await currentSubscription();
   if (subscription) await postSubscription(subscription);
 }
 
 function postSubscription(subscription: PushSubscription) {
-  return api("/api/web-push/subscribe", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), off: roomAlertsOff() }) });
+  const body = JSON.stringify({ ...subscription.toJSON(), on: roomAlertsOn(), muted: !allNotificationsOn() });
+  return api("/api/web-push/subscribe", { method: "POST", body });
 }
 
 export async function disableWebPush(): Promise<void> {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FULL_ZOOM, doubleTapZoom, inZoom, panZoom, zoomAt, zoomRange } from "./chart-zoom";
+import { FULL_ZOOM, doubleTapZoom, inZoom, panZoom, zoomAt, zoomBetween, zoomRange } from "./chart-zoom";
 
 describe("chart zoom", () => {
   it("keeps the point under the fingers fixed", () => {
@@ -7,6 +7,17 @@ describe("chart zoom", () => {
     const next = zoomAt(start, 5, { x: 0.3, y: 0.6 });
     expect(next.x + 0.3 / next.scale).toBeCloseTo(start.x + 0.3 / start.scale);
     expect(next.y + 0.6 / next.scale).toBeCloseTo(start.y + 0.6 / start.scale);
+  });
+
+  it("holds the point under the cursor all the way from one view to the next", () => {
+    const start = zoomAt(FULL_ZOOM, 2, { x: 0.7, y: 0.4 });
+    const end = zoomAt(start, 3, { x: 0.3, y: 0.6 });
+    for (const progress of [0, 0.25, 0.5, 0.9, 1]) {
+      const at = zoomBetween(start, end, progress);
+      expect(at.x + 0.3 / at.scale).toBeCloseTo(start.x + 0.3 / start.scale);
+      expect(at.y + 0.6 / at.scale).toBeCloseTo(start.y + 0.6 / start.scale);
+    }
+    expect(zoomBetween(start, { ...start, x: 0.1 }, 1).x).toBeCloseTo(0.1);
   });
 
   it("clamps scale from 1 to 8 and settles below 1", () => {

@@ -34,6 +34,35 @@ export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: (
   target.addEventListener("touchcancel", lift);
 }
 
+/** Less than this in one turn of the wheel is a brush of the hand, or the up in a sideways swipe. */
+const WHEEL_SLACK = 8;
+const WHEEL_PAUSE_MS = 200;
+const wheelTurns = new WeakMap<HTMLElement, { at: number; up: number; turn: number; top: number; off: number }>();
+
+/** Whether a wheel turned up takes the chat itself off its end, in one go or by small turns that add up. A box in a row scrolls first; the chat moves once that box is at its top. */
+export function wheelLeavesBottom(el: HTMLElement, event: WheelEvent): boolean {
+  // a menu opened from a row sits outside the chat, but React still sends its wheel here
+  const { target } = event;
+  if (!(target instanceof Element) || !el.contains(target)) return false;
+  // a sideways swipe is no turn up, and the turns before it no longer add up
+  if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+    wheelTurns.delete(el);
+    return false;
+  }
+  for (let box = target; box !== el; box = box.parentElement!) {
+    if (box.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(box).overflowY)) return false;
+  }
+  const last = wheelTurns.get(el);
+  const turn = -event.deltaY * (event.deltaMode ? 16 : 1);
+  const up = (last && event.timeStamp - last.at < WHEEL_PAUSE_MS ? last.up : 0) + turn;
+  const top = el.scrollTop;
+  // How far earlier turns left the chat off its end: never more than they turned, so text that comes or goes is not taken for scrolling.
+  const off = last ? Math.max(0, Math.min(last.off + Math.min(last.top - top, last.turn), el.scrollHeight - el.clientHeight - top)) : 0;
+  const leaves = up >= WHEEL_SLACK || off + turn >= BOTTOM_FOLLOW_THRESHOLD;
+  wheelTurns.set(el, { at: event.timeStamp, up, turn: leaves ? 0 : turn, top, off: leaves ? 0 : off });
+  return leaves;
+}
+
 export function scrollToFollowBottom(el: HTMLElement): number {
   if (touchHeld.has(el)) return el.scrollTop;
   const previousTop = el.scrollTop;
@@ -89,15 +118,20 @@ export function restoreTranscriptScroll(el: TranscriptScroll, before: Transcript
 export type TranscriptAnchor = { attribute: "data-mid" | "data-run"; id: string; top: number };
 
 function rowBox(row: Element): DOMRect | undefined {
+  if (row.hasAttribute("data-team-room-line")) {
+    const box = row.getBoundingClientRect();
+    return box.height ? box : undefined;
+  }
   return [row, ...row.children].map((el) => el.getBoundingClientRect()).filter((box) => box.height > 0).at(-1);
 }
 
-export function captureTranscriptAnchor(el: HTMLElement | null): TranscriptAnchor | null {
+/** `whole`: a row that starts in view, so one cut off at the top grows upward. */
+export function captureTranscriptAnchor(el: HTMLElement | null, whole = false): TranscriptAnchor | null {
   if (!el) return null;
   const pane = el.getBoundingClientRect();
   for (const row of el.querySelectorAll("[data-mid], [data-run]")) {
     const box = rowBox(row);
-    if (!box || box.bottom <= pane.top || box.top >= pane.bottom) continue;
+    if (!box || (whole ? box.top < pane.top : box.bottom <= pane.top) || box.top >= pane.bottom) continue;
     const attribute = row.hasAttribute("data-mid") ? "data-mid" : "data-run";
     return { attribute, id: row.getAttribute(attribute)!, top: box.top - pane.top };
   }

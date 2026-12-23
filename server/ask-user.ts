@@ -6,9 +6,9 @@
 // activity is never set to waiting-on-you.
 import { z } from "zod";
 
-import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isSentByPerson, scanQuestion, type AskState } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isAskUserCard, isSentByPerson, scanQuestion, selectedAskStates, type AskState } from "../shared/open-question.ts";
 import { cardAnswer, QUOTED, spoken } from "./pick-sources.ts";
-import { replyExcerpt } from "./replies.ts";
+import { linkedAnswerText, replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import { addQuestionAsk, answerQuestionAsk, isOpenAsk, lastAskIdOf, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 
@@ -41,6 +41,8 @@ export const askUserCardPatchSchema = z
     dismissed: z.literal(true).optional().catch(undefined),
   })
   .catch({});
+
+export const cardIdSchema = z.string().min(1);
 
 type AskChoice = AskUserRequest["choices"][number];
 
@@ -79,7 +81,7 @@ export interface AskUserDeps<B extends Sender> {
   cancelHeld(botId: string, threadId: string, question: string, forumOnly?: boolean): boolean;
   /** The thread the alert opens, read when the bot asks: a routine run is over by release. */
   alertThread(bot: B, threadId: string): string;
-  notifyQuestion(bot: B, target: string, question: string): void;
+  notifyQuestion(bot: B, target: string, question: string, cardId?: string): void;
   /** Runs `post` now, or once the asking turn has replied. */
   whenSettled(botId: string, threadId: string, post: () => void, question: string, forum?: boolean): void;
   /** Forum posts that may answer a question the bot marked as a fact, sent to the bot while its card waits for the turn to settle; "" for none. */
@@ -156,7 +158,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     if (!deps.conversation(from.id, threadId)) return;
     const replyId = deps.turnText?.(from.id, threadId);
     posted = deps.appendMessage(threadId, replyId ? { ...message, card: { ...message.card!, replyId } } : message);
-    deps.notifyQuestion(from, target, question);
+    deps.notifyQuestion(from, target, question, owner.group && target === threadId ? posted.id : undefined);
   }, question, Boolean(notice));
   if (notice) return { status: 200, body: { notice } };
   return posted ? { status: 201, body: { messageId: posted.id } } : { status: 202, body: { held: true } };
@@ -209,12 +211,49 @@ export function askTurnTexts() {
   };
 }
 
-const isAskUserCard = (message: Message) => message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
+/** Resolve only the buffered card IDs, once per thread for this synchronous replay. */
+export function settledReplayQuestions(
+  frames: readonly { question?: { threadId: string; cardId?: string } }[],
+  messagesFor: (threadId: string) => readonly Message[],
+) {
+  const byThread = new Map<string, Set<string>>();
+  for (const { question } of frames) {
+    if (!question?.cardId) continue;
+    const ids = byThread.get(question.threadId) ?? new Set<string>();
+    ids.add(question.cardId);
+    byThread.set(question.threadId, ids);
+  }
+  for (const [threadId, ids] of byThread) {
+    const settled = new Set<string>();
+    for (const [card, state] of selectedAskStates(messagesFor(threadId)).states) {
+      if (ids.delete(card.id) && state.state !== "waiting") settled.add(card.id);
+      if (!ids.size) break;
+    }
+    byThread.set(threadId, settled);
+  }
+  return byThread;
+}
 
-/** The stored row of a question already answered, dismissed or closed: it takes no second answer, such as a tap from a screen that missed the close. */
-export function settledAsk(messages: readonly Message[], messageId: string): Message | null {
-  for (const [message, state] of askStates(messages)) if (message.id === messageId) return state.state === "waiting" ? null : message;
+/** A settled question's row (projecting its chat answer when not stored on the card) and any linked answer row, for 409 conflicts. */
+export function settledAsk(messages: readonly Message[], messageId: string, path?: readonly Message[]): { message: Message; answer?: Message } | null {
+  for (const [asked, state] of selectedAskStates(messages, path, false, messageId).states) {
+    if (asked.id !== messageId) continue;
+    if (state.state === "waiting") return null;
+    const answer = state.state === "answered" ? state.by : undefined;
+    // Older windows can only apply a card patch. Project the answer without changing storage.
+    const message = state.state === "answered" && !asked.card!.answered
+      ? { ...asked, card: { ...asked.card!, answered: state.reply } }
+      : asked;
+    return { message, answer };
+  }
   return null;
+}
+
+export function cardPrompt(path: readonly Message[], asked: Message | undefined, text: string): string {
+  if (!asked) return text;
+  if (path.some((row) => row.id === asked.id)) return linkedAnswerText(path, path.length, asked.id, text);
+  const prefix = answerPrefix(asked);
+  return text.startsWith(prefix) ? text : prefix + text;
 }
 
 /** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open. No `closerId`: a steer not yet in `messages`. */
@@ -222,7 +261,8 @@ export function closedAskNotes(messages: readonly Message[], text: string, close
   // ids are unique, and the closer is the newest line: read from the end
   const end = closerId === undefined ? messages.length : messages.findLastIndex((message) => message.id === closerId);
   if (end < 0 || (closerId !== undefined && !isSentByPerson(messages[end]!))) return [];
-  return [...closedNote(messages, end, text, botId), ...openAsksNote(messages, end, text, botId)];
+  const linked = messages[end]?.answersCard;
+  return [...(linked ? [] : closedNote(messages, end, text, botId)), ...openAsksNote(messages, end, text, botId)];
 }
 
 function closedNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
@@ -241,7 +281,7 @@ function closedNote(messages: readonly Message[], end: number, text: string, bot
 
 // full questions, not excerpts: closing one needs its exact text
 function openAsksNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
-  const typed: Message = { id: "", at: 0, role: "user", kind: "text", text };
+  const typed: Message = { id: "", at: 0, role: "user", kind: "text", text, answersCard: messages[end]?.answersCard };
   const states = [...askStates(messages, end, typed)];
   // `by` is the row itself, so identity marks what the typed message answered
   if (states.some(([, state]) => state.state === "answered" && state.by === typed)) return [];

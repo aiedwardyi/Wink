@@ -7,6 +7,7 @@ import type { RuntimeEvent } from "./contracts.ts";
 import { appendNative } from "./drivers/native.ts";
 import { EventBus } from "./harness/bus.ts";
 import * as rotatingLog from "./rotating-log.ts";
+import { evalSlice } from "./testing/source-slice.ts";
 
 vi.mock("./rotating-log.ts", async (original) => {
   const actual = await original<typeof import("./rotating-log.ts")>();
@@ -57,13 +58,13 @@ describe("thread log caps", () => {
       bus: { divertedThreads: () => [] },
       botAccounts: { instance: () => undefined },
       registry: { get: () => undefined }, store: { groups: [], deleteBot: noop, group: () => record, deleteGroup: noop },
-      limitWaits: { cancel: noop }, stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop },
+      limitWaits: { cancel: noop }, keyModelMoves: new Map(), stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop },
       lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegationsFrom: noop, commsBus: {},
       computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop },
-      perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop }, groupIsWorking: () => false, json: noop, rooms: undefined,
+      perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop }, groupIsWorking: () => false, json: noop, rooms: undefined, removeTries: noop,
       EVENTS_DIR, NATIVE_DIR, join, unlinkSync, ...rotatingLog,
     };
-    const invoke = new Function(...Object.keys(deps), `${javascript}\nreturn invoke;`)(...Object.values(deps));
+    const invoke = evalSlice<(...args: unknown[]) => Promise<void>>(deps, `${javascript}\nreturn invoke;`, `delete ${kind} deps in server/log-caps.test.ts`);
     if (kind === "bot") await invoke(record);
     else await invoke({}, ["", record.id]);
     for (const dir of [EVENTS_DIR, NATIVE_DIR]) {

@@ -14,5 +14,8 @@ if (!profile || typeof profile.home !== "string" || typeof profile.canonical !==
   throw new Error("Vitest child did not receive a verified test home");
 }
 attachHarnessTestHome(profile);
-// Driver fixtures exercise the original chat API with scripted provider CLIs.
-process.env.WINK_T3 ??= "0";
+// child.kill("SIGTERM") on Windows bypasses the server's driver shutdown.
+process.on("message", (message) => {
+  if (message === "wink:test-shutdown") process.emit("SIGTERM", "SIGTERM");
+});
+process.channel?.unref();

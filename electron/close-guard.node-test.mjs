@@ -3,13 +3,15 @@ import test, { mock } from "node:test";
 
 import { closePrompt, createCloseGuard } from "./close-guard.mjs";
 
-function fixture({ workers = 0, bot = false, answer = true, platform = "win32" } = {}) {
-  const state = { workers, bot, answer, prompts: [], closes: 0, prevented: 0, release: null, order: [] };
+function fixture({ workers = 0, script = false, bot = false, answer = true, platform = "win32" } = {}) {
+  const state = { workers, bot, answer, prompts: [], closes: 0, prevented: 0, puts: 0, quits: 0, release: null, order: [] };
   const guard = createCloseGuard({
     platform,
     workerCount: () => state.workers,
+    closingScript: () => script,
     botBusy: () => state.bot,
     reveal: () => state.order.push("reveal"),
+    putAway: () => state.puts++,
     confirm: (prompt) => {
       state.order.push("confirm");
       state.prompts.push(prompt);
@@ -22,7 +24,11 @@ function fixture({ workers = 0, bot = false, answer = true, platform = "win32" }
     state.closes++;
     void guard.handleClose(event(), () => {});
   });
-  return { guard, state, close };
+  const quit = () => guard.handleQuit(event(), () => {
+    state.quits++;
+    void guard.handleQuit(event(), () => {});
+  });
+  return { guard, state, close, quit };
 }
 
 test("nothing running closes with no dialog", async () => {
@@ -37,6 +43,14 @@ test("a live worker pane asks and holds the close", async () => {
   assert.equal(await f.close(), "keep");
   assert.deepEqual(f.state.prompts, [{ key: "close.workerMany", vars: { count: 2 } }]);
   assert.equal(f.state.prevented, 1);
+});
+
+test("closing a script still warns without counting it as a worker", async () => {
+  for (const workers of [1, 2]) {
+    const f = fixture({ workers, script: true, answer: false });
+    assert.equal(await f.close(), "keep");
+    assert.deepEqual(f.state.prompts, [{ key: "close.both" }]);
+  }
 });
 
 test("a busy bot asks", async () => {
@@ -124,10 +138,86 @@ test("nothing is revealed when no dialog is needed", async () => {
   assert.deepEqual(f.state.order, []);
 });
 
-test("macOS never asks because closing the window does not quit", async () => {
+test("macOS puts the window away without a question, because its page keeps the helpers alive", async () => {
   const f = fixture({ workers: 3, bot: true, platform: "darwin" });
-  assert.equal(await f.close(), "close");
+  assert.equal(await f.close(), "hidden");
   assert.equal(f.state.prompts.length, 0);
+  assert.equal(f.state.prevented, 1);
+  assert.equal(f.state.puts, 1);
+});
+
+test("macOS asks at Cmd+Q what Windows asks at close", async () => {
+  for (const [work, prompt] of [
+    [{ workers: 1 }, { key: "close.workerOne" }],
+    [{ workers: 2 }, { key: "close.workerMany", vars: { count: 2 } }],
+    [{ bot: true }, { key: "close.bot" }],
+    [{ workers: 1, script: true }, { key: "close.both" }],
+  ]) {
+    const f = fixture({ ...work, answer: false, platform: "darwin" });
+    assert.equal(await f.quit(), "keep");
+    assert.deepEqual(f.state.prompts, [prompt]);
+    assert.deepEqual(f.state.order, ["reveal", "confirm"]);
+    assert.equal(f.state.prevented, 1);
+    assert.equal(f.state.quits, 0);
+    assert.equal(await f.close(), "hidden");
+    assert.equal(await f.quit(), "keep");
+    assert.equal(f.state.prompts.length, 2);
+  }
+});
+
+test("macOS quits once after the question, and its windows then close", async () => {
+  const f = fixture({ workers: 1, platform: "darwin" });
+  assert.equal(await f.quit(), "quit");
+  assert.equal(f.state.quits, 1);
+  assert.equal(f.state.prompts.length, 1);
+  assert.equal(f.state.prevented, 1);
+  assert.equal(await f.close(), "close");
+  assert.equal(f.state.puts, 0);
+});
+
+test("macOS quits with no question when nothing runs", async () => {
+  const f = fixture({ platform: "darwin" });
+  assert.equal(await f.quit(), "quit");
+  assert.equal(f.state.prompts.length, 0);
+  assert.equal(f.state.prevented, 0);
+  assert.equal(await f.close(), "close");
+});
+
+test("a second Cmd+Q or a close while macOS asks does nothing", async () => {
+  const f = fixture({ bot: true, platform: "darwin" });
+  f.state.hold = true;
+  const first = f.quit();
+  assert.equal(await f.quit(), "ignored");
+  assert.equal(await f.close(), "ignored");
+  assert.equal(f.state.prompts.length, 1);
+  assert.equal(f.state.prevented, 3);
+  assert.equal(f.state.puts, 0);
+  f.state.release(false);
+  assert.equal(await first, "keep");
+});
+
+test("an update, start fresh, a signal and a Mac shutting down quit with no question", async (t) => {
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({ apis: ["setTimeout"] });
+  for (const go of ["leave", "leaveBriefly"]) {
+    const f = fixture({ workers: 3, bot: true, platform: "darwin" });
+    f.guard[go]();
+    assert.equal(await f.quit(), "quit");
+    assert.equal(f.state.prompts.length, 0);
+    assert.equal(f.state.prevented, 0);
+    mock.timers.tick(60_000);
+    assert.equal(await f.close(), "close");
+  }
+});
+
+test("quitting on Windows and Linux never asks, because the window already did", async () => {
+  for (const platform of ["win32", "linux"]) {
+    const f = fixture({ workers: 3, bot: true, platform });
+    assert.equal(await f.quit(), "quit");
+    assert.equal(f.state.prompts.length, 0);
+    assert.equal(f.state.prevented, 0);
+    assert.equal(await f.close(), "close");
+  }
 });
 
 test("prompt copy keys follow what is running", () => {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
+import * as stats from "@/lib/usage-stats";
 import * as usage from "@/lib/usage-board-client";
 import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
@@ -77,25 +78,6 @@ afterEach(async () => {
 });
 
 describe("ModelPicker cross navigation", () => {
-  it("shows the version failure on the unavailable badge", async () => {
-    const instance = engine("muse", "museAgent", ["muse-spark-1.3"]);
-    const reason = "The version check timed out.";
-    instance.snapshot = { state: "unavailable", cliMissing: false, reason };
-    instance.install = { command: { win32: "install" } };
-    mock.instances = [instance];
-    await mount({ instanceId: "muse", model: instance.models.default });
-    const badge = document.querySelector(".model-cross-options .rounded-full");
-    expect(badge?.textContent).toBe("Unavailable");
-    expect(badge?.getAttribute("title")).toBe(reason);
-  });
-
-  it("checks for new installations when opened without starting WSL", async () => {
-    mock.refreshInstances.mockClear();
-    mock.instances = [engine("muse", "museAgent", ["muse-spark-1.3"])];
-    await mount({ instanceId: "muse", model: "muse-spark-1.3" });
-    expect(mock.refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
-  });
-
   it.each(["loading", "error"] as const)("keeps Gemini Ready after a v1 cache upgrade while the board is %s", async (status) => {
     const model = "gemini-4-hydrogen-low";
     const gemini = engine("antigravity", "antigravityAgent", [model]);
@@ -165,7 +147,7 @@ describe("ModelPicker cross navigation", () => {
     const claude = board.engines.find((row) => row.base === "claude")!;
     const resetsAt = Date.now() + 86_400_000;
     claude.accounts[0]!.windows = [{ id: "seven_day", kind: "week", usedPercent: 100, resetsAt, windowMinutes: 10080 }];
-    const base = engine("claude", "claudeAgent", ["claude-opus-5-5"]);
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-6"]);
     mock.instances = [base, { ...base, instanceId: claude.accounts[1]!.id, accountOf: "claude", accountMain: true,
       rateLimits: usedPercent === undefined ? undefined : { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt }] } }];
     const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "loading" });
@@ -187,7 +169,7 @@ describe("ModelPicker cross navigation", () => {
     claude.mainId = spent.id;
     spent.windows[0]!.resetsAt = Date.now() + 60_000;
     const snapshot = vi.spyOn(usage, "usageBoardState").mockReturnValue({ ...usage.usageBoardState(), board, status: "ready" });
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"]), engine("codex", "codex", ["gpt-6.3-astra"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6"]), engine("codex", "codex", ["gpt-6.3-astra"])];
     const status = () => document.querySelector(".model-cross-options .rounded-full");
     const ready = locale === "en" ? "Ready" : "준비됨";
     try {
@@ -207,23 +189,23 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("checks only the highlighted model's limits on the Main instance before the board arrives", async () => {
-    const base = engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    const base = engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]);
     mock.instances = [base, { ...base, instanceId: "second", accountOf: "claude", accountMain: true,
       rateLimits: { observedAt: new Date().toISOString(), windows: [
         { id: "seven_day", usedPercent: 99.9, resetsAt: null },
         { id: "seven_day_opus", usedPercent: 100, resetsAt: null },
       ] } }];
-    await mount({ instanceId: "claude", model: "claude-opus-5-5" });
+    await mount({ instanceId: "claude", model: "claude-opus-5-6" });
     expect(document.querySelector(".model-cross-options .text-danger")?.textContent).toBe("Limit reached");
     await key("ArrowDown");
     expect(document.querySelector(".model-cross-options .text-success")?.textContent).toBe("Ready");
   });
 
   it.each([["mono-hud", false], ["mono-hud", true], ["servo-gray", false], ["servo-gray", true]] as const)("keeps %s's open selector in Precision (contained %s)", async (skin, contained) => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6"])];
     try {
       applySkin(skin);
-      await mount({ instanceId: "claude", model: "claude-opus-5-5" }, true, contained);
+      await mount({ instanceId: "claude", model: "claude-opus-5-6" }, true, contained);
       expect(document.querySelector(".model-cross-backdrop")?.getAttribute("data-skin")).toBe("precision");
       expect(document.querySelector('[aria-haspopup="dialog"]')?.hasAttribute("data-skin")).toBe(false);
       expect(document.documentElement.dataset.skin).toBe(skin);
@@ -262,7 +244,7 @@ describe("ModelPicker cross navigation", () => {
     }
   });
 
-  it.each([["en", "$9.08/Task", "$26.54/Task"], ["ko", "$9.08/작업", "$26.54/작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, high, max) => {
+  it.each([["en", "$11.00/Task", "$32.63/Task"], ["ko", "$11.00/작업", "$32.63/작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, high, max) => {
     vi.stubGlobal("localStorage", window.localStorage);
     persistPreference(locale);
     mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2"], ["low", "medium", "high", "xhigh", "max"])];
@@ -312,19 +294,19 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it.each([120, -120])("moves one model per wheel notch %s and keeps effort", async (deltaY) => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5"], ["low", "medium", "high", "xhigh", "max"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6"], ["low", "medium", "high", "xhigh", "max"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-1", mode: "pinned", effort: "medium" });
     const event = new window.WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
     await act(async () => document.querySelector(".model-cross-stage")!.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await key("Enter");
     expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({
-      instanceId: "claude", model: deltaY > 0 ? "claude-opus-5-5" : "claude-fable-5-2", mode: "pinned", effort: "medium",
+      instanceId: "claude", model: deltaY > 0 ? "claude-opus-5-6" : "claude-fable-5-2", mode: "pinned", effort: "medium",
     });
   });
 
-  it.each([[-80, "claude-opus-5-5"], [80, "claude-fable-5-2"]])("moves one model per vertical flick %s", async (dy, model) => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5"], ["low", "medium", "high"])];
+  it.each([[-80, "claude-opus-5-6"], [80, "claude-fable-5-2"]])("moves one model per vertical flick %s", async (dy, model) => {
+    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6"], ["low", "medium", "high"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-1", mode: "pinned", effort: "medium" });
     await swipe(0, dy);
     await key("Enter");
@@ -340,7 +322,7 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("steps once for a long vertical drag", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5"], ["low", "medium", "high"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5"], ["low", "medium", "high"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-2", mode: "pinned", effort: "medium" });
     await swipe(0, -400);
     await swipe(10, -30);
@@ -371,7 +353,7 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("counts wheel notches delivered before the next render", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5"], ["low", "medium", "high"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6"], ["low", "medium", "high"])];
     await mount({ instanceId: "claude", model: "claude-fable-5-2", mode: "pinned", effort: "medium" });
     await act(async () => {
       for (let notch = 0; notch < 2; notch++) {
@@ -379,7 +361,7 @@ describe("ModelPicker cross navigation", () => {
       }
     });
     await key("Enter");
-    expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned", effort: "medium" });
+    expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned", effort: "medium" });
   });
 
   it.each([
@@ -403,13 +385,13 @@ describe("ModelPicker cross navigation", () => {
     ["grokAgent", "console-sol-2", "grok"],
     ["grokAgent", "nebula-opus", "grok"],
     ["grokAgent", "gpt-6.2-sol", "grok"],
-    ["museAgent", "claude-opus-5-5", "metamuse"],
+    ["museAgent", "claude-opus-5-6", "metamuse"],
     ["museAgent", "gpt-6.2-sol", "metamuse"],
     ["geminiAgent", "gemini-3.8-pro", "gemini"],
     ["antigravityAgent", "gemini-3.8-flash-low", "gemini"],
     ["codex", "nebula-opus", "gpt"],
     ["claudeAgent", "console-sol-2", "claude"],
-    ["unknown", "claude-opus-5-5", "grok"],
+    ["unknown", "claude-opus-5-6", "grok"],
   ])("uses the %s engine family for %s", async (driverKind, model, family) => {
     mock.instances = [engine("engine", driverKind, [model])];
     await mount({ instanceId: "engine", model, mode: "pinned" });
@@ -487,8 +469,8 @@ describe("ModelPicker cross navigation", () => {
     vi.stubGlobal("localStorage", window.localStorage);
     try {
       persistPreference(locale);
-      mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5"], ["none", "low", "medium", "high", "xhigh", "max"])];
-      await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned", effort: "high" });
+      mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6"], ["none", "low", "medium", "high", "xhigh", "max"])];
+      await mount({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned", effort: "high" });
       expect(Array.from(document.querySelectorAll("[data-effort-axis] button"), (button) => button.textContent)).toEqual(labels);
       expect(document.querySelector('[aria-live="polite"]')?.textContent).toContain(status);
     } finally {
@@ -550,50 +532,53 @@ describe("ModelPicker cross navigation", () => {
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
     expect(trigger.textContent).toContain("4.6");
     expect(trigger.textContent).not.toContain("4.7");
+    const press = vi.spyOn(stats, "trackButton");
     await act(async () => trigger.click());
+    expect(press).toHaveBeenCalledExactlyOnceWith("model-picker-open", "bot-1", "ok");
+    press.mockRestore();
     expect(document.querySelector('[data-model-cell="grok-4.6"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector('[data-model-cell="grok-4.7"]')?.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("focuses the composer after a pointer model commit", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"])];
     const composer = document.createElement("textarea");
     composer.setAttribute("data-orbit-composer", "");
     document.body.append(composer);
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, false);
+    await mount({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" }, false);
     await act(async () => {
       const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
       trigger.focus();
       trigger.click();
     });
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!.click();
+      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!.click();
     });
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!.click();
+      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!.click();
     });
     await nextFrame();
     expect(document.activeElement).toBe(composer);
   });
 
   it("gives focus back to the opener when Settings blocks the composer", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"])];
     const composer = document.createElement("textarea");
     composer.setAttribute("data-orbit-composer", "");
     const settings = document.createElement("div");
     settings.setAttribute("data-settings-panel", "");
     const opener = document.createElement("button");
     document.body.append(composer, settings, opener);
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, false);
+    await mount({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" }, false);
     await act(async () => {
       opener.focus();
       document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click();
     });
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!.click();
+      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!.click();
     });
     await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!.click();
+      document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!.click();
     });
     await nextFrame();
     expect(document.activeElement).toBe(opener);
@@ -700,16 +685,16 @@ describe("ModelPicker cross navigation", () => {
 
   it.each(["ArrowUp", "ArrowDown"])("skips an empty engine row with %s", async (direction) => {
     mock.instances = [
-      engine("claude", "claudeAgent", ["claude-sonnet-5-5"]),
+      engine("claude", "claudeAgent", ["claude-sonnet-5-6"]),
       engine("codex", "codex", []),
       engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"]),
     ];
     const down = direction === "ArrowDown";
-    await mount({ instanceId: down ? "claude" : "grok", model: down ? "claude-sonnet-5-5" : "grok-4.7", mode: "pinned" });
+    await mount({ instanceId: down ? "claude" : "grok", model: down ? "claude-sonnet-5-6" : "grok-4.7", mode: "pinned" });
     await key(direction);
     await key("Enter");
     expect(mock.dispatch.mock.calls[0]?.[0].selection).toEqual({
-      instanceId: down ? "grok" : "claude", model: down ? "grok-4.7" : "claude-sonnet-5-5", mode: "pinned",
+      instanceId: down ? "grok" : "claude", model: down ? "grok-4.7" : "claude-sonnet-5-6", mode: "pinned",
     });
   });
 
@@ -740,6 +725,27 @@ describe("ModelPicker cross navigation", () => {
     await key("Enter");
     if (state === "available") expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
     else expect(mock.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("closes and focuses the composer on Enter for an unchanged offline selection outside the list", async () => {
+    const retired = engine("gemini", "geminiAgent", ["auto"]);
+    retired.snapshot = { state: "unavailable", cliMissing: false };
+    mock.instances = [retired, engine("grok", "grokAgent", ["grok-4.7"])];
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-orbit-composer", "");
+    document.body.append(composer);
+    await mount({ instanceId: "gemini", model: "auto", mode: "automatic" });
+    const changed = vi.fn();
+    window.addEventListener("orbit:model-picker", changed);
+    try {
+      await key("Enter");
+      await nextFrame();
+      expect(mock.dispatch).not.toHaveBeenCalled();
+      expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ open: false }) }));
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      window.removeEventListener("orbit:model-picker", changed);
+    }
   });
 
   it.each(RETIRED_KINDS)("opens a bot pinned to retired %s unchanged and switches it to a kept engine", async (driverKind) => {
@@ -832,18 +838,18 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("cancels navigation and restores focus without dispatching", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, false);
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"])];
+    await mount({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" }, false);
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
     await act(async () => { trigger.focus(); trigger.click(); });
     await key("ArrowDown");
-    expect(document.querySelector('[data-model-cell="claude-sonnet-5-5"][aria-pressed="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-model-cell="claude-sonnet-5-6"][aria-pressed="true"]')).not.toBeNull();
     await key("Escape");
     expect(mock.dispatch).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
     await act(async () => trigger.click());
-    expect(document.querySelector('[data-model-cell="claude-opus-5-5"][aria-pressed="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-model-cell="claude-opus-5-6"][aria-pressed="true"]')).not.toBeNull();
   });
 
   it("opens with Alt+M and ignores Ctrl+Alt+M", async () => {
@@ -874,6 +880,38 @@ describe("ModelPicker cross navigation", () => {
     prevented.preventDefault();
     await act(async () => window.dispatchEvent(prevented));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("opens on Option+M in a text box on a Mac, unless this keyboard types something else there", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    mock.instances = [engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"])];
+    const box = document.body.appendChild(document.createElement("textarea"));
+    try {
+      await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false);
+      const option = (code: string, key: string) => new KeyboardEvent("keydown", { code, key, altKey: true, bubbles: true, cancelable: true });
+      box.focus();
+      const typed = option("KeyM", "’");
+      await act(async () => box.dispatchEvent(typed));
+      expect(typed.defaultPrevented).toBe(false);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await act(async () => box.dispatchEvent(option("KeyM", "µ")));
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+      const search = dialog.appendChild(document.createElement("input"));
+      search.focus();
+      for (const event of [option("KeyM", "’"), option("KeyT", "™")]) {
+        await act(async () => search.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      const pressed = option("KeyM", "µ");
+      await act(async () => search.dispatchEvent(pressed));
+      expect(pressed.defaultPrevented).toBe(true);
+      search.remove();
+    } finally {
+      box.remove();
+      platform.mockRestore();
+    }
   });
 
   it("focuses the visible composer after Alt+M and Enter without changing its draft or caret", async () => {
@@ -960,7 +998,7 @@ describe("ModelPicker on a saved Grok 4.6", () => {
     }
   }
 
-  const catalog = () => [engine("claude", "claudeAgent", ["claude-opus-5-5"], [...efforts, "max"]), engine("grok", "grokAgent", ["grok-4.7"], [...efforts])];
+  const catalog = () => [engine("claude", "claudeAgent", ["claude-opus-5-6"], [...efforts, "max"]), engine("grok", "grokAgent", ["grok-4.7"], [...efforts])];
 
   async function expectGrokSelected(view: string, later: boolean) {
     if (later) {
@@ -992,29 +1030,16 @@ describe("ModelPicker on a saved Grok 4.6", () => {
 
 describe("ModelPicker commit and selection", () => {
   it.each(["claude", "grok"])("commits a Main-backed engine model from %s", async (from) => {
-    const claude = engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    const claude = engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]);
     claude.snapshot.authenticated = false;
     claude.pickerSnapshot = { state: "available", authenticated: true };
     mock.instances = [claude, engine("grok", "grokAgent", ["grok-4.7"])];
-    await mount({ instanceId: from, model: from === "claude" ? "claude-opus-5-5" : "grok-4.7", mode: "pinned" });
-    const cell = document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!;
+    await mount({ instanceId: from, model: from === "claude" ? "claude-opus-5-6" : "grok-4.7", mode: "pinned" });
+    const cell = document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!;
     await act(async () => cell.click());
     await key("Enter");
     expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1",
-      selection: { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" } });
-  });
-
-  it.each([
-    ["list", false], ["dial", false], ["list", true], ["dial", true],
-  ])("asks for a paid plan before a free Claude account is picked in the %s, unless another account has one: %s", async (view, another) => {
-    const claude = { ...engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]), accountOf: "claude", accountMain: true,
-      install: { login: { args: ["login"] } } };
-    claude.snapshot.reason = "inactive_subscription";
-    const second = { ...engine("second", "claudeAgent", ["claude-opus-5-5"]), accountOf: "claude" };
-    mock.instances = [claude, engine("grok", "grokAgent", ["grok-4.7"]), ...(another ? [second] : [])];
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, true, false, "bot-1", undefined, view === "dial");
-    expect(document.body.textContent?.includes("This Claude account needs a paid plan.")).toBe(!another);
-    expect(Boolean(document.querySelector("[data-sign-in]"))).toBe(!another);
+      selection: { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned" } });
   });
 
   it("commits an effort-only change with Enter when the effort cell has focus", async () => {
@@ -1062,17 +1087,17 @@ describe("ModelPicker commit and selection", () => {
   });
 
   it("selects on first click and commits on a second click of the model cell", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
-    const cell = document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-5"]')!;
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"])];
+    await mount({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" });
+    const cell = document.querySelector<HTMLButtonElement>('[data-model-cell="claude-sonnet-5-6"]')!;
     await act(async () => cell.click());
-    expect(document.querySelector('[data-model-cell="claude-sonnet-5-5"][aria-pressed="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-model-cell="claude-sonnet-5-6"][aria-pressed="true"]')).not.toBeNull();
     expect(mock.dispatch).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => cell.click());
     expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({
       type: "setModel", botId: "bot-1",
-      selection: { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" },
+      selection: { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned" },
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });

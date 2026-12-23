@@ -38,36 +38,6 @@ it.each(["en", "ko"] as const)("counts two working and one waiting, then restore
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-it.each(["icons", "comfortable"] as const)("counts only active helpers on the %s avatar, including paged launches", async density => {
-  const row = (id: string, state: NonNullable<Message["helper"]>["state"]): Message => ({
-    id, at: 1, role: "bot", kind: "launch", helper: { state, title: "Review", driver: "codex", model: null, prompt: null, result: null, progress: null },
-  });
-  const pane: Message = { id: "build", at: 1, role: "bot", kind: "launch", text: "Launched Build | Muse 1.3 | high\nSession: 10000000-1" };
-  // SAFETY: The sidebar reads only identity, model and worker records from this fixture.
-  const bot = { id: "ada", name: "Ada", threadId: "thread", messages: [pane, row("h", "working"), row("x", "done")],
-    workerHistory: [row("h", "starting"), row("y", "waiting")], modelSelection: { instanceId: "codex", model: "test" } } as Bot;
-  store.state = { bots: [bot], instances: [], config: {}, terminalAttention: {}, terminalPanes: { ada: ["Build | Muse 1.3 | high"] }, routineRuns: [] };
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  const render = async () => {
-    await act(async () => root.render(createElement(BotListItem, { bot, density, onMenu: () => {} })));
-    return host.querySelector("[data-sidebar-worker-count]")?.textContent;
-  };
-  try {
-    expect(await render()).toBe("3");
-    const done = row("h", "done");
-    done.helper!.replyActive = true;
-    bot.messages = [pane, done, row("y", "failed")];
-    expect(await render()).toBe("3");
-    bot.messages = [pane, row("h", "done"), row("y", "failed")];
-    expect(await render()).toBe("2");
-    bot.messages = [...bot.messages, { id: "next", at: 2, role: "user", kind: "text", text: "Next" }];
-    expect(await render()).toBe("1");
-    store.state.terminalPanes = {};
-    expect(await render()).toBeUndefined();
-  } finally { await act(async () => root.unmount()); host.remove(); }
-});
-
 it("says 7 workers with seven panes open", async () => {
   const nicks = Array.from({ length: 7 }, (_, i) => `W${i}`);
   const launches: Message[] = nicks.map((nick, index) => ({ id: `launch-${nick}`, at: index + 1, role: "bot", kind: "launch", text: `Launched ${nick} | Muse 1.3 | high\nSession: ${index}0000000-1` }));
@@ -78,6 +48,12 @@ it("says 7 workers with seven panes open", async () => {
   try {
     await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
     expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("7 workers");
+    store.state.terminalThreads = { thread: [{ sessionId: "00000000-1", label: "W0" }], group: [{ sessionId: "10000000-1", label: "W1" }] };
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("1 worker");
+    store.state.terminalThreads = { group: [{ sessionId: "10000000-1", label: "W1" }] };
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")).toBeNull();
     expect(host.textContent).not.toContain(">_");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

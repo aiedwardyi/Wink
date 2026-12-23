@@ -4,21 +4,28 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
+import { createBotChatRoutes } from "../../bot-chat-routes.ts";
 import { ensureDirs } from "../../config.ts";
 import type { PrepareTurn, ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { toWslPath } from "../../env-path.ts";
 import * as procs from "../../procs.ts";
+import { SendSequencer } from "../../send-idempotency.ts";
 import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "../../session-system.ts";
+import { _resetSteerQueue, waitingSends } from "../../steer-queue.ts";
+import { stoppedReplies } from "../../stopped-reply.ts";
 import { Store, type BotRecord } from "../../store.ts";
 import { createTempDirs, removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { fakeMuseInstall, museUpdate } from "../../testing/fake-muse-install.ts";
+import { createThreadSyncV2Gate } from "../../thread-sync-v2-gate.ts";
 import { createWarmPool, type WarmPool } from "../warm-pool.ts";
 import { MspMuseAgentDriver } from "./muse.ts";
 import { createMspDriver, mspMcpServers, translateMspServerForWsl } from "./runtime.ts";
@@ -27,6 +34,16 @@ const temps = createTempDirs();
 afterAll(() => temps.remove());
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-msp-cli.ts");
+
+function savedReplies({ events }: EventRecorder) {
+  const rows: Array<{ text?: string; stopped: boolean }> = [];
+  const partials = stoppedReplies((_, row) => rows.push({ text: row.text, stopped: true }));
+  for (const event of events) {
+    partials.observe(event, () => event.type === "turn.completed" && (!event.ok || event.stopReason) ? "failed" : undefined);
+    if (event.type === "item.completed" && event.itemType === "assistant_text") rows.push({ text: event.text, stopped: false });
+  }
+  return rows;
+}
 
 describe("MSP turns (fake host)", () => {
   let instance: ProviderInstance;
@@ -148,7 +165,20 @@ describe("MSP turns (fake host)", () => {
     await create();
     await instance.adapter.sendTurn({ threadId: "t-serve-args", text: "hi" });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
-    expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(argv);
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual([...argv, "--contributor-mode", "off"]);
+  });
+
+  it("switches an unpinned Spark resume to Ember before sending", async () => {
+    const dump = join(scratch, "resume.json");
+    process.env.FAKE_MSP_DUMP = dump;
+    process.env.FAKE_MSP_STATE = join(scratch, "resume-state.json");
+    writeFileSync(process.env.FAKE_MSP_STATE, JSON.stringify({ saved: "muse-spark-1.3-contributor" }));
+    await create();
+    await instance.adapter.sendTurn({ threadId: "api", text: "hi", resumeCursor: "saved" });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual(
+      expect.objectContaining({ method: "session/setModel", params: expect.objectContaining({ model: { modelId: "muse-ember-1.1" } }) }),
+    );
   });
 
   describe("under the user's contributor mode", () => {
@@ -168,7 +198,7 @@ describe("MSP turns (fake host)", () => {
       expect(await turn("t-contributor", model)).toMatchObject({ ok: true });
     });
 
-    it("never hands an Ember turn the prewarmed handshake host", async () => {
+    it("answers on Ember after prewarming a host", async () => {
       await create();
       await instance.prepare!();
       expect(await turn("t-contributor-warm", "muse-ember-1.1")).toMatchObject({ ok: true });
@@ -226,7 +256,7 @@ describe("MSP turns (fake host)", () => {
         const { turnId } = await instance.adapter.sendTurn({ threadId: "t-system", text, system: "RULES", resumeCursor });
         await vi.waitFor(() => expect(sent(dump)).toBe(`RULES\n\n${text}`));
         await instance.adapter.interruptTurn("t-system");
-        expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ stopReason: "cancelled" });
+        expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
       }
     });
 
@@ -338,7 +368,7 @@ describe("MSP turns (fake host)", () => {
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual({
       method: "session/start",
-      modelId: "muse-spark-1.3",
+      modelId: "muse-ember-1.1",
     });
     expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "hi" }]);
     expect(recorder.events).toContainEqual(
@@ -659,7 +689,84 @@ describe("MSP turns (fake host)", () => {
     expect(calls[0]).toMatchObject({ method: "session/start", mcpServers: { terminal: { transport: "stdio" } } });
   });
 
-  it("settles a hung turn as cancelled on interrupt", async () => {
+  it("lets active compaction finish through Send now", async () => {
+    const release = join(scratch, "release");
+    process.env.FAKE_MSP_GATE_FILE = release;
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/started", params: { item: { id: "compact", kind: "compaction" } } },
+      { method: "item/started", params: { item: { id: "tool", kind: "toolCall" } } },
+    ]);
+    await create("echo-gated");
+    await instance.adapter.sendTurn({ threadId: "compact", text: "hi" });
+    await recorder.until(event => event.type === "item.started");
+    await instance.adapter.interruptTurn("compact", undefined, "sendNow");
+    writeFileSync(release, "");
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  it("queues Enter and saves only the open block as stopped on explicit Send now", async ({ onTestFinished }) => {
+    onTestFinished(() => _resetSteerQueue());
+    const store = new Store(() => ({ instanceId: "msp-test", model: "muse-spark-1.3" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    store.setActivity(id, "working", threadId);
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/completed", params: { item: { id: "a", kind: "agentMessage", text: "First." } } },
+      { method: "item/delta", params: { itemId: "b", delta: "Second." } },
+      { method: "item/completed", params: { item: { id: "b", kind: "agentMessage" } } },
+      { method: "item/started", params: { item: { id: "c", kind: "agentMessage" } } },
+      { method: "item/delta", params: { itemId: "c", delta: "Next " } },
+      { method: "item/delta", params: { itemId: "c", delta: "comes" } },
+    ]);
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId, cwd: process.cwd(), text: "Draft a list" });
+    await recorder.until(e => e.type === "content.delta" && e.delta === "comes");
+
+    type Deps = Parameters<typeof createBotChatRoutes>[0];
+    const deps: Partial<Deps> = {
+      store, cfg: {}, instanceForBot: () => instance, threadSyncGate: createThreadSyncV2Gate(scratch, "0"),
+      sendSequencer: new SendSequencer(), noteTalked: vi.fn(), pullSyncedThread: vi.fn(), resolveReplyTarget: vi.fn(),
+      markChatLatency: vi.fn(), ensureChatLatency: vi.fn(), busyResumeThreads: new Set(), drainQueuedSends: vi.fn(),
+      botHasActiveTurn: () => true, dispatchedAt: () => 1,
+    };
+    // SAFETY: a busy send uses only the queue and the active adapter.
+    const routes = createBotChatRoutes(deps as Deps);
+    const send = async (queueId?: string) => {
+      const req = new IncomingMessage(new Socket());
+      req.push(JSON.stringify({ threadId, text: "Use bullets", sendId: "send-bullets-001", queueId }));
+      req.push(null);
+      const res = new ServerResponse(req);
+      await routes.send(req, res, ["", id]);
+      expect(res.statusCode).toBe(202);
+    };
+    await send();
+    const queued = waitingSends()[threadId];
+    expect(queued).toMatchObject([{ text: "Use bullets", sendId: "send-bullets-001", queueId: expect.any(String) }]);
+    expect(recorder.events.some(event => event.type === "turn.completed")).toBe(false);
+    await send(queued[0].queueId);
+    expect(waitingSends()[threadId].map(row => row.text)).toEqual(["Use bullets"]);
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "interrupted" });
+    expect(savedReplies(recorder)).toEqual([
+      { text: "First.", stopped: false },
+      { text: "Second.", stopped: false },
+      { text: "Next comes", stopped: true },
+    ]);
+  });
+
+  it("keeps a cancelled draft once and ignores frames after the turn ends", async () => {
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/delta", params: { itemId: "draft", delta: "Still writing" } },
+      { method: "turn/completed", params: { terminal: "cancelled" } },
+      { method: "item/completed", params: { item: { id: "draft", kind: "agentMessage", text: "Too late" } } },
+      { method: "turn/completed", params: { terminal: "completed" } },
+    ]);
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId: "cancel", text: "hi", cwd: process.cwd() });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(recorder.events.filter(e => e.type === "turn.completed")).toHaveLength(1);
+    expect(savedReplies(recorder)).toEqual([{ text: "Still writing", stopped: true }]);
+  });
+
+  it("settles a hung turn as interrupted on Stop", async () => {
     const rpcDump = join(scratch, "muse-interrupt-rpc.json");
     process.env.FAKE_MSP_RPC_DUMP = rpcDump;
     await create("hang");
@@ -667,11 +774,12 @@ describe("MSP turns (fake host)", () => {
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-hang");
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-      ok: true,
-      stopReason: "cancelled",
+      ok: false,
+      stopReason: "interrupted",
     });
     expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("turn/interrupt");
     expect(instance.adapter.hasSession("t-hang")).toBe(false);
+    expect(savedReplies(recorder)).toEqual([]);
   });
 
   it("fails the turn when the host exits early", async () => {
@@ -688,6 +796,8 @@ describe("MSP turns (fake host)", () => {
     expect(recorder.events).toContainEqual(
       expect.objectContaining({ type: "content.delta", delta: "half a report, then a crash" }),
     );
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: "fake msp: turn failed after streaming" }));
+    expect(savedReplies(recorder)).toEqual([{ text: "half a report, then a crash", stopped: true }]);
   });
 
   it("settles when turn/completed shares the turn/start ack's stdout chunk", async () => {
@@ -773,12 +883,12 @@ describe("MSP turns (fake host)", () => {
     });
     const [decide] = JSON.parse(readFileSync(`${dump}.decide.json`, "utf8"));
     expect(decide.params).toMatchObject({ choiceId: "deny" });
-    // The turn is still alive: interrupting it settles as cancelled, and no
+    // The turn is still alive: stopping it settles as interrupted, and no
     // runtime.error (ledger/fence internals) ever surfaced.
     await instance.adapter.interruptTurn("t-denyfail");
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-      ok: true,
-      stopReason: "cancelled",
+      ok: false,
+      stopReason: "interrupted",
     });
     expect(recorder.events.map((e) => e.type)).not.toContain("runtime.error");
   });
@@ -967,7 +1077,7 @@ describe("MSP turns (fake host)", () => {
     await create();
     expect(instance.adapter.capabilities.sessionModelSwitch).toBe("in-session");
 
-    await instance.adapter.sendTurn({ threadId: "t-switch", text: "hi", model: "muse-spark-1.3" });
+    await instance.adapter.sendTurn({ threadId: "t-switch", text: "hi", model: "previous-model" });
     const first = await recorder.until((e) => e.type === "turn.completed");
     expect(first).toMatchObject({ ok: true });
     const started = recorder.events.find((e) => e.type === "session.started");
@@ -989,7 +1099,7 @@ describe("MSP turns (fake host)", () => {
     const set = calls.find((c) => c.method === "session/setModel");
     expect(set?.params).toMatchObject({
       sessionId: "fake-msp-session",
-      model: { modelId: "muse-spark-1.3-contributor" },
+      model: { modelId: "muse-ember-1.1" },
     });
     expect(set?.params.commandId).toMatch(V7);
 
@@ -998,15 +1108,15 @@ describe("MSP turns (fake host)", () => {
       (e) => e.type === "turn.completed" && (e as { turnId?: string }).turnId !== second.turnId && e !== first,
     );
     const lastStarted = [...recorder.events].reverse().find((e) => e.type === "session.started");
-    expect(lastStarted).toMatchObject({ sessionId: "project:fake-msp-session", model: "muse-spark-1.3-contributor" });
+    expect(lastStarted).toMatchObject({ sessionId: "project:fake-msp-session", model: "muse-ember-1.1" });
   });
 
-  it("recovers Contributor 1.3 when resumed reasoning is not issued to the caller", async () => {
+  it("recovers a retired Contributor pick on Ember when resumed reasoning is not issued to the caller", async () => {
     const dump = join(scratch, "muse-contributor-encrypted.json");
     process.env.FAKE_MSP_DUMP = dump;
     process.env.FAKE_MSP_STATE = join(scratch, "muse-contributor-encrypted-state.json");
     await create("resume-encrypted-poisoned");
-    await instance.adapter.sendTurn({ threadId: "t-contributor-encrypted", text: "hey", model: "muse-spark-1.3" });
+    await instance.adapter.sendTurn({ threadId: "t-contributor-encrypted", text: "hey", model: "previous-model" });
     const first = await recorder.until((e) => e.type === "turn.completed");
     expect(first).toMatchObject({ ok: true });
 
@@ -1025,7 +1135,7 @@ describe("MSP turns (fake host)", () => {
     );
     expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual({
       method: "session/start",
-      modelId: "muse-spark-1.3-contributor",
+      modelId: "muse-ember-1.1",
     });
     expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "hey" }]);
   });
@@ -1061,6 +1171,13 @@ describe("MSP turns (fake host)", () => {
       ok: false,
       stopReason: "auth_required",
     });
+  });
+
+  it.each([["quota-tier", true], ["quota-no-reset", undefined]] as const)("reports a used-up plan only on Muse's own mark (%s)", async (mode, planSpent) => {
+    await create(mode);
+    await instance.adapter.sendTurn({ threadId: "t-plan", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(recorder.events.flatMap((e) => e.type === "runtime.error" ? [e.planSpent] : [])).toEqual([planSpent]);
   });
 });
 
@@ -1158,8 +1275,8 @@ describe("MSP prewarm (fake host)", () => {
       await instance.adapter.interruptTurn("t-warm-stop");
       await sent;
       expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-        ok: true,
-        stopReason: "cancelled",
+        ok: false,
+        stopReason: "interrupted",
       });
       expect(recorder.events.map((e) => e.type)).toEqual(["turn.started", "turn.stage", "turn.completed"]);
     } finally {
@@ -1171,7 +1288,7 @@ describe("MSP prewarm (fake host)", () => {
     expect(instance.adapter.hasSession("t-warm-stop")).toBe(false);
   });
 
-  it("drops a Stop during the auth check without spawning", async () => {
+  it("keeps a failed auth check after Stop quiet without spawning", async () => {
     let authed!: (ok: boolean) => void;
     const spawn = vi.spyOn(procs, "spawnCli");
     await create(() => new Promise<boolean>((resolve) => (authed = resolve)));
@@ -1179,16 +1296,17 @@ describe("MSP prewarm (fake host)", () => {
     try {
       const sent = instance.adapter.sendTurn({ threadId: "t-auth-stop", text: "hi" });
       await instance.adapter.interruptTurn("t-auth-stop");
-      authed(true);
+      authed(false);
       await sent;
       expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-        ok: true,
-        stopReason: "cancelled",
+        ok: false,
+        stopReason: "interrupted",
       });
     } finally {
       recorder.stop();
     }
     expect(serveSpawns(spawn)).toBe(0);
+    expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
     expect(instance.adapter.hasSession("t-auth-stop")).toBe(false);
   });
 
@@ -1299,8 +1417,8 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
       MUSE_RELEASE_INFO: readFileSync(join(dir, ".muse-release-info.json"), "utf8"),
       PSExecutionPolicyPreference: "Bypass",
     });
-    // The version probe still runs the launcher, and with it Muse's update check.
-    expect(exec.mock.calls.some(([cli, args]) => cli === install.cli && args.includes("--version"))).toBe(true);
+    // The version probe still runs the launcher, with background updates held while the active exe is present.
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
   });
 
   it("lowers a direct-started handshake host and leaves the launcher at Normal", async () => {
@@ -1333,15 +1451,27 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
     expect(serveCalls().map(([command]) => command)).toEqual([install.exe, next]);
   });
 
+  it("runs the active exe directly even when Muse's update stamp is stale", async () => {
+    writeFileSync(join(dir, ".muse-update-checked-at"), "0\n");
+    expect(await runTurn("t-stale-stamp")).toMatchObject({ ok: true });
+    expect(serveCalls().at(-1)![0]).toBe(install.exe);
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
+  });
+
   it.each<[string, () => void]>([
     ["the version file is missing", () => rmSync(join(dir, ".muse-version"))],
     ["the exe it names is gone", () => rmSync(install.exe)],
-    ["Muse's update check is due", () => writeFileSync(join(dir, ".muse-update-checked-at"), "0\n")],
+    ["the channel switched", () => writeFileSync(join(dir, ".muse-channel"), "muse-canary\n")],
     ["the exe fails to start", () => mapped.clear()],
-  ])("falls back to the launcher when %s", async (_, breakInstall) => {
+  ])("falls back to the launcher without holding repairs when %s", async (reason, breakInstall) => {
     breakInstall();
     expect(await runTurn("t-fallback")).toMatchObject({ ok: true });
-    expect(serveCalls().at(-1)![0]).toBe(install.cli);
+    const [command, , opts] = serveCalls().at(-1)!;
+    expect(command).toBe(install.cli);
+    expect(opts.env?.MUSE_NO_AUTO_UPDATE).toBeUndefined();
+    if (reason !== "the exe fails to start") {
+      expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === undefined)).toBe(true);
+    }
   });
 });
 
@@ -1845,12 +1975,37 @@ describe("MSP warm host (recorded transport)", () => {
     const sent = send({ resumeCursor: "cursor-1" });
     await recorder.until((e) => e.type === "turn.stage" && e.stage === "setup");
     await instance.adapter.interruptTurn("recorded-thread");
-    expect(await completed(await sent)).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(await completed(await sent)).toMatchObject({ ok: false, stopReason: "interrupted" });
     prepared.release();
     expect(peers).toHaveLength(1);
     expect(turnStarts(peers[0])).toHaveLength(0);
     await expect.poll(() => exited(peers[0])).toBe(true);
     await expect.poll(() => pool.stats().reserved).toBe(0);
+  });
+
+  it("ignores text and completion frames after Stop while waiting for cancellation", async () => {
+    const pending = hold();
+    gate = (method, reply) => method === "turn/start" && reply.method === "item/completed" && reply.params.item.kind === "agentMessage" ? pending.held : undefined;
+    answerInterrupt = false;
+    await start();
+    const turnId = await send();
+    await recorder.until(e => e.type === "content.delta" && e.delta === "OK");
+    await instance.adapter.interruptTurn("recorded-thread");
+    peers[0].write({ method: "item/delta", params: { itemId: "late", delta: "later" } });
+    pending.release();
+    expect(await completed(turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
+    expect(recorder.events.filter(e => e.type === "content.delta").map(e => e.delta)).toEqual(["OK"]);
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: true }]);
+  });
+
+  it("completes pending text once on a successful turn without a block end", async () => {
+    gate = (method, reply) => {
+      if (method !== "turn/start") return;
+      if (reply.method === "turn/foregroundCompleted" || (reply.method === "item/completed" && reply.params.item.kind === "agentMessage")) return false;
+    };
+    await start();
+    expect(await completed(await send())).toMatchObject({ ok: true, stopReason: null });
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: false }]);
   });
 
   it("Stop during Finishing up interrupts and keeps nothing", async () => {
@@ -1861,9 +2016,10 @@ describe("MSP warm host (recorded transport)", () => {
     const turnId = await send();
     await recorder.until((e) => e.type === "turn.stage" && e.stage === "finishing");
     await instance.adapter.interruptTurn("recorded-thread");
-    expect(await completed(turnId)).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(await completed(turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
     background.release();
     expect(methods(peers[0])).toContain("turn/interrupt");
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: false }]);
     await expect.poll(() => exited(peers[0])).toBe(true);
     expect(pool.stats().reserved).toBe(0);
   });
@@ -2073,5 +2229,31 @@ describe("MSP warm host (recorded transport)", () => {
     expect(seen).not.toContain(account);
     expect(seen).not.toContain(hash);
     expect(JSON.stringify(snapshot)).not.toContain(hash);
+  });
+});
+
+describe("MSP snapshot", () => {
+  const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
+  const create = (cli: string) => createMspDriver({
+    driverKind: "museAgent",
+    displayName: "MSP Probe",
+    models: { default: "muse-spark-1.3", options: [] },
+    defaultCli: cli,
+    nativeSource: "muse.msp",
+    loginNote: "sign in",
+    isAuthenticated: () => true,
+  }).create({ instanceId: "msp-probe", displayName: "MSP Probe", environment: { SLOW_VERSION_DELAY_MS: "20000" }, enabled: true, config: { cli, fullAuto: false } });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await create(SLOW_CLI);
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
   });
 });

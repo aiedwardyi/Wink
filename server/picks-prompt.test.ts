@@ -6,8 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { waitForExit } from "./testing/cleanup.ts";
-import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -42,7 +41,7 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const ENGINES = {
   claude: { driver: "claudeAgent", cli: "fake-claude-cli.ts", dump: "FAKE_CLAUDE_DUMP", model: "claude-sonnet-5", env: {} },
   codex: { driver: "codex", cli: "fake-codex-app-server.ts", dump: "FAKE_CODEX_DUMP", model: "gpt-5.5", env: {} },
-  gemini: { driver: "antigravityAgent", cli: "fake-agy-cli.ts", dump: "FAKE_AGY_DUMP", model: "gemini-3-pro", env: {} },
+  gemini: { driver: "antigravityAgent", cli: "fake-agy-cli.ts", dump: "FAKE_AGY_PROMPT_LOG", model: "gemini-3-pro", env: {} },
   grok: { driver: "grokAgent", cli: "fake-acp-cli.ts", dump: "FAKE_ACP_DUMP", model: "grok-4.6", env: { FAKE_ACP_MODE: "happy" } },
   muse: { driver: "museAgent", cli: "fake-msp-cli.ts", dump: "FAKE_MSP_DUMP", model: "muse-spark", env: { META_API_KEY: "fixture-meta-key" } },
 } satisfies Record<Engine, EngineSpec>;
@@ -63,7 +62,9 @@ describe("current picks on every engine", () => {
   const dumpDir = (engine: Engine) => join(home, "dumps", engine);
   const received = (engine: Engine) => {
     const dir = dumpDir(engine);
-    return existsSync(dir) ? readdirSync(dir).map((file) => readFileSync(join(dir, file), "utf8")).join("\n") : "";
+    if (!existsSync(dir)) return "";
+    // the stand-in AI writes "<name>.tmp" first and renames it, so that name can be gone before it is read
+    return readdirSync(dir).filter((file) => !file.endsWith(".tmp")).map((file) => readFileSync(join(dir, file), "utf8")).join("\n");
   };
   const sendAndRead = async (engine: Engine, path: string, text: string) => {
     removeTestData(dumpDir(engine));
@@ -126,7 +127,7 @@ describe("current picks on every engine", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await waitForExit(child, { signal: "SIGTERM" });
+    await stopHarness(child);
     removeTestData(home);
   });
 

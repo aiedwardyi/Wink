@@ -12,7 +12,7 @@ import { KeepGoing, KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
 import { LimitWaits, modelWeek } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
-import type { RateLimitsReport } from "./rate-limits-store.ts";
+import { liveRateLimits, type RateLimitsReport } from "./rate-limits-store.ts";
 import type { JsonObject } from "./schema.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
@@ -95,7 +95,7 @@ it("M3: a manual wait releases Keep Going and retained worker reports", async ()
   expect(h.waits.held("bot")).toBe(false);
   const kg = new KeepGoing({ file: join(h.dir, "keep-going.json"), now: () => h.state.now, deviceId: () => "pc-a", botThreadId: () => "chat", busy: () => false,
     queuedSends: () => false, wakesPaused: () => h.waits.held("bot"), packet: () => null, usage: async () => h.report(), livePanes: async () => 0,
-    dispatch: vi.fn(), paused: vi.fn(), changed: vi.fn(), log: vi.fn() });
+    dispatch: vi.fn(), paused: vi.fn(), waiting: vi.fn(), changed: vi.fn(), log: vi.fn() });
   kg.enable("bot", "chat", null); h.state.now += KEEP_GOING_INTERVAL_MS;
   expect(await kg.check("bot")).not.toEqual({ skipped: "wakes-paused" });
   const wake = vi.fn();
@@ -211,7 +211,7 @@ function wiring(driverKind: string, rateLimitsByInstance: Map<string, RateLimits
   const routeAt = source.indexOf("const previous = rateLimitsByInstance.get(instanceId);", source.indexOf("/^\\/api\\/usage\\/(refresh|check)"));
   const route = source.slice(routeAt, source.indexOf("const newest = rateLimitsByInstance.get(instanceId);", routeAt));
   const scope = { registry: { get: () => ({ driverKind }) }, instanceConfigs: () => ({ claude: { config: {}, environment: { CLAUDE_CONFIG_DIR: dir } } }), cfg: {}, accounts: { snapshot: [] },
-    refreshUsage, z, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
+    refreshUsage, z, liveRateLimits, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
   const compile = (javascript: string, ...names: string[]) => new Function(...Object.keys(scope), ...names, javascript).bind(null, ...Object.values(scope));
   return {
     usage: compile(`return (${usage})(row);`, "row") as ConstructorParameters<typeof LimitWaits>[0]["usage"],
@@ -283,6 +283,28 @@ it("keeps a waiting Sonnet turn on a full shared week when Opus is full too", as
   expect(claude).toHaveBeenCalledTimes(1);
   expect(h.dispatch).not.toHaveBeenCalled();
   expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: week, attempts: 0 });
+});
+
+it.each([false, true])("checks a new Claude save ahead of receipt against a live weekly limit (spent: %s)", async spent => {
+  const h = harness();
+  const limits = new Map<string, RateLimitsReport>();
+  const claude = async () => {
+    const windows = h.report().windows;
+    const utilization = Object.fromEntries(windows.map(w => [w.id, { utilization: w.usedPercent, resets_at: null }]));
+    writeFileSync(join(h.dir, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: h.state.now + 25, utilization } }));
+    h.state.now += 10;
+    if (spent) wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", provider: "claudeAgent",
+      createdAt: new Date(h.state.now).toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] });
+    h.state.now += 10;
+    return windows;
+  };
+  const wired = wiring("claudeAgent", limits, createUsageRefresh({ now: () => h.state.now, claude }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  h.state.now = h.arm().nextCheckAt;
+  await h.waits.tick();
+  expect(h.dispatch).toHaveBeenCalledTimes(spent ? 0 : 1);
+  expect(limits.get("claude")?.windows.find(w => w.id === "seven_day")?.usedPercent).toBe(spent ? 100 : 20);
+  expect(limits.get("claude")?.singleWindow).toBeUndefined();
 });
 
 it("keeps waiting when the wait's own Claude read is the CLI's save from before a live limit hit", async () => {
@@ -381,6 +403,14 @@ it("waits out a failed Claude read for five minutes while a Refresh tap still re
   expect(h.dispatch).not.toHaveBeenCalled();
 });
 
+it("keeps a webhook run's mark on the wait it left, through a restart", () => {
+  const h = harness();
+  h.waits.track("bot", "chat", h.selection, undefined, { unattended: true, webhook: true }); h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now + 60 * MINUTE }, "message", ["five_hour", "seven_day"]);
+  h.waits.settled("chat", "turn", false);
+  expect(new LimitWaitStore(join(h.dir, "limit-waits.json")).all().map((row) => row.origin)).toEqual([{ unattended: true, webhook: true }]);
+});
+
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {
   const h = harness(); const file = join(h.dir, "corrupt.json"); writeFileSync(file, content);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -392,7 +422,7 @@ it.each(["cancel", "reconcile"])("L10: a failed %s in the store listener still r
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   // Importing index.ts boots the server; execute only the listener's prelude.
   const prelude = source.split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
-  const run = new Function("change", "store", "limitWaits", "console", "isVoiceLine", `${prelude}\nreturn 'broadcast';`);
+  const run = new Function("change", "store", "limitWaits", "console", "isVoiceLine", "onRoomLane", "isPrivateWait", `${prelude}\nreturn 'broadcast';`);
   const h = harness(); const file = join(h.dir, "limit-waits.json");
   let fail = false;
   const store = new LimitWaitStore(file, (...args) => { if (fail) throw new Error("disk full"); writeFileAtomic(...args); });
@@ -402,6 +432,6 @@ it.each(["cancel", "reconcile"])("L10: a failed %s in the store listener still r
   if (operation === "reconcile") valid = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
   const change = operation === "cancel" ? { type: "message", threadId: "chat", message: { role: "user" } } : { type: "bot" };
-  expect(run(change, { botByThread: () => ({ id: "bot" }) }, tracked.waits, console, isVoiceLine)).toBe("broadcast");
+  expect(run(change, { botByThread: () => ({ id: "bot" }) }, tracked.waits, console, isVoiceLine, () => false, (row: { origin: { roomLimitId?: string } }) => !row.origin.roomLimitId)).toBe("broadcast");
   expect(tracked.waits.held("bot")).toBe(false);
 });

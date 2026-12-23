@@ -121,4 +121,15 @@ describe("routineThreadReturn", () => {
     expect(routineThreadReturn(input({ runs: [run()] }))?.botThreadId).toBe("side-task");
     expect(routineThreadReturn(input({ runs: [run({ sourceThreadId: "room-thread" })], groups: [{ ...room, memberIds: [] }] }))?.group).toBeNull();
   });
+
+  it("falls back to the latest conversation even when the first task is empty", () => {
+    const tasks = [
+      { threadId: "empty", lastMessageAt: null },
+      { threadId: "notes", notesFrom: { name: "Design" }, lastMessageAt: 8 },
+      { threadId: "chat-thread", lastMessageAt: 5 },
+      { threadId: "exec-thread", lastMessageAt: 9 },
+      { threadId: "old", lastMessageAt: 1 },
+    ];
+    expect(routineThreadReturn(input({ tasks, runs: [run()] }))?.botThreadId).toBe("chat-thread");
+  });
 });

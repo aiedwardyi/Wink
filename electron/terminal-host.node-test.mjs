@@ -1,3 +1,4 @@
+import { rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
@@ -8,9 +9,11 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
+import { createServer } from "node:http";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
+import { createPaneRuns } from "./pane-runs.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
@@ -95,8 +98,9 @@ describe("captured worker account projections", () => {
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
-    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
+    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["gemini", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+    assert.deepEqual(f.host.liveAccountRuns({ engine: "gemini" }).map((run) => run.label), ["agy"]);
   });
 
   test("never opens or types a worker the server holds for an engine update", async (t) => {
@@ -146,29 +150,19 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.activeWorkerEngines(), []);
   });
 
-  test("a worker started by a pasted line counts as in use until it ends", async (t) => {
-    let owner;
-    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
-    owner = f.owner;
+  test("a script replacing a managed helper saves no engine for pane restoration", async (t) => {
+    const account = { id: "claude.fixture", generation: 3 };
+    let saved;
+    const f = fixture({ owner: () => f.owner, paneRuns: { started(run) { saved = run.worker; }, ended() {} },
+      workerLaunch: async () => ({ kind: "managed", executable: "claude", args: [], account, environment: {} }) });
     t.after(() => f.host.dispose());
-    const pane = await f.host.openForBot("bot-1", { label: "paste" });
-    const child = f.children[0];
-    const send = (text) => f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text });
-    const paste = "\x1b[200~grok\x1b[201~\r";
-    await send(paste);
-    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
-    assert.equal(child.writes.at(-1), paste, "the terminal still gets the paste as it was sent");
-    child.data(startedMark(pane, "grok"));
-    await send("\x1b[200~codex found two problems, fix both\x1b[201~\r");
-    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"], "a message pasted into the running worker starts nothing");
-    child.data(finishedMark(pane));
-    assert.deepEqual(f.host.activeWorkerEngines(), []);
-    await send("\x1b[200~muse --resume\x1b[201~");
-    await send("\r");
-    assert.deepEqual(f.host.activeWorkerEngines(), ["muse"], "Enter sent apart from the paste");
-    child.data(startedMark(pane, "muse --resume"));
-    child.data(finishedMark(pane, 2));
-    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    const pane = await f.host.openForBot("bot-1", { command: "claude" });
+    f.children[0].data(startedMark(pane, f.children[0].writes[0]));
+    f.children[0].data(finishedMark(pane));
+    assert.equal(saved.executable, "claude");
+    await f.host.sendBot("bot-1", { ...pane, text: "bash run.sh\r" });
+    assert.deepEqual([saved.engine, saved.executable, saved.account], [null, null, account]);
+    assert.equal(f.host.readBot("bot-1").panes[0].script, true);
   });
 
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {
@@ -187,41 +181,48 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.accountId), ["claude.fixture", "claude.other"]);
   });
 
-  test("an empty shell is no worker on any login; a pane that runs one on a login it can't name is unknown", async (t) => {
+  test("ordinary commands hold no login and never need a process list", async (t) => {
     let owner;
-    let table = [];
-    const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => { if (!table) throw new Error("unreadable"); return table; }, stop() {} } });
+    let reads = 0;
+    const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => { reads++; throw new Error("unreadable"); }, stop() {} } });
     owner = f.owner;
     t.after(() => f.host.dispose());
     const shell = await f.host.openForBot("bot-1", { label: "shell" });
-    // No prompt mark yet (a shell without them, such as sh): nothing shows it idle.
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 1, generations: {} });
+    await f.host.openForBot("bot-1", { label: "watcher", command: "npm run dev" });
+    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
     f.children[0].data(`\x1b]133;D;${shell.sessionId};0\x07`);
     assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
-    // A job the shell left running at its prompt, then gone with no new prompt.
-    table = [{ pid: f.children[0].pid + 1000, ppid: f.children[0].pid, created: Date.now() }];
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
-    table = [];
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
-    table = null;
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
-    table = [];
-    await f.host.openForBot("bot-1", { label: "worker", command: "claude" });
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 1, generations: {} });
+    assert.equal(reads, 0);
+    f.host.write(f.event, shell.sessionId, "python watch.py\r");
     // The shell's own mark: the user started a command in it.
     f.children[0].data(`\x1b]133;C;${shell.sessionId};${"A".repeat(43)}=\x07`);
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 2, generations: {} });
+    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
   });
 
-  test("an idle shell is unknown when the host can't read its processes", async (t) => {
+  test("an idle shell holds no login when the host can't read its processes", async (t) => {
     let owner;
     const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }) });
     owner = f.owner;
     t.after(() => f.host.dispose());
     const shell = await f.host.openForBot("bot-1", { label: "shell" });
     f.children[0].data(`\x1b]133;D;${shell.sessionId};0\x07`);
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
   });
+
+  for (const [command, base] of [["grok", "grok"], ["agy", "antigravity"], ["muse", "muse"], ["claude", "claude"]]) {
+    test(`an unrouted ${command} holds only its own engine until the prompt returns`, async (t) => {
+      let owner;
+      const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }) });
+      owner = f.owner;
+      t.after(() => f.host.dispose());
+      const { sessionId } = await f.host.openForBot("bot-1", { label: "worker", command });
+      assert.equal((await f.host.livePanesForAccount(base)).unknown, 1);
+      assert.equal((await f.host.livePanesForAccount("acct_second", base)).unknown, 1);
+      assert.equal((await f.host.livePanesForAccount("codex")).unknown, 0);
+      f.children[0].data(`\x1b]133;C;${sessionId};\x07\x1b]133;D;${sessionId};1\x07`);
+      assert.equal((await f.host.livePanesForAccount(base)).unknown, 0);
+    });
+  }
 
   test("projects busy, idle and limit states without changing the captured account", async (t) => {
     let owner;
@@ -236,6 +237,24 @@ describe("captured worker account projections", () => {
       assert.equal(f.host.liveAccountRuns()[0].accountId, "claude.fixture");
     }
   });
+
+  for (const [command, base, limit] of [["claude", "claude", "You've hit your limit · resets 3pm (Asia/Seoul)\r\n❯"], ["codex", "codex"], ["grok", "grok"], ["agy", "antigravity"]]) {
+    for (const managed of [true, false]) {
+      test(`counts ${managed ? "an account's" : "an unnamed"} ${command} helper as working only while it works`, async (t) => {
+        let owner;
+        const f = fixture({ owner: () => owner, workerLaunch: async () => managed ? { kind: "managed", executable: command, args: [], account: { id: base, generation: 1 }, environment: {} } : { kind: "unrouted" } });
+        owner = f.owner;
+        t.after(() => f.host.dispose());
+        await f.host.openForBot("bot-1", { label: "builder", command });
+        const held = async (filter) => { const { count, unknown } = await f.host.livePanesForAccount(base, base, filter); return count + unknown; };
+        for (const [text, working] of [["✽ Working… (1s · esc to interrupt)", 1], ["───\r\n❯", 0], ...(limit ? [[limit, 0]] : [])]) {
+          f.children[0].data(`\x1b[2J\x1b[H${f.children[0].writes[0]}\n${text}`);
+          assert.equal(await held({ working: true }), working);
+          assert.equal(await held(), 1);
+        }
+      });
+    }
+  }
 });
 
 function wait(ms) {
@@ -1216,7 +1235,7 @@ test("openForBot spawns a labeled pane in the bot folder and submits its command
   assert.equal(pane.generation, 1);
   assert.equal(f.children.length, 1);
   assert.deepEqual(f.children[0].writes, ["claude\r"]);
-  assert.deepEqual(f.events.find(([channel]) => channel === "terminal:opened"), ["terminal:opened", { id: pane.sessionId, botId: "bot-1", label: "Opus 5.5 | high | ORCH", generation: 1 }]);
+  assert.deepEqual(f.events.find(([channel]) => channel === "terminal:opened"), ["terminal:opened", { id: pane.sessionId, botId: "bot-1", label: "Opus 5.5 | high | ORCH", script: false, generation: 1 }]);
   const attached = await f.host.open(f.event, { ...f.input, sessionId: pane.sessionId });
   assert.equal(attached.id, pane.sessionId);
   assert.equal(attached.label, "Opus 5.5 | high | ORCH");
@@ -1773,7 +1792,52 @@ test("40 bot panes across 3 bots and the user's terminals all open with 64 GB fr
   assert.equal(f.children.length, 42);
 });
 
-test("all panes open, with a warning below the engine floor", async () => {
+test("openForBot refuses a pane under its engine floor, but main terminals stay ungated", async () => {
+  let owner;
+  let free = 100 * 1024 ** 2 - 1;
+  const f = fixture({ owner: () => owner, freeMemory: () => free });
+  owner = f.owner;
+  await assert.rejects(f.host.openForBot("bot-1", { label: "w" }), /Not enough free memory for another terminal \(0\.1 GB free, 0\.1 GB needed\)\. Close a finished pane with terminal_close or open it on another PC with host\./);
+  await f.host.open(f.event, f.input);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "w" }), /needed\)\. Open: main 1\. Close a finished pane/);
+  free = 100 * 1024 ** 2;
+  await f.host.openForBot("bot-1", { label: "w" });
+});
+
+test("a refused pane names each bot holding terminals, then the main ones", async () => {
+  let owner;
+  let free = 8 * 1024 ** 3;
+  let names = { "bot-1": "Pokkey", "bot-2": "Wink" };
+  let lookups = 0;
+  let clock = 0;
+  const f = fixture({ owner: () => owner, now: () => (clock += 60_000), freeMemory: () => free, botNames: async () => { lookups += 1; if (!names) throw new Error("server down"); return names; } });
+  owner = f.owner;
+  await f.host.open(f.event, f.input);
+  for (const [botId, label] of [["bot-2", "w1"], ["bot-1", "w1"], ["bot-1", "w2"], ["bot-3", "w1"], ["bot-2", "done"]]) await f.host.openForBot(botId, { label });
+  f.children.at(-1).exit({ exitCode: 0 });
+  assert.equal(lookups, 0);
+  free = 0.5 * 1024 ** 3;
+  const claude = { label: "w2", command: "claude --model opus 'hi'" };
+  await assert.rejects(f.host.openForBot("bot-2", claude), /\(0\.5 GB free, 0\.6 GB needed\)\. Open: Pokkey 2, Wink 1, bot-3 1, main 1\. Close a finished pane with terminal_close or open it on another PC with host\./);
+  names = null;
+  await assert.rejects(f.host.openForBot("bot-2", claude), /Open: bot-1 2, bot-2 1, bot-3 1, main 1\./);
+  assert.equal(lookups, 2);
+});
+
+test("worker panes drop to below-normal priority, main terminals stay normal, and a refusal never fails the spawn", async () => {
+  let owner;
+  const calls = [];
+  let refuse = false;
+  const f = fixture({ owner: () => owner, setPriority: (...args) => { calls.push(args); if (refuse) throw new Error("EACCES"); } });
+  owner = f.owner;
+  await f.host.open(f.event, f.input);
+  await f.host.openForBot("bot-1", { label: "w1" });
+  refuse = true;
+  await f.host.openForBot("bot-1", { label: "w2" });
+  assert.deepEqual(calls, [[102, os.constants.priority.PRIORITY_BELOW_NORMAL], [103, os.constants.priority.PRIORITY_BELOW_NORMAL]]);
+});
+
+test("a pane opens exactly when free memory covers its own floor, as in 1.0.208", async () => {
   let owner;
   let free = 0;
   let clock = 0;
@@ -1785,9 +1849,8 @@ test("all panes open, with a warning below the engine floor", async () => {
       free = tenths / 10 * 1024 ** 3;
       const open = f.host.openForBot(`bot-${cases}`, { label: "w", command });
       cases += 1;
-      const pane = await open;
-      assert.ok(pane.sessionId);
-      assert.equal(Boolean(pane.warning), free < floor * 1024 ** 2);
+      if (free >= floor * 1024 ** 2) assert.ok((await open).sessionId, `${command} at ${tenths / 10} GB`);
+      else await assert.rejects(open, /Not enough free memory/, `${command} at ${tenths / 10} GB`);
     }
   }
   assert.equal(cases, 150);
@@ -1808,18 +1871,18 @@ test("the gate reads the engine past $env prefixes, paths and extensions", async
   owner = f.owner;
   const agy = await f.host.openForBot("bot-1", { label: "a", command: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy --model gemini-4-argon-high -i 'hi'" });
   assert.ok(agy.sessionId);
-  assert.match((await f.host.openForBot("bot-1", { label: "c", command: "C:\\tools\\Claude.EXE --model opus 'hi'" })).warning, /0\.6 GB needed/);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "C:\\tools\\Claude.EXE --model opus 'hi'" }), /0\.6 GB needed/);
   free = 0.2 * 1024 ** 3;
-  assert.match((await f.host.openForBot("bot-1", { label: "g", command: "grok -m g1 --effort high 'hi'" })).warning, /0\.3 GB needed/);
-  assert.match((await f.host.openForBot("bot-1", { label: "e", command: "echo ok" })).warning, /0\.3 GB needed/);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "g", command: "grok -m g1 --effort high 'hi'" }), /0\.3 GB needed/);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "e", command: "echo ok" }), /0\.3 GB needed/);
 });
 
-test("the memory warning counts both starting panes with quoted engine paths", async () => {
+test("the gate reads a quoted engine path with spaces", async () => {
   let owner;
   const f = fixture({ owner: () => owner, freeMemory: () => 0.35 * 1024 ** 3 });
   owner = f.owner;
-  assert.match((await f.host.openForBot("bot-1", { label: "c", command: "& \"C:\\Program Files\\Claude\\claude.exe\" --model opus 'hi'" })).warning, /0\.6 GB needed/);
-  assert.match((await f.host.openForBot("bot-1", { label: "s", command: "'C:\\My Tools\\claude.cmd' --model opus 'hi'" })).warning, /1\.2 GB needed/);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "& \"C:\\Program Files\\Claude\\claude.exe\" --model opus 'hi'" }), /0\.6 GB needed/);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "s", command: "'C:\\My Tools\\claude.cmd' --model opus 'hi'" }), /0\.6 GB needed/);
 });
 
 test("a burst of claude panes with memory to spare opens every pane", async () => {
@@ -1838,13 +1901,38 @@ test("a bot opens a 17th, a 100th and a 129th pane while memory is free", async 
   for (let i = 100; i < 129; i += 1) assert.ok((await f.host.openForBot("bot-1", { label: `w${i}` })).sessionId);
 });
 
-test("a burst of panes warns once per launch when memory is low", async () => {
+test("an 8 GB PC stops at the same pane as before: memory runs out first", async () => {
   let owner;
-  const f = fixture({ owner: () => owner, now: () => 42, freeMemory: () => 6 * 1024 ** 3 });
+  const GB = 1024 ** 3;
+  // 8 GB PC with 5 GB free; each claude worker takes about 0.4 GB and has loaded before the next opens.
+  let clock = 0;
+  const f = fixture({ owner: () => owner, now: () => (clock += 60_000), freeMemory: () => 5 * GB - f.children.length * 0.4 * GB });
   owner = f.owner;
-  const panes = await Promise.all(Array.from({ length: 40 }, () => f.host.openForBot("bot-1", { label: "w", command: "claude" })));
-  assert.equal(panes.filter(pane => pane.warning).length, 30);
-  for (const pane of panes.slice(10)) assert.match(pane.warning, /^Low memory \(6\.0 GB free, [\d.]+ GB needed\)\.$/);
+  const claude = (i) => f.host.openForBot("bot-1", { label: `w${i}`, command: "claude --model opus 'hi'" });
+  for (let i = 0; i < 12; i += 1) await claude(i);
+  await assert.rejects(claude(12), /Not enough free memory for another terminal \(0\.2 GB free, 0\.6 GB needed\)\. Open: bot-1 12\. Close a finished pane with terminal_close or open it on another PC with host\./);
+  assert.equal(f.children.length, 12);
+});
+
+test("a burst of 40 claude panes against a lagging 6 GB reading opens only the panes that fit", async () => {
+  let owner;
+  const GB = 1024 ** 3;
+  let clock = 1_000_000;
+  let free = 6 * GB;
+  const f = fixture({ owner: () => owner, now: () => clock, freeMemory: () => free });
+  owner = f.owner;
+  const claude = (i) => f.host.openForBot("bot-1", { label: `w${i}`, command: "claude --model opus 'hi'" });
+  const results = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => claude(i)));
+  assert.deepEqual(results.map((result) => result.status), [...Array(10).fill("fulfilled"), ...Array(30).fill("rejected")]);
+  for (const result of results.slice(10)) assert.match(result.reason.message, /^Not enough free memory for another terminal \(6\.0 GB free, 6\.4 GB needed\)\.(?: Open: bot-1 \d+\.)? Close a finished pane with terminal_close or open it on another PC with host\.$/);
+  assert.equal(f.children.length, 10);
+  clock += 59_999;
+  await assert.rejects(claude(40), /6\.0 GB free, 6\.4 GB needed/);
+  clock += 1;
+  free = 0.5 * GB;
+  await assert.rejects(claude(41), /\(0\.5 GB free, 0\.6 GB needed\)\. Open: bot-1 10\. Close a finished pane/);
+  free = 0.6 * GB;
+  assert.ok((await claude(42)).sessionId);
 });
 
 test("a pane closed or exited while still loading gives its share back", async () => {
@@ -1853,9 +1941,7 @@ test("a pane closed or exited while still loading gives its share back", async (
   owner = f.owner;
   const claude = () => f.host.openForBot("bot-1", { label: "w", command: "claude --model opus 'hi'" });
   const first = await claude();
-  const second = await claude();
-  assert.match(second.warning, /1\.2 GB needed/);
-  await f.host.closeForBot("bot-1", second.sessionId);
+  await assert.rejects(claude(), /\(0\.7 GB free, 1\.2 GB needed\)/);
   await f.host.closeForBot("bot-1", first.sessionId);
   assert.ok((await claude()).sessionId);
   f.children.at(-1).exit({ exitCode: 0 });
@@ -1871,9 +1957,7 @@ test("a shell pane still loading adds its own smaller share, and a failed open a
   await f.host.openForBot("bot-2", { label: "s2" });
   await assert.rejects(f.host.openForBot("bot-1", { label: "gone", command: "claude", cwd: path.join(os.tmpdir(), "wink-missing-folder") }), /Terminal folder is unavailable/);
   free = 0.7 * 1024 ** 3;
-  const pane = await f.host.openForBot("bot-1", { label: "c", command: "claude" });
-  assert.match(pane.warning, /0\.8 GB needed/);
-  await f.host.closeForBot("bot-1", pane.sessionId);
+  await assert.rejects(f.host.openForBot("bot-1", { label: "c", command: "claude --model opus 'hi'" }), /\(0\.7 GB free, 0\.8 GB needed\)/);
   free = 0.8 * 1024 ** 3;
   assert.ok((await f.host.openForBot("bot-1", { label: "c", command: "claude --model opus 'hi'" })).sessionId);
 });
@@ -2883,6 +2967,17 @@ test("plain panes start a login shell on darwin only", async (t) => {
   assert.deepEqual(f.children[0].args, []);
 });
 
+test("a Mac pane and its helper keep the letters locale, and get no language", async (t) => {
+  let owner;
+  const f = fixture({ platform: "darwin", env: { SHELL: "/bin/zsh", LC_CTYPE: "en_US.UTF-8" }, owner: () => owner,
+    workerLaunch: async ({ command, environment }) => ({ kind: "managed", executable: command, args: [], account: { id: "claude.fixture", generation: 0 }, environment }) });
+  owner = f.owner;
+  t.after(() => f.host.dispose());
+  await f.host.open(f.event, f.input);
+  await f.host.openForBot("bot-1", { label: "builder", command: "claude" });
+  assert.deepEqual(f.children.map(({ options: { env } }) => [env.LANG, env.LC_ALL, env.LC_CTYPE]), [[undefined, undefined, "en_US.UTF-8"], [undefined, undefined, "en_US.UTF-8"]]);
+});
+
 for (const [name, shell] of [
   ["PowerShell 5.1", path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")],
   ["PowerShell 7", path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe")],
@@ -2908,6 +3003,101 @@ prompt`;
     assert.equal(stdout.match(/PROMPT:True/g).length, 2);
   });
 }
+
+test("the roster distinguishes a script from a starting engine without reading their screens", async (t) => {
+  const f = stallFixture({ commandEcho: false });
+  t.after(() => f.host.dispose());
+  const script = await f.host.openForBot("bot-1", { label: "CHECK", command: "npm test" });
+  await f.host.openForBot("bot-1", { label: "BUILD", command: "claude go" });
+  const read = () => f.host.readBot("bot-1").panes;
+  assert.deepEqual(read().map(pane => [pane.label, pane.script]), [["CHECK", true], ["BUILD", false]]);
+  assert.equal(f.host.closingScript(), true);
+  await f.host.closeForBot("bot-1", script.sessionId);
+  assert.equal(f.host.closingScript(), false);
+  assert.deepEqual(read().map(pane => pane.label), ["BUILD"]);
+});
+
+for (const engine of ["claude", "codex", "muse", "grok", "gemini", "agy"]) {
+  test(`the roster recognizes quoted ${engine} paths with spaces`, async (t) => {
+    const f = fixture({ platform: "win32", owner: () => f.owner });
+    t.after(() => f.host.dispose());
+    for (const prefix of ["", "& "]) for (const quote of ['"', "'"]) for (const ext of ["", ".exe", ".cmd", ".ps1"]) {
+      const command = `${prefix}${quote}C:\\Program Files\\Tools\\${engine}${ext}${quote} --model test`;
+      const { sessionId } = await f.host.openForBot("bot-1", { label: "CHECK", command });
+      const opened = f.events.find(([channel, pane]) => channel === "terminal:opened" && pane.id === sessionId);
+      assert.equal(opened[1].script, false, command);
+      assert.deepEqual(f.host.activeWorkerEngines(), [engine], command);
+      await f.host.closeForBot("bot-1", sessionId);
+    }
+  });
+}
+
+test("the roster keeps scripts hidden even with engine names in folders or arguments", async (t) => {
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  t.after(() => f.host.dispose());
+  for (const command of ["Write-Output 'ready'", "npm test", "git status", '& "C:\\Program Files\\Tools\\other.exe"',
+    "'C:\\Program Files\\claude\\run.cmd'", '"C:\\Tools\\codex helper.exe"', 'git status "C:\\Program Files\\agy.exe"']) {
+    await f.host.openForBot("bot-1", { label: "CHECK", command });
+  }
+  assert.ok(f.host.readBot("bot-1").panes.every(pane => pane.script));
+  assert.deepEqual(f.host.activeWorkerEngines(), []);
+});
+
+test("a later submission distinguishes a quoted search from the helper it names", async (t) => {
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "git status" });
+  const send = text => f.host.sendBot("bot-1", { ...pane, text });
+  await send(String.raw`git grep -F 'x; & "C:\Program Files\Claude\claude.exe" | codex'` + "\r");
+  assert.deepEqual(f.host.activeWorkerEngines(), []);
+  assert.equal(f.host.readBot("bot-1").panes[0].script, true);
+  await send(String.raw`&"C:\Users\O'Neil\claude.cmd" --model opus`);
+  await send("\r");
+  assert.deepEqual(f.host.activeWorkerEngines(), ["claude"]);
+  assert.equal(f.host.readBot("bot-1").panes[0].script, false);
+});
+
+test("a quoted Codex path still requires checked arguments before opening or sending", async (t) => {
+  const command = String.raw`&"C:\Program Files\nodejs\codex.cmd" task`;
+  const f = fixture({ platform: "win32", owner: () => f.owner, workerAccountsEnabled: false,
+    workerLaunch: async input => {
+      if (input.mode === "send") throw new Error("terminal_spawn");
+      return null;
+    } });
+  t.after(() => f.host.dispose());
+  await assert.rejects(f.host.openForBot("bot-1", { command }), /Worker launch service is unavailable/);
+  assert.equal(f.children.length, 0);
+  const pane = await f.host.openForBot("bot-1", {});
+  await assert.rejects(f.host.sendBot("bot-1", { ...pane, text: command + "\r" }), /terminal_spawn/);
+  assert.deepEqual(f.children[0].writes, []);
+});
+
+test("the second command ends the resumed row in the same open shell", async (t) => {
+  let at = 100;
+  const f = stallFixture({ shellIntegration: true, now: () => at });
+  t.after(() => f.host.dispose());
+  const label = "CHECK | script | loop";
+  const pane = await f.host.openForBot("bot-1", { label, command: "echo one" });
+  const launch = (id, at, verb) => ({ id, at, role: "bot", kind: "launch", text: `${verb} ${label}\nLabel: ${label}\nWorking folder: ${os.tmpdir()}\nSession: ${pane.sessionId}` });
+  const rows = [launch("first", at, "Launched")];
+  const read = () => f.host.readBot("bot-1", { panesOnly: true }).panes;
+  const state = () => rosterChip(workerRuns(rows), read()).runs[0].state;
+  at = 200;
+  f.children[0].data(finishedMark(pane));
+  const first = state();
+  at = 300;
+  await f.host.sendBot("bot-1", { ...pane, text: "echo two\r" });
+  rows.push(launch("second", at, "Resumed"));
+  f.children[0].data(startedMark(pane, "echo two"));
+  const running = state();
+  const start = read()[0].workerActivity;
+  at = 400;
+  f.children[0].data(finishedMark(pane, 2));
+  assert.equal(state(), "ended");
+  assert.deepEqual([first, running], ["ended", "working"]);
+  assert.deepEqual(start, { state: "working", at: 300 });
+  assert.deepEqual(read()[0].workerActivity, { state: "ended", at });
+});
 
 test("FINISHED fires once per command with the last screen lines", async (t) => {
   const f = stallFixture({ shellIntegration: true, commandEcho: false });
@@ -3128,6 +3318,47 @@ test("FINISHED accepts split markers but ignores prompt text and foreign markers
   assert.equal(f.notes.length, 1);
 });
 
+for (const engine of ["codex", "claude", "grok", "agy", "muse"]) {
+  test(`a ${engine} helper ending cleanly without a report wakes each owner once`, async t => {
+    const f = stallFixture();
+    t.after(() => f.host.dispose());
+    for (const bot of ["bot-1", "bot-2"]) {
+      await f.host.openForBot(bot, { label: "CHECK", command: engine + " go" });
+      f.children.at(-1).exit({ exitCode: 0 });
+      await f.advance(180_000);
+      assert.equal(f.notes.filter(note => note.scope.bot === bot).length, 1);
+    }
+  });
+}
+
+for (const status of ["DONE", "FAIL"]) test(`a ${status} report survives an idle-to-busy repaint and delayed hook`, async t => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "codex go" });
+  f.host.attendBot("bot-1", pane.sessionId, "report", status + " CHECK branch=x sha=y dirty=no");
+  await f.advance(60_000);
+  f.children[0].data("\x1b[2J\x1b[H• Working (61s • esc to interrupt)\r\n");
+  await f.settle();
+  f.children[0].data("\x1b[2J\x1b[HFinished\r\n");
+  f.host.attendBot("bot-1", pane.sessionId, "auto", "Finished", { messageId: randomUUID(), sentAt: Date.now() });
+  await f.advance(90_000);
+  await f.advance(180_000);
+  assert.deepEqual(f.notes.map(note => note.text), []);
+});
+
+test("a delivered Codex completion stays finished after restart", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-finished-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "runs.json");
+  const f = stallFixture({ paneRuns: createPaneRuns(file) });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "codex go" });
+  f.host.attendBot("bot-1", pane.sessionId, "auto", "Finished", { messageId: randomUUID(), sentAt: Date.now() });
+  await f.advance(90_000);
+  assert.equal(f.notes.length, 1);
+  assert.equal(createPaneRuns(file).restarted().size, 0);
+});
+
 test("turn-end watcher preserves the original mailbox identity", async (t) => {
   const identity = { messageId: "123e4567-e89b-12d3-a456-426614174000", sentAt: Date.now(), queued: true };
   const posts = [];
@@ -3230,6 +3461,29 @@ test("a worker busy again after its report stalls after two idle minutes", async
   assert.match(f.notes[0].text, /^STALLED: no screen change for 2 min and no report\./);
   assert.match(f.notes[0].text, /Which branch should I use\?$/);
   assert.deepEqual(f.children[0].writes, ["codex go\r"]);
+});
+
+for (const sender of ["bot", "person"]) test(`a busy repaint after DONE stays quiet until new work from the ${sender}`, async t => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  const repaint = text => f.children[0].data("\x1b[2J\x1b[H" + text + "\r\n");
+  repaint("• Working (1s • esc to interrupt)");
+  await f.settle();
+  f.host.attendBot("bot-1", pane.sessionId, "report", "DONE CHECK branch=work sha=123 dirty=0\nPlain: Checked.");
+  await f.advance(60_000);
+  repaint("• Working (61s • esc to interrupt)");
+  repaint("Done");
+  await f.settle();
+  await f.advance(14 * 60_000);
+  assert.deepEqual(f.notes, []);
+  if (sender === "bot") await f.host.sendBot("bot-1", { ...pane, text: "next task\r" });
+  else f.host.write(f.event, pane.sessionId, "next task\r");
+  repaint("Which branch should I use?");
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].text, /^STALLED: /);
 });
 
 test("a worker idle after its final report stays quiet", async (t) => {
@@ -3510,6 +3764,40 @@ test("a closed pane drops a held turn-end note and one waiting to retry after it
   f.children[0].exit({ exitCode: 1 });
   await f.advance(30 * 60_000);
   assert.equal(f.notes.length, 0);
+});
+
+for (const kind of ["FINISHED", "STALLED"]) test(`an open terminal retries ${kind} on the new mailbox port`, async (t) => {
+  const posts = [];
+  const listen = async status => {
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      posts.push({ status, ...JSON.parse(body) });
+      res.writeHead(status).end();
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  let url = await listen(503);
+  let reads = 0;
+  const finished = kind === "FINISHED";
+  const f = stallFixture({ shellIntegration: finished, mailbox: async () => { reads++; return { url, token: "fixture" }; }, notePane: postPaneNote });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { command: finished ? "build" : "codex task" });
+  url = await listen(200);
+  f.children[0].data(finished ? finishedMark(pane) : "■ Conversation interrupted. Tell the model what to do differently.\r\n");
+  await f.settle();
+  for (let n = 1; n <= 2; n++) {
+    await f.advance(!finished && n === 1 ? 121_000 : 60_000);
+    for (let i = 0; posts.length < n && i < 80; i++) await f.settle();
+    await f.settle();
+  }
+  await f.advance(60_000);
+  assert.deepEqual(posts.map(p => p.status), [503, 200]);
+  assert.ok(posts[1].text.startsWith(kind + ":"));
+  assert.equal(posts[0].messageId, posts[1].messageId);
+  assert.equal(reads, 2);
 });
 
 test("FINISHED that fails to post goes out once on a later check", async (t) => {
@@ -4198,6 +4486,48 @@ test("a stall receipt leaves the watcher armed and a plain note stops its repeat
   assert.equal(f.notes.length, 2);
 });
 
+for (const event of ["EXITED", "FINISHED"]) test(`${event} wakes once if the mailbox stores it but loses the reply`, async t => {
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const arrivals = [];
+  let attempts = 0;
+  const f = stallFixture({ shellIntegration: event === "FINISHED", async notePane(mail, scope, text, fetch, identity) {
+    await receipts.accept(scope, identity?.messageId, async () => {
+      arrivals.push(text);
+      return { ok: true };
+    });
+    if (++attempts === 1) throw Error("reply lost");
+  } });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  if (event === "FINISHED") f.children[0].data(finishedMark(pane, 1));
+  else f.children[0].exit({ exitCode: 1 });
+  await f.settle();
+  await f.advance(61000);
+  assert.equal(attempts, 2);
+  assert.equal(arrivals.length, 1);
+  assert.ok(arrivals[0].startsWith(event));
+});
+
+test("one stuck screen wakes once across repeated stall checks until the screen changes", async t => {
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const arrivals = [];
+  const f = stallFixture({ notePane: (mail, scope, text, fetch, identity) =>
+    receipts.accept(scope, identity?.messageId, async () => {
+      arrivals.push(text);
+      return { ok: true };
+    }) });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  for (const line of ["Which branch?", "Which monitor?"]) {
+    f.children[0].data("\x1b[2J\x1b[H" + line + "\r\n");
+    await f.settle();
+    for (const minutes of [3, 31, 61]) await f.advance(minutes * 60_000);
+    assert.equal(arrivals.filter(text => text.includes(line)).length, 1);
+  }
+});
+
 test("STALLED reminders wait 30 minutes and then 60 minutes", async (t) => {
   const f = stallFixture();
   t.after(() => f.host.dispose());
@@ -4509,6 +4839,7 @@ test("a Claude reset excludes an adjacent menu without a blank row", async (t) =
   await f.advance(120_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, limitNote("Claude", "3am \\(Asia/Seoul\\)"));
+  assertLimitWaiting(f.notes[0]);
 });
 
 const CLAUDE_MODEL_LIMIT = "  ⎿  You've reached your Fable limit. Switch to another model, or manage usage credits at\r\n     https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.\r\n";
@@ -4523,6 +4854,7 @@ test("a Claude model cap posts LIMIT, not STALLED, and its run reads limit", asy
   await f.advance(120_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, /^LIMIT: Claude hit its Fable limit\. Its work so far stays in .+\. Switch it to another model, or move the job to another engine\.$/);
+  assertLimitWaiting(f.notes[0]);
   await f.advance(30 * 60_000);
   assert.equal(f.notes.length, 1);
 });
@@ -4626,6 +4958,7 @@ test("a Codex usage limit that wraps sends one LIMIT note with the reset time as
   await f.advance(121_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, limitNote("Codex", "10:14 PM"));
+  assertLimitWaiting(f.notes[0]);
   await f.advance(600_000);
   assert.equal(f.notes.length, 1);
 });
@@ -4695,6 +5028,11 @@ test("a stuck Codex pane with a background terminal footer and no limit sends ST
   assert.match(f.notes[0].text, /^STALLED: .*1 background terminal running/s);
 });
 
+// Real panes at 120 columns: Grok's weekly and free usage limits, and Muse Code 1.4.25's limit. The rest are each CLI's own strings.
+const GROK_LIMIT = "  Help improve Grok                                                                                 [Opt out] [Opt in]\r\n  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,\r\n  for training and debugging purposes. Change anytime via settings.\r\n  Read Terms and Privacy Policy.\r\n  │\r\n  │  You hit your weekly limit.\r\n  │\r\n  │\r\n  │  1 (○) Upgrade tier      Upgrade to a higher tier for more usage\r\n  │  2 (○) Buy more credits  Purchase credits to keep using Grok Build\r\n  │  3 (○) Try Again         Resubmit the last prompt once you have usage again\r\n  │\r\n  │  ↑/↓ navigate · y copy                                                                            Enter:submit\r\n  │\r\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const GROK_FREE_LIMIT = "    ♦ Create TASK.progress.md +5/-3\r\n    ♦ Thought for 1.1s\r\n    ♦ Ran fetch Langfuse, Phoenix, Opik, MLflow, Weave, TruLens\r\n [Click here to Upgrade] or use Ctrl+O\r\n │\r\n │  You hit your free usage limit.\r\n │\r\n │\r\n │  1 (○) Upgrade to SuperGrok        For everyday coding and productivity tasks\r\n │  2 (○) Upgrade to SuperGrok Plus   Significantly higher usage and rate limits\r\n │  3 (○) Upgrade to SuperGrok Heavy  Get the most out of Grok Build. Highest usage limits.\r\n │\r\n │  ↑/↓ navigate · y copy                                                                              Enter:submit\r\n │\r\n Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const MUSE_LIMIT = "  Muse Code 1.4.25\r\n> Read C:\\work\\cards\\TASK.md and do it.\r\n♦ Usage limit reached · /upgrade (https://accountscenter.meta.com/muse_code/?ep=xgrade) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\n  This turn stopped because your usage limit was reached.\r\n  Check /usage for details.\r\n  Send a message to continue when usage is available.\r\n! Usage exhausted (last reported) · 5h: 0% left · resets 4:15 PM · as of 3:10 PM · /usage\r\nThis task may stop before it finishes.\r\n── Voice input (Alt+V to start) ────────────────────────────────────────────────────────────────────────────────────────\r\n>\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  muse-spark-1.3 · high · ~/work/cards · YOLO\r\n";
+
 for (const [name, command, screen] of [
   ["a diff line quoting the Claude sentence", "claude go", "+// Claude example: You've hit your session limit · resets 3pm (Asia/Seoul)\r\n"],
   ["a grep hit quoting the Codex sentence", "claude go", "tests/limits.ts:12: ■ You've hit your usage limit. Upgrade your plan or try again at 5:49 AM.\r\n"],
@@ -4702,15 +5040,59 @@ for (const [name, command, screen] of [
   ["the Codex limit screen on a Claude pane", "claude go", CODEX_LIMIT],
   ["the Claude limit screen on a Codex pane", "codex go", CLAUDE_LIMIT],
   ["the Claude limit screen on another engine's pane", "gemini go", CLAUDE_LIMIT],
+  ["a diff line quoting Grok's sentence", "grok go", "+You hit your weekly limit.\r\n"],
+  ["a grep hit quoting Grok's sentence", "grok go", "src/limits.ts:12:You hit your weekly limit.\r\n"],
+  ["a log line quoting Grok's sentence", "grok go", "2026-12-18 23:38:02 WARN You hit your free usage limit.\r\n"],
+  ["a chat line quoting Grok's sentence", "grok go", "User: the CLI said You hit your weekly limit.\r\n"],
+  ["Grok's sentence with output after it", "grok go", "You hit your weekly limit.\r\nRunning the tests again.\r\n"],
+  ["Grok's box quoting its sentence with output under it", "grok go", "  │\r\n  │  You hit your weekly limit.\r\n  │  Running the tests again.\r\n"],
+  ["Grok at capacity", "grok go", " │  Retry failed: resource-exhausted: The model is currently at capacity due to high demand. Please try again in a\r\n"],
+  ["Gemini's old try again later", "agy go", "⚠ Resource exhausted. Please try again later.\r\nPlease refer to https://cloud.google.com/vertex-\r\nai/generative-ai/docs/error-code-429 for more\r\ndetails.\r\n"],
+  ["Muse's sentence with output after it", "muse go", "♦ Usage limit reached · /upgrade (https://example.com) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\nRunning the tests again.\r\n"],
+  ["Grok's rate limit", "grok go", "You’ve hit the rate limit for your plan. Upgrade your account or try again later.\r\n"],
+  ["a diff line quoting Gemini's sentence", "agy go", "-You've reached your quota limit. Resets 3:00 PM.\r\n"],
+  ["a grep hit quoting Muse's sentence", "muse go", "src/errors.rs:40:Usage limit reached\r\n"],
+  ["the Grok limit screen on a Claude pane", "claude go", GROK_LIMIT],
 ]) {
   test(`${name} sends a STALLED note, not LIMIT`, async () => {
     const f = stallFixture();
-    await f.host.openForBot("bot-1", { label: "W", command });
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
     f.children[0].data(screen);
     await f.settle();
     await f.advance(121_000);
     assert.equal(f.notes.length, 1);
     assert.match(f.notes[0].text, /^STALLED: /);
+  });
+}
+
+function assertLimitWaiting({ scope, text }) {
+  const [run] = workerRuns([{ id: "limit", role: "bot", kind: "note", at: 1,
+    text: `[pane ${scope.pane.slice(0, 8)}] [W] from Bot (bot-1): ${text}` }]);
+  assert.equal(run.state, "waiting", text);
+}
+
+const plainLimitNote = (engine) => new RegExp(`^LIMIT: ${engine} hit its usage limit\\. Its work so far stays in .+\\. Send "continue" after the reset, or move the job to another engine\\.$`);
+for (const [name, command, screen, note] of [
+  ["Grok's weekly limit", "grok go", GROK_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free usage limit", "grok go", GROK_FREE_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free Grok Build limit", "grok go", "You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\r\n", plainLimitNote("Grok")],
+  ["Grok's credit limit", "grok go", "You've hit the credit limit for your plan.\r\n", plainLimitNote("Grok")],
+  ["Gemini's quota with its reset", "agy go", "You've reached your quota limit. Resets 3:00 PM.\r\n", limitNote("Gemini", "3:00 PM")],
+  ["Gemini's quota on a model", "agy go", "You have exhausted your quota on this model.\r\n  Select another model\r\n", plainLimitNote("Gemini")],
+  ["Gemini's 5-hour limit", "agy go", "5-hour usage limit reached\r\n", plainLimitNote("Gemini")],
+  ["Muse's usage limit", "muse go", MUSE_LIMIT, limitNote("Muse", "4:15 PM")],
+]) {
+  test(`${name} sends one LIMIT note, not STALLED`, async () => {
+    const f = stallFixture();
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
+    f.children[0].data(screen);
+    await f.settle();
+    await f.advance(121_000);
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, note);
+    assertLimitWaiting(f.notes[0]);
+    await f.advance(240 * 60_000);
+    assert.equal(f.notes.length, 1);
   });
 }
 
@@ -5772,14 +6154,14 @@ describe("remote panes", () => {
     const f = remoteFixture(t);
     await f.host.openForBot("bot-1", { host: "work", command: "claude" });
     const low = remoteFixture(t, { freeMemory: () => 300 * 1024 ** 2 });
-    assert.match((await low.host.openForBot("bot-1", { command: "claude" })).warning, /Low memory/);
+    await assert.rejects(low.host.openForBot("bot-1", { command: "claude" }), /Not enough free memory for another terminal/);
     await low.host.openForBot("bot-1", { host: "work", command: "claude" });
   });
 
-  test("warns a host about its free memory plus the panes still starting there", async (t) => {
+  test("gates a host on its free memory plus the panes still starting there", async (t) => {
     const f = remoteFixture(t, { free: 2.6 * GB });
     await f.host.openForBot("bot-1", { host: "work", command: "claude" });
-    assert.match((await f.host.openForBot("bot-2", { host: "work", command: "claude" })).warning, /Low memory on work/);
+    await assert.rejects(f.host.openForBot("bot-2", { host: "work", command: "claude" }), /Not enough free memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
     await f.advance(60_000);
     await f.host.openForBot("bot-2", { host: "work", command: "claude" });
   });
@@ -5918,7 +6300,8 @@ for (const [name, shell] of UNIX_SHELLS) for (const platform of ["linux", "darwi
     const rc = name === "zsh" ? ".zshrc" : platform === "darwin" ? ".bash_profile" : ".bashrc";
     fs.writeFileSync(path.join(home, rc), "PS1='user-rc$ '\n");
     let owner;
-    const f = fixture({ platform, env: { SHELL: shell, HOME: home, PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => [], stop() {} } });
+    let ended = 0;
+    const f = fixture({ paneRuns: { ended() { ended++; } }, platform, env: { SHELL: shell, HOME: home, PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => [], stop() {} } });
     owner = f.owner;
     t.after(async () => { await f.host.dispose(); fs.rmSync(home, { recursive: true, force: true }); });
     await f.host.openForBot("bot-1", { label: "shell" });
@@ -5936,35 +6319,39 @@ for (const [name, shell] of UNIX_SHELLS) for (const platform of ["linux", "darwi
     // Bash writes the prompt mark to stdout and PS0 to stderr, so only each kind's own order is fixed.
     const marks = output.match(/\x1b\]133;[CD];[^\x07]*\x07/g) ?? [];
     const [prompts, starts] = ["D", "C"].map((kind) => marks.filter((mark) => mark[6] === kind));
-    return { child, prompts, starts, output, unknown: async () => (await f.host.livePanesForAccount("claude")).unknown };
+    return { child, prompts, starts, output, ended: () => ended, unknown: async () => (await f.host.livePanesForAccount("claude")).unknown };
   };
 
-  test(`a ${platform} ${name} pane reads idle at its own prompt and unknown while a command runs`, { skip: !fs.existsSync(shell) }, async (t) => {
-    const { child, prompts, starts, output, unknown } = await marked(t, "true\nexit\n");
+  test(`a ${platform} ${name} pane ends a command at its own prompt without holding a login`, { skip: !fs.existsSync(shell) }, async (t) => {
+    const { child, prompts, starts, output, ended, unknown } = await marked(t, "true\nexit\n");
     assert.ok(prompts.length >= 2 && starts.length >= 1, JSON.stringify(output.slice(-300)));
-    assert.equal(await unknown(), 1);
+    assert.equal(await unknown(), 0);
     child.data(prompts[0]);
     assert.equal(await unknown(), 0);
     child.data(starts[0]);
-    assert.equal(await unknown(), 1);
+    assert.equal(ended(), 0);
+    assert.equal(await unknown(), 0);
     child.data(prompts[1]);
+    assert.equal(ended(), 1);
     assert.equal(await unknown(), 0);
   });
 
-  test(`a ${platform} ${name} pane is unknown while a background job runs and idle once it exits, with no new prompt`, { skip: !fs.existsSync(shell), timeout: 60_000 }, async (t) => {
+  test(`a ${platform} ${name} pane holds no login during or after a background job`, { skip: !fs.existsSync(shell), timeout: 60_000 }, async (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-unix-home-"));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    // Git's bin/bash.exe is a launcher; the shell whose children count is the one it starts.
     const real = process.platform === "win32" && name === "bash" ? path.join(path.dirname(path.dirname(shell)), "usr", "bin", "bash.exe") : shell;
     const pane = await livePane(t, { platform, env: { SHELL: real, HOME: home, PATH: [path.dirname(real), process.env.PATH].join(path.delimiter), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) } });
     await until(() => pane.marks("D") >= 1);
     assert.equal(await pane.unknown(), 0);
     await pane.write(`(sleep 2; : > '${path.join(home, "job-done").replaceAll("\\", "/")}') &\r`);
     await until(() => pane.marks("D") >= 2);
-    assert.equal(await pane.unknown(), 1);
+    assert.equal(pane.ended(), 1);
+    assert.equal(await pane.unknown(), 0);
     await until(() => fs.existsSync(path.join(home, "job-done")));
-    await until(async () => await pane.unknown() === 0);
+    assert.equal(await pane.unknown(), 0);
     assert.equal(pane.marks("D"), 2);
+    await pane.write("exit\r");
+    await pane.exited;
   });
 }
 
@@ -5979,9 +6366,12 @@ const until = async (check, ms = 30_000) => {
 async function livePane(t, options) {
   let output = "";
   let owner;
-  const f = fixture({ ...options, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: paneProcesses,
+  let ended = 0;
+  let exited;
+  const f = fixture({ ...options, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), paneRuns: { ended() { ended++; } },
     loadPty: () => ({ spawn: (shell, args, ptyOptions) => {
       const pty = spawnTerminalPty(createRequire(import.meta.url).resolve("node-pty"), shell, args, ptyOptions);
+      exited = pty.exited;
       pty.onData((data) => { output += data; });
       return pty;
     } }) });
@@ -5989,24 +6379,31 @@ async function livePane(t, options) {
   t.after(() => f.host.dispose());
   const { sessionId } = await f.host.openForBot("bot-1", { label: "shell" });
   return {
+    exited, ended: () => ended,
     marks: (kind) => output.split(`\x1b]133;${kind};${sessionId};`).length - 1,
     unknown: async () => (await f.host.livePanesForAccount("claude")).unknown,
     write: (text) => f.host.write(f.event, sessionId, text),
   };
 }
 
-test("a PowerShell pane is unknown while a Start-Job runs and idle once it ends, with no new prompt", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
+test("a PowerShell pane marks foreground and background commands without holding a login", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
   const pane = await livePane(t, { platform: "win32", env: { ...process.env } });
   await until(() => pane.marks("D") >= 1);
   assert.equal(await pane.unknown(), 0);
   await pane.write("$job = Start-Job { Start-Sleep 3 }\r");
   await until(() => pane.marks("D") >= 2);
-  assert.equal(await pane.unknown(), 1);
-  await until(async () => await pane.unknown() === 0);
+  assert.equal(pane.ended(), 1);
+  assert.equal(await pane.unknown(), 0);
   assert.equal(pane.marks("D"), 2);
-  await pane.write("Start-Sleep 5\r");
+  await pane.write("Wait-Job $job\r");
   await until(() => pane.marks("C") >= 2);
-  assert.equal(await pane.unknown(), 1);
+  assert.equal(pane.ended(), 1);
+  assert.equal(await pane.unknown(), 0);
+  await until(() => pane.marks("D") >= 3);
+  assert.equal(pane.ended(), 2);
+  assert.equal(await pane.unknown(), 0);
+  await pane.write("exit\r");
+  await pane.exited;
 });
 
 // Real panes on this platform's shell, each tagged with its own ORBIT_PANE; every process a test starts is stopped after it.
@@ -6142,6 +6539,14 @@ test("closing a bot pane stops a 32-bit helper still tagged with the pane after 
   await until(() => !alive(x86), 20_000);
 });
 
+test("the process list names each program on Windows", { skip: process.platform !== "win32" }, async () => {
+  const table = await paneProcesses.list();
+  const own = table.find(({ pid }) => pid === process.pid);
+  assert.equal(own.name.toLowerCase(), path.basename(process.execPath).toLowerCase());
+  assert.equal(own.ppid, process.ppid);
+  assert.ok(Math.abs(own.created - (Date.now() - process.uptime() * 1_000)) < 5_000);
+});
+
 // The real close path over this machine's processes; stops are only recorded, and every process a test starts is stopped after it.
 const handoffPane = async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wink-handoff-"));
@@ -6158,8 +6563,9 @@ const handoffPane = async (t) => {
   t.after(() => f.host.dispose());
   const { sessionId } = await f.host.openForBot("bot-1", { label: "HANDOFF" });
   await f.host.write(f.event, sessionId, "pnpm dev:desktop\r");
+  // Not detached: a launcher without a console opens a window on the desktop for every program it starts.
   const start = (args, env = {}) => {
-    const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, ...env, ORBIT_PANE: sessionId }, detached: true, stdio: "ignore", windowsHide: true });
+    const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, ...env, ORBIT_PANE: sessionId }, stdio: "ignore", windowsHide: true });
     started.push(child.pid);
     child.unref();
     return child.pid;

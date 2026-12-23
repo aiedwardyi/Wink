@@ -1,7 +1,7 @@
 // Neon Grid: a striped sunset over a perspective grid, one shader pass; the JS
 // only sets uniforms. The floor rolls toward the viewer while Wink works and
 // glides to a still on reply; the sun and the sky never move.
-import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 const CELL = 0.37;
@@ -84,7 +84,7 @@ const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) 
 function create(api: SceneApi) {
   const canvas = document.createElement("canvas");
   api.layer.append(canvas);
-  const main = api.layer.parentElement;
+  let main = api.layer.parentElement;
   let width = 0;
   let height = 0;
   let off = 0;
@@ -133,7 +133,7 @@ function create(api: SceneApi) {
     gl.uniform2f(U.uBuf, canvas.width, canvas.height);
     gl.uniform1f(U.uOff, off);
     // The floor dims under the transcript so timestamps and actions stay readable over it.
-    const col = sceneColumn(main);
+    const col = main?.querySelector("[data-orbit-transcript] > div");
     const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
     gl.uniform1f(U.uLaneX, lane.cx);
     gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
@@ -188,15 +188,26 @@ function create(api: SceneApi) {
       }
       if (event.name === "reply") roll(api.time() + 1400);
     },
+    leave: () => sizes.disconnect(),
+    enter(working) {
+      if (!ready || gl?.isContextLost()) return false;
+      main = api.layer.parentElement;
+      flowTarget = 0;
+      settleAt = -1;
+      capAt = Infinity;
+      if (!working) flow = 0;
+      sizes.observe(api.layer);
+      return true;
+    },
     dispose() {
       sizes.disconnect();
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       canvas.remove();
       api.layer.style.background = "";
     },
-  } satisfies ReturnType<SceneModule["create"]>;
+  } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
 // A turn can run for minutes, so it also rests while the window is in the background.
-const neonGrid: SceneModule = { pauseOnBlur: true, create };
+const neonGrid: ChatSceneModule = { pauseOnBlur: true, create };
 export default neonGrid;

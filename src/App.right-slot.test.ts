@@ -78,6 +78,75 @@ afterEach(async () => {
   localStorage.clear();
 });
 
+async function mountNotice(signIn: boolean, busy = false) {
+  class Events {
+    static last: Events;
+    onopen?: () => void;
+    onmessage?: (event: MessageEvent) => void;
+    constructor() { Events.last = this; }
+    close() {}
+  }
+  vi.stubGlobal("EventSource", Events);
+  const question = { id: "q", at: 1, role: "user", kind: "text", text: "Hi" };
+  const tool = { name: "error: Provider detail", engineId: "claude", ok: false, ...(signIn ? { signIn } : { usageLimit: { resetsAt: null } }) };
+  const error = { id: "error", at: 2, parentId: "q", role: "bot", kind: "activity", tool };
+  const modelSelection = { instanceId: "claude", model: "opus" };
+  const bot = { id: "b1", threadId: "t1", name: "Scout", modelSelection, messages: [question, error], activeLeafId: error.id, busy: false, activity: "idle" };
+  const frame = <T extends { kind: string }>(data: T) => act(async () => Events.last.onmessage?.(new MessageEvent("message", { data: JSON.stringify(data) })));
+  const cursor = () => busy ? "stream00:0" : "stream00:9";
+  const snapshot = () => frame({ kind: "hello", resumed: false, cursor: cursor() });
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
+    ? Response.json({ bots: [busy ? { ...bot, busy, activity: "working", messages: [question], activeLeafId: "q" } : bot], groups: [], cursor: cursor() })
+    : new Promise<Response>(() => {})));
+  await act(async () => root.render(createElement(App)));
+  await act(async () => Events.last.onopen?.());
+  await snapshot();
+  await frame({ kind: "instances", instances: [{
+    instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
+    models: { default: "opus", options: [{ id: "opus", label: "Opus" }] },
+    snapshot: { state: "available", authenticated: !signIn, authChecked: true },
+  }] });
+  const actions = () => [...host.querySelectorAll("button")].filter(b => signIn ? b.hasAttribute("data-sign-in") : b.textContent === "Retry");
+  const check = () => {
+    expect(host.querySelectorAll("[data-chat-notice]")).toHaveLength(1);
+    expect(actions()).toHaveLength(1);
+    expect(actions()[0].disabled).toBe(false);
+  };
+  const runtime = (type: string) => frame({ kind: "runtime", event: { type, threadId: "t1", turnId: "turn", createdAt: new Date().toISOString() } });
+  return { actions, check, runtime, idle: () => { busy = false; return snapshot(); } };
+}
+
+describe.each(["Retry", "Sign in"])("chat notice for %s", (name) => {
+  it("stays available beside Bot Details and Inspector", async () => {
+    const { check, actions } = await mountNotice(name === "Sign in");
+    check();
+    await openDetails();
+    expect.soft(actions()).toHaveLength(1);
+    await openInspector();
+    check();
+    const writes = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === "POST" && /sign-in|messages/.test(String(url)));
+    expect(writes()).toHaveLength(0);
+    await act(async () => actions()[0].click());
+    expect(writes().map(([url]) => url)).toEqual([name === "Retry" ? "/api/bots/b1/messages/q/edit" : "/api/instances/claude/sign-in"]);
+  });
+
+  it("returns once when an idle snapshot replaces a missed completion", async () => {
+    const { actions, check, runtime, idle } = await mountNotice(name === "Sign in", true);
+    await runtime("turn.started");
+    expect(actions()).toHaveLength(0);
+    await idle();
+    check();
+    await runtime("turn.started");
+    expect(actions()).toHaveLength(0);
+    await runtime("turn.completed");
+    check();
+    await act(async () => button('[data-chat-notice] [aria-label="Dismiss"]').click());
+    await idle();
+    expect(host.querySelector("[data-chat-notice]")).toBeNull();
+    expect(actions()).toHaveLength(name === "Retry" ? 1 : 0);
+  });
+});
+
 describe("right slot", () => {
   it("opening one panel closes whichever is open", async () => {
     await act(async () => root.render(createElement(App)));

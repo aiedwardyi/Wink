@@ -38,7 +38,7 @@ export function messageVisible(message: Message, showToolCalls: boolean, showAct
     case "options":
       return Boolean((message.card?.requestId && message.card.tool) || message.card?.askUser);
     case "routine.run":
-      return !message.routineRun?.wake;
+      return isShownMessage(message);
     case "compaction":
       return true;
     case "screen":

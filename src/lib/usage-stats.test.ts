@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { statsEventSchema } from "../../shared/usage-stats";
 import type { Action, AppState } from "../state/store-types";
+import { appSettingsNavigation } from "./settings-chrome";
 
 type Batch = { events: Array<Record<string, unknown>>; ui?: Record<string, unknown>; lang?: string; period?: number };
 const POISON = ["C:\\Users\\dana\\secret plan.txt", "dana@example.com", "Dana Kim", "118234567890123456789", "10.0.0.7", "what is my salary"];
@@ -56,6 +57,276 @@ async function page({ capture = true, desktop = false, phone = false, status = 2
   const events = () => posts.flatMap((batch) => batch.events);
   return { stats, posts, inits, heard, stored, clock, state, document, fetched, events, tick: async () => { state.tick(); await settle(); } };
 }
+
+describe("anonymous journey on a fake screen", () => {
+  it.each([
+    "send", "retry", "stop", "question-answer", "install-tile", "engine-install", "engine-signin",
+    "setup-continue", "setup-back", "setup-skip", "model-picker-open", "usage-open", "clean-up",
+    "update-install", "update-later", "import-memory-add",
+  ] as const)("emits %s without the target", async (name) => {
+    const { stats, tick, events } = await page({ period: 0 });
+    stats.startStatsJourney();
+    stats.trackButton(name, POISON[0])("ok");
+    await tick();
+    expect(events()).toEqual([
+      { e: "session", source: "user", c: "browser", seq: 1, t: 0 },
+      { e: "action", c: "browser", name, outcome: "ok", attempt: 1, seq: 2, t: 0 },
+    ]);
+    for (const row of events()) expect(statsEventSchema.safeParse({ ...row, h: 1 }).success).toBe(true);
+  });
+
+  it.each([
+    [{ type: "interrupt", botId: "bot" }, "stop"],
+    [{ type: "interruptGroup", groupId: "room" }, "stop"],
+    [{ type: "decideRequest", behavior: "answer", threadId: "thread", requestId: "request", message: POISON[1] }, "question-answer"],
+    [{ type: "answerCard", botId: "bot", messageId: "card", answer: POISON[2]! }, "question-answer"],
+    [{ type: "answerGroupCard", groupId: "room", messageId: "card", answer: POISON[2]! }, "question-answer"],
+    [{ type: "toggleAppSettings", open: true, section: "usage" }, "usage-open"],
+  ] as const)("store dispatch %j emits %s", async (action, name) => {
+    const { stats, tick, events } = await page({ phone: true, period: 0 });
+    const { trackAction } = await import("./usage-stats-actions");
+    stats.startStatsJourney();
+    // SAFETY: these actions read only the selection and the settings open flag.
+    const state = { selectedId: "bot", appSettingsOpen: false } as AppState;
+    trackAction(action, state);
+    trackAction({ type: "interrupt", botId: "bot", switchThreadId: "thread" }, state);
+    await tick();
+    const rows = events().filter((row) => row.e === "action");
+    expect(rows).toMatchObject([{ name, c: "phone", attempt: 1, seq: 2 }]);
+    expect(JSON.stringify(rows)).not.toContain("card");
+    expect(JSON.stringify(rows)).not.toContain(POISON[2]);
+  });
+
+  it.each(["phone Back", "desktop Settings"])("does not count %s as a second Usage press", async (control) => {
+    const phone = control === "phone Back";
+    const { stats, events, tick } = await page({ phone, desktop: !phone, period: 0 });
+    const { trackAction } = await import("./usage-stats-actions");
+    stats.startStatsJourney();
+    // SAFETY: navigation and its tracker read only the settings and selection fields supplied here.
+    const state = { selectedId: "bot", appSettingsOpen: false, appSettingsSection: "general", appSettingsPage: false } as AppState;
+    const navigate = (action: Extract<Action, { type: "toggleAppSettings" }>) => {
+      trackAction(action, state);
+      Object.assign(state, appSettingsNavigation(state, action));
+    };
+    navigate({ type: "toggleAppSettings", open: true, section: "usage" });
+    if (!phone) navigate({ type: "toggleAppSettings", open: false });
+    // Both phone Back and the sidebar's general Settings button omit the destination.
+    navigate({ type: "toggleAppSettings", open: true });
+    expect(state.appSettingsSection).toBe("general");
+    await tick();
+    expect(events().filter((row) => row.e === "action")).toMatchObject([{ name: "usage-open", attempt: 1 }]);
+  });
+
+  it("orders presses before their answers, caps time and counts repeated targets independently", async () => {
+    const { stats, clock, tick, events } = await page({ period: 0 });
+    stats.startStatsJourney();
+    clock.now = 2999;
+    const finish = stats.trackButton("retry", "a");
+    stats.trackButton("retry", "b")("cancelled");
+    finish("error");
+    clock.now = 700_000_000;
+    for (let i = 0; i < 10; i++) stats.trackButton("retry", "a");
+    await tick();
+    expect(events().slice(1, 4)).toMatchObject([
+      { t: 2, seq: 2, attempt: 1, outcome: "error" },
+      { t: 2, seq: 3, attempt: 1, outcome: "cancelled" },
+      { t: 604800, seq: 4, attempt: 2, outcome: "none" },
+    ]);
+    expect(events().at(-1)).toMatchObject({ seq: 13, attempt: 9 });
+  });
+
+  it("starts hidden in the background and requires input for a user return", async () => {
+    const { stats, document, heard, events, tick } = await page({ period: 0 });
+    document.visibilityState = "hidden";
+    stats.startStatsJourney();
+    heard.get("keydown")!();
+    document.visibilityState = "visible";
+    heard.get("document.visibilitychange")!();
+    stats.trackUpdater("available");
+    await tick();
+    expect(events().filter((row) => row.e === "session")).toMatchObject([{ source: "background" }]);
+    heard.get("pointerdown")!();
+    heard.get("wheel")!();
+    stats.trackButton("usage-open");
+    await tick();
+    expect(events().slice(-2)).toMatchObject([{ e: "session", source: "user", seq: 1 }, { e: "action", seq: 2 }]);
+  });
+
+  it("does not count an automatic build reload on a visible phone as a user return", async () => {
+    const { stats, heard, events, tick } = await page({ phone: true, period: 0 });
+    const { reloadOnce, watchUiBuild } = await import("./stale-build");
+    const values = new Map<string, string>();
+    const store = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value) };
+    vi.stubGlobal("sessionStorage", store);
+    Object.assign(window, { sessionStorage: store });
+    // An unattended foreground tab reconnects to a PC that just updated.
+    stats.startStatsJourney();
+    await tick();
+    const before = events().length;
+    const reload = vi.fn(() => {
+      heard.get("pagehide")!({ persisted: false });
+      stats.startStatsJourney();
+    });
+    const watcher = watchUiBuild({
+      ownHtml: () => '<script src="/assets/index-old.js"></script>',
+      fetchHtml: async () => '<script src="/assets/index-new.js"></script>',
+      typing: () => false, visible: () => true, held: () => false, onSettle: () => () => {},
+      reload: () => reloadOnce(store, reload),
+    });
+    expect(await watcher.check()).toBe("stale");
+    expect(reload).toHaveBeenCalledOnce();
+    await tick();
+    const returns = () => events().slice(before).filter((row) => row.e === "session" && row.source === "user");
+    expect(returns()).toHaveLength(0);
+    heard.get("pointerdown")!();
+    await tick();
+    expect(returns()).toHaveLength(1);
+  });
+
+  it("ends setup at the last step and ignores bfcache and ordinary hiding as closes", async () => {
+    const { stats, document, heard, events, tick } = await page({ period: 0 });
+    stats.startStatsJourney();
+    stats.trackOnboard("welcome");
+    stats.trackOnboard("engine");
+    stats.trackButton("setup-back");
+    document.visibilityState = "hidden";
+    heard.get("document.visibilitychange")!();
+    heard.get("pagehide")!({ persisted: true });
+    expect(events().filter((row) => row.e === "exit")).toEqual([]);
+    heard.get("pagehide")!({ persisted: false });
+    await tick();
+    expect(events().filter((row) => row.e === "exit")).toMatchObject([
+      { what: "onboard-exit", step: "welcome", seq: 3 },
+      { what: "window-close", seq: 4 },
+    ]);
+  });
+
+  it("keeps the launch source and leaves native closes to the shell", async () => {
+    const { stats, heard, events, tick } = await page({ desktop: true, period: 0 });
+    Object.assign(window.ogb!, { statsSource: "update-restart" });
+    stats.startStatsJourney();
+    stats.trackOnboard("welcome");
+    stats.trackOnboard("finish");
+    stats.statsOnUnlessChosen(async () => ({}), true);
+    heard.get("pagehide")!();
+    await tick();
+    expect(events()[0]).toMatchObject({ e: "session", source: "update-restart", c: "desktop" });
+    expect(events().filter((row) => row.e === "exit")).toMatchObject([{ what: "onboard-exit", step: "finish" }]);
+  });
+
+  it("forgets both the clock and the target across Off", async () => {
+    const { stats, events, tick } = await page({ period: 0 });
+    stats.startStatsJourney();
+    stats.trackButton("retry", "private");
+    stats.usageStatsSwitched(false, 1);
+    stats.trackButton("retry", "private");
+    stats.usageStatsSwitched(true, 2);
+    stats.trackButton("retry", "private");
+    await tick();
+    expect(events()).toMatchObject([{ e: "session", seq: 1 }, { e: "action", seq: 2, attempt: 1 }]);
+  });
+});
+
+it("says a page the offline screen loaded again by itself came from the background, once", async () => {
+  const { stats, events, tick } = await page({ period: 0 });
+  const saved = new Map([["omb-stats-build-reload", "background"]]);
+  vi.stubGlobal("window", Object.assign(window, { sessionStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) } }));
+  stats.startStatsJourney();
+  await tick();
+  expect(events()[0]).toMatchObject({ e: "session", source: "background" });
+  expect(saved.get("omb-stats-build-reload")).toBe("");
+});
+
+describe("a switch moved on another screen", () => {
+  const names = (events: Batch["events"]) => events.filter((row) => row.e === "action").map((row) => row.name);
+
+  it("records nothing from the moment the PC tells of Off, also when it is On again before the next send", async () => {
+    const { stats, state, posts, events, tick } = await page({ phone: true, period: 1 });
+    stats.startStatsJourney();
+    stats.trackStream(true);
+    await settle();
+    stats.trackButton("retry");
+    Object.assign(state, { capture: false, period: 2 });
+    stats.statsSwitchMoved(false);
+    stats.trackButton("stop");
+    Object.assign(state, { capture: true });
+    stats.statsSwitchMoved(true);
+    stats.trackButton("usage-open");
+    await settle();
+    stats.trackButton("send");
+    await tick();
+    expect(names(events())).toEqual(["send"]);
+    expect(posts.map((batch) => batch.period)).toEqual([2]);
+  });
+
+  it("asks before the first send too while the PC's stream is not open", async () => {
+    const { stats, state, posts, tick } = await page({ phone: true, period: 1 });
+    stats.trackStream(undefined);
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("export");
+    await tick();
+    expect(posts).toEqual([]);
+  });
+
+  it("sends at once as the page closes on an open stream, and asks first after the stream dropped", async () => {
+    const { stats, state, posts, heard } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    heard.get("pagehide")!();
+    expect(posts).toHaveLength(1);
+    stats.trackStream(false);
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("export");
+    heard.get("pagehide")!();
+    await settle();
+    expect(posts).toHaveLength(1);
+  });
+
+  it("drops what waited when the switch went off and on while the stream was down", async () => {
+    const { stats, state, posts, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackStream(false);
+    stats.trackFeature("export");
+    state.period = 2;
+    stats.trackStream(true);
+    await settle();
+    await tick();
+    expect(posts).toEqual([]);
+  });
+
+  it("does not send a press made while the PC was answering along with what it asked for", async () => {
+    const { stats, state, events, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    let release = () => {};
+    state.hold = new Promise<void>((resolve) => { release = resolve; });
+    state.tick();
+    // The PC has read the switch as On. Off lands there before its answer lands here.
+    await settle();
+    Object.assign(state, { capture: false, period: 2 });
+    stats.trackFeature("find.use");
+    release();
+    await settle();
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
+  });
+
+  it("keeps what waits when the PC cannot be asked", async () => {
+    const { stats, state, events, tick } = await page({ period: 1 });
+    stats.trackStream(true);
+    await settle();
+    stats.trackFeature("export");
+    state.reachable = false;
+    await tick();
+    expect(events()).toEqual([]);
+    state.reachable = true;
+    await tick();
+    expect(events()).toHaveLength(1);
+  });
+});
 
 describe("usage stats on a screen", () => {
   it("sends one keepalive batch a minute with the client, the look and the language", async () => {
@@ -452,21 +723,6 @@ describe("usage stats on a screen", () => {
     ]);
   });
 
-  it.each([true, false])("counts attached chat errors with capture %s and detaches cleanly", async capture => {
-    const { stats, events, tick } = await page({ capture });
-    const frame = new EventTarget();
-    const detach = stats.installUsageErrorStats(frame as Window);
-    const fail = () => frame.dispatchEvent(Object.assign(new Event("error"), { error: new Error(POISON[0]) }));
-    fail();
-    frame.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: POISON[1] }));
-    detach();
-    fail();
-    await settle();
-    await tick();
-    expect(events().map(event => event.site)).toEqual(capture ? ["rendererError", "rendererRejection"] : []);
-    expect(JSON.stringify(events())).not.toContain(POISON[1]);
-  });
-
   it("passes the cold-open record through as an open event", async () => {
     const { stats, events, tick } = await page();
     stats.trackOpen({ label: "notification", firstContentfulPaint: 320.4, mount: 500, hello: 640, chatPaint: 900, cache: { hit: true } });
@@ -623,7 +879,7 @@ describe("the look sent with usage stats", () => {
       counts: { bots: 0, rooms: 0, joinedRooms: 0, archived: 0, routines: 0, skills: 0, mcp: 0, phones: 0, pcs: 1 },
       on: { tailscale: false, relay: false, push: false, sync: false, syncChats: false, team: false, chief: false }, keys: [],
     };
-    expect(statsUi()).toMatchObject({ skin: "precision-arcade", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
+    expect(statsUi()).toMatchObject({ skin: "astra-dark", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
     expect(statsEventSchema.safeParse({ ...state, ui: statsUi() }).error?.message).toBeUndefined();
   });
 });

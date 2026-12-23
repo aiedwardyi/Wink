@@ -1,14 +1,24 @@
 // Rooms this PC joined elsewhere. Each "joined" frame names the room that changed.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 
-import { fetchResponse, responseBody } from "./api-request";
 import { useChatPreview } from "./chat-preview";
+import { keepUnchanged } from "./keep-unchanged";
+import { orderedReads } from "./ordered-reads";
 import type { JoinedEntry, JoinedView } from "./team-rooms";
 
 export type JoinedRoomDetail = JoinedView & { entries: JoinedEntry[]; hasMore?: boolean; noticeEntry?: JoinedEntry };
 let lastDetail: { roomId: string; detail: JoinedRoomDetail | null } | undefined;
+const detailWatchers = new Set<() => void>();
+const emitDetail = () => { for (const watcher of [...detailWatchers]) watcher(); };
+const watchDetail = (watcher: () => void) => {
+  detailWatchers.add(watcher);
+  return () => void detailWatchers.delete(watcher);
+};
 
-type Listener = (roomId: string | null) => void;
+/** Rows in one page of a room. */
+export const PAGE = 200;
+
+type Listener = (roomId: string | null) => void | Promise<void>;
 
 const listeners = new Set<Listener>();
 let listMounts = 0;
@@ -21,33 +31,33 @@ function follow(listener: Listener): () => void {
 /** The store's live stream feeds this, so a page holds one stream: a room id names the room that changed, null reloads them all. */
 export function noteJoinedFrame(roomId: string | null) {
   if (listMounts) void loadRooms();
-  for (const each of [...listeners]) each(roomId);
+  for (const each of [...listeners]) void each(roomId);
 }
 
-async function read(path: string): Promise<{ status: number; body: any }> {
-  const res = await fetchResponse(path);
-  return { status: res.status, body: await responseBody(res) };
-}
+/** Resolves once every open view of the room has read it again. */
+export const readJoinedRoom = (roomId: string | null) => Promise.all([...listeners].map((each) => each(roomId)));
 
 const NONE: JoinedView[] = [];
 let rooms: JoinedView[] = NONE;
 const watchers = new Set<() => void>();
-let loads = 0;
-let shown = 0;
+const listReads = orderedReads();
 
 function publish(next: JoinedView[]) {
-  rooms = next;
+  const kept = keepUnchanged(rooms, next);
+  if (kept === rooms) return;
+  rooms = kept;
   for (const watcher of [...watchers]) watcher();
 }
 
-// An older answer still shows when it beats the newer read. Dropping it left a busy room on its old rows.
 async function loadRooms() {
-  const load = ++loads;
   try {
-    const { status, body } = await read("/api/joined/rooms");
-    if (load > shown && status === 200 && Array.isArray(body?.rooms)) {
-      shown = load;
-      if (lastDetail && !body.rooms.some((room: JoinedView) => room.roomId === lastDetail!.roomId)) lastDetail = undefined;
+    const answer = await listReads.read("/api/joined/rooms");
+    if (answer?.status === 200 && Array.isArray(answer.body?.rooms)) {
+      const { body } = answer;
+      if (lastDetail && !body.rooms.some((room: JoinedView) => room.roomId === lastDetail!.roomId)) {
+        lastDetail = undefined;
+        emitDetail();
+      }
       publish(body.rooms);
     }
   } catch {
@@ -57,13 +67,19 @@ async function loadRooms() {
 
 /** The room a join just returned, ahead of its first frame. */
 export function noteJoinedRoom(room: JoinedView) {
-  if (lastDetail?.roomId === room.roomId && lastDetail.detail === null) lastDetail = undefined;
+  if (lastDetail?.roomId === room.roomId && lastDetail.detail === null) {
+    lastDetail = undefined;
+    emitDetail();
+  }
   publish([...rooms.filter((each) => each.roomId !== room.roomId), room]);
 }
 
 export function forgetJoinedRoom(roomId: string) {
-  shown = ++loads;
-  if (lastDetail?.roomId === roomId) lastDetail = undefined;
+  listReads.drop();
+  if (lastDetail?.roomId === roomId) {
+    lastDetail = undefined;
+    emitDetail();
+  }
   publish(rooms.filter((each) => each.roomId !== roomId));
 }
 
@@ -85,8 +101,16 @@ export function useLoadedJoinedRooms(): JoinedView[] {
   return useSyncExternalStore(watch, () => rooms);
 }
 
-/** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands. While `atEnd` is false, a reload keeps every row the reader has open. */
-export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObject<(() => void) | null>, atEnd?: RefObject<boolean>): JoinedRoomDetail | null | undefined {
+/** The active joined room detail if already loaded by its view, otherwise its summary; never starts a load. */
+export function useActiveJoinedRoom(roomId: string): JoinedView | undefined {
+  const detail = useSyncExternalStore(watchDetail, () => (lastDetail?.roomId === roomId ? lastDetail.detail : undefined), () => undefined);
+  const summary = useLoadedJoinedRooms().find((room) => room.roomId === roomId);
+  return detail === null ? undefined : detail ?? summary;
+}
+
+/** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands.
+ * While `atEnd` is false the room is asked for by the oldest row on screen, not by count, so new lines never push out a row being read. */
+export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObject<(() => void) | null>, failedOlder?: RefObject<(() => void) | null>, atEnd?: RefObject<boolean>): JoinedRoomDetail | null | undefined {
   const preview = useChatPreview();
   const summaries = useLoadedJoinedRooms();
   const summary = summaries.find((room) => room.roomId === roomId);
@@ -95,47 +119,59 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
   const oldest = useRef<{ roomId: string; seq?: number }>(room?.detail ? { roomId, seq: room.detail.entries[0]?.seq } : undefined);
   useEffect(() => {
     if (preview) return;
-    let alive = true;
-    let loadsHere = 0;
-    let shownHere = 0;
-    const load = async () => {
-      const load = ++loadsHere;
+    const reads = orderedReads();
+    const load = async (): Promise<void> => {
+      const held = oldest.current?.roomId === roomId ? oldest.current.seq : undefined;
       const query = new URLSearchParams();
-      if (limit !== 200) query.set("limit", String(limit));
-      if (atEnd?.current === false && oldest.current?.roomId === roomId && oldest.current.seq) {
-        // An older page is asked for by its place, so lines that land meanwhile cannot push it out.
-        query.set("from", String(Math.max(1, oldest.current.seq - (beforeOlder?.current ? 200 : 0))));
-      }
+      if (limit !== PAGE) query.set("limit", String(limit));
+      // Only a read that asked for the older page can tell that it did not come.
+      const paging = Boolean(beforeOlder?.current);
+      const failed = () => { if (paging) failedOlder?.current?.(); };
+      // An older page is asked for by its place too, so lines that land meanwhile cannot push it out.
+      const from = held && atEnd && (paging ? Math.max(1, held - PAGE) : atEnd.current ? undefined : held);
+      if (from) query.set("from", String(from));
       try {
-        const { status, body } = await read(`/api/joined/rooms/${roomId}${String(query) && `?${query}`}`);
-        if (!alive || load <= shownHere) return;
-        shownHere = load;
+        const answer = await reads.read(`/api/joined/rooms/${roomId}${query.size ? `?${query}` : ""}`);
+        if (!answer) return;
+        const { status, body } = answer;
         if (status === 200 && body?.room) {
           const entries: JoinedEntry[] = Array.isArray(body.room.entries) ? body.room.entries : [];
           const seq = entries[0]?.seq;
-          if (beforeOlder?.current && oldest.current?.roomId === roomId && seq !== undefined && seq < (oldest.current.seq ?? 0)) {
-            beforeOlder.current();
-            beforeOlder.current = null;
-          }
+          // Asked for at the newest line, answered after the reader left it: ask again for the rows now being read.
+          if (!from && atEnd?.current === false && held && seq !== undefined && seq > held) return void load();
+          if (oldest.current?.roomId === roomId && seq !== undefined && seq < (oldest.current.seq ?? 0)) beforeOlder?.current?.();
+          else failed();
           oldest.current = { roomId, seq };
-          lastDetail = { roomId, detail: { ...body.room, entries: entries.slice(-200), hasMore: body.room.hasMore === true || entries.length > 200 } };
-          setRoom({ roomId, detail: body.room });
-        } else if (status === 404) {
+          const before = lastDetail?.roomId === roomId ? lastDetail.detail ?? undefined : undefined;
+          const detail = keepUnchanged<JoinedRoomDetail>(before, { ...body.room, entries: entries.slice(-PAGE), hasMore: body.room.hasMore === true || entries.length > PAGE });
+          if (detail !== before) {
+            lastDetail = { roomId, detail };
+            emitDetail();
+          }
+          setRoom((shown) => {
+            const held = shown?.roomId === roomId ? shown.detail ?? undefined : undefined;
+            const next = keepUnchanged<JoinedRoomDetail>(held, body.room);
+            return next === held ? shown : { roomId, detail: next };
+          });
+        } else {
+          failed();
+          if (status !== 404) return;
           lastDetail = { roomId, detail: null };
+          emitDetail();
           setRoom(lastDetail);
         }
       } catch {
-        // keep what is on screen; the next frame reloads
+        failed();
       }
     };
     void load();
     const stop = follow((changed) => {
-      if (changed === null || changed === roomId) void load();
+      if (changed === null || changed === roomId) return load();
     });
     return () => {
-      alive = false;
       stop();
+      reads.drop();
     };
-  }, [roomId, limit, beforeOlder, atEnd, preview]);
+  }, [roomId, limit, beforeOlder, failedOlder, atEnd, preview]);
   return room?.roomId === roomId ? room.detail : preview ? empty : undefined;
 }

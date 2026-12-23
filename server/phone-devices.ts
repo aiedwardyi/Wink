@@ -1,4 +1,4 @@
-// Phones paired for relay access (docs/phone-relay-design.md section 8),
+// Phones paired for relay access (docs/phone-relay-design.md section 8) or the Tailscale link,
 // ported from the companion's DeviceRegistry. Tokens live on disk only as
 // SHA-256 digests; every check runs synchronously, so concurrent requests
 // cannot redeem one window twice or race a guess counter.
@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { writeFileAtomic } from "./atomic.ts";
+import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { realClock, type Cancel, type Clock } from "./phone-relay/clock.ts";
 import { parseJson } from "./schema.ts";
 
@@ -21,6 +21,10 @@ export const COOKIE_REFRESH_MS = 7 * DAY_MS;
 const LAST_SEEN_WRITE_MS = 60_000;
 const PAIRING_PREFIX = "wkp_";
 const TOKEN_PREFIX = "wkd_";
+/** Its own prefix, so a relay session never opens the Tailscale door, nor the reverse. */
+export const TAILNET_PREFIX = "wkt_";
+/** 1.0.351 drops a `via` it does not know but keeps ids, so the id says it too. */
+const TAILNET_ID = "tail-";
 const MAX_CREDENTIAL_LENGTH = 128;
 const REQUEST_ID_RE = /^[A-Za-z0-9._-]{16,128}$/;
 
@@ -33,13 +37,13 @@ const storedPhoneSchema = z.object({
   createdAt: storedTime,
   lastSeenAt: storedTime,
   cookieAt: storedTime,
-  via: z.enum(["code", "google"]).optional().catch(undefined),
+  via: z.enum(["code", "google", "tailnet"]).optional().catch(undefined),
   sub: z.string().min(1).optional().catch(undefined),
 });
 const phonesFileSchema = z.object({ phones: z.array(z.unknown()) });
 
-/** How a phone proved itself: a pairing code or QR, or this PC's Google account. */
-export type PhoneVia = "code" | "google";
+/** How a phone proved itself: a pairing code or QR, this PC's Google account, or the Tailscale link. */
+export type PhoneVia = "code" | "google" | "tailnet";
 
 interface PhoneRecord {
   id: string;
@@ -60,6 +64,8 @@ export interface PublicPhone {
   name: string;
   createdAt: number;
   lastSeenAt: number;
+  /** Signed in over the Tailscale link, so it stays listed with the relay off. */
+  tailnet?: true;
 }
 
 export interface PairingWindow {
@@ -85,6 +91,8 @@ interface Replay {
   result: PairResult;
 }
 
+export const mintToken = (prefix: string) => `${prefix}${randomBytes(32).toString("base64url")}`;
+
 export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export function sameText(a: string, b: string): boolean {
@@ -108,12 +116,15 @@ function storedPhone(entry: z.infer<typeof storedPhoneSchema>, now: number): Pho
     createdAt,
     lastSeenAt: entry.lastSeenAt ?? createdAt,
     cookieAt: entry.cookieAt ?? createdAt,
-    via: entry.via,
+    via: entry.id.startsWith(TAILNET_ID) ? "tailnet" : entry.via,
     sub: entry.sub,
   };
 }
 
-const publicPhone = ({ id, name, createdAt, lastSeenAt }: PhoneRecord): PublicPhone => ({ id, name, createdAt, lastSeenAt });
+/** Past the cutoff. A browser drops its Tailscale cookie itself after 30 days unused, so a wrong PC clock never ends that one. */
+const idle = (phone: PhoneRecord, now: number) => phone.via !== "tailnet" && now - phone.lastSeenAt >= PHONE_IDLE_MS;
+
+const publicPhone = ({ id, name, createdAt, lastSeenAt, via }: PhoneRecord): PublicPhone => ({ id, name, createdAt, lastSeenAt, tailnet: via === "tailnet" ? true : undefined });
 
 export class PhoneDevices {
   private readonly dataDir: string;
@@ -124,12 +135,13 @@ export class PhoneDevices {
   private replay: Replay | null = null;
   private replayTimer: Cancel | null = null;
   private readonly lastSeenWrites = new Map<string, number>();
+  private saving: Cancel | null = null;
 
   constructor(dataDir: string, clock: Clock = realClock) {
     this.dataDir = dataDir;
     this.clock = clock;
     try {
-      const file = phonesFileSchema.safeParse(parseJson(readFileSync(join(dataDir, PHONES_FILE), "utf8")));
+      const file = phonesFileSchema.safeParse(parseJson(retryingBusy(() => readFileSync(join(dataDir, PHONES_FILE), "utf8"))));
       const now = clock.now();
       for (const entry of file.success ? file.data.phones : []) {
         const parsed = storedPhoneSchema.safeParse(entry);
@@ -148,14 +160,26 @@ export class PhoneDevices {
     this.phones = phones;
   }
 
-  list(): PublicPhone[] {
-    return this.phones.map(publicPhone);
+  /** The list in memory is ahead of the file: written again until that works. */
+  private persistLater(): void {
+    this.saving?.();
+    this.saving = this.clock.schedule(LAST_SEEN_WRITE_MS, () => {
+      try {
+        this.persist();
+      } catch {
+        this.persistLater();
+      }
+    });
   }
 
-  /** Still signed in: not revoked (even if that write failed) and not idle past the cutoff. */
-  paired(id: string): boolean {
+  list(): PublicPhone[] {
+    return this.phones.filter((phone) => !(phone.revoked && phone.via === "tailnet")).map(publicPhone);
+  }
+
+  /** Still signed in: not revoked (even if that write failed) and not idle past the cutoff. `tailnet` asks for one door only. */
+  paired(id: string, tailnet?: boolean): boolean {
     const record = this.phones.find((phone) => phone.id === id);
-    return !!record && !record.revoked && this.clock.now() - record.lastSeenAt < PHONE_IDLE_MS;
+    return !!record && !record.revoked && (tailnet === undefined || (record.via === "tailnet") === tailnet) && !idle(record, this.clock.now());
   }
 
   /** Admitted by the Google account this PC is signed in to now (`sub`), so it may add and remove devices. */
@@ -171,7 +195,7 @@ export class PhoneDevices {
     const window = {
       id: randomUUID(),
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
-      token: `${PAIRING_PREFIX}${randomBytes(32).toString("base64url")}`,
+      token: mintToken(PAIRING_PREFIX),
       expiresAt: this.clock.now() + PAIRING_TTL_MS,
       attemptsLeft: MAX_PAIRING_ATTEMPTS,
     };
@@ -232,12 +256,11 @@ export class PhoneDevices {
     return result;
   }
 
-  /** Adds a phone and mints its cookie token. The caller has already checked its proof. */
-  admit(name: string | undefined, via: PhoneVia, sub?: string): AdmitResult {
+  /** Adds a phone and mints its cookie token. The caller has already checked its proof. `unsaved` lets it in although the list cannot be written now. */
+  admit(name: string | undefined, via: PhoneVia, sub?: string, token = mintToken(via === "tailnet" ? TAILNET_PREFIX : TOKEN_PREFIX), unsaved = false): AdmitResult {
     const now = this.clock.now();
-    const token = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     const record: PhoneRecord = {
-      id: randomUUID(),
+      id: `${via === "tailnet" ? TAILNET_ID : ""}${randomUUID()}`,
       name: cleanPhoneName(name),
       tokenHash: sha256(token),
       createdAt: now,
@@ -250,20 +273,23 @@ export class PhoneDevices {
     try {
       this.persist();
     } catch {
-      this.phones.pop();
-      return { ok: false, error: "save-failed" };
+      if (!unsaved) {
+        this.phones.pop();
+        return { ok: false, error: "save-failed" };
+      }
+      this.persistLater();
     }
     return { ok: true, phone: publicPhone(record), token };
   }
 
   /** The phone holding `token`, or null. `refreshCookie` asks the caller to re-set the cookie (weekly). */
-  authenticate(token: string | null | undefined): { phone: PublicPhone; refreshCookie: boolean } | null {
-    if (!token?.startsWith(TOKEN_PREFIX)) return null;
+  authenticate(token: string | null | undefined, prefix = TOKEN_PREFIX): { phone: PublicPhone; refreshCookie: boolean } | null {
+    if (!token?.startsWith(prefix)) return null;
     const hash = sha256(token);
     const record = this.phones.find((phone) => sameText(phone.tokenHash, hash));
     if (!record || record.revoked) return null;
     const now = this.clock.now();
-    if (now - record.lastSeenAt >= PHONE_IDLE_MS) {
+    if (idle(record, now)) {
       this.phones = this.phones.filter((phone) => phone !== record);
       this.lastSeenWrites.delete(record.id);
       this.persistQuietly();
@@ -304,7 +330,12 @@ export class PhoneDevices {
     if (!record) return false;
     record.revoked = true;
     this.lastSeenWrites.delete(id);
-    this.persist();
+    try {
+      this.persist();
+    } catch (error) {
+      if (record.via !== "tailnet") throw error;
+      this.persistLater();
+    }
     return true;
   }
 }

@@ -6,9 +6,8 @@ import type { Translate } from "@/lib/i18n";
 import { chartProvider, effortRank, fitLogTicks, formatCost, linearTicks, logTicks, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
 import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
 import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
-import { ProviderMark } from "./ProviderIcons";
+import { brandInk, ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
-import { AccountPicker } from "./UsageAccounts";
 
 export const PROVIDER_NAME = {
   anthropic: "Anthropic",
@@ -67,7 +66,7 @@ export function bestValue(rows: readonly PhoneModel[]): string | undefined {
 function Avatar({ provider, size, pressed }: { provider: ChartProvider; size: number; pressed?: boolean }) {
   const radius = size > 20 ? "rounded-lg" : "rounded-[4px]";
   return provider !== "other" ? (
-    <span className={cn("flex shrink-0 items-center justify-center", radius)} style={{ width: size, height: size, ...(pressed && { "--color-ink": "var(--color-panel)" }) } as CSSProperties}>
+    <span className={cn("flex shrink-0 items-center justify-center", radius)} style={{ width: size, height: size, ...(pressed ? { "--color-ink": "var(--color-panel)" } : brandInk(DRIVER[provider])) } as CSSProperties}>
       <ProviderMark driverKind={DRIVER[provider]} size={size * 0.75} />
     </span>
   ) : (
@@ -80,7 +79,7 @@ export function PhoneBadge({ provider, r }: { provider: ChartProvider; r: number
   return provider === "other" ? (
     <circle r={r} style={{ fill: color(provider) }} />
   ) : (
-    <g transform={`translate(${-size / 2} ${-size / 2})`}>
+    <g transform={`translate(${-size / 2} ${-size / 2})`} style={brandInk(DRIVER[provider])}>
       <ProviderMark driverKind={DRIVER[provider]} size={size} />
     </g>
   );
@@ -261,6 +260,7 @@ const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && a.x + a.w > b.x && a.y <
 
 /** Liang-Barsky: does segment a-b pass through the box? */
 export function crosses(a: Spot, b: Spot, box: Box) {
+  if (Math.max(a.x, b.x) < box.x || Math.min(a.x, b.x) > box.x + box.w || Math.max(a.y, b.y) < box.y || Math.min(a.y, b.y) > box.y + box.h) return false;
   let [t0, t1] = [0, 1];
   const [dx, dy] = [b.x - a.x, b.y - a.y];
   for (const [p, q] of [[-dx, a.x - box.x], [dx, box.x + box.w - a.x], [-dy, a.y - box.y], [dy, box.y + box.h - a.y]] as const) {
@@ -394,27 +394,29 @@ export function ChartDetails({
   return (
     <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
       <div className="flex min-w-0 flex-[1_1_232px] items-center gap-2">
-        <AccountPicker
-          field
-          data-mi-model
-          label={t("model.choose")}
-          viewedId={model.model}
-          accounts={rows.map((row) => ({ id: row.model, name: row.label, icon: <Avatar provider={row.provider} size={20} /> }))}
-          select={(id) => onPick(rows.find((row) => row.model === id)!.dot)}
-          className="flex-1"
-          triggerClassName="min-h-11 justify-start gap-2 rounded-md bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-focus [@media(pointer:coarse)]:h-auto"
-        >
-          <Avatar provider={model.provider} size={26} />
-          <span className="min-w-0">
-            <span className="flex items-center gap-1 text-[14px] font-semibold leading-5 text-ink">
-              {model.label}
-              <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-ink-secondary" />
-            </span>
-            <span className="block text-[12.5px] leading-5 text-ink-secondary">
-              {active === model.best && `#${model.rank}${effort ? " · " : ""}`}{effort}
-            </span>
-          </span>
-        </AccountPicker>
+        <div className="relative min-w-0 flex-1 rounded-md focus-within:outline-2 focus-within:outline-focus">
+          <div className="flex min-h-11 items-center gap-2">
+            <Avatar provider={model.provider} size={26} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 text-[14px] font-semibold leading-5 text-ink">
+                {model.label}
+                <ChevronDown size={15} className="shrink-0 text-ink-secondary" />
+              </div>
+              <div className="text-[12.5px] leading-5 text-ink-secondary">
+                {active === model.best && `#${model.rank}${effort ? " · " : ""}`}{effort}
+              </div>
+            </div>
+          </div>
+          <select
+            aria-label={t("model.choose")}
+            data-mi-model
+            className="absolute inset-0 h-full w-full cursor-pointer bg-panel text-ink opacity-0"
+            value={model.model}
+            onChange={(e) => onPick(rows.find((row) => row.model === e.currentTarget.value)!.dot)}
+          >
+            {rows.map((row) => <option key={row.model} value={row.model} className="bg-panel text-ink">{row.label}</option>)}
+          </select>
+        </div>
         <div data-mi-callout={active.key} aria-live="polite" aria-atomic="true" className="shrink-0 text-right tabular-nums">
           <span className="sr-only">{model.label} {effort} </span>
           <div className="flex items-baseline justify-end gap-1.5">

@@ -42,15 +42,17 @@ describe("onboarding empty-engine path", () => {
   });
 
   it("lets an empty-engine launch skip into the shell", () => {
-    expect(source).toContain("open: finish");
+    // The connect footer's open must still end in finish(), which sends an empty-engine launch to the shell.
+    expect(source).toMatch(/open: (?:finish|\(\) => \{ trackButton\("setup-continue", "engine", "ok"\); finish\(\); \})/);
+    expect(source).toContain("if (!hasReadyEngine) return onDone();");
   });
 
   it("hangs the connect step from the top, so tiles that grow it below never move its rows", () => {
-    expect(source).toContain('step === 1 ? "items-start pt-[8vh]" : "items-center"');
+    expect(source).toMatch(/step === 1 \? "items-start pt-\[8vh\] [^"]*" : "items-center"/);
   });
 
   it("covers the app with its plain solid ground, so nothing behind shows through", () => {
-    const overlay = source.match(/className=\{`fixed inset-0 z-50 ([^`]*)`\}/)?.[1];
+    const overlay = source.match(/className=\{`orbit-inset-aware fixed inset-0 z-50 ([^`]*)`\}/)?.[1];
     expect(overlay).toMatch(/(^| )bg-app( |$)/);
     expect(overlay).not.toMatch(/backdrop-blur|bg-app\//);
   });

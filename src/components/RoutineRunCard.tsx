@@ -12,8 +12,10 @@ import {
 
 import { chatErrorText } from "@/lib/error-text";
 import { ErrorDetails } from "./ErrorDetails";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { useI18n, type Translate } from "@/lib/i18n";
+import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
+import { planLine } from "./UsageWaitCard";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { Message } from "@/state/store";
 
@@ -42,7 +44,12 @@ export function hasRoutineExecutionTask(
 }
 
 // cards made before 1.0.184 carry no run times, so fall back to the card's own
-function footer(run: RoutineRunCardData, at: number, ringing: boolean, t: Translate) {
+function failedReason(run: RoutineRunCardData, t: Translate, locale: LocaleId): string {
+  if (run.usageLimit || run.error === "usage_limit") return planLine(t, locale, run.usageLimit?.driverKind, run.usageLimit?.resetsAt, Date.now()).text;
+  return chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.text ?? t("errors.request");
+}
+
+function footer(run: RoutineRunCardData, at: number, ringing: boolean, t: Translate, locale: LocaleId) {
   const className = "shrink-0";
   const scheduled = clock(run.scheduledFor ?? at);
   switch (run.status) {
@@ -52,8 +59,8 @@ function footer(run: RoutineRunCardData, at: number, ringing: boolean, t: Transl
       return { icon: <ShieldAlert size={14} className={cn(className, "text-warning")} />, text: t("routine.card.waiting") };
     case "failed":
       return {
-        icon: <CircleAlert size={14} className={cn(className, "text-danger")} />,
-        text: t("routine.card.failed", { error: chatErrorText(run.error ?? run.summary ?? "", t("errors.bot"), t)?.text ?? t("errors.request") }),
+        icon: <CircleAlert size={14} className={cn(className, "text-warning")} />,
+        text: t("routine.card.failed", { reason: failedReason(run, t, locale) }),
       };
     case "missed":
       return { icon: <CircleAlert size={14} className={cn(className, "text-danger")} />, text: t("routine.card.missed", { time: scheduled }) };
@@ -88,7 +95,7 @@ export function RoutineRunCard({
   /** Opens the isolated execution task; absent when it no longer exists. */
   onOpen?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const run = message.routineRun;
   // Newer computers can send this message kind to an older or partially
   // hydrated client. Keep the concise text fallback visible instead of
@@ -104,7 +111,7 @@ export function RoutineRunCard({
 
   if (run.wake) return null;
 
-  const foot = footer(run, message.at, ringing, t);
+  const foot = footer(run, message.at, ringing, t, locale);
   const instruction = run.instruction?.replace(/\s+/g, " ").trim();
   // detached runs (cloud, webhook, older local) report their result here
   const result = run.executionThreadId && run.status !== "failed" && run.status !== "missed"
@@ -140,7 +147,8 @@ export function RoutineRunCard({
             onClick={onOpen}
             aria-label={t("routine.card.actionFor", { action: actionLabel, name: run.routineName })}
             className={cn(
-              "ml-auto flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
+              CARD_BUTTON,
+              "ml-auto flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
               run.status === "waiting"
                 ? "bg-warning/15 text-warning hover:bg-warning/25"
                 : "bg-raised text-ink-secondary hover:bg-raised-hover hover:text-ink",

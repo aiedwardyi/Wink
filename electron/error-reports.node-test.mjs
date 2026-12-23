@@ -59,12 +59,12 @@ test("only the bus's canonical log failure is reported from runtime.error", () =
   const message = bus.match(/INCOMPLETE_LOG_MESSAGE\s*=\s*\n?\s*"([^"]+)"/)[1];
   const branch = source("../server/index.ts").split('case "runtime.error":')[1].split('case "thread.token-usage.updated":')[0].replace(/break;(\s*\})?\s*$/, "$1");
   const calls = [];
-  const run = new Function("event", "reportServerFailure", "terminalBridgeAccess", "INCOMPLETE_LOG_MESSAGE", "unreadTurns", "store", "pushMessage", "bot", "limitWaits", "rateLimitsByInstance", "writeChatError", "runtimeErrorTool", "accounts", "refreshCodexPromo", "usageBoard", `switch ("runtime.error") { case "runtime.error": ${branch} }`);
+  const run = new Function("event", "reportServerFailure", "terminalBridgeAccess", "INCOMPLETE_LOG_MESSAGE", "unreadTurns", "store", "pushMessage", "bot", "limitWaits", "rateLimitsByInstance", "writeChatError", "runtimeErrorTool", "accounts", "refreshCodexPromo", "usageBoard", "roomThreadId", "speaker", "paneNoteTurnThreads", "paneWake", "turnOwnerId", "profileSyncSettings", "voiceRequests", `switch ("runtime.error") { case "runtime.error": ${branch} }`);
   for (const event of [
     { message: "usage limit", usageLimit: { resetsAt: null } }, { message: "sign in", signIn: true },
     { message: "setup", setup: true }, { message: "CLI not found" }, { message: "Permission request timed out" },
     { message: "provider offline" }, { message },
-  ]) run(event, () => calls.push(event), null, message, { start() {} }, { rowMark: () => ({ count: 0 }) }, () => {}, null, { messageId() {}, failed() {} }, new Map(), writeChatError, runtimeErrorTool, new Map(), () => {}, { touch() {} });
+  ]) run(event, () => calls.push(event), null, message, { start() {} }, { rowMark: () => ({ count: 0 }) }, () => {}, null, { messageId() {}, failed() {} }, new Map(), writeChatError, runtimeErrorTool, new Map(), () => {}, { touch() {} }, "thread", undefined, new Set(), { errorRow: (_bot, _thread, write) => write() }, undefined, { deviceId: "local" }, { limit() {} });
   assert.deepEqual(calls, [{ message }]);
 });
 
@@ -459,7 +459,7 @@ test("server report capture accepts exactly the server failure sites", async () 
   const { handleServerErrorReport } = await import("./error-report-capture.mjs");
   const token = "test-report-token";
   const grant = createHmac("sha256", token).update("orbit-error-report-v1").digest("base64url");
-  const allowed = [ERROR_SITES.serverRuntime, ERROR_SITES.chatRace, ERROR_SITES.usageRefresh, ERROR_SITES.chatQueue];
+  const allowed = [ERROR_SITES.serverRuntime, ERROR_SITES.chatRace, ERROR_SITES.usageRefresh, ERROR_SITES.chatQueue, ERROR_SITES.aiUpdate];
   for (const site of [...Object.values(ERROR_SITES), 0, 99, "11"]) {
     const req = Readable.from([Buffer.from(JSON.stringify({ code: "SERVER_RUNTIME_FAILURE", site }))]);
     req.method = "POST";
@@ -470,6 +470,26 @@ test("server report capture accepts exactly the server failure sites", async () 
     assert.equal(status, allowed.includes(site) ? 204 : 400, String(site));
     assert.deepEqual(captures, allowed.includes(site) ? [{ process: "server", code: "SERVER_RUNTIME_FAILURE", site }] : []);
   }
+});
+
+test("server report capture takes an exit code only for an AI's installer", async () => {
+  const { createHmac } = await import("node:crypto");
+  const { Readable } = await import("node:stream");
+  const { ERROR_SITES } = await import("../shared/error-report.mjs");
+  const { handleServerErrorReport } = await import("./error-report-capture.mjs");
+  const token = "test-report-token";
+  const grant = createHmac("sha256", token).update("orbit-error-report-v1").digest("base64url");
+  const send = async (body) => {
+    const req = Readable.from([Buffer.from(JSON.stringify({ code: "SERVER_RUNTIME_FAILURE", ...body }))]);
+    req.method = "POST";
+    req.headers = { authorization: `Bearer ${grant}` };
+    const captures = [];
+    await handleServerErrorReport(req, { writeHead() {}, end() {} }, token, { capture: (value) => captures.push(value) });
+    return captures;
+  };
+  const site = ERROR_SITES.aiUpdate;
+  assert.deepEqual(await send({ site, exitCode: 3 }), [{ process: "server", code: "SERVER_RUNTIME_FAILURE", site, exitCode: 3 }]);
+  for (const body of [{ site, exitCode: "C:/Users/me" }, { site, detail: "text" }, { site: ERROR_SITES.chatRace, exitCode: 3 }]) assert.deepEqual(await send(body), []);
 });
 
 test("updater reports both silent rejection and event failures without forwarding errors", async () => {

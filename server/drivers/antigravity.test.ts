@@ -13,13 +13,18 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import * as auth from "./antigravity-auth.ts";
+import * as promptFiles from "./antigravity-prompt.ts";
 
 import { createBotRoutes } from "../bot-routes.ts";
+import { knownCatalogContextWindow } from "../context-compaction.ts";
 import { createGroupRoutes } from "../group-routes.ts";
 import { DATA_DIR, ensureDirs, PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
-import type { PrepareFocus, ProviderInstance } from "../contracts.ts";
+import type { PrepareFocus, ProviderInstance, RuntimeEvent } from "../contracts.ts";
+import { createQuietEnd } from "../quiet-end.ts";
+import { createQuietTurns } from "../quiet-turn.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
-import { Store } from "../store.ts";
+import { Store, type Message } from "../store.ts";
+import { sessionPromptFor, shouldRecycleProviderSession } from "../turn-context.ts";
 import { summaryInstance } from "../summary-instance.ts";
 import { AGENTS_IDENTITY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
@@ -57,6 +62,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const FORWARD = fileURLToPath(new URL("../../test/fixtures/windows/forward.cjs", import.meta.url));
+const loginCommand = process.platform === "win32" ? "acp --login" : "acp";
 
 /** agy 1.3.0 as recorded: no `acp`, and `agy update` with no network. Turns run the fake CLI with `turnEnv`. */
 function oldOfflineAgy(dir: string, calls: string, turnEnv: Record<string, string> = {}): string {
@@ -76,13 +82,13 @@ process.stdout.write(reply.stdout ?? "", () => process.stderr.write(reply.stderr
 }
 
 /** agy's saved sign-in as a file: what the driver probes and deletes in place of the OS keyring. */
-function fakeKeyring(dir: string) {
+function fakeKeyring(dir: string, name: typeof auth.ANTIGRAVITY_KEYRINGS[number] = auth.ANTIGRAVITY_KEYRINGS[0]) {
   const entry = join(dir, "gemini-antigravity");
   writeFileSync(entry, "not-a-token");
-  vi.mocked(auth.antigravitySignIn).mockImplementation(() => createSignIn(async () => existsSync(entry)));
-  vi.spyOn(auth, "probeAntigravitySignIn").mockImplementation(async () => existsSync(entry));
+  vi.mocked(auth.antigravitySignIn).mockImplementation(probe => createSignIn(probe));
+  vi.spyOn(auth, "readAntigravityKeyring").mockImplementation(async () => ({ found: existsSync(entry) ? [name] : [], unknown: false }));
   const forget = vi.mocked(auth.forgetAntigravitySignIn).mockImplementation(async (target) => {
-    if (target !== auth.ANTIGRAVITY_KEYRING || !existsSync(entry)) return false;
+    if (target !== name || !existsSync(entry)) return false;
     rmSync(entry);
     return true;
   });
@@ -99,7 +105,7 @@ async function freshGeminiRun(cli: string, entry: string, store: { refuse: boole
   const fresh = await import("./antigravity-auth.ts");
   const create = fresh.antigravitySignIn;
   vi.spyOn(fresh, "antigravitySignIn").mockImplementation(() => create(async () => existsSync(entry)));
-  vi.spyOn(fresh, "probeAntigravitySignIn").mockImplementation(async () => existsSync(entry));
+  vi.spyOn(fresh, "readAntigravityKeyring").mockImplementation(async () => ({ found: existsSync(entry) ? [fresh.ANTIGRAVITY_KEYRINGS[0]] : [], unknown: false }));
   vi.spyOn(fresh, "forgetAntigravitySignIn").mockImplementation(async () => {
     store.deletes += 1;
     if (store.refuse || !existsSync(entry)) return false;
@@ -200,7 +206,7 @@ const FOREIGN_CREDENTIALS = [
 ];
 
 describe("readAntigravityModelCatalog", () => {
-  it("lists the three Gemini 4 Carbon tiers first, then Neon and Hydrogen (with XHigh) ahead of the legacy entries", () => {
+  it("lists the three Gemini 4 Carbon tiers first, then Neon, Helium and Hydrogen (with XHigh) ahead of the legacy entries", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     expect(STATIC_ANTIGRAVITY_MODELS.default).toBe("gemini-4-carbon-high");
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(0, 3)).toEqual([
@@ -215,6 +221,12 @@ describe("readAntigravityModelCatalog", () => {
       { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
     ]);
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(7, 11)).toEqual([
+      { id: "gemini-helium-high", label: "Gemini Helium (High)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-low", label: "Gemini Helium (Low)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", contextWindow: 1_048_576 },
+    ]);
+    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(11, 15)).toEqual([
       { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
       { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
       { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
@@ -224,12 +236,12 @@ describe("readAntigravityModelCatalog", () => {
       expect(option.contextWindow, option.id).toBeGreaterThanOrEqual(128_000);
     }
     expect(ids.some((id) => /^gemini-(?:3\.[15678]-|4-argon-)/.test(id))).toBe(false);
-    expect(ids).toHaveLength(11);
+    expect(ids).toHaveLength(15);
   });
 
-  // Ids taken verbatim from `agy models` on a real 1.5.20 install.
+  // Ids taken verbatim from `agy models` on a real 1.6.0 install.
   // Update this list only after re-running `agy models` and pasting the output.
-  const AGY_MODELS_OUTPUT_1_5_20 = [
+  const AGY_MODELS_OUTPUT_1_6_0 = [
     "gemini-4-carbon-high",
     "gemini-4-carbon-medium",
     "gemini-4-carbon-low",
@@ -237,6 +249,10 @@ describe("readAntigravityModelCatalog", () => {
     "gemini-4-neon-medium",
     "gemini-4-neon-low",
     "gemini-4-neon-xhigh",
+    "gemini-helium-high",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-helium-xhigh",
     "gemini-4-hydrogen-high",
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-low",
@@ -245,7 +261,7 @@ describe("readAntigravityModelCatalog", () => {
 
   it("has no id outside a real `agy models` run", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
-    expect(ids.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
+    expect(ids.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_6_0.slice().sort());
   });
 
   it("returns the official list when settings are missing", () => {
@@ -795,6 +811,57 @@ describe("Antigravity turns (fake CLI)", () => {
     }
   });
 
+  it.each(["write EOF", "write EPIPE", "child error", "cancelled setup"])("keeps Stop quiet during prompt delivery (%s)", async (message) => {
+    await create();
+    const spawnCli = procs.spawnCli;
+    let failWrite!: (error: Error) => void;
+    let child!: ReturnType<typeof spawnCli>;
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementationOnce((...args) => {
+      child = spawnCli(...args);
+      vi.spyOn(child.stdin, "write").mockImplementationOnce((_line, callback) => {
+        if (typeof callback === "function") failWrite = callback;
+        return true;
+      });
+      return child;
+    });
+    try {
+      await instance.adapter.sendTurn({ threadId: "t-write", text: "hi", canContinue: () => message !== "cancelled setup" });
+      const closed = new Promise((resolve) => child.once("close", resolve));
+      if (message !== "cancelled setup") {
+        await instance.adapter.interruptTurn("t-write");
+        if (message === "child error") child.emit("error", new Error("write EPIPE"));
+        failWrite(new Error(message));
+      }
+      await closed;
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+      expect(recorder.events.filter((event) => event.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "interrupted" }]);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
+  it("lets an active checkpoint finish through Send now", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-agy-checkpoint-"));
+    const release = join(scratch, "release");
+    process.env.FAKE_AGY_HOLD_FILE = release;
+    process.env.FAKE_AGY_BEFORE_HOLD = JSON.stringify([
+      { event: "step_update", step_update: { step_type: "checkpoint", state: "ACTIVE" } },
+      { event: "step_update", step_update: { step_type: "system_message" } },
+    ]);
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "checkpoint", text: "hi" });
+      await recorder.until(event => event.type === "turn.stage");
+      await instance.adapter.interruptTurn("checkpoint", undefined, "sendNow");
+      writeFileSync(release, "");
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    } finally {
+      delete process.env.FAKE_AGY_HOLD_FILE;
+      delete process.env.FAKE_AGY_BEFORE_HOLD;
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("reports a user Stop mid-turn as interrupted, not a crash", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-agy-stop-"));
     const ready = join(scratch, "ready");
@@ -920,6 +987,25 @@ describe("Antigravity turns (fake CLI)", () => {
     }
   });
 
+  it.each([
+    ["You have exhausted your quota on this model.", true],
+    ["You've reached your quota limit. Resets in 3 hours.", true],
+    ["You've reached your Gemini 3.1 Pro quota limit.", true],
+    ["Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h50m44s.", true],
+    ["Quota exceeded for quota metric 'Generate requests'.", undefined],
+    ["500 internal server error", undefined],
+  ])("reports a used-up plan only in agy's own words: %s", async (error, planSpent) => {
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-agy-plan", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.flatMap((event) => event.type === "runtime.error" ? [[event.message, event.planSpent]] : [])).toEqual([[error, planSpent]]);
+    } finally {
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+    }
+  });
+
   it("shows only the reply when a retried 429 comes with a real response", async () => {
     process.env.FAKE_AGY_RESULT_ERROR = AGY_RETRIED_429;
     process.env.FAKE_AGY_RESULT_RESPONSE = "done from fake agy";
@@ -981,6 +1067,51 @@ describe("Antigravity turns (fake CLI)", () => {
       delete process.env.FAKE_AGY_LAST_STEP_TYPE;
       delete process.env.FAKE_AGY_LAST_STEP_STATE;
       rmSync(scratch, { recursive: true, force: true });
+    });
+
+    it.each(["success", "busy retry", "failure"])("resumes with a spilled system after %s", async (outcome) => {
+      if (outcome === "success") rmSync(busy);
+      if (outcome === "failure") writeFileSync(busy, "invalid request");
+      const turn = { threadId: "t-spilled-system", system: outcome + "한".repeat(70_000), hosted: true as const };
+      const makeDir = vi.spyOn(promptFiles, "makePromptDir");
+      try {
+        await create();
+        const first = await instance.adapter.sendTurn({ ...turn, text: "one" });
+        if (outcome === "busy retry") {
+          await recorder.until((event) => event.type === "turn.retrying");
+          rmSync(busy);
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
+        const completed = (turnId: string) => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+        expect(await completed(first.turnId)).toMatchObject({ ok: outcome !== "failure" });
+        expect(makeDir).toHaveBeenCalledTimes(1);
+        expect(existsSync(makeDir.mock.results[0]!.value)).toBe(false);
+        if (outcome === "failure") rmSync(busy);
+        const second = await instance.adapter.sendTurn({ ...turn, text: "two", resumeCursor: "conv-fake-123" });
+        expect(await completed(second.turnId)).toMatchObject({ ok: true });
+        const { prompt, argv } = JSON.parse(readFileSync(dump, "utf8")) as { prompt: string; argv: string[] };
+        const resend = outcome === "failure";
+        expect(makeDir).toHaveBeenCalledTimes(resend ? 2 : 1);
+        expect(argv.filter(arg => arg === "--add-dir")).toHaveLength(resend ? 2 : 1);
+        if (resend) expect(prompt).toContain("system.txt");
+        else expect(prompt).toBe("two");
+      } finally {
+        makeDir.mockRestore();
+      }
+    });
+
+    it("keeps the private overflow through a busy resume", async () => {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-busy-overflow", text: "한".repeat(70_000) });
+      await recorder.until((event) => event.type === "turn.retrying");
+      const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+      const dir = argv[argv.lastIndexOf("--add-dir") + 1];
+      expect(existsSync(join(dir, "prefix.txt"))).toBe(true);
+      rmSync(busy);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toContain(dir);
+      expect(existsSync(dir)).toBe(false);
     });
 
     it("resumes the same conversation with continue 30s after a busy 429", async () => {
@@ -1456,6 +1587,7 @@ describe("Antigravity snapshot", () => {
     writeFileSync(fake, `
 const fs = require("node:fs");
 if (process.argv.includes("--version")) { console.log("1.5.12"); process.exit(0); }
+if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(flag)}, ""); process.exit(0); }
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "logout") fs.rmSync(${JSON.stringify(flag)}, { force: true });
@@ -1498,6 +1630,7 @@ if (process.argv.includes("update")) {
   fs.writeFileSync(${JSON.stringify(updated)}, "");
   process.stdout.write(${JSON.stringify(update.stdout)}, () => process.exit(${update.exitCode}));
 } else if (!updated) process.stderr.write(${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
+else if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(flag)}, ""); process.exit(0); }
 else require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "logout") fs.rmSync(${JSON.stringify(flag)}, { force: true });
@@ -1514,7 +1647,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       await registry.logins.wait("agy-old");
       expect(registry.logins.state("agy-old")).toBe("complete");
       expect((await registry.get("agy-old")!.snapshot({ refresh: true })).authenticated).toBe(true);
-      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(["acp", "update", "acp"]);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([loginCommand, "update", loginCommand]);
 
       rmSync(updated);
       writeFileSync(calls, "");
@@ -1527,18 +1660,18 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
     }
   });
 
-  it("signs an agy without ACP (1.3.0) out offline by deleting only gemini:antigravity, and the Connections row reads signed out", async () => {
+  it.each(auth.ANTIGRAVITY_KEYRINGS)("signs an agy without ACP out offline by deleting only %s, and the Connections row reads signed out", async (name) => {
     const dir = mkdtempSync(join(tmpdir(), "omb-agy-offline-"));
     const calls = join(dir, "calls.txt");
     const fake = oldOfflineAgy(dir, calls);
-    const keyring = fakeKeyring(dir);
+    const keyring = fakeKeyring(dir, name);
     const registry = new ProviderRegistry([AntigravityDriver]);
     try {
       await registry.load({ "agy-old": { driver: "antigravityAgent", config: { cli: `"${process.execPath}" "${fake}"`, fullAuto: false } } });
       expect(Object.keys(registry.get("agy-old")!.loginConfig!().env)).not.toContain("OMB_AGY_KEYRING");
       expect((await registry.get("agy-old")!.snapshot()).authenticated).toBe(true);
       expect(await registry.signOut("agy-old")).toBe(true);
-      expect(keyring.forget.mock.calls).toEqual([["gemini:antigravity"]]);
+      expect(keyring.forget.mock.calls).toEqual([[name]]);
       expect(existsSync(keyring.entry)).toBe(false);
       expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(["acp", "update"]);
       const row = (await registry.describe()).find((entry) => entry.instanceId === "agy-old")!;
@@ -1589,7 +1722,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       expect(errors("t-during")).toEqual([expect.objectContaining({ signIn: true, signedOut: true })]);
       expect(existsSync(ready)).toBe(false);
       expect(existsSync(keyring.entry)).toBe(false);
-      expect(keyring.forget.mock.calls).toEqual([["gemini:antigravity"]]);
+      expect(keyring.forget.mock.calls).toEqual([[auth.ANTIGRAVITY_KEYRINGS[0]]]);
       expect((await live.snapshot()).authenticated).toBe(false);
 
       // agy itself now reads signed out.
@@ -1642,7 +1775,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       expect(errors("t-before")).toEqual([]);
       expect(await out).toBe(true);
       expect(existsSync(keyring.entry)).toBe(false);
-      expect(keyring.forget.mock.calls).toEqual([["gemini:antigravity"]]);
+      expect(keyring.forget.mock.calls).toEqual([[auth.ANTIGRAVITY_KEYRINGS[0]]]);
       expect((await live.snapshot({ refresh: true })).authenticated).toBe(false);
       await live.adapter.sendTurn({ threadId: "t-next", text: "hi" });
       expect(await ended("t-next")).toMatchObject({ ok: false });
@@ -1726,6 +1859,7 @@ if (process.argv[2] === "update") {
   const reply = isOnline ? ${JSON.stringify(update)} : ${JSON.stringify(offline)};
   process.stdout.write(reply.stdout ?? "", () => process.stderr.write(reply.stderr ?? "", () => process.exit(reply.exitCode)));
 } else if (!updated) process.stderr.write(${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
+else if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(keyring.entry)}, "new-sign-in"); process.exit(0); }
 else require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "authenticate") fs.writeFileSync(${JSON.stringify(keyring.entry)}, "new-sign-in");
@@ -1785,7 +1919,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       const row = (await registry.describe()).find((entry) => entry.instanceId === "agy-old")!;
       expect(row.loginState).toBe("failed");
       expect(row.loginError).toBe("update_offline");
-      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(["acp", "update"]);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([loginCommand, "update"]);
     } finally {
       await registry.disposeAll();
       rmSync(dir, { recursive: true, force: true });
@@ -2312,7 +2446,7 @@ describe("Antigravity computer MCP config", () => {
   };
   const boxEntry = () => antigravityComputerMcpServer(boxIntegrations)!;
   const staticEntries = {
-    "openmausbot-agents": { command: process.execPath, args: [SPAWNED_PROXIES.agents], env: { ELECTRON_RUN_AS_NODE: "1" } },
+    "openmausbot-agents": { command: process.execPath, args: [SPAWNED_PROXIES.agents], env: { ELECTRON_RUN_AS_NODE: "1" }, timeoutSeconds: 300 },
     "openmausbot-terminal": { command: process.execPath, args: [SPAWNED_PROXIES.terminal], env: { ELECTRON_RUN_AS_NODE: "1" } },
   };
   const botIntegrations = (bot: string) => ({
@@ -3092,6 +3226,8 @@ require(${JSON.stringify(fake)});
 
     afterEach(async () => {
       for (const instance of instances) await instance.dispose();
+      // A closing standby still holds a slot until its process exits.
+      await warmPool.closeAll("standby test teardown");
       rmSync(dir, { recursive: true, force: true });
     });
 
@@ -3147,6 +3283,44 @@ require(${JSON.stringify(fake)});
       const third = await turn(instance, { ...chat, text: "three", resumeCursor: first.cursor });
       expect(third.pid).not.toBe(standby.pid);
       expect(spawns()).toHaveLength(3);
+    });
+
+    it("waits for the owner before a webhook computer turn and resumes the same conversation", async () => {
+      const instance = await make("separate");
+      const owner = botIntegrations("python");
+      const hook = botIntegrations("python");
+      hook.agents.env.OMB_COMMS_TOKEN = hook.terminal.env.OMB_COMMS_TOKEN = "separate-token";
+      const threadId = owner.agents.env.OMB_THREAD_ID;
+      const cwd = testHome();
+      const first = await turn(instance, { threadId, cwd, text: "owner", integrations: owner });
+      const standby = await standbyAfter(2);
+      expect(standby.argv[standby.argv.indexOf("--conversation") + 1]).toBe(first.cursor);
+      expect(alive(standby.pid)).toBe(true);
+      rmSync(join(dir, "go"));
+      const active = turn(instance, { threadId, cwd, text: "working", resumeCursor: first.cursor, integrations: owner });
+      await expect.poll(() => JSON.parse(readFileSync(dump, "utf8")).prompt).toBe("working");
+      const pending = turn(instance, {
+        threadId: "webhook-separate", cwd, text: "webhook", hosted: true, webhook: true, attended: false,
+        integrations: { ...hook, ...boxIntegrations },
+      });
+      try {
+        expect(instance.adapter.hasSession("webhook-separate")).toBe(true);
+        expect(instance.adapter.hasSession(threadId)).toBe(true);
+        expect(alive(standby.pid)).toBe(true);
+        expect(spawns()).toHaveLength(2);
+      } finally {
+        writeFileSync(join(dir, "go"), "");
+      }
+      const working = await active;
+      expect(working.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(working.pid).toBe(standby.pid);
+      const fresh = await pending;
+      expect(fresh.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(fresh.pid).not.toBe(standby.pid);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.OMB_COMMS_TOKEN).toBe("separate-token");
+      const next = await turn(instance, { threadId, cwd, text: "next", resumeCursor: first.cursor, integrations: owner });
+      expect(next.cursor).toBe(first.cursor);
+      expect(next.pid).not.toBe(standby.pid);
     });
 
     it("retires an idle standby before a computer turn mounts its own config", async () => {
@@ -3281,6 +3455,7 @@ require(${JSON.stringify(fake)});
         ["model", { model: "gemini-4-neon-low" }],
         ["effort", { effort: "high" as const }],
         ["folder", { cwd: tmpdir() }],
+        ["prompt directory", { system: "한".repeat(70_000) }],
       ])("retires the prepared agy when the %s changed before Send", async (_change, change) => {
         const instance = await make("open-refuse");
         await open(instance);
@@ -3587,13 +3762,13 @@ describe("Antigravity Windows long-prompt transport", () => {
   let instance: ProviderInstance;
   let recorder: EventRecorder;
 
-  const create = async () => {
+  const create = async (fullAuto = true) => {
     instance = await AntigravityDriver.create({
       instanceId: "agy-enametoolong",
       displayName: "Antigravity ENAMETOOLONG",
       environment: {},
       enabled: true,
-      config: { cli: FAKE_CLI, fullAuto: true },
+      config: { cli: FAKE_CLI, fullAuto },
     });
     recorder = recordEvents(instance.adapter);
   };
@@ -3643,6 +3818,70 @@ describe("Antigravity Windows long-prompt transport", () => {
     expect(JSON.parse(stdinLine).event).toBe("user");
   });
 
+  it.each([
+    ["system", "한🌙".repeat(40_000), "", true],
+    ["replay", "system\r\n", "이전🌙".repeat(26_000), false],
+    ["single message", "", "🌙".repeat(65_000), true],
+  ] as const)("keeps the newest text inline and removes the private overflow for a large %s", async (kind, system, older, fullAuto) => {
+    const cwd = mkdtempSync(join(DATA_DIR, "omb-agy-project-"));
+    process.env.FAKE_AGY_DUMP = join(DATA_DIR, `overflow-${kind}.json`);
+    const latest = "\n최신 질문 🌙\n<image path=\"C:\\사진\\moon.png\"/>";
+    const text = older + latest;
+    const spawn = vi.spyOn(procs, "spawnCli");
+    try {
+      await create(fullAuto);
+      await instance.adapter.sendTurn({ threadId: "t-overflow", cwd, system, text, hosted: true });
+      const args = spawn.mock.calls.find(([, argv]) => argv.includes("--input-format"))![1];
+      expect(args).toContain(fullAuto ? "--dangerously-skip-permissions" : "accept-edits");
+      const dirs = args.flatMap((arg, i) => arg === "--add-dir" ? [args[i + 1]!] : []);
+      expect(dirs).toHaveLength(2);
+      const dir = dirs[1]!;
+      expect(dirs[0]).toBe(cwd);
+      expect(dir.startsWith(cwd)).toBe(false);
+      const systemFile = join(dir, "system.txt");
+      const prefixFile = join(dir, "prefix.txt");
+      if (system) expect(readFileSync(systemFile, "utf8")).toBe(system);
+      const prefix = older ? readFileSync(prefixFile, "utf8") : "";
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(existsSync(dir)).toBe(false);
+      const prompt = JSON.parse(readFileSync(process.env.FAKE_AGY_DUMP!, "utf8")).prompt as string;
+      expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(184_000);
+      if (system) expect(prompt).toContain(systemFile);
+      if (older) expect(prompt).toContain(prefixFile);
+      const tail = prompt.slice(prompt.indexOf("\n\n") + 2);
+      expect(tail.endsWith(latest)).toBe(true);
+      expect(prefix + tail).toBe(text);
+      if (kind === "system") expect(tail).toBe(text);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
+  it("refuses oversized read-only turns without granting file access", async () => {
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-guest", text: "한".repeat(70_000), readOnly: true });
+    await recorder.until((event) => event.type === "turn.completed");
+    expect(recorder.events.at(-1)).toMatchObject({ ok: false });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: expect.stringMatching(/read-only/i) }));
+  });
+
+  it("bounds an oversized summary in its private workspace", async () => {
+    process.env.FAKE_AGY_DUMP = join(DATA_DIR, "summary.json");
+    await create();
+    await expect(instance.generateText!("Summarize " + "한🌙".repeat(40_000) + " end")).resolves.toBe("done from fake agy");
+    const { prompt, argv } = JSON.parse(readFileSync(process.env.FAKE_AGY_DUMP, "utf8"));
+    expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(184_000);
+    expect(prompt).toContain("prefix.txt");
+    expect(prompt.endsWith(" end")).toBe(true);
+    const dir = argv[argv.indexOf("--add-dir") + 1];
+    expect(argv).toContain("--add-dir");
+    expect(prompt).toContain(join(dir, "prefix.txt"));
+    expect(existsSync(dir)).toBe(false);
+    expect(argv[argv.indexOf("--mode") + 1]).toBe("plan");
+    expect(JSON.parse(argv[argv.indexOf("--settings") + 1])).toEqual({ allowNonWorkspaceAccess: false });
+    expect(argv).not.toContain("--dangerously-skip-permissions");
+  });
+
   it("delivers a long paste over stdin and leaves continuity in the prompt body", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-agy-long-"));
     const dump = join(scratch, "dump.json");
@@ -3660,11 +3899,16 @@ describe("Antigravity Windows long-prompt transport", () => {
       await recorder.until((event) => event.type === "turn.completed");
 
       const invocation = JSON.parse(readFileSync(dump, "utf8"));
+      expect(invocation.argv).toEqual(buildAntigravityTurnArgv({
+        cwd: join(DATA_DIR, "workspaces", "t-long-paste"), fullAuto: true, model: "gemini-3.1-pro-high",
+      }));
       expect(invocation.argv).toEqual(expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json"]));
       expect(invocation.argv).not.toContain("--print");
       expect(invocation.argv.some((arg: string) => arg.includes("LONG_PASTE") || arg.includes("CONTINUITY_BLOCK"))).toBe(false);
       expect(invocation.prompt).toContain("CONTINUITY_BLOCK:");
       expect(invocation.prompt).toContain("LONG_PASTE:");
+      expect(invocation.prompt).toBe(`persona\n\n${continuity}\n\n${userText}`);
+      expect(invocation.stdinBytes).toBe(Buffer.byteLength(antigravityStreamUserLine(invocation.prompt)));
       expect(invocation.prompt).toContain('"hello"');
       expect(invocation.promptChars).toBeGreaterThan(20_000);
       expect(estimateWin32CmdlineLength(FAKE_CLI, invocation.argv)).toBeLessThan(WIN32_CREATEPROCESS_CMDLINE_MAX);
@@ -3708,6 +3952,8 @@ describe("Antigravity Windows long-prompt transport", () => {
       await expect(instance.generateText!(prompt)).resolves.toBe("done from fake agy");
       const invocation = JSON.parse(readFileSync(dump, "utf8"));
       expect(invocation.prompt).toBe(prompt);
+      expect(invocation.argv).not.toContain("--add-dir");
+      expect(invocation.argv).not.toContain("--mode");
       expect(invocation.argv).toEqual(
         expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-hydrogen-low"]),
       );
@@ -3758,7 +4004,7 @@ describe("agy's token file", () => {
     return { home, token: join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token") };
   };
   beforeEach(() => {
-    vi.spyOn(auth, "probeAntigravitySignIn").mockResolvedValue(false);
+    vi.spyOn(auth, "readAntigravityKeyring").mockResolvedValue({ found: [], unknown: false });
     vi.mocked(auth.antigravitySignIn).mockImplementation((probe, unprobed) => createSignIn(probe ?? auth.probeAntigravitySignIn, unprobed));
   });
 
@@ -3801,6 +4047,7 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
     const fake = join(home, "fake-agy.cjs");
     writeFileSync(fake, `
 if (process.argv.includes("--version")) { console.log("1.5.14"); process.exit(0); }
+if (process.argv.includes("--login")) process.exit(require("node:fs").existsSync(${JSON.stringify(token)}) ? 0 : 1);
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "authenticate" && !require("node:fs").existsSync(${JSON.stringify(token)})) process.exit(1);
@@ -3822,9 +4069,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     }
   });
 
-  it("sees an agy sign-in made outside Wink without a restart, and an empty or missing file as none", async () => {
+  it.each(auth.ANTIGRAVITY_TOKEN_FILES)("sees an agy sign-in made outside Wink in %s without a restart, and an empty or missing file as none", async (file) => {
     chmodSync(FAKE_CLI, 0o755);
-    const { home, token } = tokenHome();
+    const { home } = tokenHome();
+    const token = join(home, ".gemini", "antigravity-cli", file);
     const instance = await AntigravityDriver.create({
       instanceId: "agy-outside", displayName: undefined, environment: { HOME: home, USERPROFILE: home }, enabled: true,
       config: { cli: FAKE_CLI, fullAuto: false },
@@ -3878,6 +4126,9 @@ describe("Antigravity on a Gemini API key", () => {
       const helper = JSON.parse(readFileSync(dump, "utf8"));
       expect(helper.env.GEMINI_API_KEY).toBe("fake-gemini-key");
       expect(helper.argv).toEqual(expect.arrayContaining(["--settings", JSON.stringify({ modelProvider: "gemini" })]));
+      await keyed.generateText!("한".repeat(70_000));
+      const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+      expect(JSON.parse(argv[argv.indexOf("--settings") + 1])).toEqual({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
       expect(keyed.adapter.capabilities.rateLimits).toBe(false);
       expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
       expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
@@ -3921,5 +4172,705 @@ describe("Antigravity on a Gemini API key", () => {
     const readOnly = buildAntigravityTurnArgv({ readOnly: true, fullAuto: false, cwd: "/work", keyMode: true });
     expect(readOnly.filter((arg) => arg === "--settings")).toHaveLength(1);
     expect(JSON.parse(readOnly[readOnly.indexOf("--settings") + 1]!)).toMatchObject({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
+  });
+
+  it("marks a free-tier limit: 0 error as keyModelUnavailable without busy retries", async () => {
+    ensureDirs();
+    const error = "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 0, model: gemini-4-neon, description: Generate content input tokens per day limit exceeded on Free Tier. Please retry in 22h6m33.359904289s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-neon] quotaId:GenerateContentInputTokensPerModelPerDay-FreeTier]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:79593s]]";
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    const keyed = await create("agy-free-zero", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-zero", text: "hi", model: "gemini-4-neon-high" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([
+        expect.objectContaining({ message: error, keyModelUnavailable: "gemini-4-neon" }),
+      ]);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("marks a spent free-tier daily quota (> 0) as planSpent with RetryInfo resetsAt", async () => {
+    ensureDirs();
+    const before = Date.now();
+    const error = "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen, description: Generate content requests per day limit exceeded on Free Tier. Please retry in 22h6m33.359904289s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-hydrogen] quotaId:GenerateRequestsPerDayPerProjectPerModel-FreeTier quotaValue:20]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:79593s]]";
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    const keyed = await create("agy-free-daily", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-daily", text: "hi", model: "gemini-4-hydrogen-medium" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+      const errors = recorder.events.filter((event) => event.type === "runtime.error");
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ message: error, planSpent: true, usageLimit: { resetsAt: expect.any(Number) } });
+      expect(errors[0]!.usageLimit!.resetsAt!).toBeGreaterThanOrEqual(before + 79_500_000);
+      expect(errors[0]!.usageLimit!.resetsAt!).toBeLessThanOrEqual(Date.now() + 79_700_000);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("keeps a free-tier per-minute limit on the existing busy resume path", async () => {
+    ensureDirs();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const dir = scratch();
+    const errorFile = join(dir, "rpm-error");
+    writeFileSync(
+      errorFile,
+      "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-4-hydrogen, description: Generate content requests per minute limit exceeded on Free Tier. Please retry in 38s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-hydrogen] quotaId:GenerateRequestsPerMinutePerProjectPerModel-FreeTier quotaValue:15]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:38s]]",
+    );
+    process.env.FAKE_AGY_RESULT_ERROR_FILE = errorFile;
+    const keyed = await create("agy-free-rpm", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-rpm", text: "hi", model: "gemini-4-hydrogen-medium" });
+      expect(await recorder.until((event) => event.type === "turn.retrying")).toMatchObject({
+        attempt: 1,
+        delayMs: 30_000,
+        reason: "rate_limited",
+      });
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+      rmSync(errorFile);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+    } finally {
+      vi.useRealTimers();
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR_FILE;
+      await keyed.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Antigravity prompt reporting, call_mcp_tool unwrapping, and quiet end", () => {
+  type ScriptedRun = {
+    lines: unknown[];
+    /** If set, wait until this file exists before emitting the lines after index `holdAfter`. */
+    holdAfter?: number;
+    holdFile?: string;
+    readyFile?: string;
+  };
+
+  function makeScriptedAgy(dir: string, runs: ScriptedRun[]) {
+    const queue = join(dir, "queue.json");
+    const log = join(dir, "invocations.jsonl");
+    const cli = join(dir, "scripted-agy.cjs");
+    writeFileSync(queue, JSON.stringify(runs));
+    writeFileSync(cli, `
+const fs = require("node:fs");
+if (process.argv.includes("--version")) { console.log("1.5.20"); process.exit(0); }
+const chunks = [];
+process.stdin.on("data", (c) => chunks.push(c));
+process.stdin.on("end", async () => {
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  const prompt = raw ? JSON.parse(raw).message?.content : undefined;
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), prompt }) + "\\n");
+  const list = JSON.parse(fs.readFileSync(${JSON.stringify(queue)}, "utf8"));
+  const run = list.shift() ?? { lines: [] };
+  fs.writeFileSync(${JSON.stringify(queue)}, JSON.stringify(list));
+  for (let i = 0; i < run.lines.length; i++) {
+    process.stdout.write(JSON.stringify(run.lines[i]) + "\\n");
+    if (run.holdAfter === i && run.holdFile) {
+      if (run.readyFile) fs.writeFileSync(run.readyFile, "ready");
+      while (!fs.existsSync(run.holdFile)) await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  process.exit(0);
+});
+`);
+    const readLog = () =>
+      readFileSync(log, "utf8").trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as { argv: string[]; prompt?: string });
+    return { cli: `"${process.execPath}" "${cli}"`, readLog };
+  }
+
+  const CONV = "conv-prompt-1";
+  const initLine = (conversation_id = CONV) => ({ event: "init", conversation_id, init: { cwd: "/work" } });
+  const agentStep = (
+    step_index: number,
+    opts: { usage?: Record<string, number>; text_delta?: string; state?: string; conversation_id?: string | null } = {},
+  ) => ({
+    event: "step_update",
+    conversation_id: opts.conversation_id === undefined ? CONV : opts.conversation_id,
+    step_update: {
+      conversation_id: opts.conversation_id === undefined ? CONV : opts.conversation_id,
+      step_index,
+      state: opts.state ?? "DONE",
+      step_type: "agent_response",
+      ...(opts.text_delta !== undefined ? { text_delta: opts.text_delta } : {}),
+      ...(opts.usage ? { usage: opts.usage } : {}),
+    },
+  });
+  const mcpToolLines = (step_index: number, serverName: string, toolName: string, args: unknown = {}, endState: "DONE" | "ERROR" = "DONE", output?: string) => [
+    {
+      event: "step_update",
+      conversation_id: CONV,
+      step_update: {
+        conversation_id: CONV,
+        step_index,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "call_mcp_tool",
+        tool_info: { name: "call_mcp_tool", parameters: { ServerName: serverName, ToolName: toolName, Arguments: args } },
+      },
+    },
+    {
+      event: "step_update",
+      conversation_id: CONV,
+      step_update: {
+        conversation_id: CONV,
+        step_index,
+        state: endState,
+        step_type: "tool",
+        tool_name: "call_mcp_tool",
+        tool_info: {
+          name: "call_mcp_tool",
+          parameters: { ServerName: serverName, ToolName: toolName, Arguments: args },
+          ...(output !== undefined ? { output } : {}),
+        },
+      },
+    },
+  ];
+  const resultLine = (opts: {
+    status?: string;
+    response?: string;
+    error?: string;
+    usage?: Record<string, number>;
+    conversation_id?: string;
+  } = {}) => ({
+    event: "result",
+    conversation_id: opts.conversation_id ?? CONV,
+    result: {
+      conversation_id: opts.conversation_id ?? CONV,
+      status: opts.status ?? "SUCCESS",
+      response: opts.response ?? "done",
+      ...(opts.error !== undefined ? { error: opts.error } : {}),
+      ...(opts.usage ? { usage: opts.usage } : {}),
+    },
+  });
+
+  let scratch: string;
+  let instance: ProviderInstance | undefined;
+  let recorder: EventRecorder | undefined;
+
+  const start = async (runs: ScriptedRun[], instanceId = "agy-prompt-test") => {
+    const scripted = makeScriptedAgy(scratch, runs);
+    instance = await AntigravityDriver.create({
+      instanceId,
+      displayName: "Antigravity Prompt Test",
+      environment: {},
+      enabled: true,
+      config: { cli: scripted.cli, fullAuto: true },
+    });
+    recorder = recordEvents(instance.adapter);
+    return scripted;
+  };
+
+  beforeEach(() => {
+    ensureDirs();
+    scratch = mkdtempSync(join(tmpdir(), "omb-agy-prompt-"));
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    recorder?.stop();
+    recorder = undefined;
+    await instance?.dispose();
+    instance = undefined;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it("reports per-call prompt.first and prompt.last from agent_response steps while keeping cumulative usage", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        agentStep(1, { usage: { input_tokens: 68_626, output_tokens: 120, cache_read_tokens: 0 } }),
+        // foreign conversation frame must be ignored for turnPrompt
+        agentStep(2, { conversation_id: "conv-other", usage: { input_tokens: 999_999, output_tokens: 1, cache_read_tokens: 0 } }),
+        agentStep(3, { usage: { input_tokens: 34_913, output_tokens: 240, cache_read_tokens: 68_627 } }),
+        resultLine({
+          response: "all set",
+          usage: { input_tokens: 276_915, output_tokens: 3_500, cache_read_tokens: 6_995_170 },
+        }),
+      ],
+    }]);
+    await instance!.adapter.sendTurn({ threadId: "t-prompt-multi", text: "hi", hosted: true });
+    const done = await recorder!.until((e) => e.type === "turn.completed");
+    expect(done).toMatchObject({
+      type: "turn.completed",
+      ok: true,
+      prompt: { first: 68_626, last: 103_540 },
+      usage: { input: 276_915 + 6_995_170, output: 3_500, cachedInput: 6_995_170 },
+    });
+    expect("contextWindow" in done).toBe(false);
+    expect(instance!.adapter.capabilities.turnInputIsPromptSize).toBeUndefined();
+  });
+
+  it("omits turn.completed.prompt when only result.usage or zero agent_response usage arrives", async () => {
+    await start([
+      {
+        lines: [
+          initLine("conv-result-only"),
+          resultLine({
+            conversation_id: "conv-result-only",
+            response: "only result usage",
+            usage: { input_tokens: 50_000, output_tokens: 100, cache_read_tokens: 10_000 },
+          }),
+        ],
+      },
+      {
+        lines: [
+          initLine("conv-zero-step"),
+          agentStep(1, { conversation_id: "conv-zero-step", usage: { input_tokens: 0, output_tokens: 10, cache_read_tokens: 0 } }),
+          resultLine({
+            conversation_id: "conv-zero-step",
+            response: "zero step usage",
+            usage: { input_tokens: 50_000, output_tokens: 100, cache_read_tokens: 10_000 },
+          }),
+        ],
+      },
+    ]);
+    const first = await instance!.adapter.sendTurn({ threadId: "t-prompt-omit", text: "one", hosted: true });
+    const done1 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    expect(done1).toMatchObject({ ok: true, usage: { input: 60_000, output: 100, cachedInput: 10_000 } });
+    expect((done1 as Extract<RuntimeEvent, { type: "turn.completed" }>).prompt).toBeUndefined();
+
+    const second = await instance!.adapter.sendTurn({ threadId: "t-prompt-omit", text: "two", hosted: true });
+    const done2 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(done2).toMatchObject({ ok: true, usage: { input: 60_000, output: 100, cachedInput: 10_000 } });
+    expect((done2 as Extract<RuntimeEvent, { type: "turn.completed" }>).prompt).toBeUndefined();
+  });
+
+  it("carries prompt.first across resumeWhenFree and resets prompt across relaunchFresh", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await start([
+      // Busy resume: attempt 1 hits 429 after a step usage, attempt 2 succeeds with higher usage.
+      {
+        lines: [
+          initLine("conv-busy"),
+          agentStep(1, { conversation_id: "conv-busy", usage: { input_tokens: 40_000, output_tokens: 10, cache_read_tokens: 5_000 } }),
+          resultLine({ conversation_id: "conv-busy", status: "ERROR", response: "", error: "Resource exhausted (429)" }),
+        ],
+      },
+      {
+        lines: [
+          initLine("conv-busy"),
+          agentStep(2, { conversation_id: "conv-busy", usage: { input_tokens: 10_000, output_tokens: 20, cache_read_tokens: 60_000 } }),
+          resultLine({ conversation_id: "conv-busy", status: "SUCCESS", response: "resumed ok" }),
+        ],
+      },
+      // Fresh relaunch: attempt 1 gets thought-signature error after usage; attempt 2 starts a brand-new conversation.
+      {
+        lines: [
+          initLine("conv-abandoned"),
+          agentStep(1, { conversation_id: "conv-abandoned", usage: { input_tokens: 90_000, output_tokens: 5, cache_read_tokens: 5_000 } }),
+          resultLine({ conversation_id: "conv-abandoned", status: "ERROR", response: "", error: "INVALID_ARGUMENT (code 400): Corrupted thought signature." }),
+        ],
+      },
+      {
+        lines: [
+          initLine("conv-fresh"),
+          agentStep(1, { conversation_id: "conv-fresh", usage: { input_tokens: 12_000, output_tokens: 15, cache_read_tokens: 3_000 } }),
+          resultLine({ conversation_id: "conv-fresh", status: "SUCCESS", response: "fresh ok" }),
+        ],
+      },
+    ]);
+
+    const busy = await instance!.adapter.sendTurn({ threadId: "t-prompt-busy", text: "hi", hosted: true });
+    await recorder!.until((e) => e.type === "turn.retrying" && e.turnId === busy.turnId);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const busyDone = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === busy.turnId);
+    expect(busyDone).toMatchObject({ ok: true, prompt: { first: 45_000, last: 70_000 } });
+
+    const fresh = await instance!.adapter.sendTurn({
+      threadId: "t-prompt-relaunch",
+      text: "hi",
+      resumeCursor: "conv-abandoned",
+      resumeFallback: { text: "fallback transcript" },
+      hosted: true,
+    });
+    const freshDone = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === fresh.turnId);
+    expect(freshDone).toMatchObject({ ok: true, prompt: { first: 15_000, last: 15_000 } });
+  });
+
+  it("unwraps call_mcp_tool only for openmausbot-agents and resolves catalog tools inside it", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        ...mcpToolLines(2, "openmausbot-agents", "search_my_chats", { query: "status" }),
+        ...mcpToolLines(3, "openmausbot-agents", "call_wink_tool", { name: "generate_image", arguments: { prompt: "cat" } }),
+        ...mcpToolLines(4, "openmausbot-agents", "call_wink_tool", { name: "react", arguments: { emoji: "+" } }),
+        ...mcpToolLines(5, "other-mcp", "no_reply_needed", {}),
+        ...mcpToolLines(6, "openmausbot-terminal", "terminal_read", { id: "p1" }),
+        resultLine({ response: "done" }),
+      ],
+    }]);
+    await instance!.adapter.sendTurn({ threadId: "t-mcp-unwrap", text: "hi", hosted: true });
+    await recorder!.until((e) => e.type === "turn.completed");
+    const titles = recorder!.events
+      .filter((e): e is Extract<RuntimeEvent, { type: "item.started" }> => e.type === "item.started" && e.itemType === "tool")
+      .map((e) => e.title);
+    expect(titles).toEqual([
+      "no_reply_needed",
+      "search_my_chats",
+      "generate_image",
+      "call_wink_tool",
+      "call_mcp_tool",
+      "call_mcp_tool",
+    ]);
+  });
+
+  it("completes a non-user no_reply_needed turn quietly without a stopped note and keeps a delivered spilled system", async () => {
+    const spilledSystem = "system-" + "한".repeat(70_000);
+    const scripted = await start([
+      {
+        lines: [
+          initLine(),
+          ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+          agentStep(2, { usage: { input_tokens: 40_000, output_tokens: 15, cache_read_tokens: 10_000 } }),
+          resultLine({ status: "SUCCESS", response: "\n\n", usage: { input_tokens: 40_000, output_tokens: 15, cache_read_tokens: 10_000 } }),
+        ],
+      },
+      {
+        lines: [
+          initLine(),
+          agentStep(3, { usage: { input_tokens: 5_000, output_tokens: 10, cache_read_tokens: 50_000 } }),
+          resultLine({ status: "SUCCESS", response: "follow up" }),
+        ],
+      },
+    ]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "peer wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    const makeDir = vi.spyOn(promptFiles, "makePromptDir");
+    try {
+      const first = await instance!.adapter.sendTurn({ threadId: "t-quiet-clean", system: spilledSystem, text: "wake", hosted: true });
+      const done1 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      expect(done1).toMatchObject({
+        type: "turn.completed",
+        ok: true,
+        stopReason: null,
+        prompt: { first: 50_000, last: 50_000 },
+      });
+      expect(recorder!.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+      expect(visible.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+      expect(makeDir).toHaveBeenCalledTimes(1);
+
+      const second = await instance!.adapter.sendTurn({ threadId: "t-quiet-clean", system: spilledSystem, text: "two", resumeCursor: CONV, hosted: true });
+      const done2 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+      expect(done2).toMatchObject({ ok: true });
+      expect(makeDir).toHaveBeenCalledTimes(1);
+      const invocations = scripted.readLog();
+      expect(invocations[1]!.prompt).toBe("two");
+    } finally {
+      unsub();
+      makeDir.mockRestore();
+    }
+  });
+
+  it("suppresses stray text after no_reply_needed via createQuietTurns and settles ok with null stopReason", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE", usage: { input_tokens: 20_000, output_tokens: 5, cache_read_tokens: 5_000 } }),
+        resultLine({ status: "SUCCESS", response: "ok\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "peer wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-stray", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: null, prompt: { first: 25_000, last: 25_000 } });
+      expect(visible.filter((e) => e.type === "content.delta")).toEqual([]);
+      expect(visible.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps a real report after a post-no_reply_needed system_message without leaking prior quiet echoes", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "system_message" } },
+        agentStep(4, { state: "ACTIVE", text_delta: "Build passed.\n" }),
+        agentStep(4, { state: "DONE", usage: { input_tokens: 10_000, output_tokens: 5, cache_read_tokens: 0 } }),
+        resultLine({ status: "SUCCESS", response: "ok\nBuild passed.\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-wake-report", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: "SUCCESS" });
+      expect(visible.flatMap((e) => (e.type === "content.delta" ? [e.delta] : []))).toEqual(["Build passed.\n"]);
+      expect(visible.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []))).toEqual(["Build passed.\n"]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps repeated quiet echoes muted across system_message wakes when each wake ends with no_reply_needed", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "system_message" } },
+        ...mcpToolLines(4, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(5, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(5, { state: "DONE" }),
+        resultLine({ status: "SUCCESS", response: "ok\nok\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-multi-echo", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: null });
+      expect(visible.filter((e) => e.type === "content.delta")).toEqual([]);
+      expect(visible.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps a real report after a subsequent non-quiet tool following no_reply_needed", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "view_file" } },
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "tool", tool_name: "view_file" } },
+        agentStep(4, { state: "ACTIVE", text_delta: "Found issue.\n" }),
+        agentStep(4, { state: "DONE" }),
+        resultLine({ status: "SUCCESS", response: "ok\nFound issue.\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-later-tool", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: "SUCCESS" });
+      expect(visible.flatMap((e) => (e.type === "content.delta" ? [e.delta] : []))).toEqual(["Found issue.\n"]);
+      expect(visible.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []))).toEqual(["Found issue.\n"]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("clears quietEnd after a system_message so an empty post-wake turn still reports no_final_text", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 2, state: "DONE", step_type: "system_message" } },
+        resultLine({ status: "SUCCESS", response: "" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const unsub = instance!.adapter.onEvent((event) => quietEnd(event));
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-wake-empty", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
+      expect(recorder!.events).toContainEqual(expect.objectContaining({
+        type: "item.completed",
+        itemType: "assistant_text",
+        text: "The bot stopped before finishing.",
+      }));
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps the stopped note and no_final_text on a user-typed turn where createQuietEnd does not call endTurn", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        resultLine({ status: "SUCCESS", response: "" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "hello", at: Date.now() }];
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const unsub = instance!.adapter.onEvent((event) => quietEnd(event));
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-user", text: "hello", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(recorder!.events.find((e) => e.type === "item.started" && e.itemType === "tool")).toMatchObject({ title: "no_reply_needed" });
+      expect(recorder!.events.find((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toMatchObject({
+        text: "The bot stopped before finishing.",
+      });
+      expect(done).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
+    } finally {
+      unsub();
+    }
+  });
+
+  it("handles endTurn mismatched turnId, cancelledTool, and post-endTurn busy error safely", async () => {
+    const ready = join(scratch, "ready");
+    const hold = join(scratch, "hold");
+    await start([
+      // 1) Mismatched turnId: endTurn must be a no-op.
+      {
+        lines: [
+          initLine("conv-mismatch"),
+          resultLine({ conversation_id: "conv-mismatch", status: "SUCCESS", response: "" }),
+        ],
+        holdAfter: 0,
+        holdFile: hold,
+        readyFile: ready,
+      },
+      // 2) cancelledTool + endTurn: still settles ok: false, stopReason: "cancelled_tool".
+      {
+        lines: [
+          initLine("conv-cancel"),
+          ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}, "ERROR", "context canceled"),
+          resultLine({ conversation_id: "conv-cancel", status: "SUCCESS", response: "" }),
+        ],
+      },
+      // 3) Transient busy error after endTurn: must not trigger resumeWhenFree / turn.retrying.
+      {
+        lines: [
+          initLine("conv-busy-after-quiet"),
+          ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+          resultLine({ conversation_id: "conv-busy-after-quiet", status: "ERROR", response: "", error: "Resource exhausted (429)" }),
+        ],
+      },
+    ]);
+    expect(instance!.adapter.endTurn).toBeTypeOf("function");
+
+    // Case 1: mismatched turnId
+    const t1 = await instance!.adapter.sendTurn({ threadId: "t-end-mismatch", text: "hi", hosted: true });
+    await expect.poll(() => existsSync(ready), { timeout: 5_000 }).toBe(true);
+    await instance!.adapter.endTurn!("t-end-mismatch", "wrong-turn-id");
+    writeFileSync(hold, "");
+    const done1 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === t1.turnId);
+    expect(done1).toMatchObject({ ok: false, stopReason: "no_final_text" });
+    expect(recorder!.events.some((e) => e.turnId === t1.turnId && e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "The bot stopped before finishing.")).toBe(true);
+
+    // Case 2: cancelledTool + endTurn
+    const peerOnly: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietEnd = createQuietEnd(() => peerOnly, () => instance!.adapter);
+    const unsub = instance!.adapter.onEvent((event) => quietEnd(event));
+    try {
+      const t2 = await instance!.adapter.sendTurn({ threadId: "t-end-cancel", text: "wake", hosted: true });
+      const done2 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === t2.turnId);
+      expect(done2).toMatchObject({ ok: false, stopReason: "cancelled_tool" });
+
+      // Case 3: transient busy error after endTurn
+      const t3 = await instance!.adapter.sendTurn({ threadId: "t-end-busy", text: "wake", hosted: true });
+      const done3 = await recorder!.until((e) => e.type === "turn.completed" && e.turnId === t3.turnId);
+      expect(done3).toMatchObject({ ok: false, stopReason: "no_final_text" });
+      expect(recorder!.events.filter((e) => e.turnId === t3.turnId && e.type === "turn.retrying")).toEqual([]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("uses the Gemini 1M catalog window for sessionPromptFor despite a stale model window and avoids 24-tool recycling", async () => {
+    await start([{
+      lines: [
+        initLine("conv-gemini-budget"),
+        agentStep(1, { conversation_id: "conv-gemini-budget", usage: { input_tokens: 89_600, output_tokens: 100, cache_read_tokens: 0 } }),
+        agentStep(2, { conversation_id: "conv-gemini-budget", usage: { input_tokens: 41_600, output_tokens: 200, cache_read_tokens: 150_000 } }),
+        resultLine({ conversation_id: "conv-gemini-budget", status: "SUCCESS", response: "ok" }),
+      ],
+    }], "agy-budget");
+
+    const store = new Store(() => ({ instanceId: "agy-budget", model: "gemini-4-neon-high" }));
+    const bot = store.createBot();
+    const threadId = bot.threadId;
+    const task = store.taskByThread(bot.id, threadId)!;
+    // Simulate a stale reported window left on the task from a different model.
+    task.nativePrompt = {
+      cursor: "old-codex-session",
+      first: 50_000,
+      last: 90_000,
+      window: { model: "gpt-6.3-astra", tokens: 258_400 },
+    };
+    store.markTaskDispatched(bot.id, threadId, "agy-budget", "gemini-4-neon-high");
+
+    await instance!.adapter.sendTurn({ threadId, text: "hi", model: "gemini-4-neon-high", hosted: true });
+    const done = await recorder!.until((e) => e.type === "turn.completed") as Extract<RuntimeEvent, { type: "turn.completed" }>;
+    expect(done.prompt).toEqual({ first: 89_600, last: 191_600 });
+
+    store.setResumeCursor(bot.id, "agy-budget", "conv-gemini-budget", threadId);
+    const recorded = store.recordNativePrompt(bot.id, threadId, "agy-budget", done.prompt!, done.contextWindow);
+    expect(recorded?.window).toEqual({ model: "gpt-6.3-astra", tokens: 258_400 });
+
+    const catalogWindow = knownCatalogContextWindow(instance!.models, "gemini-4-neon-high");
+    expect(catalogWindow).toBe(1_048_576);
+    const sessionPrompt = sessionPromptFor({
+      report: task.nativePrompt,
+      cursor: task.resumeCursors["agy-budget"],
+      model: "gemini-4-neon-high",
+      catalogWindow,
+    });
+    expect(sessionPrompt).toEqual({ first: 89_600, last: 191_600, contextWindow: 1_048_576 });
+    expect(shouldRecycleProviderSession({
+      compacted: false,
+      sessionPrompt,
+      lastTurnToolRounds: 41,
+      sessionToolRounds: 72,
+    })).toBe(false);
   });
 });

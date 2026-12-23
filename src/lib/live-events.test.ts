@@ -593,6 +593,40 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("says on opening whether the link was really down, also when it dropped while hidden", () => {
+    const test = harness();
+    const onOpen = vi.fn();
+    const onError = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onOpen, onError, wakeQuietMs: LIVE_EVENTS_WAKE_QUIET_MS }, test.platform);
+    const wake = () => {
+      test.setVisible(false);
+      test.documentTarget.emit("visibilitychange");
+      test.setVisible(true);
+      test.documentTarget.emit("visibilitychange");
+    };
+    test.sources[0].open();
+    wake();
+    test.sources[1].open();
+    expect(onOpen.mock.calls).toEqual([[false], [false]]);
+    test.setVisible(false);
+    test.documentTarget.emit("visibilitychange");
+    test.sources[1].error();
+    test.setVisible(true);
+    test.documentTarget.emit("visibilitychange");
+    test.sources[2].open();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onOpen.mock.calls.at(-1)).toEqual([true]);
+    test.windowTarget.emit("offline");
+    wake();
+    test.sources[3].open();
+    expect(onOpen.mock.calls.at(-1)).toEqual([true]);
+    wake();
+    test.sources[4].open();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onOpen.mock.calls.at(-1)).toEqual([false]);
+    stop();
+  });
+
   it("reconnects a wake at the minimum delay, not the backoff built before hiding", () => {
     const test = harness();
     const stop = openLiveEvents(

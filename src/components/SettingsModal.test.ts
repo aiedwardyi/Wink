@@ -27,7 +27,7 @@ vi.mock("@/lib/updater", async (importOriginal) => ({
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "window", {
-    value: { ogb: undefined },
+    value: { ogb: undefined, addEventListener() {} },
     configurable: true,
     writable: true,
   });
@@ -117,6 +117,8 @@ describe("SettingsModal friends chrome", () => {
     expect(html).not.toContain("Work Steps");
     expect(html).not.toContain("Longer Replies");
     expect(html).not.toContain("Terminal Alerts");
+    expect(html).not.toContain("Reading voice");
+    expect(html).not.toContain("Free AI voice, made on your PC.");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-settings-preferences");
     expect(html).toContain(">Auto<");
@@ -170,6 +172,15 @@ describe("SettingsModal friends chrome", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('data-skin="catppuccin-frappe"');
     expect(html).not.toContain('data-skin="servo-gray"');
+    expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "event-horizon", animated: true, nameKey: "settings.skin.eventHorizon" }));
+    expect(html).not.toContain('data-skin="event-horizon"');
+    expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "sky-palace", animated: true, nameKey: "settings.skin.skyPalace" }));
+    expect(html).not.toContain('data-skin="sky-palace"');
+    expect(html).toContain('data-skin="terminal"');
+    for (const id of ["terminal-dracula", "terminal-ice", "terminal-gray"]) {
+      expect(OFFERED_SKINS.some((skin) => skin.id === id && !skin.animated)).toBe(true);
+      expect(html).not.toContain(`data-skin="${id}"`);
+    }
   });
 
   it("orders Usage, then Devices, after Connections", () => {
@@ -233,7 +244,9 @@ describe("SettingsModal friends chrome", () => {
     expect(html).toContain('aria-label="Crash reports and stats"');
     expect(html).toContain("Anonymous speed, crash and feature stats. Never chats, files or names.");
     expect(html).not.toContain("Send Anonymous Usage Stats");
-    expect((html.match(/role="switch"/g) ?? [])).toHaveLength(1);
+    expect((html.match(/role="switch"/g) ?? [])).toHaveLength(2);
+    expect(html).toContain('role="switch" aria-checked="true" aria-label="All notifications"');
+    expect(html).toContain('role="switch" aria-label="Crash reports and stats"');
     Object.defineProperty(window, "ogb", { value: undefined, configurable: true, writable: true });
   });
 
@@ -247,12 +260,13 @@ describe("SettingsModal friends chrome", () => {
   it("groups Advanced preferences in one card without repeated titles", () => {
     const html = markup("general", true);
     const advanced = html.slice(html.indexOf("data-settings-preferences"));
-    expect((advanced.match(/bg-card/g) ?? [])).toHaveLength(1);
+    expect((advanced.replace(/<dialog[\s\S]*?<\/dialog>/g, "").match(/bg-card/g) ?? [])).toHaveLength(1);
     expect(advanced).not.toContain(">Tool Calls<");
     expect(advanced).not.toContain(">Replies<");
     for (const label of ["Bot List Side", "Reply Style", "Work Steps", "Longer Replies"]) {
       expect(advanced).toContain(`aria-label="${label}"`);
     }
+    expect(advanced).toContain("Reading voice");
   });
 
   it("picks the chat box ring from Off, Rainbow and Theme colors on Themes, theme by default", () => {
@@ -271,13 +285,12 @@ describe("SettingsModal friends chrome", () => {
     expect(source).toContain("onChange={saveRainbowBox}");
   });
 
-  it("keeps the phone settings card at most a phone wide, except the full-screen Model Index", () => {
+  it("keeps every phone settings page at most a phone wide", () => {
     const dialog = (html: string) => html.match(/<div role="dialog"[^>]*>/)?.[0] ?? "";
     try {
       // SAFETY: isPhone() only reads matches.
       window.matchMedia = ((media: string) => ({ media, matches: true })) as typeof window.matchMedia;
-      expect(dialog(markup("general"))).toContain(`max-width:${PHONE_SHEET_MAX}px`);
-      expect(dialog(markup("models-index"))).not.toContain("max-width");
+      for (const section of ["general", "models-index"] as const) expect(dialog(markup(section)), section).toContain(`max-width:${PHONE_SHEET_MAX}px`);
     } finally {
       Reflect.deleteProperty(window, "matchMedia");
     }
@@ -367,9 +380,16 @@ describe("SettingsModal friends chrome", () => {
   it("orders General with Bot List Side and Reply Style first under Advanced", () => {
     const source = readFileSync(join(here, "SettingsModal.tsx"), "utf8");
     const general = source.slice(source.indexOf('section === "general"'), source.indexOf('section === "connections"'));
-    const order = ["<LanguagePicker", "<PhoneNotificationSettings", "<VibrationRow", "<UpdatesRow", "data-settings-preferences", "<SidebarSideRow", "<ReplyStyleRow", "<ToolCallsRow", "<DetailedRepliesRow", "<StartFreshRow"].map((marker) => general.indexOf(marker));
+    const order = ["<LanguagePicker", "<PhoneNotificationSettings", "<VibrationRow", "<UpdatesRow", "data-settings-preferences", "<SidebarSideRow", "<ReplyStyleRow", "<ToolCallsRow", "<DetailedRepliesRow", "<NotificationsRow", "<ReadingVoice", "<StartFreshRow"].map((marker) => general.indexOf(marker));
     expect(order.every((at) => at > -1)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    const list = general.slice(general.indexOf('className="divide-y'), general.indexOf("<StartFreshRow"));
+    expect(list.indexOf("<ReadingVoice")).toBeGreaterThan(list.indexOf("<NotificationsRow"));
+    expect(list.indexOf("<ReadingVoice")).toBeLessThan(list.lastIndexOf("</div>"));
+  });
+
+  it("starts General's notification controls with All notifications switched on", () => {
+    expect(markup("general")).toContain('role="switch" aria-checked="true" aria-label="All notifications"');
   });
 
   it("puts phone notifications on General outside Advanced", () => {
@@ -427,9 +447,9 @@ describe("SettingsModal friends chrome", () => {
     expect(dark).toBeGreaterThan(animated);
     expect(light).toBeGreaterThan(dark);
     const ids = (part: string) => [...part.matchAll(/data-skin="([a-z-]+)"/g)].map(([, id]) => id);
-    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "warp", "snow-night"]);
-    expect(ids(html.slice(dark, light))).toEqual(["precision-arcade", "github-dimmed", "astra-dark", "terminal"]);
-    expect(ids(html.slice(light))).toEqual(["astra", "precision-arcade-light", "atelier", "ledger"]);
+    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"]);
+    expect(ids(html.slice(dark, light))).toEqual(["precision-arcade", "github-dimmed", "terminal"]);
+    expect(ids(html.slice(light))).toEqual(["precision-arcade-light", "atelier", "ledger"]);
     expect(ids(html)).toHaveLength(12);
   });
 
@@ -462,7 +482,7 @@ describe("updater missing app-update.yml fallback", () => {
       message: "Error: ENOENT: no such file or directory, open 'C:\\resources\\app-update.yml'",
     };
     const html = markup("general");
-    expect(html.replace(/&#x27;/g, "'")).toContain("Updates aren't available in this build");
+    expect(html.replace(/&#x27;/g, "'")).toContain("Updates aren't available in this copy of Wink.");
     expect(html).not.toContain("ENOENT");
     expect(html).not.toContain("app-update.yml");
   });

@@ -148,15 +148,6 @@ describe("tool detail", () => {
     expect(message.tool?.detail).toEqual(stored);
   });
 
-  it("cleans a detail once, and cleans a changed copy again", () => {
-    const stored = { input: "echo done", output: ["all green"] };
-    const message = redactToolMessage({ tool: { name: "Bash", detail: stored } });
-    expect(redactToolMessage(message)).toBe(message);
-    const changed = { tool: { name: "Bash", detail: { ...message.tool!.detail!, output: ["TOKEN=abcdef"] } } };
-    expect(redactToolMessage(changed).tool?.detail?.output).toEqual(["TOKEN=«redacted 6 chars»"]);
-    expect(() => { message.tool!.detail!.output = ["TOKEN=abcdef"]; }).toThrow(TypeError);
-  });
-
   it("normalizes CRLF and ignores a trailing line terminator", () => {
     expect(build({ output: "one\r\ntwo\r\nthree\r\nfour\r\n" }, redactSecretsInText)).toEqual({ output: ["one", "two", "three"], more: 1 });
   });

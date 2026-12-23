@@ -62,6 +62,7 @@ export function ConnectDevices() {
     live.current = true;
     let active = true;
     let pending = false;
+    let again = false;
     let first = lastStatus === null;
     let ready = false;
     let probedAt = 0;
@@ -70,6 +71,7 @@ export function ConnectDevices() {
       if (pending || document.visibilityState === "hidden") return;
       window.clearTimeout(timer);
       pending = true;
+      again = false;
       try {
         // A periodic real probe finds PCs and phones that join while the page stays open.
         const cached = first || (ready && !probe && !waiting.current && Date.now() - probedAt < 30_000);
@@ -91,11 +93,17 @@ export function ConnectDevices() {
         if (first) {
           first = false;
           if (active) void load(true);
-        } else if (active) timer = window.setTimeout(() => void load(), waiting.current ? 2_000 : 6_000);
+        } else if (active) timer = window.setTimeout(() => void load(), again ? 0 : waiting.current ? 2_000 : 6_000);
       }
     };
     const onFocus = () => void load(true);
+    // A phone used the link: the answer on its way may still hold that one.
+    const onDevices = () => {
+      again = pending;
+      void load();
+    };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("orbit-devices-change", onDevices);
     document.addEventListener("visibilitychange", onFocus);
     void load();
     return () => {
@@ -104,6 +112,7 @@ export function ConnectDevices() {
       window.clearTimeout(timer);
       window.clearTimeout(copiedTimer.current);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("orbit-devices-change", onDevices);
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, [refresh]);

@@ -39,7 +39,7 @@ const BRIEFS_KEPT = 16;
 // The voice, style and language a live call opened or swapped with; a resume after a restart or an evicted brief reads them back.
 export const CALL_PICKS_FILE = "live-call-picks.json";
 const CALL_PICKS_KEPT = 50;
-const picksFileSchema = z.record(z.string(), z.object({ botId: z.string(), picks: callPrefsSchema }));
+const picksFileSchema = z.record(z.string(), z.object({ botId: z.string(), threadId: z.string().optional(), picks: callPrefsSchema }));
 const LINES_MAX = 50;
 const LINE_MAX_CHARS = 4_000;
 const SUMMARY_MODEL = "gemini-3.5-flash-lite";
@@ -55,9 +55,10 @@ const CALL_LINES_HEAD ="[Said on a voice call in this chat since your last turn.
 
 type LiveCallDeps = {
   cfg: AppConfig;
-  store: Pick<Store, "bot" | "activePath" | "appendMessage" | "patchMessage">;
+  store: Pick<Store, "bot" | "botByThread" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage">;
   dataDir: string;
   taskPacket: (threadId: string) => TaskResumePacket | null;
+  allowed?: (room?: CallRoom) => boolean;
   fetch?: typeof fetch;
   now?: () => number;
   catalog?: ModelCatalogLookup;
@@ -67,10 +68,15 @@ type LiveCallDeps = {
 
 type ModelCatalogLookup = (instanceId: string) => { models: { options: readonly { id: string; label: string }[] } } | null | undefined;
 
-const lineSchema = z.object({ who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional() });
-const linesSchema = z.object({ callId: z.string().regex(CALL_ID), lines: z.array(lineSchema).min(1).max(LINES_MAX) });
+const requestSchema = z.looseObject({ callId: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
+type CallRequest = z.infer<typeof requestSchema>;
+
+const lineSchema = z.object({ who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional(), quiet: z.literal(true).optional() });
 const count = z.number().int().nonnegative();
 const ms = z.number().finite().nonnegative();
+/** A call that only records sends its length with its last lines, or alone. */
+const linesSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), lines: z.array(lineSchema).max(LINES_MAX), ms: ms.optional() })
+  .refine((body) => body.lines.length > 0 || (body.recordOnly && body.ms !== undefined));
 const statsSchema = z.object({
   device: z.enum(["phone", "desktop"]),
   ms,
@@ -251,7 +257,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
   const now = deps.now ?? Date.now;
   const fetchFn = deps.fetch ?? fetch;
   const taskContext = (bot: BotRecord) => callTaskContext(bot, deps.taskPacket);
-  const briefs = new Map<string, { botId: string; roomKey: string; brief: string; locale: string; voice: LiveVoice; style: CallStyle; at: number }>();
+  const briefs = new Map<string, { botId: string; threadId: string; roomKey: string; brief: string; locale: string; voice: LiveVoice; style: CallStyle; at: number }>();
   const picksPath = join(dataDir, CALL_PICKS_FILE);
   const savedPicks = () => {
     try {
@@ -268,10 +274,10 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     writeFileAtomic(picksPath, JSON.stringify(Object.fromEntries(Object.entries(kept).slice(-CALL_PICKS_KEPT))));
   };
 
-  const keepPicks = (callId: string, botId: string, picks: { voice: LiveVoice; style: CallStyle; language: "en" | "ko" }) =>
+  const keepPicks = (callId: string, botId: string, threadId: string, picks: { voice: LiveVoice; style: CallStyle; language: "en" | "ko" }) =>
     savePicks((kept) => {
       delete kept[callId];
-      kept[callId] = { botId, picks };
+      kept[callId] = { botId, threadId, picks };
     });
 
   // A pick changed mid-call opens a new session beside the live one: the call so far rides its brief.
@@ -282,49 +288,48 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const voice = picks?.voice ?? cfg.liveCall?.voice ?? LIVE_VOICE;
     const style: CallStyle = "normal";
     const cached = briefs.get(callId);
-    if (!swap && cached?.botId === bot.id && cached.roomKey === roomKey && now() - cached.at < BRIEF_TTL_MS) return cached;
-    const messages = store.activePath(bot.threadId);
+    if (!swap && cached?.botId === bot.id && cached.threadId === bot.threadId && cached.roomKey === roomKey && now() - cached.at < BRIEF_TTL_MS) return cached;
+    const { threadId } = bot;
+    const messages = store.activePath(threadId);
     const brief = await buildBrief(bot, messages, cfg.profile?.name?.trim() || "User", now(), app, voice, deps.catalog, tail);
-    const entry = { botId: bot.id, roomKey, brief: swap ? [brief, ...callLinesSinceLastUserTurn(messages, new Set())].join("\n\n") : brief, locale: app, voice, style, at: now() };
+    const entry = { botId: bot.id, threadId, roomKey, brief: swap ? [brief, ...callLinesSinceLastUserTurn(messages, new Set())].join("\n\n") : brief, locale: app, voice, style, at: now() };
     briefs.delete(callId);
     briefs.set(callId, entry);
     if (briefs.size > BRIEFS_KEPT) briefs.delete(briefs.keys().next().value!);
-    keepPicks(callId, bot.id, { voice, style, language: app });
+    keepPicks(callId, bot.id, threadId, { voice, style, language: app });
     return entry;
   };
 
-  const keyCard = (bot: BotRecord) => {
-    // One open Gemini box per chat: a call tap reuses the bot's own ask too.
-    const open = store.activePath(bot.threadId).find((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
-    if (open) return open.id;
-    return store.appendMessage(bot.threadId, {
-      role: "bot",
-      kind: "secret",
-      secret: geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
-    }).id;
-  };
+  // One open Gemini box per chat: a call tap reuses the bot's own ask too.
+  const keyCard = (bot: BotRecord) => store.ensureSecretCard(
+    bot.threadId,
+    (row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false),
+    () => geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
+  ).id;
 
-  const token = async (req: IncomingMessage, res: ServerResponse, bot: BotRecord) => {
-    const key = cfg.gemini?.apiKey?.trim();
-    if (!key) return json(res, 409, { error: "Add a Gemini key to call.", cardId: keyCard(bot) });
-    const body = (await readBody(req)) ?? {};
+  const stale = (res: ServerResponse) => json(res, 412, { error: "The call is no longer available." });
+
+  const token = async (body: CallRequest, res: ServerResponse, bot: BotRecord, key: string, saved?: z.infer<typeof callPrefsSchema>) => {
+    const { id, threadId } = bot;
     const parsedRoom = z.object({ id: z.string().min(1).max(128), kind: z.enum(["host", "joined"]) }).safeParse(body.room);
     if (body.room !== undefined && !parsedRoom.success) return json(res, 400, { error: "invalid room" });
     const room = parsedRoom.success ? parsedRoom.data : undefined;
+    const current = () => store.bot(id)?.threadId === threadId && deps.allowed?.(room) !== false && cfg.gemini?.apiKey?.trim() === key;
     const tail = room ? deps.roomTail?.(room, cfg.profile?.name?.trim() || "User") : undefined;
     if (room && !tail) return json(res, 404, { error: "no such room" });
-    const callId = typeof body.callId === "string" && CALL_ID.test(body.callId) ? body.callId : newCallId();
+    const callId = body.callId ?? newCallId();
     const swap = body.swap === true && callId === body.callId;
     // A swap or a new call carries the picks; a resume keeps the call's own, even when its brief is gone.
-    const own = savedPicks()[callId];
-    const picks = swap || body.callId === undefined ? callPrefsSchema.safeParse(body.call).data ?? bot.call : own?.botId === bot.id ? own.picks : bot.call;
+    const picks = swap || body.callId === undefined ? callPrefsSchema.safeParse(body.call).data ?? bot.call : saved ?? bot.call;
     // A same-bot call sends no brief: the voice only hears him and reads the bot's replies.
     const sameBot = body.mode === "bot" && !room;
     const sameLocale = picks?.language ?? (body.locale === "ko" ? "ko" : "en");
     const { brief, locale, voice, style } = sameBot
       ? { brief: "", locale: sameLocale, voice: picks?.voice ?? cfg.liveCall?.voice ?? LIVE_VOICE, style: "normal" as CallStyle }
       : await briefFor(bot, callId, body.locale, swap, picks, room, tail);
-    if (sameBot) keepPicks(callId, bot.id, { voice, style, language: sameLocale });
+    const sameBotSetup = sameBot ? (await import("./same-bot-call.ts")).sameBotSetup : undefined;
+    if (!current()) return stale(res);
+    if (sameBot) keepPicks(callId, id, threadId, { voice, style, language: sameLocale });
     const at = now();
     const expiresAt = at + TOKEN_MS;
     let response: Response;
@@ -338,7 +343,7 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
           newSessionExpireTime: new Date(at + NEW_SESSION_MS).toISOString(),
           // REST takes the SDK's liveConnectConstraints as bidiGenerateContentSetup.
           // Loaded only here, so a Gemini voice call never loads same-bot code.
-          bidiGenerateContentSetup: sameBot ? (await import("./same-bot-call.ts")).sameBotSetup(bot.name, locale, voice) : liveSetup(`${brief}\n\n${taskContext(bot)}`, locale, voice, style),
+          bidiGenerateContentSetup: sameBotSetup ? sameBotSetup(bot.name, locale, voice) : liveSetup(`${brief}\n\n${taskContext(bot)}`, locale, voice, style),
         }),
         signal: AbortSignal.timeout(15_000),
       });
@@ -346,35 +351,51 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
       return json(res, 502, { error: `Could not reach Google: ${error instanceof Error ? error.message : String(error)}` });
     }
     const data = await response.json().catch(() => null);
+    if (!current()) return stale(res);
     if (!response.ok) return json(res, response.status === 429 ? 429 : 502, { error: googleError(response.status, data) });
     const minted = (data as { name?: unknown } | null)?.name;
     if (typeof minted !== "string" || !minted) return json(res, 502, { error: "Google returned no call token" });
     return json(res, 200, { callId, engine: "gemini", model: LIVE_MODEL, url: LIVE_URL, token: minted, expiresAt, voice, locale, style });
   };
 
-  const lines = async (req: IncomingMessage, res: ServerResponse, bot: BotRecord) => {
-    const parsed = linesSchema.safeParse(await readBody(req));
+  const lines = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
+    const parsed = linesSchema.safeParse(body);
     if (!parsed.success) return json(res, 400, { error: "callId and 1-50 lines required" });
-    const { callId, lines: said } = parsed.data;
+    const { callId, lines: said, recordOnly, ms: length } = parsed.data;
+    // A recorded call may end after the bot moved to another chat. Its lines belong to the chat it was in.
+    const threadId = (recordOnly && body.threadId) || bot.threadId;
+    // A line whose receipt was lost comes again.
+    const kept = recordOnly ? store.activePath(threadId).filter((row) => row.call?.id === callId) : [];
     const ids: string[] = [];
     let user = false;
     for (const line of said) {
       const text = spokenText(line.text).slice(0, LINE_MAX_CHARS);
       if (!text) continue;
+      // Notice rows stay on the call card and out of every prompt.
+      const call: CallTag = { id: callId };
+      if (recordOnly || line.who === "notice") call.notice = true;
+      if (line.who !== "user") call.voice = true;
+      if (line.who === "notice" && line.quiet) call.quiet = true;
+      if (line.who === "voice" && line.unheard) call.unheard = true;
+      const content = { text, call, kind: "text" as const };
       const at = line.at !== undefined ? Math.min(line.at, now()) : undefined;
-      const row = store.appendMessage(bot.threadId, line.who === "user"
-        ? { role: "user", kind: "text", text, call: { id: callId }, ...(at ? { at } : {}) }
-        // Gemini Live speaks the call, whatever engine the bot chats on.
-        : { role: "bot", kind: "text", text, engine: "geminiAgent", call: { id: callId, voice: true, ...(line.who === "notice" ? { notice: true as const } : line.unheard ? { unheard: true as const } : {}) }, ...(at ? { at } : {}) });
+      const stamp = at ? { ...content, at } : content;
+      const role = line.who === "user" ? "user" : "bot";
+      if (at && kept.some((row) => row.at === at && row.role === role && row.text === text)) continue;
+      const row = store.appendMessage(threadId, line.who === "user"
+        ? { ...stamp, role: "user" }
+        : { ...stamp, role: "bot", engine: "geminiAgent" });
       ids.push(row.id);
       if (line.who === "user") user = true;
     }
-    if (user) deps.settled?.(bot.id, bot.threadId);
+    const first = recordOnly && length !== undefined ? store.activePath(threadId).find((row) => row.call?.id === callId) : undefined;
+    if (first?.call && first.call.ms === undefined) store.patchMessage(threadId, first.id, { call: { ...first.call, ms: Math.round(length!) } });
+    if (user && !recordOnly) deps.settled?.(bot.id, bot.threadId);
     return json(res, 200, { ids });
   };
 
-  const end = async (req: IncomingMessage, res: ServerResponse, bot: BotRecord) => {
-    const parsed = endSchema.safeParse(await readBody(req));
+  const end = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
+    const parsed = endSchema.safeParse(body);
     if (!parsed.success) return json(res, 400, { error: "invalid call stats" });
     // One voice per call: the setup names it once per socket, so the row shows what every turn used.
     const voice = briefs.get(parsed.data.callId)?.voice;
@@ -396,7 +417,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
 
   // Once per call: the first row keeps the length and summary, so no device asks again.
   const recap = async (bot: BotRecord, callId: string, ms: number | undefined) => {
-    const rows = () => store.activePath(bot.threadId).filter((row) => row.call?.id === callId);
+    const { threadId } = bot;
+    const rows = () => store.activePath(threadId).filter((row) => row.call?.id === callId);
     const said = rows().filter((row) => isVoiceLine(row) && !row.call?.notice && row.text?.trim());
     if (!said.length || rows()[0]!.call!.ms !== undefined) return;
     const length = ms ?? said.at(-1)!.at - said[0]!.at;
@@ -404,16 +426,32 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const summary = key && said.some((row) => row.role === "user")
       ? await summarizeCall(said.map((row) => ({ who: row.role === "user" ? "user" : "voice", text: row.text! })), { bot: bot.name, user: cfg.profile?.name?.trim() || "User" }, key, fetchFn)
       : undefined;
+    if (store.bot(bot.id)?.threadId !== threadId || deps.allowed?.() === false) return;
     const first = rows()[0];
-    if (first?.call && first.call.ms === undefined) store.patchMessage(bot.threadId, first.id, { call: { ...first.call, ms: Math.round(length), ...(summary ? { summary } : {}) } });
+    if (!first?.call || first.call.ms !== undefined) return;
+    const call = { ...first.call, ms: Math.round(length) };
+    if (summary) call.summary = summary;
+    store.patchMessage(threadId, first.id, { call });
   };
 
   return async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
+    const parsed = requestSchema.safeParse(await readBody(req));
+    if (!parsed.success) return json(res, 400, { error: "invalid call request" });
+    const body = parsed.data;
     const bot = store.bot(m[1]!);
     if (!bot) return json(res, 404, { error: "no such bot" });
-    if (m[2] === "token") return token(req, res, bot);
+    const recorded = m[2] === "lines" && body.recordOnly === true && body.threadId !== undefined && store.botByThread(body.threadId)?.id === bot.id;
+    if (body.threadId !== undefined && body.threadId !== bot.threadId && !recorded) return stale(res);
+    const key = cfg.gemini?.apiKey?.trim();
+    if (m[2] === "token" && !key) return json(res, 409, { error: "Add a Gemini key to call.", cardId: keyCard(bot) });
+    if (deps.allowed?.() === false) return json(res, 403, { error: "Voice calls unavailable." });
+    const cached = body.callId && m[2] !== "token" ? briefs.get(body.callId) : undefined;
+    const saved = body.callId && !cached ? savedPicks()[body.callId] : undefined;
+    const bound = cached ?? saved;
+    if (bound && (bound.botId !== bot.id || (bound.threadId && bound.threadId !== bot.threadId))) return stale(res);
+    if (m[2] === "token") return token(body, res, bot, key!, saved?.picks);
     if (m[2] === "task-context") return json(res, 200, { taskContext: taskContext(bot) });
-    if (m[2] === "lines") return lines(req, res, bot);
-    return end(req, res, bot);
+    if (m[2] === "lines") return lines(body, res, bot);
+    return end(body, res, bot);
   };
 }

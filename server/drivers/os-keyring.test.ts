@@ -56,11 +56,11 @@ describe("the OS credential store in tests", () => {
       // Only asks the store anything once it is known not to be the OS one.
       const run = await runTestNode(["--input-type=module", "-e", `
         const { usesOsKeyringTool } = await import(${keyring});
-        const { probeAntigravitySignIn, forgetAntigravitySignIn, ANTIGRAVITY_KEYRING } = await import(${auth});
+        const { probeAntigravitySignIn, forgetAntigravitySignIn, ANTIGRAVITY_KEYRINGS } = await import(${auth});
         const usesOs = usesOsKeyringTool();
         const asked = usesOs ? {} : {
           probe: (await probeAntigravitySignIn("win32")) ?? null,
-          forget: await forgetAntigravitySignIn(ANTIGRAVITY_KEYRING, "win32"),
+          forget: (await Promise.all(ANTIGRAVITY_KEYRINGS.map(target => forgetAntigravitySignIn(target, "win32")))).some(Boolean),
         };
         console.log(JSON.stringify({ usesOs, ...asked }));
       `], { env });

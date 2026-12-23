@@ -1,8 +1,10 @@
 import { localeTag, useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { formatTime } from "@/state/store";
+import { isRealTime } from "../../shared/real-time";
 
 /** "Today" / "Yesterday" / "Mon, Aug 11": real dates, not a hardcoded label. */
-function dayLabel(at: number, t: (key: MessageKey) => string, locale: LocaleId): string {
+export function dayLabel(at: number, t: (key: MessageKey) => string, locale: LocaleId): string {
+  if (!isRealTime(at)) return "";
   const d = new Date(at);
   const now = new Date();
   const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();

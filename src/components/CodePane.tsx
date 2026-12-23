@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { sameName } from "../../shared/folders-pane";
 import type { MapFile, MapRepo, MapSnapshot, MapWorker } from "../../shared/map-pane";
 import type { MapFlow } from "../../shared/map-flow";
 import { agoText } from "@/lib/ago";
@@ -14,9 +15,10 @@ import { chipEffortLabel } from "@/lib/model-chip";
 import { fileOpen, openFile } from "@/lib/open-file";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
+import { PrPage, PrSwitch, usePrs, type CodePage } from "./CodePrs";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { Segmented } from "./Segmented";
-import { WORKER_STATUS, useSharedWorkers } from "./WorkerRows";
+import { WORKER_STATUS, useSharedWorkers, type ShownRun } from "./WorkerRows";
 import "./CodePane.css";
 
 type View = "changed" | "all";
@@ -59,7 +61,7 @@ function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: Read
     if (query && out.length === at + 1) out.pop();
     else if (!shown) out.length = at + 1;
   }
-  for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
+  for (const path of dir.files) if (!query || sameName(path).includes(query)) out.push({ path, depth });
   return out;
 }
 
@@ -74,37 +76,37 @@ async function readsAsText(src: string) {
   } catch { return false; }
 }
 
-function useSnapshot(base: string, active: boolean, helpersOnly: boolean) {
+function useSnapshot(url: string, active: boolean) {
   const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
-  const [live, setLive] = useState(false);
+  const [live, setLive] = useState<string | null>(null);
   const [link, setLink] = useState(0);
   useEffect(() => {
     if (!active) return;
     let stream: EventSource;
     let reopen: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
-      stream = new EventSource(`${base}/live${helpersOnly ? "?helpers=1" : ""}`);
+      stream = new EventSource(url);
       stream.onmessage = event => {
         try {
           const data: MapSnapshot = JSON.parse(event.data);
           setSnapshot(data);
           setFailed(Boolean(data.error));
-          setLive(true);
+          setLive(url);
         } catch { setFailed(true); }
       };
       stream.onerror = () => {
         setFailed(true);
-        setLive(false);
+        setLive(null);
         // A refused stream stays closed: only a dropped one reconnects by itself.
         if (stream.readyState === 2) reopen = setTimeout(connect, RECONNECT);
       };
     };
     connect();
-    return () => { clearTimeout(reopen); stream.close(); setLive(false); };
-  }, [base, active, link, helpersOnly]);
+    return () => { clearTimeout(reopen); stream.close(); setLive(null); };
+  }, [url, active, link]);
   // The server knows a helper only while a stream is open: reads wait for its first snapshot.
-  return { snapshot, failed, live, retry: () => setLink(link + 1) };
+  return { snapshot, failed, live: live === url, retry: () => setLink(link + 1) };
 }
 
 function useFlow(base: string, worker: string, active: boolean) {
@@ -139,38 +141,39 @@ function useRead<T>(url: string | null, active: boolean, revision?: string) {
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
-export function useCodeWorkers(base: string, active: boolean, helpersOnly = false) {
-  const { snapshot, failed, live, retry } = useSnapshot(base, active, helpersOnly);
+export function CodePane({ botId, threadId, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean; viewSlot?: HTMLElement | null }) {
+  const { t } = useI18n();
+  const phone = useIsPhone();
+  const base = `/api/bots/${encodeURIComponent(botId)}/map`;
+  const { snapshot, failed, live, retry } = useSnapshot(`${base}/live${threadId ? `?${new URLSearchParams({ thread: threadId })}` : ""}`, active);
   const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
   const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
   if (helper && helper.id !== picked) setPicked(helper.id);
-  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
-  if (next !== slots) setSlots(next);
-  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
-  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
-  return { snapshot, failed, retry, reading, workers, helper, setPicked, color, flow };
-}
-
-export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
-  const { t } = useI18n();
-  const phone = useIsPhone();
-  const base = `/api/bots/${encodeURIComponent(botId)}/map`;
-  const { snapshot, failed, retry, reading, workers, helper, setPicked, color, flow } = useCodeWorkers(base, active);
+  const [page, setPage] = useState<CodePage | null>(null);
+  const { prs, retry: retryPrs } = usePrs(base, threadId, helper?.id ?? "", reading, page === "prs");
+  // It opens on the list when no helper works, and stays where it opened.
+  if (!page && prs?.total && snapshot && !failed && !helper) setPage("prs");
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
   const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
   const [view, setView] = useState<View>("changed");
   const [files, setFiles] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
+  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
+  const [, repick] = useState(0);
+  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
   const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
+  const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const clashes = useMemo(() => mapClashes(workers), [workers]);
+  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
+  if (next !== slots) setSlots(next);
+  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
   const nick = new Map(workers.map(worker => [worker.id, worker.nick]));
 
-  // A picked file holds the top until the person scrolls: the sections before it grow as they read, and the scroll follows it down.
+  // A picked file holds the top until the person takes over: diffs read only near the view, so the page grows under the pick as they land.
   useLayoutEffect(() => {
     const path = jump.current;
     const box = stream.current;
@@ -182,11 +185,11 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       else jump.current = null;
     };
     land();
-    if (jump.current !== path || typeof ResizeObserver === "undefined") return;
+    if (jump.current !== path || !("ResizeObserver" in globalThis)) return;
     const sized = new ResizeObserver(land);
     for (const section of box.querySelectorAll("[data-path]")) sized.observe(section);
     const release = () => { jump.current = null; };
-    const input = ["wheel", "pointerdown", "keydown"] as const;
+    const input = ["wheel", "pointerdown", "keydown", "focusin"] as const;
     for (const name of input) box.addEventListener(name, release, { passive: true });
     return () => {
       sized.disconnect();
@@ -194,7 +197,12 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     };
   });
 
-  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
+  const listing = Boolean(prs) && page === "prs";
+  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>
+    {prs && <PrSwitch total={prs.total} page={page ?? "changes"} onPage={setPage} slot={phone ? null : viewSlot} />}
+    {prs && listing && <PrPage prs={prs} chat={{ botId, threadId, botName, phone }} onRetry={retryPrs} />}
+    {(helper || !listing) && <div className="code-changes" data-kept={listing || undefined}>{body}</div>}
+  </section>;
   if (!helper) {
     return frame(
       <p className="code-empty">
@@ -208,7 +216,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const listed: StreamFile[] = shown.map(file => ({
     file,
     url: `${base}/file?${new URLSearchParams({ worker: helper.id, path: file.path, ...sha && { sha } })}`,
-    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, file.editedAt ?? helper.revision ?? helper.editedAt, helper.fork]].join("\0"),
+    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, file.stamp ?? helper.revision ?? helper.editedAt]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
   const note = !helper.git ? t("code.notGit")
@@ -218,7 +226,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const follow = () => {
     const box = stream.current;
     if (!box) return;
-    // A file picked near the end can't scroll to the top, so while the pick holds its own scrolls keep it.
+    // A file picked near the end can't scroll to the top, so while the pick holds, its own scrolls keep it.
     if (jump.current) return;
     let at: string | null = null;
     for (const section of box.querySelectorAll<HTMLElement>("[data-path]")) {
@@ -236,6 +244,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const pickFile = (path: string) => {
     setCurrent(path);
     jump.current = path;
+    // Picking the file already marked still scrolls to it.
+    repick(count => count + 1);
     if (phone) setFiles(false);
   };
   const tap = (path: string, at?: string | null) => {
@@ -250,7 +260,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   return frame(
     <>
       <header className="code-bar">
-        <Picker workers={workers} helper={helper} color={color} threadId={threadId} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
+        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
         <Pr flow={flow} />
         <span className="verify-watch-grow" />
         <FilesToggle on={files} onChange={setFiles} />
@@ -258,7 +268,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading} root={stream} onOpen={path => tap(path, sha)} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading && !listing} root={stream} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
@@ -266,7 +276,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading && !listing} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {phone && note && <p className="code-empty">{note}</p>}
@@ -327,7 +337,7 @@ function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: st
   const { got, retry } = useRead<MapRepo>(url, active, repoRevision);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const query = filter.trim().toLowerCase();
+  const query = sameName(filter.trim());
   const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
   if (shut.query !== query) setShut({ query, paths: new Set() });
   const listed = got?.data?.paths;
@@ -379,9 +389,8 @@ function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: st
   );
 }
 
-export function Picker({ workers, helper, color, threadId, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; threadId?: string; onPick: (worker: MapWorker) => void }) {
+function Picker({ workers, helper, color, runs, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; runs: ReadonlyMap<string, ShownRun>; onPick: (worker: MapWorker) => void }) {
   const { t } = useI18n();
-  const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const pop = usePop();
   return (
     <>

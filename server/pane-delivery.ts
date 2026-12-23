@@ -78,9 +78,10 @@ export function finalPaneDelivery(plan: PanePlan, input: {
 }
 
 interface Dispatch {
-  botId: string;
+  botId?: string;
   ids: string[];
   turnId?: string;
+  settleMail?: (accepted: boolean) => void;
   early: Map<string, boolean>;
 }
 
@@ -95,17 +96,22 @@ export class PaneDeliveries {
   }
 
   replace(threadId: string) {
+    const entry = this.current.get(threadId);
     this.current.delete(threadId);
+    entry?.settleMail?.(false);
   }
 
-  async dispatch(botId: string, threadId: string, ids: string[], send: () => Promise<TurnStartResult>) {
+  async dispatch(botId: string | undefined, threadId: string, ids: string[], send: () => Promise<TurnStartResult>, fold?: (turnId: string) => (accepted: boolean) => void) {
+    this.replace(threadId);
     const entry: Dispatch = { botId, ids, early: new Map() };
     this.current.set(threadId, entry);
     try {
       const started = await send();
+      if (this.current.get(threadId) !== entry) return started;
       entry.turnId = started.turnId;
+      entry.settleMail = fold?.(started.turnId);
       const accepted = entry.early.get(started.turnId);
-      if (accepted !== undefined && this.current.get(threadId) === entry) this.complete(threadId, started.turnId, accepted);
+      if (accepted !== undefined) this.complete(threadId, started.turnId, accepted);
       return started;
     } catch (error) {
       if (this.current.get(threadId) === entry) this.replace(threadId);
@@ -121,7 +127,8 @@ export class PaneDeliveries {
       return;
     }
     if (entry.turnId !== turnId) return;
-    this.replace(threadId);
-    if (accepted) this.store.markPaneNotesDelivered(entry.botId, threadId, entry.ids.at(-1), entry.ids);
+    this.current.delete(threadId);
+    entry.settleMail?.(accepted);
+    if (accepted && entry.botId) this.store.markPaneNotesDelivered(entry.botId, threadId, entry.ids.at(-1), entry.ids);
   }
 }

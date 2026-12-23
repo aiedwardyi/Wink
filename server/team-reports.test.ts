@@ -11,7 +11,7 @@ import { makeIssuer } from "../relay/test/google-issuer.ts";
 import { PHONE_RELAY_OFF, readyMessageSchema, signTicket, type PhoneRelayStatus } from "../shared/relay-protocol.ts";
 import { reportOwnerHash, reportPayload } from "../shared/team-report.ts";
 import { collectReport } from "./team-report-evidence.ts";
-import { reportIntent, reportOwnerConnected, TEAM_REPORT_RULE } from "./team-report-intent.ts";
+import { reportIntent, teamReportPrompt, TEAM_REPORT_RULE } from "./team-report-intent.ts";
 import { claimTeamReports, reportOwnerPost } from "./team-report-owner.ts";
 import { sendTeamReport } from "./team-report-transport.ts";
 import { loadOrCreateIdentity, writeTicket } from "./phone-relay/store.ts";
@@ -145,26 +145,16 @@ describe("team report intent", () => {
     ["Retry that report", "none"], ["다시 보내줘", "none"], ["yes", "none"],
     ["Draft a report for Ed", "none"], ["Show me the report first", "none"], ["", "none"],
   ])("classifies the call phrase: %s", (text, intent) => expect(reportIntent(text)).toBe(intent));
-  it("checks the configured owner without generating instructions", () => {
-    expect(reportOwnerConnected(status, owner)).toBe(true);
-    expect(reportOwnerConnected(status, null)).toBe(false);
-    expect(reportOwnerConnected({ ...status, reportOwner: undefined }, owner)).toBe(false);
-    expect(reportOwnerConnected({ ...status, state: "rejected" }, owner)).toBe(false);
+  it("advertises only the authenticated configured pilot owner", () => {
+    expect(teamReportPrompt(status, owner)).toBe(TEAM_REPORT_RULE);
+    expect(teamReportPrompt(status, null)).toBe("");
+    expect(teamReportPrompt({ ...status, reportOwner: undefined }, owner)).toBe("");
+    expect(teamReportPrompt({ ...status, state: "rejected" }, owner)).toBe("");
     expect(readyMessageSchema.parse({ type: "ready", session: "s", poolToken: "p", pool: { min: 0, max: 1 }, reportOwner: owner }).reportOwner).toBe(owner);
   });
 });
 
 describe("private team reporting", () => {
-  it("gives the evidence and retry instructions only to a member asking to send", async () => {
-    const f = await fixture();
-    expect(TEAM_REPORT_RULE).not.toMatch(/approval/i);
-    expect(TEAM_REPORT_RULE).toMatch(/report_issue.*collect.*send.*retry.*attached/i);
-    for (const text of ["에디에게 보내", "에디 에게 보네줘"]) expect(f.service.turnNote(text)).toBe(TEAM_REPORT_RULE);
-    for (const text of ["Write a document", '"에디에게 보내"', "> 에디에게 보내"]) expect(f.service.turnNote(text)).toBe("");
-    f.enroll(false);
-    expect(f.service.turnNote("에디에게 보내")).toBe("");
-  });
-
   it("walks a first-time teammate through collect, direct send, owner filing and truthful retry", async () => {
     const f = await fixture();
     const collected = await f.service.handle({ ...f.args, action: "collect" });
@@ -234,7 +224,7 @@ describe("private team reporting", () => {
 
   it("keeps offline drafts only for previously authenticated enrollment and fails closed on revocation", async () => {
     const f = await fixture();
-    expect(f.service.member()).toBe(true);
+    expect(f.service.prompt()).toBe(TEAM_REPORT_RULE);
     f.link({ ...PHONE_RELAY_OFF, state: "reconnecting" });
     expect((await f.service.handle({ ...f.args, action: "send" })).state).toBe("unsent");
     expect(f.calls()).toBe(0);
@@ -247,9 +237,7 @@ describe("private team reporting", () => {
 
   it("is a team member only while enrolled on the owner relay, kept through a reconnect", async () => {
     const f = await fixture();
-    expect(f.service).not.toHaveProperty("prompt");
     expect(f.service.member()).toBe(true);
-    expect(JSON.parse(readFileSync(join(f.senderDir, "drafts", "membership.json"), "utf8"))).toEqual({ owner });
     f.link({ ...PHONE_RELAY_OFF, state: "reconnecting" });
     expect(f.service.member()).toBe(true);
     f.enroll(false);
@@ -424,18 +412,4 @@ describe("private team reporting", () => {
     expect(held.report.diagnostics).toContain("ENOENT: incident file missing");
     expect(held.report.missing.some((line) => line.includes("truncated or hidden"))).toBe(true);
   });
-});
-
-it("reports a pending submission before a late receipt can overwrite a draft", async () => {
-  const f = await fixture();
-  const sending = f.service.handle({ ...f.args, action: "send", summary: "Original" });
-  const edit = await f.service.handle({ ...f.args, action: "draft", summary: "Revised" });
-  expect(edit.state).toBe("unsent");
-  expect(edit.text).toContain("pending");
-  const receipt = await sending;
-  expect(receipt).toMatchObject({ id: edit.id, state: "accepted" });
-  expect(f.calls()).toBe(1);
-  const saved = JSON.parse(readFileSync(join(f.senderDir, "drafts", `${receipt.id}.json`), "utf8"));
-  expect(saved.report.summary).toBe("Original");
-  expect(saved.receipt.id).toBe(receipt.id);
 });

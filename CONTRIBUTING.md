@@ -32,11 +32,11 @@ pnpm package:win      # installer in release/
 [CI](.github/workflows/ci.yml) runs these checks after `pnpm install --frozen-lockfile` on Windows.
 
 - **Types and source checks** run `pnpm typecheck`, `pnpm check:glyphs`, `pnpm check:ko-keys`, `pnpm check:fixture-dates`, `pnpm check:test-sleeps`, `pnpm check:gemini-links`, `node scripts/check-test-profile-paths.mjs`, `pnpm check:ui-kit` and `pnpm check:dead-code`.
-- **Build and desktop checks** run `pnpm build`, `pnpm check:electron`, `node scripts/check-skin-contrast.mjs` and `pnpm broker:test`.
-- **Pull requests** also run `node scripts/check-real-fixtures.mjs "$env:PR_BASE_SHA"`. Changes to window, chat or release files can trigger a [packaged chat check](.github/workflows/ci.yml#L61-L77).
-- **Node tests** run `pnpm test:updater`, `pnpm test:desktop-viewer`, `pnpm test:package-link`, `pnpm test:open-file`, `pnpm test:server-boot-probe`, `pnpm test:packaged-server`, `pnpm test:terminal`, `pnpm test:model-watch` and `pnpm test:chat`.
+- **Build and desktop checks** run `pnpm build`, `pnpm check:electron`, `node scripts/check-skin-contrast.mjs`, `node scripts/check-skin-clipping.mjs` and `pnpm broker:test`.
+- **Pull requests** also run `node scripts/check-real-fixtures.mjs "$env:PR_BASE_SHA"`.
+- **Node tests** run `pnpm test:updater`, `pnpm test:desktop-viewer`, `pnpm test:package-link`, `pnpm test:open-file`, `pnpm test:server-boot-probe`, `pnpm test:packaged-server`, `pnpm test:terminal` and `pnpm test:model-watch`.
 
-CI splits Vitest across eight Windows jobs and runs selected Linux and POSIX tests on Ubuntu. The relay checks below also run on Ubuntu.
+CI splits Vitest across 28 Windows jobs and runs selected Linux and POSIX tests on Ubuntu. The relay checks below also run on Ubuntu.
 
 Full Oxlint (`pnpm lint`) has an existing backlog of findings and isn't part of CI yet.
 

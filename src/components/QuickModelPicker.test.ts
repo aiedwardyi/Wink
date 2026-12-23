@@ -13,12 +13,11 @@ import { dialScore } from "@/lib/model-dial";
 import { saveModelPickerView, type ModelPickerView } from "@/lib/model-picker-view";
 import { contrast } from "@/lib/terminal-appearance";
 import type { Action, Bot, InstanceInfo, ModelSelection } from "@/state/store";
-import { ModelPickerControl } from "./ModelPicker";
+import { ModelPicker, ModelPickerControl } from "./ModelPicker";
 import { effortFlowTier } from "./QuickModelPicker";
 import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const refreshInstances = vi.fn(async () => undefined);
 let root: Root;
 
 function makeInstance(
@@ -76,7 +75,7 @@ function StatefulPicker({ initial, instances, control }: { initial: ModelSelecti
       dispatch: (action: Action) => {
         if (action.type === "setModel") setSelection(action.selection);
       },
-      refreshInstances,
+      refreshInstances: async () => undefined,
     },
   }));
 }
@@ -112,9 +111,17 @@ const isGray = (hex: string) => {
   return r === g && g === b;
 };
 
-const claude = makeInstance("claude", "claudeAgent", [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }], ["low", "medium", "high", "xhigh", "max"]);
+const claude = makeInstance("claude", "claudeAgent", [{ id: "claude-opus-5-6", label: "Claude Opus 5.6" }], ["low", "medium", "high", "xhigh", "max"]);
 const codex = makeInstance("codex", "codex", [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }, { id: "gpt-6.2-mini", label: "GPT-6.2 Mini" }], CODEX_ASTRA_EFFORTS);
-const atHigh: ModelSelection = { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" };
+const atHigh: ModelSelection = { instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" };
+
+vi.mock("@/state/store", async (original) => ({
+  ...(await original<object>()),
+  useStore: () => ({
+    state: { instances: [claude], selectedId: "bot-1", acceptedSends: {}, config: null },
+    dispatch: vi.fn(), refreshInstances: vi.fn(async () => undefined),
+  }),
+}));
 
 const triggerBtn = () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]:not([data-picker-style-button])')!;
 const quickCard = () => document.querySelector<HTMLElement>("[data-quick-model-picker]");
@@ -140,26 +147,20 @@ afterEach(async () => {
 
 describe("Quick picker style", () => {
   it("explains an unavailable tab without offering installation", async () => {
-    const reason = "The version check timed out";
-    await mountPicker(atHigh, [claude, { ...codex, snapshot: { state: "unavailable", cliMissing: false, reason } }]);
+    await mountPicker(atHigh, [claude, { ...codex, snapshot: { state: "unavailable", cliMissing: false } }]);
     await act(async () => triggerBtn().click());
     await click('[data-quick-lab="codex"]');
     expect(quickCard()!.querySelector('[data-quick-lab="codex"]')?.getAttribute("title")).toContain("Unavailable");
     expect(quickCard()!.querySelector(".quick-setup-wrap")?.textContent).toBe("Unavailable");
-    expect(quickCard()!.querySelector(".quick-setup-wrap")?.getAttribute("title")).toBe(reason);
   });
 
-  it("checks for new installations on open", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(window, "setTimeout").mockImplementation((fn, ms) => setTimeout(fn as () => void, ms));
-    vi.spyOn(window, "clearTimeout").mockImplementation((id) => clearTimeout(id));
-    try {
-      refreshInstances.mockClear();
-      await mountPicker(atHigh, [claude]);
-      await act(async () => triggerBtn().click());
-      await act(async () => { vi.runOnlyPendingTimers(); });
-      expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
-    } finally { vi.useRealTimers(); }
+  it("opens Quick without showing List before config loads on a fresh install", async () => {
+    localStorage.removeItem("omb-model-picker-view");
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(ModelPicker, { bot: makeBot(atHigh) }))));
+    await act(async () => triggerBtn().click());
+    expect(quickCard()).not.toBeNull();
+    expect(fullDialog()).toBeNull();
   });
 
   it.each([
@@ -195,7 +196,7 @@ describe("Quick picker style", () => {
 
   it("opens under the top-right button, owns Alt+T like the full picker, and switches with the other styles", async () => {
     await mountPicker(atHigh, [claude, codex]);
-    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("Claude Opus 5.5");
+    expect(triggerBtn().querySelector("[data-model-label]")?.textContent).toContain("Claude Opus 5.6");
     expect(quickCard()).toBeNull();
 
     await act(async () => triggerBtn().click());
@@ -356,6 +357,25 @@ describe("Quick picker style", () => {
     expect(isDialogActive(document)).toBe(false);
   });
 
+  it("leaves arrow keys in the Gemini sign-in code field", async () => {
+    const gemini = makeInstance("antigravity", "antigravityAgent", [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]);
+    gemini.snapshot = { state: "available", authenticated: false };
+    gemini.install = { signInCommand: "agy" };
+    gemini.loginState = "pending";
+    vi.stubGlobal("fetch", async () => Response.json({ inputGeneration: 1 }));
+    await mountPicker(atHigh, [claude, codex, gemini]);
+    await act(async () => triggerBtn().click());
+    await click('[data-quick-lab="antigravity"]');
+    const input = quickCard()!.querySelector<HTMLInputElement>('input[type="password"]')!;
+    input.focus();
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      await act(async () => { input.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(input);
+    }
+  });
+
   it("keeps arrows on effort and model after a click on a lab, row or effort step", async () => {
     await mountPicker(atHigh, [claude, codex]);
     await act(async () => triggerBtn().click());
@@ -377,25 +397,27 @@ describe("Quick picker style", () => {
     await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowRight");
     expect(effort()).toBe("xhigh");
     await clickThenPress('[data-quick-model="gpt-6.3-astra"]', "ArrowUp");
-    expect(model()).toBe("claude-opus-5-5");
+    expect(model()).toBe("claude-opus-5-6");
 
     await clickThenPress('[data-quick-effort="low"]', "ArrowRight");
     expect(effort()).toBe("medium");
   });
 
-  it("leaves unmeasured efforts blank instead of borrowing a different score", async () => {
+  it("labels the lower of two equally near scores in the row and preview", async () => {
     const grok = makeInstance("grok", "grokAgent", [{ id: "grok-4.7", label: "Grok 4.7" }], ["low", "medium", "high", "xhigh"]);
     await mountPicker({ instanceId: "grok", model: "grok-4.7", effort: "high", mode: "pinned" }, [grok]);
     await act(async () => triggerBtn().click());
     const score = () => quickCard()?.querySelector(".quick-model-row .quick-model-score")?.textContent;
-    const high = dialScore("grok-4.7", "high", "intelligence")?.toFixed(1);
-    const medium = dialScore("grok-4.7", "medium", "intelligence")?.toFixed(1);
+    const high = dialScore("grok-4.7", "high", "intelligence")?.score.toFixed(1);
     expect(score()).toBe(high);
     await click('[data-quick-effort="medium"]');
-    expect(score()).toBe(medium ?? "-");
-    if (!medium) expect(quickCard()?.querySelector(".quick-head-stat")?.textContent).not.toContain(high);
+    expect(score()).toBe("27.8 at Low");
+    const preview = quickCard()?.querySelector(".quick-head-stat");
+    expect(preview?.textContent).toContain("27.8 at Low");
+    expect(preview?.textContent).not.toContain(high);
+    expect(preview?.getAttribute("title")).toContain("27.8 at Low");
     await click('[data-quick-effort="low"]');
-    expect(score()).toBe(dialScore("grok-4.7", "low", "intelligence")?.toFixed(1));
+    expect(score()).toBe(dialScore("grok-4.7", "low", "intelligence")?.score.toFixed(1));
   });
 
   it("previews the same encoded effort that clicking a model selects", async () => {
@@ -408,7 +430,7 @@ describe("Quick picker style", () => {
     await click('[data-quick-lab="antigravity"]');
     const row = '[data-quick-model^="gemini-4-neon"]';
     const score = () => quickCard()?.querySelector(row + " .quick-model-score")?.textContent;
-    const low = dialScore("gemini-4-neon-low", undefined, "intelligence")?.toFixed(1);
+    const low = dialScore("gemini-4-neon-low", undefined, "intelligence")?.score.toFixed(1);
     expect(score()).toBe(low);
     await act(async () => quickCard()?.querySelector<HTMLButtonElement>(row)?.focus());
     expect(quickCard()?.querySelector(".quick-head-stat")?.textContent).toContain(low);
@@ -421,7 +443,7 @@ describe("Quick picker style", () => {
     await act(async () => triggerBtn().click());
     const head = quickCard()!.querySelector<HTMLElement>("[data-quick-score-head]")!;
     expect(head.textContent).toBe("Intelligence");
-    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.0.2");
+    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.1");
     expect(head.matches("button, [tabindex]")).toBe(true);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -429,7 +451,7 @@ describe("Quick picker style", () => {
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     await act(async () => { vi.advanceTimersByTime(150); });
-    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.0.2");
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.1");
     await act(async () => { vi.advanceTimersByTime(2400); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     vi.useRealTimers();
@@ -482,11 +504,29 @@ describe("Quick picker style", () => {
     expect(sheet, "Extra High must not jump: drive the layer from --effort-heat instead of a data-flow=\"xhigh\" rule").not.toMatch(/data-flow="xhigh"/);
   });
 
-  it.each(["dial", "list", "chart"] as const)("leaves the %s header button as it is today at Max", async (view) => {
-    await mountPicker({ ...atHigh, effort: "max" }, [claude], view);
+  it.each(["dial", "list", "chart", "quick"] as const)("glows only on the closed %s header at Max", async (view) => {
+    vi.spyOn(window.Animation.prototype, "cancel").mockImplementation(() => {});
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "xhigh" }, [codex], view);
     expect(triggerBtn().classList.contains("quick-header-max")).toBe(false);
-    expect(triggerBtn().hasAttribute("style")).toBe(false);
-    expect(triggerBtn().hasAttribute("data-light")).toBe(false);
+    await act(async () => triggerBtn().click());
+    if (view === "quick") {
+      await click('[data-quick-effort="max"]');
+      await act(async () => triggerBtn().click());
+    } else {
+      for (const key of ["ArrowRight", "Enter"]) {
+        await act(async () => {
+          fullDialog()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        });
+      }
+    }
+    expect(triggerBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(triggerBtn().querySelector("[data-model-effort]")?.textContent).toContain("Max");
+    expect(triggerBtn().classList.contains("quick-header-max")).toBe(true);
+    expect(triggerBtn().style.getPropertyValue("--quick-accent")).toBe(modelFamilyAccent("codex"));
+    expect(triggerBtn().querySelector("[data-quick-flourish]")).not.toBeNull();
+
+    await act(async () => triggerBtn().click());
+    expect(triggerBtn().classList.contains("quick-header-max")).toBe(false);
     expect(triggerBtn().querySelector("[data-quick-flourish]")).toBeNull();
   });
 });

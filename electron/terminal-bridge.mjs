@@ -27,7 +27,7 @@ function accountRuns(value) {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Worker run fields are untyped host output.
     if (typeof botId !== "string" || typeof paneId !== "string" || label !== null && typeof label !== "string" || typeof accountId !== "string") return null;
     if (!BOT_ID_RE.test(botId) || paneId.length < 1 || paneId.length > 128 || label !== null && label.length > 40
-      || !["claude", "codex"].includes(engine) || !/^[\w.-]{1,128}$/.test(accountId)
+      || !["claude", "codex", "gemini"].includes(engine) || !/^[\w.-]{1,128}$/.test(accountId)
       || ["constructor", "prototype", "__proto__", ".", ".."].includes(accountId.toLowerCase())
       || !Number.isSafeInteger(accountGeneration) || accountGeneration < 0 || !["busy", "idle", "limit", "starting"].includes(state)) return null;
     runs.push({ botId, paneId, label, engine, accountId, accountGeneration, state });
@@ -232,7 +232,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         const botId = parsed.searchParams.get("botId");
         const engine = parsed.searchParams.get("engine");
-        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !["claude", "codex"].includes(engine)) return json(res, 400, { error: "Invalid worker run filter" });
+        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !["claude", "codex", "gemini"].includes(engine)) return json(res, 400, { error: "Invalid worker run filter" });
         try {
           const filter = {};
           if (botId !== null) filter.botId = botId;
@@ -246,12 +246,15 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         const accountId = parsed.searchParams.get("accountId") ?? "";
-        if (!/^[\w.-]{1,128}$/.test(accountId)) return json(res, 400, { error: "Invalid account" });
+        const engine = parsed.searchParams.get("engine") ?? accountId;
+        if (!/^[\w.-]{1,128}$/.test(accountId) || !/^[\w.-]{1,128}$/.test(engine)) return json(res, 400, { error: "Invalid account" });
         try {
-          return json(res, 200, (await host.livePanesForAccount?.(accountId)) ?? { count: 0, unknown: 1, generations: {} });
-        } catch {
-          return json(res, 503, { count: 0, unknown: 1, generations: {} });
-        }
+          const working = parsed.searchParams.get("working") === "1";
+          if (working) await host.readTurns?.();
+          const panes = await host.livePanesForAccount?.(accountId, engine, { working });
+          if (panes) return json(res, 200, panes);
+        } catch {}
+        return json(res, 503, { count: 0, unknown: 1, generations: {} });
       }
       if (parsed.pathname === "/v1/storage" || parsed.pathname === "/v1/storage/clean") {
         if (!grantMatches(req.headers.authorization, storageGrant(token))) return json(res, 401, { error: "Unauthorized" });
@@ -267,8 +270,13 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         try {
-          const labels = host.paneLabels ? host.paneLabels() : {};
-          return json(res, 200, paneCountBody(labels));
+          const sessions = {};
+          const scripts = {};
+          const labels = host.paneLabels ? host.paneLabels(sessions, scripts) : {};
+          const body = paneCountBody(labels);
+          if (Object.keys(scripts).length) body.scripts = scripts;
+          if (!Object.keys(labels).length || Object.keys(sessions).length) body.sessions = sessions;
+          return json(res, 200, body);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           return json(res, 500, { error: message });
@@ -296,6 +304,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           if (sessionId) options.sessionId = sessionId;
           if (parsed.searchParams.get("panes") === "1") options.panesOnly = true;
           if (parsed.searchParams.get("observe") === "1") options.observe = true;
+          if (parsed.searchParams.get("viewed") === "1") options.viewed = true;
           if (waitFor) options.waitFor = waitFor;
           if (waitFor && timeoutParam) options.timeoutMs = Number(timeoutParam);
           return json(res, 200, await host.readBot(botId, options));
@@ -339,7 +348,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         }
         if (req.method === "POST" && match[2] === "close") {
           const input = await readJson(req);
-          const result = await host.closeForBot(botId, input?.sessionId, input?.keep === true);
+          const result = await host.closeForBot(botId, input?.sessionId, input?.keep === true, input?.caller);
           return json(res, 200, result?.alreadyClosed === true ? { closed: true, alreadyClosed: true } : { closed: true });
         }
         if (req.method === "POST" && match[2] === "attention") {
@@ -350,14 +359,14 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           const input = await readJson(req);
           // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Terminal text is untyped HTTP request input.
           if (input && typeof input === "object" && typeof input.text === "string") input.text = normalizeTerminalText(input.text);
-          await host.sendBot(botId, input, { person: sendOnly });
-          return json(res, 200, host.readBot(botId, input?.sessionId ? { sessionId: input.sessionId, observe: true } : undefined));
+          const sent = await host.sendBot(botId, input, { person: sendOnly });
+          return json(res, 200, host.readBot(botId, input?.sessionId ? { sessionId: sent?.sessionId ?? input.sessionId, observe: true } : undefined));
         }
         return json(res, 405, { error: "Method not allowed" });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const status = error?.status === 413 ? 413 : /stale|No active|exited|Unknown terminal/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
-        return json(res, status, notDispatched ? { error: message, notDispatched } : { error: message });
+        return json(res, status, { error: message, ...(notDispatched && { notDispatched }), ...(error?.reopens === true && { reopens: true }) });
       }
     });
     server.once("error", reject);

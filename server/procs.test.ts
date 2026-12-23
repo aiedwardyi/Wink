@@ -1,12 +1,13 @@
 // execCli's --version cache. The fake CLI logs each launch to a file, so the
 // counts are real process launches, not calls.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cliAbsent, clearVersionCache, describeSpawnFailure, execCli, setCliPriority, spawnCli } from "./procs.ts";
+import { preferCli, resetPathCacheForTests, useUpdatedCli } from "./env-path.ts";
+import { cliAbsent, clearVersionCache, cliVersion, describeSpawnFailure, execCli, resolveCli, setCliPriority, spawnCli } from "./procs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 let dir: string;
@@ -169,7 +170,7 @@ describe("spawnCli direct start", () => {
 });
 
 describe("cliAbsent", () => {
-  const failed = (fields: object) => Object.assign(new Error("failed"), fields);
+  const failed = (fields: { code: string | number | null; syscall?: string; killed?: boolean; signal?: string }): Error => Object.assign(new Error("failed"), fields);
 
   it("looks up the configured native launcher on an ENOENT failure", async () => {
     const error = failed({ code: "ENOENT" });
@@ -242,5 +243,46 @@ describe.runIf(process.platform === "win32")("setCliPriority", () => {
       setCliPriority(child, "normal");
       for (const pid of [child.pid!, engine]) expect(getPriority(pid)).toBe(constants.priority.PRIORITY_NORMAL);
     } finally { kill(child); setPriority(runner); }
+  });
+});
+
+describe("cliVersion PATH fallback on timeout", () => {
+  it("falls back to the next answering copy by default, and stops without preferring another when stopOnTimeout is set", async () => {
+    const dirs = ["path-one", "path-two"].map((name) => join(dir, name));
+    for (const [i, folder] of dirs.entries()) {
+      mkdirSync(folder, { recursive: true });
+      const body = i ? 'if (process.argv[2] === "--version") console.log("2.0.0");' : 'setTimeout(() => console.log("1.0.0"), 5000);';
+      for (const name of ["dual-cli", "dual-cli.js"]) writeFileSync(join(folder, name), `#!/usr/bin/env node\n${body}\n`);
+      chmodSync(join(folder, "dual-cli"), 0o755);
+      writeFileSync(join(folder, "dual-cli.cmd"), '@"%~dp0\\dual-cli.js" %*\r\n');
+    }
+    vi.stubEnv("PATH", dirs.join(delimiter) + delimiter + process.env.PATH);
+    resetPathCacheForTests();
+    clearVersionCache();
+    try {
+      const fallback = await new Promise<string | null>((resolve) => cliVersion("dual-cli", { timeout: 150 }, (version) => resolve(version)));
+      expect(fallback).toBe("2.0.0");
+      expect(JSON.stringify(resolveCli("dual-cli"))).toContain("path-two");
+
+      resetPathCacheForTests();
+      clearVersionCache();
+      // The copy an update installed is only slow this once: an older one answers for now without replacing it.
+      const updated = join(dirs[0]!, process.platform === "win32" ? "dual-cli.cmd" : "dual-cli");
+      useUpdatedCli("dual-cli", updated);
+      expect(await new Promise<string | null>((resolve) => cliVersion("dual-cli", { timeout: 150 }, resolve))).toBe("2.0.0");
+      expect(JSON.stringify(resolveCli("dual-cli"))).toContain("path-one");
+      preferCli("dual-cli", null);
+      resetPathCacheForTests();
+      clearVersionCache();
+      const stopped = await new Promise<{ version: string | null; timedOut?: boolean }>((resolve) =>
+        cliVersion("dual-cli", { timeout: 150, stopOnTimeout: true }, (version, timedOut) => resolve({ version, timedOut })),
+      );
+      expect(stopped).toEqual({ version: null, timedOut: true });
+      expect(JSON.stringify(resolveCli("dual-cli"))).toContain("path-one");
+    } finally {
+      vi.unstubAllEnvs();
+      resetPathCacheForTests();
+      clearVersionCache();
+    }
   });
 });

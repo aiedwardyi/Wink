@@ -31,7 +31,6 @@ describe("team report integration contract", () => {
     });
     const tool = result.result.tools.find((tool) => tool.name === "report_issue");
     expect(tool).toBeDefined();
-    expect(tool).toMatchObject({ description: "Report a Wink problem to the team owner when the user asks." });
     expect(JSON.stringify(tool!.inputSchema)).not.toMatch(/"(?:oneOf|anyOf|allOf|const|format)"/);
   });
 });

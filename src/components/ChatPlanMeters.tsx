@@ -14,7 +14,7 @@ import { engineName, windowFacts } from "./UsageDesk";
 import { UsageQuickView } from "./UsageQuickView";
 import { barSlots, WindowBar } from "./UsageBars";
 import "./UsageDesk.css";
-import { trackScreen } from "@/lib/usage-stats";
+import { trackButton, trackScreen } from "@/lib/usage-stats";
 
 type ChatPlanMetersProps = {
   windows: RateLimitWindow[] | undefined;
@@ -78,7 +78,10 @@ export function useQuickToggle(quick: boolean, identity: string) {
   const [openFor, setOpenFor] = useState<string | null>(null);
   if (openFor !== null && (openFor !== identity || !quick)) setOpenFor(null);
   const open = openFor === identity;
-  const setOpen = (next: boolean) => setOpenFor(next ? identity : null);
+  const setOpen = (next: boolean) => {
+    if (next && !open) trackButton("usage-open", "quick", "ok");
+    setOpenFor(next ? identity : null);
+  };
   useEffect(() => {
     if (!quick) return;
     const key = (event: Event) => {

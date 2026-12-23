@@ -8,6 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { json } from "../http-helpers.ts";
 import type { GroupRecord, Message, Store } from "../store.ts";
 import { appendRoomEntry, committedRoomText, createRoom, roomById, roomsDatabase, type RoomAuthor, type RoomPerson } from "./db.ts";
+import { shareGroupPicture } from "./files.ts";
 import { roomCode, shortRoomCode } from "./invites.ts";
 import { markPeopleOnly } from "./people-only.ts";
 
@@ -126,6 +127,7 @@ export function shareGroup(deps: ShareDeps, groupId: string): Shared {
   const reuse = earlier && earlier.thread_id === group.threadId && roomById(earlier.room_id) ? earlier.room_id : null;
   if (!live && !reuse && deps.groupIsWorking(group)) throw statusError(409, "this group is working - finish that turn first");
   const roomId = live ?? reuse ?? seed(db, group, store.activePath(group.threadId), deps.hostName());
+  if (!group.hosted && group.picture) shareGroupPicture(group.id, group.picture, roomId);
   const imports = db.prepare("SELECT message_id, entry_id FROM room_imports WHERE room_id = ?").all(roomId) as Array<{ message_id: string; entry_id: string }>;
   const rows = new Map(store.messagesFor(group.threadId).map((message) => [message.id, message]));
   for (const { message_id, entry_id } of imports) {

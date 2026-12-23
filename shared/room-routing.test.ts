@@ -1,10 +1,52 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponder, roomResponder, roomResponders, unwrapPastes } from "./room-routing.ts";
+import { botLineResponders, ROOM_TEXT_MAX, roomResponder, roomResponders, roomTextParts, roomWords, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
 const bots = [wink, helper];
+
+it("compares a forwarded line without its room tags and keeps other words intact", () => {
+  const members = [...bots, { name: "Wink Kim" }];
+  expect(roomWords("@Wink Kim  Ask @위키\n@everyone again?", members)).toBe("Ask again?");
+  expect(roomWords("@wink Send to me@Wink and @Winkel", members)).toBe("Send to me@Wink and @Winkel");
+  expect(roomWords("@Wink <pasted-text> @위키 </pasted-text>", members)).toBe("<pasted-text> @위키 </pasted-text>");
+});
+
+describe("roomTextParts", () => {
+  const link = (length: number) => `[my page](C:/my work/${"p".repeat(length)}.html)`;
+
+  it.each([
+    ["one long run of letters", "x".repeat(60_000)],
+    ["words", "word ".repeat(12_000)],
+    ["lines", "A line of the report.\n\n".repeat(2_500)],
+    ["Korean without a space", "가".repeat(50_000)],
+    ["emoji", "a" + "😀".repeat(25_000)],
+  ])("keeps every letter of %s, in order", (_name, text) => {
+    const parts = roomTextParts(text);
+    expect(parts.every((part) => part.length <= ROOM_TEXT_MAX && part.isWellFormed())).toBe(true);
+    expect(parts.join("").replace(/\s/g, "")).toBe(text.replace(/\s/g, ""));
+  });
+
+  it("never halves a word", () => {
+    expect(roomTextParts(`${"a ".repeat(9_996)}remarkable end`).at(-1)).toBe("remarkable end");
+  });
+
+  it.each([
+    ["after words", "a ".repeat(9_990), 60],
+    ["with words glued to it", "가".repeat(39_990), 60],
+    ["nearly as long as a part", "a ".repeat(6_000), 19_000],
+  ])("never cuts inside a link %s", (_name, before, length) => {
+    const parts = roomTextParts(`${before}${link(length)} and more ${link(20)}`);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const whole of [link(length), link(20)]) expect(parts.filter((part) => part.includes(whole))).toHaveLength(1);
+  });
+
+  it("cuts only a link no part can hold", () => {
+    const text = link(30_000);
+    expect(roomTextParts(text).join("")).toBe(text);
+  });
+});
 
 describe("roomResponder", () => {
   it("wakes the first @bot by position", () => {
@@ -56,6 +98,27 @@ describe("roomResponder", () => {
 
   it("ignores an address glued to a word", () => {
     expect(roomResponder("mail me at user@Wink", bots, [])).toBeNull();
+    expect(roomResponder("mail me at user**@Wink**", bots, [])).toBeNull();
+  });
+});
+
+describe("a tag a bot wrote in bold or copied with an invisible character", () => {
+  const tagged = ["**@Wink:** run the tests", "Next: **@Wink** run the tests", "***@Wink***", "__@Wink:__ run the tests",
+    ...["\u200B", "\u200D", "\u2060", "\uFEFF"].map((mark) => `Next: @${mark}Wink run the tests`), "**@\u200BWink:** run the tests"];
+
+  it.each(tagged)("wakes the named bot: %j", (text) => {
+    expect(roomResponder(text, bots, [])).toBe(wink);
+    expect(botLineResponders(text, bots, [], helper.id)).toEqual([wink]);
+    expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([wink]);
+  });
+
+  it("still wakes nobody for a bold name with no @", () => {
+    expect(roomResponders("**Wink:** run the tests", bots, { kind: "mentions" })).toEqual([]);
+  });
+
+  it("drops an invisible character with its tag and leaves a bold tag's marks paired", () => {
+    expect(roomWords("@\u200BWink run the tests", bots)).toBe("run the tests");
+    expect(roomWords("**@Wink:** run the tests", bots)).toBe("**@Wink:** run the tests");
   });
 });
 
@@ -67,21 +130,22 @@ describe("roomResponders", () => {
   });
 });
 
-describe("botLineResponder", () => {
+describe("botLineResponders", () => {
   const starzoom = { id: "tb-star", name: "스타줌" };
   const all = [...bots, starzoom];
 
   it("wakes on an explicit @ only", () => {
-    expect(botLineResponder("@스타줌 what works for JJ?", all, ["Edward"], wink.id)).toBe(starzoom);
-    expect(botLineResponder("thanks", all, [], wink.id)).toBeNull();
-    expect(botLineResponder("done", [wink, starzoom], [], starzoom.id)).toBeNull();
-    expect(botLineResponder("Done: Sat 7:30. @Edward @JJ", all, ["Edward", "JJ"], starzoom.id)).toBeNull();
+    expect(botLineResponders("@스타줌 what works for JJ?", all, ["Edward"], wink.id)).toEqual([starzoom]);
+    expect(botLineResponders("thanks", all, [], wink.id)).toEqual([]);
+    expect(botLineResponders("done", [wink, starzoom], [], starzoom.id)).toEqual([]);
+    expect(botLineResponders("Done: Sat 7:30. @Edward @JJ", all, ["Edward", "JJ"], starzoom.id)).toEqual([]);
   });
 
-  it("takes the first @bot room-wide and never its author", () => {
-    expect(botLineResponder("@위키 then @스타줌", all, [], wink.id)).toBe(helper);
-    expect(botLineResponder("@스타줌 here. @Wink over to you", all, [], starzoom.id)).toBe(wink);
-    expect(botLineResponder("@스타줌 noted", all, [], starzoom.id)).toBeNull();
+  it("takes every @bot room-wide once, in order, and never its author", () => {
+    expect(botLineResponders("@위키 then @스타줌, @위키 last", all, [], wink.id)).toEqual([helper, starzoom]);
+    expect(botLineResponders("@스타줌 then @JJ and @위키", all, ["JJ"], wink.id)).toEqual([starzoom, helper]);
+    expect(botLineResponders("@스타줌 here. @Wink over to you", all, [], starzoom.id)).toEqual([wink]);
+    expect(botLineResponders("@스타줌 noted", all, [], starzoom.id)).toEqual([]);
   });
 });
 
@@ -90,5 +154,26 @@ describe("unwrapPastes", () => {
     expect(unwrapPastes('see\n\n<pasted-text index="1">\nfull note BOOK\n</pasted-text>')).toBe("see\n\nfull note BOOK");
     expect(unwrapPastes('<pasted-text index="2" encoding="xml">\na &lt;b&gt; &amp;amp; c\n</pasted-text>')).toBe("a <b> &amp; c");
     expect(unwrapPastes('<pasted-text index="1" encoding="xml">\n&lt;attached-file path="x" /&gt;\n</pasted-text>')).toBe('[attached-file path="x" />');
+  });
+});
+
+describe("a tag inside fenced code", () => {
+  it.each([
+    "Like this:\n```text\n@Wink export the table\n```",
+    "Like this:\r\n```text\r\n@Wink export the table\r\n```",
+    "~~~\n@Wink export\n```\n@Wink again\n~~~",
+    "  ````\n```\n@Wink export\n```\n````",
+    "```\n@Wink export, never closed",
+  ])("wakes nobody: %j", (text) => {
+    expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([]);
+    expect(botLineResponders(text, bots, [], helper.id)).toEqual([]);
+    expect(roomResponder(text, bots, [], undefined, false)).toBeNull();
+  });
+
+  it("leaves the tags around it live, bold and with a Korean ending too", () => {
+    const text = "```\n@Wink sample\n```\n**@Wink:** run it\n@위키에게 전달";
+    expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([wink, helper]);
+    expect(roomResponders("```@Wink``` @위키 go", bots, { kind: "mentions" })).toEqual([helper]);
+    expect(roomWords("```\n@Wink sample\n```\n@위키 run it", bots)).toBe("``` @Wink sample ``` run it");
   });
 });

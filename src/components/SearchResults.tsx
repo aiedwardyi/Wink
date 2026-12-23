@@ -12,6 +12,8 @@ import { highlightParts } from "@/lib/chat-find";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { listedSearchHits } from "@/lib/sidebar-order";
+import { serverWords } from "@/lib/server-error-text";
+import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
 const DEBOUNCE_MS = 250;
@@ -37,7 +39,7 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=40`)
         .then((r: { hits: SearchHit[] }) => alive && (setHits(r.hits), setError(null)))
-        .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
+        .catch((e: unknown) => alive && setError(serverWords(e)));
     }, DEBOUNCE_MS);
     return () => {
       alive = false;
@@ -64,7 +66,12 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
           ? t("search.messagesCount", { count: `${shown.length}${hits?.length === 40 ? "+" : ""}` })
           : t("palette.messages")}
       </div>
-      {error && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error })}</div>}
+      {error && (
+        <div className="px-3 py-2 text-[12.5px] text-danger">
+          <div>{t("search.error")}</div>
+          <ErrorDetails raw={error} />
+        </div>
+      )}
       {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
       {shown?.map((hit) => {
         const bot = hit.botId ? state.bots.find((b) => b.id === hit.botId) : undefined;

@@ -10,15 +10,19 @@ const rowSchema = z.object({
   id: z.string(), botId: z.string(), threadId: z.string(), ownerDeviceId: z.string(),
   selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }),
   controlKey: z.string(), turnId: z.string(), messageId: z.string(),
-  loginKey: z.string().optional(),
-  createdAt: z.number(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
+  loginKey: z.string().optional(), generation: z.number().optional(),
+  // Unlike controlKey this excludes Main. A stranded claim stays manual on its original login.
+  requestKey: z.string().optional(), priorControlKey: z.string().optional(), effectiveModel: z.string().optional(),
+  // The sign-in the provider turned down with no reset to wait for.
+  refused: z.string().optional(),
+  createdAt: z.number(), refusedAt: z.number().optional(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),
-  origin: z.object({ unattended: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional() }),
+  origin: z.object({ userMessageId: z.string().optional(), unattended: z.boolean().optional(), webhook: z.boolean().optional(), unshared: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional(), webReader: z.boolean().optional(), routineRunId: z.string().optional(), automationSource: z.enum(["schedule", "manual", "webhook"]).optional(), roomLimitId: z.string().optional() }),
 });
 const fileSchema = z.object({ v: z.literal(1), rows: z.array(rowSchema) });
 export type LimitWait = z.infer<typeof rowSchema>;
-export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean };
+export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean; account?: string; scanning?: boolean; signedOut?: boolean };
 
 export class LimitWaitStore {
   private rows: LimitWait[] = [];
@@ -43,6 +47,7 @@ export class LimitWaitStore {
     this.writing = true;
     try {
       const rows = this.rows.filter((item) => item.id !== row.id);
+      if (remove && rows.length === this.rows.length) return;
       if (!remove) rows.push(row);
       mkdirSync(dirname(this.file), { recursive: true });
       this.write(this.file, `${JSON.stringify({ v: 1, rows })}\n`, { mode: 0o600 });

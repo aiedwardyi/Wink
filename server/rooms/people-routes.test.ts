@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
@@ -10,14 +11,16 @@ import { PhoneAccess } from "../phone-access.ts";
 import { relayVerdict } from "../phone-auth.ts";
 import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { Store } from "../store.ts";
-import { closeAsksDb, type HostedGroup } from "./asks.ts";
-import { closeRoomsDb, createRoom, roomPeople } from "./db.ts";
+import { askById, closeAsksDb, configureRoomAsks, createAsk, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, roomPeople } from "./db.ts";
 import { hostedRoomView } from "./guards.ts";
 import { configureRoomDoor, handleRoomDoor } from "./door.ts";
 import type { DoorFrame } from "./door-streams.ts";
-import { closeInvitesDb, createInvite, roomInvites } from "./invites.ts";
+import { saveRoomStream } from "./files.ts";
+import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, roomInvites } from "./invites.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { peopleRoute } from "./people-routes.ts";
+import { linkRoomFiles } from "./shared-links.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
@@ -145,6 +148,7 @@ async function joined(group: HostedGroup, name: string): Promise<{ key: string; 
 
 const close = () => {
   configureRoomDoor(null);
+  configureRoomAsks(null);
   closeAsksDb();
   closeInvitesDb();
   closeRoomsDb();
@@ -240,7 +244,7 @@ describe("invite", () => {
   });
 });
 
-describe("can make bots work", () => {
+describe("the older per-person switch", () => {
   const works = (roomId: string, personId: string, body: unknown, authorization = BOT) =>
     call(`/api/rooms/${roomId}/people/${personId}/works`, { method: "POST", body, authorization });
 
@@ -369,19 +373,19 @@ describe("remove", () => {
     const joon = await joined(group, "Joon");
     const streams = [await openStream(id, mina.key), await openStream(id, mina.key)];
     const other = await openStream(id, joon.key);
-    await Promise.all([...streams, other].map((stream) => stream.until((frames) => frames.length >= 1)));
+    await Promise.all([...streams, other].map((stream) => stream.until((frames) => frames.length >= 3)));
     const { body } = await invite(id);
     const again = await joinAs(body.code, "Mina", pcOf("Mina"));
     expect(again.body.person.id).toBe(mina.personId);
     expect((await call(`/room/v1/rooms/${id}/snapshot`, { relay: true, key: mina.key })).status).toBe(401);
     const replacement = await openStream(id, again.body.key);
     expect(replacement.status).toBe(200);
-    await replacement.until((frames) => frames.length >= 1);
+    await replacement.until((frames) => frames.length >= 3);
     for (const stream of streams) {
-      expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "ended"]);
+      expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "links", "steps", "ended"]);
       await stream.closed;
     }
-    expect(other.frames.map((frame) => frame.kind)).toEqual(["state"]);
+    expect(other.frames.map((frame) => frame.kind)).toEqual(["state", "links", "steps"]);
   });
 
   it("does not bar a teammate who left when Remove returns 404", async () => {
@@ -398,13 +402,33 @@ describe("remove", () => {
     const group = peopleRoom();
     const mina = await joined(group, "Mina");
     const stream = await openStream(group.hosted.roomId, mina.key);
-    await stream.until((frames) => frames.length >= 1);
+    await stream.until((frames) => frames.length >= 3);
     expect(await remove(group.hosted.roomId, mina.personId)).toEqual({ status: 200, body: { ok: true, codeChanged: true, barred: true } });
-    expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "ended"]);
+    expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "links", "steps", "ended"]);
     await stream.closed;
     expect(roomPeople(group.hosted.roomId)).toEqual([]);
     expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { relay: true, key: mina.key })).status).toBe(401);
     expect(await remove(group.hosted.roomId, mina.personId)).toEqual({ status: 404, body: { error: "not found" } });
+  });
+
+  it("gives a removed person no linked file", async () => {
+    configureRoomAsks({ store, hostName: () => "Edward", instance: () => null, dispatch: vi.fn(), stopTurn: vi.fn(async () => {}), endSession: vi.fn(async () => {}) });
+    const group = peopleRoom();
+    const id = group.hosted.roomId;
+    const mina = await joined(group, "Mina");
+    const joon = await joined(group, "Joon");
+    const [minas, joons] = [await openStream(id, mina.key), await openStream(id, joon.key)];
+    const { entry } = (await call(`/room/v1/rooms/${id}/send`, { method: "POST", relay: true, key: joon.key, body: { text: "[plan](C:/w/plan.md)" } })).body;
+    await minas.until((frames) => frames.some((frame) => frame.kind === "entry"));
+    expect((await remove(id, mina.personId)).status).toBe(200);
+    const file = await saveRoomStream(Readable.from([Buffer.from("# Plan")]), 6, id, { owner: "host", name: "plan.md", uploadId: "u".repeat(24) });
+    expect(linkRoomFiles(store, group, entry, { "C:/w/plan.md": file })).toBe(true);
+    const linked = (frames: DoorFrame[]) => frames.flatMap((frame) => (frame.kind === "links" ? frame.lines : []));
+    expect(linked(await joons.until((frames) => linked(frames).length > 0))).toEqual([{ id: entry.id, links: { "C:/w/plan.md": file } }]);
+    await minas.closed;
+    expect(linked(minas.frames)).toEqual([]);
+    const get = async (key: string) => (await call(`/room/v1/rooms/${id}/files/${file.id}`, { relay: true, key })).status;
+    expect([await get(joon.key), await get(mina.key), (await openStream(id, mina.key)).status]).toEqual([200, 401, 401]);
   });
 
   it("retires the code on Remove and keeps the removed PC out of the next one while others join", async () => {
@@ -482,6 +506,29 @@ describe("who reaches them", () => {
     expect(await invite(group.hosted.roomId, BOT)).toMatchObject({ status: 200, body: { code: expect.stringMatching(CODE) } });
     expect(await remove(group.hosted.roomId, mina.personId, BOT)).toMatchObject({ status: 200, body: { ok: true } });
     expect(roomPeople(group.hosted.roomId)).toEqual([]);
+  });
+
+  it("says a question still waits when the bot list did not load, on the host's PC and the owner's other one", async () => {
+    const { id: botId } = store.createBot();
+    const roomId = createRoom("Team").id;
+    store.createGroup("Team", [botId], false, undefined, undefined, { roomId });
+    configureRoomAsks({ store, hostName: () => "Edward", instance: () => null, dispatch: vi.fn() } as unknown as RoomAskDeps);
+    const mina = addPerson(roomId, "Mina", []);
+    const entry = appendRoomEntry(roomId, { author: { kind: "person", ...mina }, text: "@Wink when is lunch?" });
+    const ask = createAsk({ roomId, threadId: "t", botId, asker: { kind: "person", id: mina.id }, entryId: entry.id, clean: true });
+    const seat = ownerRoomCode(roomId, pcOf("Other"));
+    const owner = joinRoom(seat.id, seat.secret, [], { name: "Edward", device: pcOf("Other") });
+    if (!owner.ok) throw new Error(owner.error);
+    const both = async (answer: string) => [
+      await call(`/api/rooms/${roomId}/owner-asks/${ask.id}`, { method: "POST", body: { answer } }),
+      await call(`/room/v1/rooms/${roomId}/owner-asks/${ask.id}`, { method: "POST", relay: true, key: owner.key, body: { answer } }),
+    ];
+    const unloaded = vi.spyOn(store, "bot").mockReturnValue(null);
+    const waits = { status: 503, body: { error: "unavailable" } };
+    for (const answer of ["allow", "share"]) expect(await both(answer)).toEqual([waits, waits]);
+    expect(askById(ask.id)?.state).toBe("held");
+    unloaded.mockRestore();
+    expect(await both("allow")).toEqual([{ status: 200, body: { ok: true } }, { status: 200, body: { ok: false } }]);
   });
 
   it("refuses guest keys without a phone session through the relay", async () => {

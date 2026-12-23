@@ -1,7 +1,7 @@
 // Every engine's read-only turn, launched for real against its fake CLI on its most permissive
 // instance (full auto / bypass): the restriction must show in the launch itself, not just a flag.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -247,7 +247,6 @@ describe("Claude read-only turns run none of the owner's hooks", () => {
 describe("a room guest's read-only turn reads no host file", () => {
   const CANARY = "host-only file: canary GJR-7731";
   const GUEST_ASK: Partial<SendTurnInput> = { approval: "ask", readOnly: true };
-  const OWNER_LANE: Partial<SendTurnInput> = { approval: "auto", readOnly: true, ownerText: true };
   const OWNER_TURN: Partial<SendTurnInput> = { approval: "ask" };
 
   const claudeRead = async (threadId: string, access: Partial<SendTurnInput>) => {
@@ -268,8 +267,7 @@ describe("a room guest's read-only turn reads no host file", () => {
     expect(await claudeRead("t-guest", { ...GUEST_ASK, ...(cursor && { resumeCursor: cursor }) })).toBeNull();
   });
 
-  it("Claude: the owner's own read-only lane and owner turns still read it", async () => {
-    expect(await claudeRead("t-owner-lane", OWNER_LANE)).toBe(CANARY);
+  it("Claude: owner turns still read it", async () => {
     expect(await claudeRead("t-owner", OWNER_TURN)).toBe(CANARY);
   });
 
@@ -291,7 +289,7 @@ describe("a room guest's read-only turn reads no host file", () => {
     return existsSync(out) ? readFileSync(out, "utf8") : null;
   };
 
-  it("Grok: over agent stdio plan mode and --disallowed-tools hold nothing, so a guest's ask gets no read tool or shell; the owner's lane and turns keep them", async () => {
+  it("Grok: over agent stdio plan mode and --disallowed-tools hold nothing, so a guest's ask gets no read tool or shell; owner turns keep them", async () => {
     const out = join(scratch, "grok-read.txt");
     setEnv("FAKE_ACP_MODE", "read");
     setEnv("FAKE_ACP_READ_OUT", out);
@@ -300,7 +298,6 @@ describe("a room guest's read-only turn reads no host file", () => {
     const read = reader(instance, hostProject(), out);
     expect(await read("t-grok-guest", GUEST_ASK)).toBeNull();
     expect(await read("t-grok-guest-resumed", { ...GUEST_ASK, resumeCursor: "s-host" })).toBeNull();
-    expect(await read("t-grok-lane", OWNER_LANE)).toBe(CANARY);
     expect(await read("t-grok-owner", OWNER_TURN)).toBe(CANARY);
     // the guest's tools come from its launch, not the saved session: the owner's next turn has them all
     expect(await read("t-grok-guest", { ...OWNER_TURN, resumeCursor: "fake-acp-session" })).toBe(CANARY);
@@ -330,7 +327,6 @@ describe("a room guest's read-only turn reads no host file", () => {
     const instance = await MspMuseAgentDriver.create({ instanceId: "read-muse", displayName: undefined, environment: {}, enabled: true, config: { cli: fake("fake-msp-cli.ts"), fullAuto: true } });
     live.push(instance);
     const read = reader(instance, hostProject(), out);
-    expect(await read("t-muse-lane", OWNER_LANE)).toBe(CANARY);
     expect(await read("t-muse-guest", GUEST_ASK)).toBeNull();
     // the session that ask started sits in its empty folder: the owner's next turn resumes it in the project
     expect(await read("t-muse-guest", { ...OWNER_TURN, resumeCursor: "fake-msp-session" })).toBe(CANARY);
@@ -425,7 +421,7 @@ describe("a room guest's read-only turn reads no host file", () => {
     });
   });
 
-  it("agy: a guest's ask denies every file read; the owner's lane keeps its workspace", async () => {
+  it("agy: a guest's ask denies every file read; the owner keeps its workspace", async () => {
     setEnv("FAKE_AGY_DUMP", join(scratch, "agy.json"));
     const instance = await AntigravityDriver.create({ instanceId: "read-agy", displayName: undefined, environment: {}, enabled: true, config: { cli: fake("fake-agy-cli.ts"), fullAuto: true } });
     live.push(instance);
@@ -434,7 +430,6 @@ describe("a room guest's read-only turn reads no host file", () => {
       return JSON.parse(after(dumped("agy.json").argv, "--settings"));
     };
     expect(await settings("t-agy-guest", GUEST_ASK)).toEqual({ allowNonWorkspaceAccess: false, permissions: { deny: ["read_file(*)"] } });
-    expect(await settings("t-agy-lane", OWNER_LANE)).toEqual({ allowNonWorkspaceAccess: false });
   });
 });
 
@@ -475,7 +470,7 @@ describe("Codex web_read reader turn, which mounts no Wink agents", () => {
 
 describe("read-only launch contract", () => {
   it("runs with a throwaway HOME", () => {
-    expect(testHome().startsWith(realpathSync.native(tmpdir()))).toBe(true);
+    expect(testHome().startsWith(tmpdir())).toBe(true);
   });
 
   it("covers every registered engine", () => {

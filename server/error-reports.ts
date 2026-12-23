@@ -16,7 +16,8 @@ export async function turnOffErrorReports(access: TerminalBridgeAccess | null, w
 /** The switch went back on: an off still being asked must not land after it. */
 export const keepErrorReports = () => { offs++; };
 
-export const reportServerFailure = (access: TerminalBridgeAccess | null, site: number = ERROR_SITES.serverRuntime) => post(access, { code: "SERVER_RUNTIME_FAILURE", site });
+export const reportServerFailure = (access: TerminalBridgeAccess | null, site: number = ERROR_SITES.serverRuntime, exitCode?: number) =>
+  post(access, { code: "SERVER_RUNTIME_FAILURE", site, exitCode });
 
 async function post(access: TerminalBridgeAccess | null, body: object): Promise<boolean> {
   if (!access) return true;

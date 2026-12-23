@@ -12,6 +12,7 @@ import { modelFamilyAccent } from "@/lib/model-chip";
 import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
 import { applySkin } from "@/lib/skins";
+import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 
@@ -69,14 +70,16 @@ function mouse(width: number, height = 900) {
   });
 }
 
-function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo>, claudeSnapshot }: {
-  grokSignedIn?: boolean; dial?: boolean; model?: string; open?: boolean; grokLogin?: Partial<InstanceInfo>; claudeSnapshot?: InstanceInfo["snapshot"];
+function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-6", open = true, grokLogin = {}, claudeSnapshot, engines }: {
+  grokSignedIn?: boolean; dial?: boolean; model?: string; open?: boolean;
+  grokLogin?: Partial<InstanceInfo>; claudeSnapshot?: InstanceInfo["snapshot"]; engines?: InstanceInfo[];
 } = {}) {
-  const instances = [
-    { ...engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]), ...(claudeSnapshot ? { snapshot: claudeSnapshot } : {}) },
+  const instances = engines ?? [
+    engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     { ...engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn), ...grokLogin },
   ];
+  if (claudeSnapshot) instances[0]!.snapshot = claudeSnapshot;
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   return createElement(ModelPickerControl, {
     bot,
@@ -132,7 +135,7 @@ async function wheel(deltaY: number, deltaMode = 0) {
   });
 }
 
-const order = ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.2-sol", "gpt-6-luna", "grok-4.7"];
+const order = ["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.2-sol", "gpt-6-luna", "grok-4.7"];
 const selected = () => document.querySelector('.dial-card[aria-pressed="true"]')?.getAttribute("data-model-cell");
 const effort = () => document.querySelector(".dial-effort b")?.textContent;
 const saved = () => dispatch.mock.calls.find(([action]) => action.type === "setModel")?.[0].selection;
@@ -180,8 +183,10 @@ describe("ModelDial", () => {
     expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("astra-dark");
     expect(dial.hasAttribute("data-light")).toBe(false);
     expect(dial.dataset.clearFace).toBe("astra-dark");
+    expect(dial.querySelector("[data-dial-wave]")).not.toBeNull();
     await act(async () => savePickerLook("dark"));
     expect(dial.dataset.clearFace).toBeUndefined();
+    expect(dial.querySelector("[data-dial-wave]")).toBeNull();
     expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("dark");
   });
 
@@ -204,6 +209,17 @@ describe("ModelDial", () => {
     } finally {
       delete document.documentElement.dataset.skin;
     }
+  });
+
+  it("shows the middle Muse logo in Meta blue and keeps the dial around it in the family color", async () => {
+    media();
+    await mount({ engines: [engine("claude", "museAgent", ["muse-ember-1.1"])], model: "muse-ember-1.1" });
+    const color = (part: string) => document.querySelector<HTMLElement>(`.model-dial ${part}[data-on]`)!.style.getPropertyValue("--c");
+    expect(color(".dial-logo")).toBe("#0081fb");
+    for (const part of [".dial-seg .lit", ".dial-card .dial-mark", ".dial-logo .dial-mark"]) {
+      expect(document.querySelector<SVGElement>(part)!.style.color).toBe("#0081fb");
+    }
+    expect([".dial-chamber", ".dial-wedge", ".dial-frame"].map(color)).toEqual(Array(3).fill(modelFamilyAccent("museAgent")));
   });
 
   it("keeps the model family colors and black Claude eyes on the light dial faces", () => {
@@ -229,6 +245,7 @@ describe("ModelDial", () => {
     const dial = document.querySelector<HTMLElement>(".model-dial")!;
     expect(dial.dataset.clearFace).toBe(auto ? "silk" : skin === "atelier" ? "atelier" : undefined);
     expect(dial.hasAttribute("data-light")).toBe(auto);
+    expect(!!dial.querySelector("[data-dial-wave]")).toBe(auto);
     await act(async () => savePickerLook("light"));
     expect(dial.hasAttribute("data-light")).toBe(true);
     const colors = [...dial.querySelectorAll<HTMLElement>(".dial-chamber, .dial-wedge, .dial-logo, .dial-frame")].map((el) => el.style.getPropertyValue("--c"));
@@ -241,9 +258,9 @@ describe("ModelDial", () => {
   });
 
   it.each([
-    ["light", "claude-opus-5-5", "claudeAgent", 0],
+    ["light", "claude-opus-5-6", "claudeAgent", 0],
     ["light", "gpt-6.2-sol", "codex", 2],
-    ["astra-dark", "claude-opus-5-5", "claudeAgent", 0],
+    ["astra-dark", "claude-opus-5-6", "claudeAgent", 0],
     ["astra-dark", "gpt-6.2-sol", "codex", 2],
   ] as const)("keeps the family accent through Max in the %s dial for %s", async (look, model, driverKind, steps) => {
     media();
@@ -273,13 +290,28 @@ describe("ModelDial", () => {
     expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
   });
 
+  it("labels the measured effort without implying every effort was scored", async () => {
+    media();
+    await mount();
+    await key("ArrowUp");
+    await key("ArrowLeft");
+    expect(selected()).toBe("grok-4.7");
+    expect(effort()).toBe("medium");
+    const stats = () => [...document.querySelectorAll(".dial-stats .dial-odo .sr-only")].map((el) => el.textContent);
+    expect(stats().slice(0, 2)).toEqual(["27.8", "21.8"]);
+    const sources = () => [...document.querySelectorAll(".dial-stats .dial-src")].map((el) => el.textContent);
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · at Low", "FrontierCode 2.0 · at Low"]);
+    await key("ArrowLeft");
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · low", "FrontierCode 2.0 · low"]);
+  });
+
   it("steps models with up and down and wraps at the ends", async () => {
     media();
     await mount();
     expect(document.querySelector(".model-dial")).not.toBeNull();
-    expect(selected()).toBe("claude-opus-5-5");
+    expect(selected()).toBe("claude-opus-5-6");
     await key("ArrowDown");
-    expect(selected()).toBe("claude-sonnet-5-5");
+    expect(selected()).toBe("claude-sonnet-5-6");
     await key("ArrowUp");
     await key("ArrowUp");
     expect(selected()).toBe("grok-4.7");
@@ -330,7 +362,7 @@ describe("ModelDial", () => {
     await mount();
     await key("ArrowDown");
     await key("Enter");
-    expect(saved()).toEqual({ instanceId: "claude", model: "claude-sonnet-5-5", effort: "high", mode: "pinned" });
+    expect(saved()).toEqual({ instanceId: "claude", model: "claude-sonnet-5-6", effort: "high", mode: "pinned" });
     await act(async () => root.unmount());
     dispatch.mockReset();
     await mount();
@@ -342,10 +374,10 @@ describe("ModelDial", () => {
 
   it.each([
     [true, '[aria-label="Previous model"]', "grok-4.7"],
-    [true, '[aria-label="Next model"]', "claude-sonnet-5-5"],
+    [true, '[aria-label="Next model"]', "claude-sonnet-5-6"],
     [true, '[data-dial-lab="codex"]', "gpt-6.2-sol"],
     [false, '[aria-label="Previous model"]', "grok-4.7"],
-    [false, '[aria-label="Next model"]', "claude-sonnet-5-5"],
+    [false, '[aria-label="Next model"]', "claude-sonnet-5-6"],
   ])("keeps native Enter activation on %s dial %s", async (dial, selector, model) => {
     media();
     await mount({ dial });
@@ -389,7 +421,7 @@ describe("ModelDial", () => {
     expect(document.querySelector("[data-picker-style-strip]")).toBeNull();
     expect(document.querySelector("[data-model-picker-content]")).not.toBeNull();
     await key("Enter");
-    expect(saved()).toEqual({ instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" });
+    expect(saved()).toEqual({ instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" });
     await wait(200);
     expect(document.querySelector("[data-model-picker-content]")).toBeNull();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
@@ -398,7 +430,7 @@ describe("ModelDial", () => {
   });
 
   it.each([
-    ["claude-opus-5-5", ["51.8", "35.9", "3.46"]],
+    ["claude-opus-5-6", ["61.2", "53.2", "2.20"]],
     ["unlisted-model", ["Unavailable", "Unavailable", "Unavailable"]],
   ])("exposes formatted stats without rolling digits for %s", async (model, values) => {
     media();
@@ -415,15 +447,15 @@ describe("ModelDial", () => {
     await mount();
     const cost = () => document.querySelector(".dial-cost");
     const shown = () => [spoken(cost()!.querySelector(".dial-odo")!), cost()!.querySelector(".unit")!.textContent];
-    expect(shown()).toEqual(["3.46", unit]);
+    expect(shown()).toEqual(["2.20", unit]);
     expect(cost()!.parentElement!.querySelector(".dial-src")!.textContent).toContain("$");
     await key("ArrowLeft");
-    expect(shown()).toEqual(["2.45", unit]);
+    expect(shown()).toEqual(["1.62", unit]);
     await key("ArrowLeft");
     await key("ArrowLeft");
-    expect(shown()).toEqual(["0.98", unit]);
+    expect(shown()).toEqual(["1.44", unit]);
     for (let i = 0; i < 4; i++) await key("ArrowRight");
-    expect(shown()).toEqual(["10.04", unit]);
+    expect(shown()).toEqual(["11.56", unit]);
   });
 
   it("keeps the price per 1M where an effort has no run cost", async () => {
@@ -442,7 +474,7 @@ describe("ModelDial", () => {
     await mount();
     await key("s");
     await key("o");
-    expect(selected()).toBe("claude-sonnet-5-5");
+    expect(selected()).toBe("claude-sonnet-5-6");
     await key("l");
     expect(selected()).toBe("gpt-6.2-sol");
     await key("Enter");
@@ -490,10 +522,9 @@ describe("ModelDial", () => {
     await mount({ grokLogin: { snapshot: { state: "unavailable", reason: "`grok` did not answer --version", cliMissing: false } } });
     await key("ArrowUp");
     expect(selected()).toBe("grok-4.7");
-    expect(document.querySelector('.dial-card[aria-pressed="true"]')?.getAttribute("title")).toBe("`grok` did not answer --version");
     expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
     expect(document.querySelector(".dial-stats [data-sign-in]")).toBeNull();
-    expect((document.querySelector("[data-dial-pick]") as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>("[data-dial-pick]")?.disabled).toBe(true);
   });
 
   it("offers no Pick for the current model when its engine times out", async () => {
@@ -686,7 +717,7 @@ describe("ModelDial", () => {
       await mount();
       await drag(0, -60, 4, 60, "mouse");
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
 
     it("ignores a right-button drag", async () => {
@@ -696,7 +727,7 @@ describe("ModelDial", () => {
       await pointer("pointermove", 200, 300, "mouse");
       await pointer("pointerup", 200, 300, "mouse");
       await settle();
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("swaps layouts on resize and keeps the pick and the view", async () => {
@@ -706,10 +737,10 @@ describe("ModelDial", () => {
       await key("ArrowLeft");
       await resize(700);
       expect(vertical()).toBe(true);
-      expect([selected(), effort()]).toEqual(["claude-sonnet-5-5", "medium"]);
+      expect([selected(), effort()]).toEqual(["claude-sonnet-5-6", "medium"]);
       await resize(1440);
       expect(vertical()).toBe(false);
-      expect([selected(), effort()]).toEqual(["claude-sonnet-5-5", "medium"]);
+      expect([selected(), effort()]).toEqual(["claude-sonnet-5-6", "medium"]);
       await pickView("list");
       await resize(700);
       expect(document.querySelector(".model-dial")).toBeNull();
@@ -744,7 +775,7 @@ describe("ModelDial", () => {
         expect(tick).toHaveBeenCalledTimes(steps);
       }
       expect(landed).toEqual([steps, steps]);
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it.each([
@@ -760,7 +791,7 @@ describe("ModelDial", () => {
       expect(effort()).toBe("high");
       await key(arrow);
       expect(effort()).toBe(landed);
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it.each([-1, 1])("ignores incidental motion with direction %s", async (dir) => {
@@ -771,7 +802,7 @@ describe("ModelDial", () => {
       await drag(dir * 39, dir * 8, 4, 10);
       await settle();
       expect(effort()).toBe("high");
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it.each([-1, 1])("locks the vertical axis and cancels without coasting with direction %s", async (dir) => {
@@ -785,10 +816,10 @@ describe("ModelDial", () => {
       }
       await pointer("pointercancel", 260, 400 + dir * 120);
       await settle();
-      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-5" : "grok-4.7");
+      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-6" : "grok-4.7");
       expect(effort()).toBe("high");
       await settle();
-      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-5" : "grok-4.7");
+      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-6" : "grok-4.7");
     });
 
     it.each([-1, 1])("keeps one effort notch through a reversal with direction %s", async (dir) => {
@@ -800,7 +831,7 @@ describe("ModelDial", () => {
       await pointer("pointermove", 200 - dir * 160, 400);
       await pointer("pointerup", 200 - dir * 160, 400);
       expect(effort()).toBe(dir > 0 ? "Extra high" : "medium");
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("fills the screen with no text floor", async () => {
@@ -816,10 +847,10 @@ describe("ModelDial", () => {
       expect(document.querySelector(".dial-stage")?.hasAttribute("data-phone")).toBe(true);
       await drag(0, -60, 4, 60);
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await drag(0, 60, 4, 60);
       await settle();
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("lands one model after a quick flick, with no coast", async () => {
@@ -828,9 +859,9 @@ describe("ModelDial", () => {
       await mount();
       await drag(0, -40, 4, 10);
       await wait(20);
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       expect(document.querySelectorAll('.dial-card[aria-pressed="true"]')).toHaveLength(1);
     });
 
@@ -846,7 +877,7 @@ describe("ModelDial", () => {
       await wait(150);
       await pointer("pointerup", 200, 400 + dir * 120);
       await settle();
-      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-5" : "grok-4.7");
+      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-6" : "grok-4.7");
     });
 
     it("moves effort one notch per horizontal swipe", async () => {
@@ -857,17 +888,17 @@ describe("ModelDial", () => {
       await drag(-200, 0);
       await drag(-200, 0);
       expect(effort()).toBe("medium");
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("picks a tapped card and saves with the pick button", async () => {
       media({ phone: true });
       await mount();
-      await act(async () => document.querySelector<HTMLButtonElement>('.dial-card[data-model-cell="claude-sonnet-5-5"]')!.click());
-      expect(selected()).toBe("claude-sonnet-5-5");
+      await act(async () => document.querySelector<HTMLButtonElement>('.dial-card[data-model-cell="claude-sonnet-5-6"]')!.click());
+      expect(selected()).toBe("claude-sonnet-5-6");
       expect(saved()).toBeUndefined();
       await act(async () => document.querySelector<HTMLButtonElement>("[data-dial-pick]")!.click());
-      expect(saved()).toEqual({ instanceId: "claude", model: "claude-sonnet-5-5", effort: "high", mode: "pinned" });
+      expect(saved()).toEqual({ instanceId: "claude", model: "claude-sonnet-5-6", effort: "high", mode: "pinned" });
     });
 
     it("keeps a dial drag from the sidebar swipe", async () => {
@@ -883,7 +914,7 @@ describe("ModelDial", () => {
       });
       await drag(0, -60, 4, 60);
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       expect(swipe).not.toHaveBeenCalled();
       document.removeEventListener("touchstart", swipe);
       document.removeEventListener("touchmove", swipe);
@@ -904,11 +935,11 @@ describe("ModelDial", () => {
       await mount();
       await settle();
       expect(vibrate).not.toHaveBeenCalled();
-      await act(async () => document.querySelector<HTMLButtonElement>('.dial-card[data-model-cell="claude-sonnet-5-5"]')!.click());
+      await act(async () => document.querySelector<HTMLButtonElement>('.dial-card[data-model-cell="claude-sonnet-5-6"]')!.click());
       expect(vibrate).toHaveBeenCalledTimes(1);
       await drag(0, 60, 4, 60);
       await settle();
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
       expect(vibrate).toHaveBeenCalledTimes(2);
       await drag(200, 0);
       await drag(200, 0);
@@ -940,7 +971,7 @@ describe("ModelDial", () => {
       await mount();
       await drag(0, dir * 120, 4, 10);
       await settle();
-      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-5" : "grok-4.7");
+      expect(selected()).toBe(dir < 0 ? "claude-sonnet-5-6" : "grok-4.7");
     });
   });
 
@@ -969,7 +1000,7 @@ describe("ModelDial", () => {
     };
 
     it.each([["slow", 60, 130], ["normal", 120, 30], ["fast", 400, 4]])("turns one model per %s swipe in both directions", async (_speed, distance, ms) => {
-      for (const [dy, model] of [[-distance, "claude-sonnet-5-5"], [distance, "claude-opus-5-5"], [distance, "grok-4.7"]] as const) {
+      for (const [dy, model] of [[-distance, "claude-sonnet-5-6"], [distance, "claude-opus-5-6"], [distance, "grok-4.7"]] as const) {
         await drag(0, dy, 4, ms, kind);
         await settle();
         expect(selected()).toBe(model);
@@ -981,7 +1012,7 @@ describe("ModelDial", () => {
       await drag(0, 39, 4, 10, kind);
       await drag(5, -39, 4, 200, kind);
       await settle();
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("turns once for each swipe in a quick run", async () => {
@@ -990,22 +1021,22 @@ describe("ModelDial", () => {
       expect(selected()).toBe("gpt-6-luna");
       for (let i = 0; i < 2; i++) await drag(0, 120, 2, 4, kind);
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
 
     it("adds nothing for a reversal inside a swipe", async () => {
       await path([340, 400, 480, 360]);
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
 
     it("keeps the model a cancelled swipe already turned", async () => {
       await path([380, 340], "pointercancel");
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await path([420, 430], "pointercancel");
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
 
     it("turns one more model per pitch only once held", async () => {
@@ -1037,7 +1068,7 @@ describe("ModelDial", () => {
       await pointer("pointermove", 200, 96, kind);
       await pointer("pointerup", 200, 96, kind);
       await settle();
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
   });
 
@@ -1060,7 +1091,7 @@ describe("ModelDial", () => {
       [1, [1, 3, 2, 1, 1]],
       [2, [1, 1]],
     ])("turns one model per burst and its momentum tail in delta mode %i", async (mode, deltas) => {
-      for (const [dir, model] of [[1, "claude-sonnet-5-5"], [1, "gpt-6.2-sol"], [-1, "claude-sonnet-5-5"]] as const) {
+      for (const [dir, model] of [[1, "claude-sonnet-5-6"], [1, "gpt-6.2-sol"], [-1, "claude-sonnet-5-6"]] as const) {
         await burst(deltas.map((delta) => dir * delta), mode);
         expect(selected()).toBe(model);
         await wait(250);
@@ -1093,10 +1124,10 @@ describe("ModelDial", () => {
 
     it.each([[0, 100], [1, 3]])("repeats a mouse notch at 130 ms, not 129, in delta mode %i", async (mode, delta) => {
       await wheel(delta, mode);
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await wait(129);
       await wheel(delta, mode);
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await wait(1);
       await wheel(delta, mode);
       expect(selected()).toBe("gpt-6.2-sol");
@@ -1104,21 +1135,21 @@ describe("ModelDial", () => {
 
     it("keeps a trackpad flick starting on a big delta to one step", async () => {
       await burst([60, 34, 20, 11, 6, 3, 2, 1].map((delta) => delta * 1.5));
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
     });
 
     it("turns back at once when a burst reverses", async () => {
       await burst([20, 40, 20]);
-      expect(selected()).toBe("claude-sonnet-5-5");
+      expect(selected()).toBe("claude-sonnet-5-6");
       await burst([-20, -40, -20]);
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("ignores a brush under 16px", async () => {
       await burst([5, 5, 5]);
       await wait(250);
       await burst([-4, -4]);
-      expect(selected()).toBe("claude-opus-5-5");
+      expect(selected()).toBe("claude-opus-5-6");
     });
 
     it("keeps one step per wheel event in List View", async () => {
@@ -1158,7 +1189,7 @@ describe("ModelDial confirm", () => {
     animate.mockClear();
     if (path === "Enter") await key("Enter");
     else await click(path);
-    expect(saved()?.model).toBe("claude-sonnet-5-5");
+    expect(saved()?.model).toBe("claude-sonnet-5-6");
     expect(saves()).toHaveLength(1);
     expect(fills(button)).toHaveLength(1);
     expect(rings()).toHaveLength(1);
@@ -1176,6 +1207,23 @@ describe("ModelDial confirm", () => {
     expect(document.querySelector("[data-model-picker-content]")).not.toBeNull();
     await wait(1);
     expect(document.querySelector("[data-model-picker-content]")).toBeNull();
+  });
+
+  it("keeps the same wave canvas until the closing dial leaves the screen", async () => {
+    media();
+    savePickerLook("astra-dark");
+    await mount();
+    const frame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    await frame();
+    await frame();
+    await act(async () => vi.dynamicImportSettled());
+    const wave = document.querySelector("[data-dial-wave] canvas");
+    expect(wave).not.toBeNull();
+    await click('.dial-card[aria-pressed="true"]');
+    await wait(140);
+    expect(document.querySelector("[data-closing] [data-dial-wave] canvas")).toBe(wave);
+    await wait(PRESENCE_EXIT_MS);
+    expect(wave!.isConnected).toBe(false);
   });
 
   it("closes at once on Enter so the next keys reach the composer", async () => {
@@ -1293,7 +1341,7 @@ describe("ModelDial ring", () => {
     await mount();
     await wait(50);
     expect(reads).toBe(0);
-    expect(turns(cap()).at(-1)?.at(-1)).toBe(51.7854907722244 * 3.6);
+    expect(turns(cap()).at(-1)?.at(-1)).toBe(61.2017898455013 * 3.6);
   });
 
   it("jumps the ring under reduced motion without reading the spring curve", async () => {
@@ -1312,7 +1360,7 @@ describe("ModelDial ring", () => {
     media();
     await mount();
     await wait(50);
-    const from = 51.7854907722244 * 3.6;
+    const from = 61.2017898455013 * 3.6;
     await key("ArrowDown");
     expect(reads).toBe(1);
     const first = turns(cap()).at(-1)!;

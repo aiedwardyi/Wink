@@ -46,7 +46,7 @@ const QUESTION = "what port is in the server config?";
 const ANSWER: QuickResult = { route: "answer", text: "Port 8787.", usage: { input: 100, output: 10, cachedInput: 90 }, ms: 5 };
 
 const REPORT_Q = "the build is broken on windows, it crashes at start. did you change the config?";
-const SEEN = /^\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below/;
+const SEEN = /^\[Wink note, automated, not from the person\. The person is waiting on the message below\. Answer it now in one short line/;
 
 // lets the turn's fake work run out after release: the file's one wait
 const releaseAndSettle = async (release: () => void, ready?: () => void) => {
@@ -249,7 +249,7 @@ describe("quick route", () => {
     const prompts = h.steer.mock.calls.map((call) => call[1]);
     expect(prompts.join("\n")).not.toMatch(/You already sent the person|No fast reply reached/);
     expect(prompts.filter((prompt) => SEEN.test(prompt))).toHaveLength(1);
-    expect(prompts[0]).toMatch(/answer it in your reply\.\]/);
+    expect(prompts[0]).toMatch(/In your final reply say only what is new\.\]/);
   });
 
   it("tells the bot a real fast answer covers the question", async () => {
@@ -1256,6 +1256,19 @@ describe("Gate 0", () => {
   });
 });
 
+it("carries only a webhook bot's answer into the next owner turn", () => {
+  const rows = [
+    row("u1", "user", "start"),
+    { ...row("u2", "user", "outside event data"), webhook: true },
+    { ...row("b3", "bot", "Deployment finished"), webhook: true },
+    row("u4", "user", "what changed?"),
+  ];
+  const [note] = quickAnswersSinceLastUserTurn(rows, new Set(["u4"]));
+  expect(note).toContain("Deployment finished");
+  expect(note).not.toContain("outside event data");
+  expect(quickAnswersSinceLastUserTurn(rows, new Set())).toEqual([]);
+});
+
 const row = (id: string, role: Message["role"], text: string, extra: Partial<Message> = {}): Message => ({ id, at: Number(id.slice(1)), role, kind: "text", text, ...extra });
 const pair = (n: number, extra: Partial<NonNullable<Message["quick"]>> = {}) => [
   row(`q${n}`, "user", `question ${n}?`, { quick: { state: "asked" } }),
@@ -1349,7 +1362,7 @@ describe("predicates skip quick rows", () => {
 
   it("verify human and the sync join's user turns", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const sync = readFileSync(new URL("./thread-sync-v2-store.ts", import.meta.url), "utf8");
+    const sync = readFileSync(new URL("./thread-sync-v2-split.ts", import.meta.url), "utf8");
     expect(index).toMatch(/const human = [^\n]*!message\.steered && !message\.quick/);
     expect(sync).toMatch(/const turns = rows\.filter\(\(row\) => [^\n]*&& !row\.quick\)/);
   });

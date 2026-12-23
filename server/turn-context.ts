@@ -1,13 +1,10 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-/** Only typed turns can consume user-only notices. */
+/** Only typed turns can consume user-only notices and recall. */
 export function turnStartedByUser(opts?: { automationSource?: string; commsDepth?: number; cardContinuation?: boolean }): boolean {
   return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
 }
-/** Auto can recall context on its own turns, never on behalf of a peer or guest. */
-export function autoOwnerTurn(bot: { autoApprove?: boolean }, opts?: { commsDepth?: number; guest?: unknown; readOnly?: boolean; webReader?: boolean }): boolean {
-  return !!bot.autoApprove && !opts?.commsDepth && !opts?.guest && !opts?.readOnly && !opts?.webReader;
-}
+
 
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
@@ -20,6 +17,8 @@ export interface ReplayMessage {
   speaker?: { botId: string; name: string };
   /** the day line the replay put at the start of text */
   day?: string;
+  /** the row's id, on a message the bot left here from a group */
+  ownerPost?: string;
 }
 
 // Voice-call provenance is not a chat engine switch.
@@ -89,6 +88,7 @@ export interface TurnContextInput {
   rewound: boolean;
   /** A different provider instance last handled this chat. */
   handoff?: boolean;
+  accountChange?: boolean;
   /** this driver instance has no session cursor for this thread */
   fresh: boolean;
   /**
@@ -587,7 +587,7 @@ function replayPreamble(input: TurnContextInput): string {
   if (input.rewound) return REWOUND_PREAMBLE;
   if (input.handoff) {
     const refs = input.memoryText ? " Wink memory supplies file references." : "";
-    return `[You are joining this conversation after an engine switch. Use the supplied conversation history and the MEMORY.md excerpts included in your instructions, if present.${refs} Open referenced files only as the task requires.]`;
+    return `[You are joining this conversation after ${input.accountChange ? "an account change" : "an engine switch"}. Use the supplied conversation history and the MEMORY.md excerpts included in your instructions, if present.${refs} Open referenced files only as the task requires.]`;
   }
   if (input.recycled) {
     return input.recycleReason === "compaction"
@@ -736,7 +736,7 @@ function formatTaskRecordFields(
   const valueBudget = Math.max(24, Math.floor((limit - header.length - fields.length) / Math.max(1, fields.length)) - 16);
   return redactSecretsInText([
     header,
-    ...fields.map(([label, value]) => `${label}: ${label === "Plan" ? value : compactValue(value, valueBudget)}`),
+    ...fields.map(([label, value]) => `${label}: ${compactValue(value, valueBudget)}`),
   ].join("\n"));
 }
 
@@ -762,7 +762,7 @@ export function taskRecordBlock(
   options?: TaskRecordBlockOptions,
 ): string {
   const fields = taskRecordFields(record, maxCharacters, options);
-  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks, true);
+  const asks = asksBlock(record.asks, options?.now ?? Date.now(), options?.allAsks);
   return asks ? `${fields}\n${asks}` : fields;
 }
 

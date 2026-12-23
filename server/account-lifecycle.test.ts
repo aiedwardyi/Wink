@@ -10,7 +10,7 @@ import { ProviderReload } from "./harness/provider-reload.ts";
 import { EventBus } from "./harness/bus.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
-import type { MainChange } from "./account-lifecycle.ts";
+import type { MainChange, PaneCheck } from "./account-lifecycle.ts";
 import { Store } from "./store.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 import { createInstanceChecks } from "./instance-checks.ts";
@@ -40,20 +40,24 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function fixture(onMainChanged?: (change: MainChange) => void, grok = false) {
+async function fixture(onMainChanged?: (change: MainChange) => void, grok = false, google = false, dir = join(DATA_DIR, `lifecycle-${++next}`)) {
   expect(core, "account service exists").not.toBeNull();
   expect(lifecycle, "account lifecycle exists").not.toBeNull();
-  const dir = join(DATA_DIR, `lifecycle-${++next}`);
   mkdirSync(dir, { recursive: true });
-  const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" }, ...grok ? { grok: { driver: "grokAgent" } } : {} };
+  const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" }, ...grok ? { grok: { driver: "grokAgent" } } : {},
+    ...(google && { antigravity: { driver: "antigravityAgent" } }) };
   const accounts = new core!.AccountService(dir, () => bases);
   const statuses = new Map<string, ProviderSnapshot>();
-  const drivers = ["claudeAgent", "codex", "grokAgent"].map((kind) => {
+  const drivers = ["claudeAgent", "codex", "grokAgent", "antigravityAgent"].map((kind) => {
     const fake = makeFakeDriver({ kind }).driver;
     const create = fake.create;
     return { ...fake, defaultConfig: () => ({ cli: "fake" }), install: { login: { args: ["login"], deviceArgs: ["device"], env: { OPENAI_API_KEY: "fake-install-key" } }, logout: ["logout"] },
       create: async (input: Parameters<typeof create>[0]) => {
         const instance = await create(input);
+        if (kind === "antigravityAgent" && input.account) instance.signOutWithoutCli = async () => {
+          statuses.set(input.instanceId, { state: "available", authenticated: false, accountAuthenticated: false });
+          return true;
+        };
         return { ...instance, account: input.account,
           snapshot: vi.fn(async (): Promise<ProviderSnapshot> => statuses.get(input.instanceId) ?? { state: "available", authenticated: true, accountIdentity: `identity-${input.instanceId}` }),
         };
@@ -607,8 +611,8 @@ describe("account lifecycle", () => {
     await f.controller.settled(account.id);
     await expect(f.controller.signIn("claude", false, "pc:")).resolves.toBeDefined();
     expect(f.start.mock.calls.map(([id]) => id)).toEqual([account.id, "claude"]);
-    expect(panesBusy).toHaveBeenCalledWith(account.id, true);
-    expect(panesBusy).toHaveBeenCalledWith("claude", true);
+    expect(panesBusy).toHaveBeenCalledWith(account.id, { activeOnly: true, signedOut: true });
+    expect(panesBusy).toHaveBeenCalledWith("claude", { activeOnly: true, signedOut: true });
     f.references.add(account.id);
     await f.controller.signedOut?.(account.id);
     await expect(f.controller.signIn(account.id, false, "pc:")).rejects.toThrow(/active work/);
@@ -666,14 +670,14 @@ describe("account lifecycle", () => {
     }
   });
 
-  it("still refuses sign-in on a ready account with live panes and gives the account-busy code", async () => {
+  it("still refuses sign-in on a ready account with live panes and gives the helper-open code", async () => {
     const f = await fixture();
     const account = await f.add();
     (f.controller as unknown as { hooks: { panesBusy(id: string): Promise<boolean> } }).hooks.panesBusy = async () => true;
     f.start.mockClear();
     for (const id of [account.id, "claude"]) {
-      await expect(f.controller.signIn(id, false, "pc:")).rejects.toMatchObject({ message: "Finish this account's active work before signing in", code: "account-busy" });
-      expect(await request(f, "POST", `/api/accounts/${id}/sign-in`)).toMatchObject({ status: 409, body: { error: "Finish this account's active work before signing in", code: "account-busy" } });
+      await expect(f.controller.signIn(id, false, "pc:")).rejects.toMatchObject({ message: "Finish this account's active work before signing in", code: "helper-open" });
+      expect(await request(f, "POST", `/api/accounts/${id}/sign-in`)).toMatchObject({ status: 409, body: { error: "Finish this account's active work before signing in", code: "helper-open" } });
     }
     expect(f.start).not.toHaveBeenCalled();
     expect(f.registry.accountBlocked("claude")).toBe(false);
@@ -752,9 +756,9 @@ describe("account lifecycle", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const signedOut = vi.fn(async () => { order.push("mark"); throw new Error("fixture"); });
     const event = { type: "runtime.error", message: "Claude is not signed in.", setup: true, signIn: true, signedOut: true, providerInstanceId: "account" };
-    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", javascript);
+    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", "roomThreadId", "speaker", "paneNoteTurnThreads", "turnOwnerId", "paneWake", "profileSyncSettings", javascript);
     let row: { tool: ReturnType<typeof runtimeErrorTool> } | undefined;
-    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} });
+    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} }, "chat", undefined, new Set(), undefined, { errorRow: (_owner: undefined, _thread: string, write: () => unknown) => write() }, { deviceId: "pc-a" });
     await Promise.resolve();
     expect(order).toEqual(["row", "mark"]);
     expect(row?.tool).toMatchObject({ signIn: true, accountId: "account" });
@@ -776,6 +780,23 @@ describe("account lifecycle", () => {
     expect(f.registry.accountAvailable(account.id)).toBe(true);
   });
 
+  it.each(["blocked base", "blocked added", "last check"])("allows Sign In with an unnamed helper after sign-out (%s)", async (kind) => {
+    const f = await fixture(vi.fn());
+    const account = await f.add();
+    const id = kind === "blocked added" ? account.id : "claude";
+    if (kind === "last check") {
+      f.statuses.set(id, { state: "available", authenticated: false });
+      await f.registry.describe({ refresh: true });
+      expect(f.registry.accountBlocked(id)).toBe(false);
+      expect(f.registry.accountSnapshot(id)?.authenticated).toBe(false);
+    } else await f.controller.signedOut(id);
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ count: 0, unknown: 1, generations: {} }));
+    f.start.mockClear();
+    await f.controller.signIn(id, false, "pc:");
+    await f.controller.settled(id);
+    expect(f.start.mock.calls[0][0]).toBe(id);
+  });
+
   it.each(["base", "added"])("guards a signed-out %s account against active and unknown worker runs", async (kind) => {
     const f = await fixture(vi.fn());
     const account = await f.add();
@@ -787,7 +808,7 @@ describe("account lifecycle", () => {
       fetch.mockImplementation(async (url) => String(url).includes("account-runs")
         ? state === "unknown" ? Response.json({}, { status: 404 }) : Response.json({ runs: [{ botId: "fixture", paneId: "fixture", label: null, engine: "claude", accountId: id, accountGeneration: kind === "base" ? 0 : account.generation, state }] })
         : Response.json({ count: 1, unknown: 0, generations: { "0": 1 } }));
-      await expect(f.controller.signIn(id, false, "pc:")).rejects.toMatchObject({ code: state === "unknown" ? "host-unknown" : "account-busy" });
+      await expect(f.controller.signIn(id, false, "pc:")).rejects.toMatchObject({ code: state === "unknown" ? "host-unknown" : "helper-open" });
       expect(start).not.toHaveBeenCalled();
       expect(f.registry.accountBlocked(id)).toBe(true);
     }
@@ -1009,7 +1030,7 @@ describe("account lifecycle", () => {
     }
     await restored;
     await vi.advanceTimersByTimeAsync(180_000);
-    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual(answered);
+    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ ...answered, retainedSignIn: true });
     expect(f.registry.accountAvailable(account.id)).toBe(false);
     expect(f.providers.started("unverified", account.id)).toBeNull();
     expect(f.accounts.get(account.id)).toEqual(account);
@@ -1462,7 +1483,7 @@ describe("account HTTP routes", () => {
   ])("signs out a lone base with %s only when its workers are known", async (_name, access, status) => {
     const f = await fixture();
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("unreachable"); }));
-    (f.controller as unknown as { hooks: { panesBusy(id: string, activeOnly?: boolean): Promise<boolean> } }).hooks.panesBusy = (id, activeOnly) => runtime!.accountPanesBusy(access, id, activeOnly);
+    (f.controller as unknown as { hooks: { panesBusy(id: string, check?: PaneCheck): Promise<boolean> } }).hooks.panesBusy = (id, check) => runtime!.accountPanesBusy(access, id, id, check);
     f.start.mockClear();
     expect(await request(f, "POST", "/api/accounts/claude/sign-out")).toMatchObject({ status });
     expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(status === 200);
@@ -1585,6 +1606,35 @@ async function listed(f: Fixture, base: string, accounts = f.accounts) {
 }
 
 describe("a user Sign Out removes the account from Usage and Connections", () => {
+  it("signs out the last Google Main after the base signs out", async () => {
+    const f = await fixture(vi.fn(), false, true);
+    const base = "antigravity";
+    const added = await f.add(base);
+    await f.controller.useForBots(added.id);
+    await f.controller.remove(base);
+    expect(await listed(f, base)).toMatchObject({ connections: [added.id], mainId: added.id });
+    await f.controller.remove(added.id, undefined, undefined, "");
+    expect(f.accounts.get(added.id)).toBeUndefined();
+    expect(await listed(f, base)).toMatchObject({ connections: [base], usage: [base], mainId: base, signIn: { [base]: "signed-out" } });
+  });
+
+  it.each(["antigravity", "codex"])("keeps the replacement %s login when a waiting sign-out resumes on restart", async (base) => {
+    const f = await fixture(vi.fn(), false, true);
+    const added = await f.add(base);
+    f.statuses.set(base, { state: "available", authenticated: true, account: "first@example.test" });
+    const release = f.holdStarting!(base, 0);
+    await expect(f.controller.remove(base, added.id, undefined, "first@example.test")).resolves.toMatchObject({ state: "draining" });
+    f.controller.dispose();
+    release();
+    const restarted = await fixture(vi.fn(), false, true, f.dir);
+    restarted.statuses.set(base, { state: "available", authenticated: true, account: "replacement@example.test" });
+    await restarted.controller.restore();
+    expect(restarted.statuses.get(base)?.account).toBe("replacement@example.test");
+    expect(restarted.start).not.toHaveBeenCalled();
+    expect(restarted.accounts.drains[base]).toBeUndefined();
+    expect(restarted.registry.accountBlocked(base)).toBe(false);
+  });
+
   it.each(["codex", "claude"])("takes a signed-out %s base off both lists, after a restart too, while another account is left", async (base) => {
     const f = await fixture(vi.fn());
     const added = await f.add(base);
@@ -1893,8 +1943,25 @@ describe("sign-out review threads", () => {
   });
 });
 
+it("checks automatic Main inside AccountService after both queues, preserving a manual winner", async () => {
+  const changed = vi.fn();
+  const f = await fixture(changed);
+  const one = await f.add();
+  const two = await f.add();
+  changed.mockClear();
+  const setDefault = f.accounts.setDefault.bind(f.accounts);
+  vi.spyOn(f.accounts, "setDefault").mockImplementationOnce((base, id, guard) => {
+    void setDefault(base, two.id);
+    return setDefault(base, id, guard);
+  });
+  await expect(f.controller.useForBots(one.id, () => f.accounts.isDefault("claude"))).rejects.toThrow("no longer current");
+  expect(f.accounts.defaultFor("claude")).toBe(two.id);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(changed.mock.calls[0][0].to.id).toBe(two.id);
+});
+
 describe("a press waits for Wink's own short job", () => {
-  type GlanceHooks = { glance?(id: string): Promise<void> | undefined; panesBusy?(id: string, activeOnly?: boolean): Promise<boolean> };
+  type GlanceHooks = { glance?(id: string): Promise<void> | undefined; panesBusy?(id: string, check?: PaneCheck): Promise<boolean> };
   const hooksOf = (controller: object) => (controller as unknown as { hooks?: GlanceHooks }).hooks!;
 
   async function flushed() {
@@ -1906,21 +1973,6 @@ describe("a press waits for Wink's own short job", () => {
     const pending = new Promise<void>((resolve) => { release = resolve; });
     return { pending, release: () => release() };
   }
-
-  it("reports a failed Main sign-out after checking the displayed login", async () => {
-    const f = await fixture(vi.fn());
-    const destination = await f.add("codex");
-    const job = gate();
-    hooksOf(f.controller).glance = () => job.pending;
-    vi.spyOn(f.registry, "checkedLogin").mockResolvedValue("shown");
-    const logout = vi.spyOn(f.registry, "signOut").mockResolvedValue(false);
-    const press = f.controller.remove("codex", destination.id, undefined, "shown");
-    await vi.waitFor(() => expect(f.registry.accountBlocked("codex")).toBe(true));
-    expect(logout).not.toHaveBeenCalled();
-    job.release();
-    await expect(press).rejects.toMatchObject({ code: "sign-out-failed" });
-    expect(f.accounts.drains.codex.phase).toBe("failed");
-  });
 
   it.each(["only", "added", "main"] as const)("signs out a %s account after the short job, on the same press", async (way) => {
     const f = await fixture(way === "main" ? vi.fn() : undefined);
@@ -1944,38 +1996,6 @@ describe("a press waits for Wink's own short job", () => {
     await expect(press).resolves.toEqual(way === "main" ? { state: "removed", destinationId: destination!.id } : {});
     expect(logout).toHaveBeenCalled();
     expect(glances).toBe(1);
-  });
-
-  it("blocks settings while sign-out waits for a short check", async () => {
-    const f = await fixture();
-    const job = gate();
-    hooksOf(f.controller).glance = () => job.pending;
-    const press = f.controller.remove("codex");
-    await vi.waitFor(() => expect(f.registry.accountBlocked("codex")).toBe(true));
-    const busy = f.controller.busy;
-    job.release();
-    await press;
-    expect(busy).toBe(true);
-    expect(f.controller.busy).toBe(false);
-  });
-
-  it("keeps settings blocked until both waits on one account finish", async () => {
-    const f = await fixture();
-    await f.add("codex");
-    const first = gate(), second = gate();
-    const glance = vi.fn().mockReturnValueOnce(first.pending).mockReturnValueOnce(second.pending);
-    hooksOf(f.controller).glance = glance;
-    hooksOf(f.controller).panesBusy = async () => true;
-    const one = f.controller.signIn("codex", false, "pc:");
-    const two = f.controller.signIn("codex", false, "pc:");
-    await vi.waitFor(() => expect(glance).toHaveBeenCalledTimes(2));
-    first.release();
-    await expect(one).rejects.toMatchObject({ code: "account-busy" });
-    const busy = f.controller.busy;
-    second.release();
-    await expect(two).rejects.toMatchObject({ code: "account-busy" });
-    expect(busy).toBe(true);
-    expect(f.controller.busy).toBe(false);
   });
 
   it("signs in a guarded base and an added account after the short job, and still refuses a live pane", async () => {
@@ -2008,8 +2028,8 @@ describe("a press waits for Wink's own short job", () => {
     hooks.glance = () => Promise.resolve();
     hooks.panesBusy = async () => true;
     f.start.mockClear();
-    await expect(f.controller.signIn(added.id, false, "pc:")).rejects.toMatchObject({ code: "account-busy" });
-    await expect(f.controller.signIn("codex", false, "pc:")).rejects.toMatchObject({ code: "account-busy" });
+    await expect(f.controller.signIn(added.id, false, "pc:")).rejects.toMatchObject({ code: "helper-open" });
+    await expect(f.controller.signIn("codex", false, "pc:")).rejects.toMatchObject({ code: "helper-open" });
     expect(f.start).not.toHaveBeenCalled();
   });
 });

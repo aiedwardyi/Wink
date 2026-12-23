@@ -10,7 +10,7 @@ function frameInset(frame: HTMLElement) {
     insets.clear();
     appearanceKey = key;
   }
-  const kind = frame.ownerDocument !== document ? "page" : frame.hasAttribute("data-orbit-composer-frame") ? "composer"
+  const kind = frame.hasAttribute("data-orbit-composer-frame") ? "composer"
     : frame.hasAttribute("data-segmented-thumb") ? "thumb" : undefined;
   const cached = kind && insets.get(kind);
   if (cached) return cached;

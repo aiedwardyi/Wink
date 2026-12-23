@@ -8,6 +8,7 @@ import { stallErrorActivity } from "./room-error-attribution.ts";
 import { Store } from "./store.ts";
 import { TurnRegistry } from "./turn-registry.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const parsed = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
@@ -36,14 +37,14 @@ it("releases a reply handed to a turn the watchdog stopped", async () => {
   handMail(store, bot.threadId, "task", "stalled", "request");
   const noteArrived = vi.fn();
   const deps = {
-    repeats: { settle() {} }, settlePendingToolMessages() {}, store, routineTurnThreads: new Set(), taskPacketForWrite: () => null,
+    roomReplies: { get: () => undefined }, repeats: { settle() {} }, voiceRequests: new VoiceRequests(() => {}), settlePendingToolMessages() {}, store, routineTurnThreads: new Set(), taskPacketForWrite: () => null,
     persistTaskPacket() {}, recordTaskCompletion() {}, registry: { get: () => null }, botAccounts: { instance: () => null }, TURN_STALL_MS: 600_000, stallErrorActivity,
     finalizeDelegationWatch() {}, turnRegistry, importGate: { stop() {} }, turnUsage: new Map(), roomStallCompletions: { stall() {} }, providerReload: { settled() {} },
     settleMail, paneWake: { noteArrived, settled() {} }, groupSpeakers: new Map(), stopScreenPoller() {}, activeVpsThreads: new Map(),
     drainQueuedSends() {}, drainConnectorResumes() {}, drainSecretResumes() {},
     turnDispatchedAt: new Map([[bot.threadId, 1]]), watchdog: { watching: () => false },
     summaryBuild: { onSettled() {} }, workerTurns: { capture() {}, settled() {} },
-    usageBoard: { turnSettled() {} }, roomLanes: { settle() {} }, onRoomLane: () => false,
+    usageBoard: { turnSettled() {} }, roomLanes: { settle() {} }, crossChatPause: { endTurn() {} }, onRoomLane: () => false, paneOwners: { settled() {} },
   };
   new Function(...Object.keys(deps), `${javascript}\nreturn onStall;`)(...Object.values(deps))({ botId: bot.id, threadId: bot.threadId });
   await vi.advanceTimersByTimeAsync(6_000);

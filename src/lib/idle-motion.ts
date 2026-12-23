@@ -1,8 +1,5 @@
-import { trackWindowFocus } from "./window-focus";
-
 /** Sets `data-orbit-idle` on blur or while the document is hidden. */
 export function startIdleMotion(root: HTMLElement = document.documentElement): () => void {
-  const stopTracking = trackWindowFocus();
   // blur can fire before hasFocus() flips, so the flag follows the event.
   let blurred = document.hasFocus() === false;
 
@@ -31,7 +28,6 @@ export function startIdleMotion(root: HTMLElement = document.documentElement): (
   apply();
 
   return () => {
-    stopTracking();
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisibility);

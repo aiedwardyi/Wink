@@ -10,6 +10,7 @@ type TerminalResumeContext = {
   access: TerminalBridgeAccess | null;
   credentials: ReturnType<typeof requestCredentials>;
   cookie?: string;
+  deviceId?: string;
 };
 type TerminalResumeResponse = {
   status: number;
@@ -38,8 +39,8 @@ export async function terminalResumeResponse(
   const note = await commitLaunchNote({
     access: context.access, botId, threadId, submittedAgo, afterMessageId,
     activePath: id => store.activePath(id),
-    appendMessage: (id, text) => store.appendMessage(id, { role: "bot", kind: "launch", text }),
-    canResume: run => !!run && run.state !== "working" && run.state !== "starting" && store.bot(botId)?.threadId === threadId,
+    appendMessage: (id, text, workerActivity, fields) => store.appendMessage(id, { role: "bot", kind: "launch", text, ...fields, workerActivity, origin: context.deviceId }),
+    canResume: run => !!run && run.state !== "working" && store.bot(botId)?.threadId === threadId,
   }, sessionId, true, fetchImpl);
   if ("error" in note) {
     if (note.error === "main terminal") return { status: 200, body: { resumed: false } };

@@ -16,10 +16,11 @@ import { readTaskResumePacket, writeTaskResumePacket, type TaskResumePacket } fr
 
 // Run the production request.resolved block without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const resolvedStart = source.indexOf("      const packet = turnOwnerId ? taskPacketForWrite(event.threadId) : null;", source.indexOf('    case "request.resolved": {'));
+const resolvedStart = source.indexOf("      const packet = turnOwnerId ? taskPacketForWrite(roomThreadId) : null;", source.indexOf('    case "request.resolved": {'));
 const resolvedEnd = source.indexOf("      break;", resolvedStart);
 if (resolvedStart < 0 || resolvedEnd < resolvedStart) throw new Error("Missing request.resolved section");
 const onResolved = new Function(`${ts.transpileModule(`function run(scope) { with (scope) {
+  const roomThreadId = event.threadId;
   ${source.slice(resolvedStart, resolvedEnd)}
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn run;`)();
 
@@ -61,6 +62,18 @@ async function write(blockers: Array<{ kind: string; note: string }>) {
 const settle = (reply: string) => persist(recordTaskCompletion(saved(), { ok: true, reply, messageId: "m2", now: 10 }));
 
 describe("task blockers", () => {
+  it("resolves one room card without clearing another member's saved request", () => {
+    const question = { kind: "input", note: "Which branch?", request: true, cardId: "q", now: 5 } as const;
+    const approval = { kind: "approval", note: "Read files", request: true, cardId: "a", now: 6 } as const;
+    persist(recordTaskBlocker(recordTaskBlocker(saved(), question), approval));
+    onResolved({
+      turnOwnerId: "scout", member: {}, messageId: "q",
+      event: { threadId: "t1", eventId: "e2", requestId: "r1" },
+      taskPacketForWrite: saved, persistTaskPacket: persist, clearTaskBlockers, eventTime: () => 7,
+    });
+    expect(saved().blockers).toEqual([{ kind: "approval", note: "Read files", request: true, cardId: "a" }]);
+  });
+
   it("keeps an input blocker the bot saved when its turn ends still waiting", async () => {
     await write([{ kind: "input", note: "Waiting for the signed ferry permit." }]);
     settle("I still need the signed ferry permit before I can continue.");
@@ -101,7 +114,7 @@ describe("task blockers", () => {
     persist(recordTaskBlocker(saved(), { kind: "approval", note: "Bash: git status", request: true, now: 5 }));
     persist(recordTaskBlocker(saved(), { kind: "input", note: "Which branch?", request: true, now: 6 }));
     onResolved({
-      turnOwnerId: "scout",
+      turnOwnerId: "scout", member: undefined, messageId: null,
       event: { threadId: "t1", eventId: "e2", requestId: "r1", behavior: "allow", source: "auto" },
       taskPacketForWrite: () => saved(),
       persistTaskPacket: persist,

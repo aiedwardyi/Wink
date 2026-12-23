@@ -14,7 +14,7 @@ const askLimit = () => {
 };
 
 /** The model reads the id from the text too, so an older proxy still shows it. */
-export const askTimeoutText = (botName: string, taskId: string) =>
+const askTimeoutText = (botName: string, taskId: string) =>
   `@${botName} is still working (over ${askLimit()}). Task id: ${taskId}. Collect the reply with wait_delegation; do not ask again.`;
 
 export interface AskReply {
@@ -56,6 +56,7 @@ export function waitForPeerReply(peer: {
     }, ASK_BOT_TIMEOUT_MS);
     peer.start((message) => {
       if (taskId) peer.fail(taskId, `Asked turn could not start: ${message.slice(0, 120)}`);
+      else answer.end(`(couldn't start that bot: ${message})`, false);
     }).catch((err) =>
       answer.end(`(couldn't start that bot: ${err instanceof Error ? err.message : String(err)})`, false),
     );

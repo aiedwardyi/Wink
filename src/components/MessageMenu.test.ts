@@ -201,7 +201,7 @@ function stubSelection(text: string, inRange: boolean) {
   const node = document.createTextNode(text);
   const like: SelectionLike = {
     isCollapsed: false, rangeCount: 1, anchorNode: node,
-    toString: () => text, getRangeAt: () => ({ isPointInRange: () => inRange }),
+    toString: () => text, getRangeAt: () => Object.assign(document.createRange(), { isPointInRange: () => inRange }),
   };
   // SAFETY: the menu only reads the SelectionLike slice mocked above.
   const sel = like as Selection;
@@ -299,6 +299,8 @@ describe("message menu in 1:1 chats", () => {
   it("opens a bot menu with quick reactions, Reply and Copy", async () => {
     const host = await mountChat(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin')).toBeNull();
+    expect(host.querySelector('[data-mid="b1"] .lucide-copy')?.parentElement?.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+    expect(host.querySelector('[data-mid="u1"] .lucide-play')).toBeNull();
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin-off')).toBeNull();
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
 
@@ -637,6 +639,8 @@ describe("message menu in rooms", () => {
   it("opens a bot menu with reactions, Pin, Reply and Copy", async () => {
     const host = await mountRoom(members, room([userMsg("u1", "hi all"), roomBot("b1", "room hello")]));
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin')).toBeNull();
+    expect(host.querySelector('[data-mid="b1"] .lucide-copy')?.parentElement?.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+    expect(host.querySelector('[data-mid="u1"] .lucide-play')).toBeNull();
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin-off')).toBeNull();
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
 
@@ -722,34 +726,10 @@ describe("message menu in rooms", () => {
     expect(storeMessage("thread-g", "b1")?.reactions).toEqual([{ emoji: "😂", by: "user" }]);
   });
 
-  it("takes a room line home under its author without posting to the room", async () => {
-    const host = await mountRoom(members, room([roomBot("b1", "ship Friday")]));
-    const calls = vi.mocked(fetch).mock.calls;
-    const before = calls.length;
-    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/notes-home"
-      ? Response.json({ botId: "m1", threadId: "notes-1" })
-      : new Response("{}", { status: 404 }));
-    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
-    const row = messageMenu()!.querySelector<HTMLButtonElement>("[data-menu-take-home]")!;
-    expect(row.textContent).toBe(en["chat.takeNotesHome"]);
-    await act(async () => { row.click(); });
-    const sent = calls.slice(before);
-    const take = sent.find(([url]) => String(url) === "/api/notes-home")!;
-    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "b1" });
-    expect(sent.some(([url, init]) => String(url).startsWith("/api/groups/") && init?.method === "POST")).toBe(false);
-  });
-
-  it("takes a Reply home by its id, so the server reads who it replied to", async () => {
+  it.each(["b1", "u1"])("omits Take notes home from a group message or reply (%s)", async id => {
     const host = await mountRoom(members, room([roomBot("b1", "ship Friday"), { ...userMsg("u1", "adada"), replyToId: "b1" }]));
-    const calls = vi.mocked(fetch).mock.calls;
-    const before = calls.length;
-    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/notes-home"
-      ? Response.json({ botId: "m1", threadId: "notes-1" })
-      : new Response("{}", { status: 404 }));
-    await rightClick(host.querySelector('[data-mid="u1"] [data-orbit-message-content]')!);
-    await act(async () => { messageMenu()!.querySelector<HTMLButtonElement>("[data-menu-take-home]")!.click(); });
-    const take = calls.slice(before).find(([url]) => String(url) === "/api/notes-home")!;
-    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "u1" });
+    await rightClick(host.querySelector(`[data-mid="${id}"] [data-orbit-message-content]`)!);
+    expect(messageMenu()!.querySelector("[data-menu-take-home]")).toBeNull();
   });
 });
 
@@ -762,7 +742,7 @@ describe("message menu on touch", () => {
   const copyButton = () => document.querySelector("[data-select-copy]");
 
   function stubTouchScreen() {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   }
 
@@ -827,7 +807,7 @@ describe("message menu on touch", () => {
     expect(menu).not.toBeNull();
     expect(menuReactions().map((b) => b.querySelector("[data-emoji]")?.getAttribute("data-emoji"))).toEqual([...QUICK_REACTIONS]);
     expect(menu.querySelector("[data-menu-expand]")).not.toBeNull();
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Play", "Select text"]);
     expect(menu.lastElementChild?.hasAttribute("data-menu-select")).toBe(true);
     expect(menu.style.top).toBe("120px");
     expect(menu.style.left).toBe("100px");
@@ -859,7 +839,7 @@ describe("message menu on touch", () => {
     const host = await mountChat(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
     stubTouchScreen();
     await hold(content(host, "b1"));
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Play", "Select text"]);
     await act(async () => { document.querySelector("[data-menu-pin]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(pinnedChatId()).toBe("b1");
     expect(messageMenu()).toBeNull();
@@ -919,7 +899,7 @@ describe("message menu on touch", () => {
     expect(messageMenu()?.querySelector("[data-menu-select]")?.textContent).toBe("Select text");
     await tapOutside();
     await hold(content(host, "u1"));
-    expect(labels("button")).toEqual(["Pin message", "Reply", "Take notes home", "Copy", "Select text"]);
+    expect(labels("button")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
   });
 
   it("opens nothing on a quick tap, a moving finger, a scroll or a second finger", async () => {
@@ -1278,7 +1258,7 @@ describe("message menu on touch", () => {
     const host = await mountChat(bot([userMsg("u1", "mine"), botMsg("b1", "hello")]));
     stubTouchScreen();
     await hold(content(host, "b1"));
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["메시지 고정", "답장", "복사", "텍스트 선택"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["메시지 고정", "답장", "복사", "재생", "텍스트 선택"]);
     await tapOutside();
     await hold(content(host, "u1"));
     expect(labels("button")).toEqual(["메시지 고정", "답장", "복사", "텍스트 선택"]);

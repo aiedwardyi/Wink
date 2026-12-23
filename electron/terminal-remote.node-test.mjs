@@ -162,16 +162,14 @@ test("open gives the probe and push 12 s together", async () => {
   assert.deepEqual(timeouts, [12_000, 7_000]);
 });
 
-test("open warns on low memory and refuses another account or a bad folder", async () => {
+test("open refuses another account, a host short of memory, or a bad folder", async () => {
   const wrong = probeSsh({ free: 8 * GB, hash: "", account: "dad@example.com" });
   await assert.rejects(createRemoteHosts({ hosts: async () => HOSTS, ssh: wrong.ssh }).open({ name: "work", command: "claude", slot: { port: 40123, starting: 0 } }), /claude on work is signed in to another account/);
   assert.equal(wrong.calls.length, 1);
 
   const low = probeSsh({ free: 2.6 * GB, hash: "", account: "me@example.com" });
   const remote = createRemoteHosts({ hosts: async () => HOSTS, ssh: low.ssh });
-  const warnings = [];
-  await remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 1 }, warn: message => warnings.push(message) });
-  assert.match(warnings[0], /Low memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
+  await assert.rejects(remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 1 } }), /Not enough free memory on work \(2\.6 GB free, 2\.7 GB needed\)/);
   await remote.open({ name: "work", command: "claude", slot: { port: 40123, starting: 0 } });
 
   const none = probeSsh({ free: 8 * GB, hash: "", account: "me@example.com" });

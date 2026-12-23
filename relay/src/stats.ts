@@ -81,7 +81,7 @@ export class StatsStore {
   }
 
   /** Keeps the events this build knows; an unknown one is dropped and counted, never stored. */
-  submit(raw: unknown): Promise<StatsReply> {
+  submit(raw: unknown, country?: string): Promise<StatsReply> {
     const parsed = statsEnvelopeSchema.safeParse(raw);
     if (!parsed.success) return Promise.resolve(BAD);
     const { events: sent, batch, id, ...rest } = parsed.data;
@@ -92,7 +92,7 @@ export class StatsStore {
     if (events.length === 0) return Promise.resolve(UNKNOWN);
     const rejected = sent.length - events.length;
     // LINE_RE reads batch and id back from the start of the line.
-    const line = `${JSON.stringify({ batch, id, ...rest, ...(rejected > 0 ? { rejected } : {}), events })}\n`;
+    const line = `${JSON.stringify({ batch, id, ...rest, country, rejected: rejected || undefined, events })}\n`;
     const bytes = Buffer.byteLength(line);
     return this.serial(async (): Promise<StatsReply> => {
       const day = await this.today();

@@ -12,6 +12,8 @@ import { AskChoices, ChoiceRows, useChoiceFocusAcrossWidth } from "./PendingQues
 export function AskUserRecord({
   message,
   transcript,
+  activeLeafId = null,
+  hasMore,
   askerName,
   pinned = false,
   onPick,
@@ -19,6 +21,8 @@ export function AskUserRecord({
   message: Message;
   /** the chat's messages, to see whether it was answered or asked again */
   transcript: readonly Message[];
+  activeLeafId?: string | null;
+  hasMore?: boolean;
   askerName?: string;
   /** the composer pins this question, so the record need not repeat it */
   pinned?: boolean;
@@ -31,7 +35,7 @@ export function AskUserRecord({
   useChoiceFocusAcrossWidth(phone, record);
   const card = message.card;
   if (!card) return null;
-  const status = askUserStatus(transcript, message);
+  const status = askUserStatus(transcript, message, activeLeafId, hasMore);
   const waiting = status.state === "waiting";
   if (waiting && pinned) return null;
   return (

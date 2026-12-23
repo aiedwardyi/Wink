@@ -40,17 +40,44 @@ export function liveGeneration(voice: LiveVoice = LIVE_VOICE) {
 }
 export const LIVE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 
+export const SAME_BOT_SEND_PREFIX = "same-bot-";
+export const OPENAI_SEND_PREFIX = "openai-";
+
+export type VoiceAnswer = {
+  botId: string;
+  threadId: string;
+  callId: string;
+  sendId: string;
+  questionId: string;
+  turnId: string;
+  answerIds: string[];
+  answerHash: string;
+  /** Proven by the turn itself, for an engine that does not mark its final text. */
+  byTurn?: true;
+  /** Where the final step starts in a row that also holds the lines said before it. */
+  answerFrom?: number;
+};
+
+/** What a spoken request came to when its answer is not read out. `moving`: another account or AI is taking it over, or its question card is about to appear, so the outcome is still to come. */
+export type VoiceOutcome = Pick<VoiceAnswer, "botId" | "threadId" | "callId" | "sendId"> & {
+  outcome: "chat" | "question" | "failed" | "stopped" | "limit" | "moving";
+};
+
+export function voiceAnswerContent(sendId: string, parts: readonly string[]) {
+  return JSON.stringify([sendId, ...parts]);
+}
+
 export const CALL_ID = /^c-[0-9a-f]{12}$/;
 
 /** Who answers a 1:1 call: the Gemini voice with its own brief, or the bot itself with the voice only reading its replies. */
 export const CALL_ANSWERS = ["gemini", "bot"] as const;
 export type CallAnswer = (typeof CALL_ANSWERS)[number];
 
-/** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
-export type CallTag = { id: string; voice?: true; notice?: true; unheard?: true; order?: true; ask?: true; sameBot?: true; messageId?: string; ms?: number; summary?: string };
+/** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `quiet` its reason for ending a quiet call, `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
+export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string };
 export type CallRoom = { id: string; kind: "host" | "joined" };
 /** `unheard`: a voice line the phone would not sound. */
-export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true };
+export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true };
 const OPEN_MARKERS = ["no speech", "pause", "silence", "noise", "instruction"];
 
 /** Model markers are never speech, including a marker left open at the end of a chunk. */
@@ -102,7 +129,7 @@ export const LIVE_TOOLS = [
 
 /** Said on the call: never a turn's input, reply or unread. Orders and asks are real sends. */
 export function isVoiceLine(row: { call?: CallTag }): boolean {
-  return Boolean(row.call && !row.call.order && !row.call.ask && !row.call.sameBot);
+  return Boolean(row.call && !row.call.order && !row.call.ask);
 }
 
 /** Leads a voice line wherever it is replayed to a model: the voice checked nothing. */

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -41,5 +41,7 @@ it("reads persisted promo marks for the exact base, added and credit account", (
 });
 
 it("keeps the localized promo note keyed to the sent message", () => {
-  expect(en["errors.codexPromo"]).toBe(CODEX_PROMO_MESSAGE);
+  expect(en["errors.codexPromo"]).toBeTruthy();
+  const paneNote = readFileSync(new URL("../src/lib/pane-note.ts", import.meta.url), "utf8");
+  expect(paneNote).toContain(CODEX_PROMO_MESSAGE);
 });

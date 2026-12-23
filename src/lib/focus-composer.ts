@@ -75,14 +75,7 @@ export function focusComposer(doc: Document = document, target?: HTMLTextAreaEle
     const composers = [...doc.querySelectorAll<HTMLTextAreaElement>("[data-orbit-composer]:not(:disabled), [data-team-room] textarea:not(:disabled)")];
     composer = composers.find((candidate) => candidate.getClientRects().length > 0) ?? composers[0];
   }
-  if (!composer) {
-    // The new chat's message box lives inside its own page. Only the chat on screen may take the cursor.
-    const box = target === undefined && doc.querySelector<HTMLIFrameElement>("iframe[data-t3-screen]:not([inert])")
-      ?.contentDocument?.querySelector<HTMLElement>('[data-testid="composer-editor"]');
-    if (!box) return false;
-    box.focus({ preventScroll: true });
-    return true;
-  }
+  if (!composer) return false;
 
   const start = composer.selectionStart;
   const end = composer.selectionEnd;
@@ -129,6 +122,16 @@ export function shouldFocusComposerOnTranscriptClick(
   return !blocker || blocker === container;
 }
 
+export function focusComposerIfAllowed(doc: Document, options: FocusComposerOptions): boolean {
+  return !composerNeedsTap(doc) &&
+    !isDialogActive(doc) &&
+    !isSettingsActive(doc, options.settingsOpen) &&
+    !isTerminalActive(doc, options.terminalOpen) &&
+    !isSearchActive(doc) &&
+    !isSidebarNavigationActive(doc, options.activatedElement) &&
+    focusComposer(doc, options.composer);
+}
+
 let scheduledFrame: number | null = null;
 
 export function focusComposerOnActivation(options: FocusComposerOptions = {}): void {
@@ -147,14 +150,6 @@ export function focusComposerOnActivation(options: FocusComposerOptions = {}): v
 
   scheduledFrame = raf(() => {
     scheduledFrame = null;
-    if (
-      composerNeedsTap(doc) ||
-      isDialogActive(doc) ||
-      isSettingsActive(doc, options.settingsOpen) ||
-      isTerminalActive(doc, options.terminalOpen) ||
-      isSearchActive(doc) ||
-      isSidebarNavigationActive(doc, options.activatedElement) ||
-      !focusComposer(doc, options.composer)
-    ) onDeclined?.();
+    if (!focusComposerIfAllowed(doc, options)) onDeclined?.();
   });
 }

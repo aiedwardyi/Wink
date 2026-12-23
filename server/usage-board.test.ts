@@ -60,6 +60,18 @@ function setup() {
 }
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+it("keeps both Gemini accounts and their own readings when Main changes", async () => {
+  const s = setup();
+  s.setRows(s.rows().map((row) => ({ ...row, driverKind: "antigravityAgent", of: "agy", id: row.existing ? "agy" : added })));
+  s.main(added);
+  s.accept("agy", report(10));
+  s.accept(added, report(60));
+  const board = await s.board.read();
+  expect(board.engines).toMatchObject([{ engine: "gemini", mainId: added, accounts: [
+    { id: "agy", main: false, windows: [{ usedPercent: 10 }, {}] }, { id: added, main: true, windows: [{ usedPercent: 60 }, {}] },
+  ] }]);
+});
+
 it("publishes promo mark changes even when sign-in and generation stay the same", async () => {
   const f = setup();
   f.setRows([{ id: "codex", of: "codex", driverKind: "codex", generation: 0, existing: true, state: "ready" }]);

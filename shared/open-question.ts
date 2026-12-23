@@ -4,6 +4,7 @@ import { isVoiceLine, type CallTag } from "./live-call.ts";
 
 interface Row {
   id?: string;
+  parentId?: string | null;
   role: string;
   kind: string;
   text?: string;
@@ -11,7 +12,7 @@ interface Row {
   author?: { kind: string };
   call?: CallTag;
   answersCard?: string;
-  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean };
+  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; answeredBy?: string; dismissed?: boolean };
 }
 
 export type AskState<T extends Row = Row> =
@@ -30,9 +31,14 @@ export function isAskUserCard(message: Row): boolean {
   return message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
 }
 
-/** Only what the person sent closes a question: not pane notes, peers, bots or team room people. */
+/** A row a webhook or GitHub start saved: a user row with words from outside, never the owner's own typing. */
+export function webhookWork(row: object): boolean {
+  return "webhook" in row && row.webhook === true;
+}
+
+/** Only what the person sent closes a question: not pane notes, peers, bots, outside events or team room people. */
 export function isSentByPerson(message: Row): boolean {
-  return message.role === "user" && message.kind === "text" && !message.from && (!message.author || message.author.kind === "host");
+  return message.role === "user" && message.kind === "text" && !webhookWork(message) && !message.from && (!message.author || message.author.kind === "host");
 }
 
 /** A call's transcript line is not an answer: only what went to the bot is. */
@@ -70,7 +76,7 @@ const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.bo
  * an older card closes as the person types past it or a newer card arrives. */
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
  * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
-export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState<T>> {
+export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false, saw?: (reply: T, card: T) => boolean): Map<T, AskState<T>> {
   const states = new Map<T, AskState<T>>();
   const asked: T[] = [];
   let open: T[] = [];
@@ -99,7 +105,8 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     }
     if (!answersQuestion(message)) continue;
     const text = message.text ?? "";
-    if (message.answersCard) {
+    // A merge saves an empty link when this line answered no question on its own branch.
+    if (message.answersCard !== undefined) {
       const card = open.find((candidate) => candidate.id === message.answersCard);
       if (card) {
         const prefix = answerPrefix(card);
@@ -107,19 +114,20 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       }
       continue;
     }
-    const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
+    const seen = (card: T) => !saw || saw(message, card);
+    const quoted = text.startsWith("Re: “") ? asked.findLast((card) => seen(card) && text.startsWith(answerPrefix(card))) : undefined;
     if (quoted) {
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
     // an answer to a card above these rows answers nothing here
     if (cut && QUOTED.test(text)) continue;
-    const latest = asked.at(-1);
+    const latest = asked.findLast(seen);
     if (latest?.card!.options?.includes(text.trim())) {
       if (open.includes(latest)) answer(latest, text, message);
       continue;
     }
-    const top = open.at(-1);
+    const top = open.findLast(seen);
     if (top && (!top.card!.staysOpen || !top.card!.options?.length)) answer(top, text, message);
   }
   // replayed as if open, an answered card keeps the lines it held, so its patch settles no other question
@@ -132,6 +140,110 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     states.set(card, { state: "answered", reply });
   }
   return states;
+}
+
+/** Replay each branch on its own. A linked answer can land anywhere in the thread. */
+function threadAskStates<T extends Row>(messages: readonly T[], cut = false, links = messages): Map<T, AskState<T>> {
+  if (!messages.some(isAskUserCard)) return new Map();
+  const branched = messages.some((row, i) => i > 0 && row.parentId !== undefined && row.parentId !== messages[i - 1]!.id);
+  const states = branched ? new Map<T, AskState<T>>() : askStates(messages, messages.length, undefined, cut);
+  if (branched) {
+    const order = new Map(messages.map((row, i) => [row, i]));
+    const byId = new Map(messages.map((row) => [row.id, row]));
+    const parent = new Map<T, T>();
+    const tips = new Set(messages);
+    for (const [row, i] of order) {
+      const previous = row.parentId === undefined ? messages[i - 1] : row.parentId && byId.get(row.parentId);
+      if (previous) {
+        parent.set(row, previous);
+        tips.delete(previous);
+      }
+    }
+    for (const tip of tips) {
+      const path = new Set<T>();
+      for (let row: T | undefined = tip; row && !path.has(row); row = parent.get(row)) path.add(row);
+      const saw = (reply: T, card: T) => order.get(card)! < order.get(reply)!;
+      for (const [card, state] of askStates([...path].reverse(), path.size, undefined, cut, saw)) {
+        const prior = states.get(card);
+        if (!prior || prior.state === "waiting" || state.state === "answered") states.set(card, state);
+      }
+    }
+  }
+  const linked = new Map<string, T>();
+  for (const row of links) {
+    if (row.answersCard && answersQuestion(row) && !linked.has(row.answersCard)) linked.set(row.answersCard, row);
+  }
+  if (linked.size) for (const card of states.keys()) {
+    const by = card.id && linked.get(card.id);
+    if (!by || card.card?.dismissed) continue;
+    const reply = firstLine(shownAnswer(by));
+    if (!card.card?.answered || firstLine(card.card.answered) === reply) states.set(card, { state: "answered", reply, by });
+  }
+  return states;
+}
+
+export function selectedAskStates<T extends Row>(messages: readonly T[], path?: readonly T[], cut = false, targetId?: string) {
+  const discarded = new Map<string, T[]>();
+  if (!path?.length || path.length === messages.length || !messages.some(isAskUserCard)) {
+    return { states: threadAskStates(messages, cut), discarded };
+  }
+  const active = new Set(path);
+  const byId = new Map(messages.map(row => [row.id, row]));
+  const siblings: T[] = [];
+  for (const row of messages) {
+    if (!row.answersCard || active.has(row) || !answersQuestion(row)) continue;
+    const asked = byId.get(row.answersCard);
+    if (!asked || !active.has(asked)) continue;
+    // An explicit link from a sibling still answers a side question.
+    const seen = new Set<T>();
+    let parent = row.parentId && byId.get(row.parentId);
+    while (parent && parent !== asked && !seen.has(parent)) {
+      seen.add(parent);
+      parent = parent.parentId && byId.get(parent.parentId);
+    }
+    if (parent !== asked) siblings.push(row);
+    else {
+      const replies = discarded.get(row.answersCard) ?? [];
+      replies.push(row);
+      discarded.set(row.answersCard, replies);
+    }
+  }
+  // Keep arrival order so a parent inserted by sync cannot claim an earlier typed reply.
+  const rows = messages.filter(row => active.has(row)).map(row => {
+    const card = row.card;
+    if (!card?.answered || !row.id) return row;
+    const source = card.answeredBy && byId.get(card.answeredBy);
+    const inactive = card.answeredBy ? source && !active.has(source)
+      : discarded.get(row.id)?.some(reply => firstLine(shownAnswer(reply)) === firstLine(card.answered!));
+    return inactive ? { ...row, card: { ...card, answered: undefined, answeredBy: undefined } } : row;
+  });
+  const states = threadAskStates(rows, cut, siblings.length ? [...rows, ...siblings] : rows);
+  // A single active card already includes sibling answers and discarded edits.
+  // Only off-path cards need the replay from every branch tip below.
+  const target = targetId && byId.get(targetId);
+  if (target && active.has(target)) return { states, discarded };
+  if (messages.some(row => !active.has(row) && isAskUserCard(row))) {
+    // Edit and Retry replace a user line with a sibling. Retire its free-text
+    // prompt on the new version without treating the edit as an answer.
+    const revisions = new Map(path.filter(answersQuestion).map(row => [row.parentId, row]));
+    for (const [card, state] of threadAskStates(messages, cut)) {
+      if (active.has(card)) continue;
+      states.set(card, state);
+      if (state.state !== "waiting" || card.card?.options?.length) continue;
+      const seen = new Set<T>();
+      let row: T | undefined = card;
+      while (row && !active.has(row) && !seen.has(row)) {
+        seen.add(row);
+        const edit = revisions.get(row.parentId);
+        if (edit && answersQuestion(row) && messages.indexOf(edit) > messages.indexOf(card)) {
+          states.set(card, { state: "superseded" });
+          break;
+        }
+        row = row.parentId ? byId.get(row.parentId) : undefined;
+      }
+    }
+  }
+  return { states, discarded };
 }
 
 /** The chat's newest waiting ask_user card, if any. */

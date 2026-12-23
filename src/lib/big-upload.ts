@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { holdReload } from "./reload-hold.js";
 import { shrunkPicture } from "./shrink-image.js";
+import { screenLock } from "./screen-lock.js";
 
 const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
@@ -77,41 +78,6 @@ async function fail(response: Response): Promise<never> {
 
 function done(body: Progress, file: UploadFile): UploadDone {
   return { path: body.path ?? "", name: body.name ?? file.name, size: body.size ?? file.size, type: body.type ?? file.type };
-}
-
-/** Keeps the screen on while bytes move; the lock drops whenever the page hides. */
-function screenLock() {
-  let lock: WakeLockSentinel | null = null;
-  let asking = false;
-  let off = false;
-  const take = () => {
-    if (off || asking || (lock && !lock.released)) return;
-    if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
-    asking = true;
-    navigator.wakeLock.request("screen").then(
-      (next) => {
-        asking = false;
-        if (off) {
-          void next.release().catch(() => {});
-          return;
-        }
-        if (lock && lock !== next) void lock.release().catch(() => {});
-        lock = next;
-        next.addEventListener("release", () => {
-          if (lock === next) lock = null;
-        });
-      },
-      () => (asking = false),
-    );
-  };
-  take();
-  return {
-    take,
-    release: () => {
-      off = true;
-      void lock?.release().catch(() => {});
-    },
-  };
 }
 
 export function startUpload(file: UploadFile, options: UploadOptions = {}): Promise<UploadDone> {
@@ -238,6 +204,8 @@ export type UploadJob = {
   phase: "queued" | UploadPhase | "failed" | "done";
   /** Why it failed, in words the user reads. */
   error?: UploadErrorKey;
+  /** It failed because the PC did not answer, not because the PC refused it. */
+  unreachable?: boolean;
   result?: UploadDone;
   controller: AbortController;
   /** Stores the finished chip in its draft before the reload hold lets go. */
@@ -308,7 +276,8 @@ function start(id: string, job: UploadJob) {
       (err) => {
         if (job.controller.signal.aborted) return;
         const changed = err instanceof DOMException && err.name === "NotReadableError";
-        setJob(id, { phase: "failed", error: err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : "composer.uploadFailed" });
+        const unreachable = err instanceof TypeError || (err instanceof UploadError ? err.key === "composer.uploadNoAnswer" : err instanceof Error && "status" in err && [502, 503, 504].includes(Number(err.status)));
+        setJob(id, { phase: "failed", unreachable, error: err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : "composer.uploadFailed" });
       },
     )
     .finally(() => {

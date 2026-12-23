@@ -28,13 +28,6 @@ const group = (label: string) => host.querySelector(`[role="radiogroup"][aria-la
 const chosen = (label: string) => group(label)?.querySelector('[aria-checked="true"]')?.textContent;
 const pick = (label: string, option: string) =>
   act(() => [...group(label)!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((el) => el.textContent === option)!.click());
-const modelButton = () => host.querySelector<HTMLButtonElement>("button[data-mi-model]")!;
-const modelMenu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Choose model"]:not([data-closing])');
-const openModels = () => {
-  expect(modelButton()).toBeTruthy();
-  act(() => modelButton().click());
-  return [...modelMenu()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-};
 const mount = async () => {
   await act(async () => root.unmount());
   host.innerHTML = "";
@@ -88,6 +81,20 @@ describe("benchmark hotkey", () => {
     expect(reached).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
     expect(tab()).toBe("Coding");
+  });
+
+  it("switches on Option+Shift+I in a text box on a Mac, unless this keyboard types something else there", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const box = document.body.appendChild(document.createElement("textarea"));
+    try {
+      box.focus();
+      expect(press(box, { key: "È" }).defaultPrevented).toBe(false);
+      expect(tab()).toBe("Intelligence");
+      press(box, { key: "ˆ" });
+      expect(tab()).toBe("Coding");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("leaves Alt+I and other chords alone", () => {
@@ -259,7 +266,7 @@ describe("cost tab", () => {
   it("shows input / output list price per 1M tokens", () => {
     for (let i = 0; i < 6; i++) press(window);
     expect(tab()).toBe("Cost");
-    const opus = [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes("Claude Opus 5.5"));
+    const opus = [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes("Claude Opus 5.6"));
     expect(opus?.textContent).toContain("$4 / $20");
     expect(host.textContent).toContain("List price per 1M tokens");
     expect(host.textContent).toContain("Ranked by the 7:2:1 blend");
@@ -318,7 +325,7 @@ describe("promo price on the cost tab", () => {
   });
 
   it("leaves a row with no next as one price", async () => {
-    expect(await costRow([2026, 10, 30], "Claude Opus 5.5")).toBe("Claude Opus 5.5$4 / $20");
+    expect(await costRow([2026, 10, 30], "Claude Opus 5.6")).toBe("Claude Opus 5.6$4 / $20");
   });
 
   it("keeps Korean dates whole on the Cost bars and on the Cost and Legal tooltips", async () => {
@@ -338,69 +345,26 @@ describe("promo price on the cost tab", () => {
 });
 
 describe("score vs cost", () => {
-  it("opens a named, scrollable model menu outside the card with provider logos and one check", () => {
-    const options = openModels();
-    const menu = modelMenu()!;
-    expect(menu.parentElement).toBe(document.body);
-    expect(modelButton().getAttribute("aria-label")).toBe("Choose model");
-    expect(modelButton().getAttribute("aria-controls")).toBe(menu.id);
-    expect(modelButton().getAttribute("aria-expanded")).toBe("true");
-    expect(menu.classList.contains("overflow-y-auto")).toBe(true);
-    expect(options.length).toBeGreaterThan(1);
-    for (const item of options) expect(item.querySelector("svg:not(.lucide-check)")).not.toBeNull();
-    expect(menu.querySelectorAll(".lucide-check")).toHaveLength(1);
-    expect(menu.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
-    const current = menu.querySelector('[aria-checked="true"]')!;
-    expect(current.querySelector(".lucide-check")).not.toBeNull();
-    expect(document.getElementById(modelButton().getAttribute("aria-describedby")!)?.textContent).toContain(current.textContent);
-    expect(document.activeElement).toBe(current);
-  });
-
-  it("navigates models, keeps Escape inside the menu and returns focus before Tab", () => {
-    const key = (key: string) => press(document.activeElement!, { key, code: key, altKey: false, shiftKey: false });
-    const options = openModels();
-    key("End");
-    expect(document.activeElement).toBe(options.at(-1));
-    key("Home");
-    expect(document.activeElement).toBe(options[0]);
-    key("ArrowDown");
-    expect(document.activeElement).toBe(options[1]);
-    key("ArrowUp");
-    expect(document.activeElement).toBe(options[0]);
-    const settings = vi.fn();
-    window.addEventListener("keydown", settings);
-    try {
-      expect(key("Escape").defaultPrevented).toBe(true);
-      expect(settings).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener("keydown", settings);
+  it("pairs the native model menu and its options with the theme's panel and ink colors", () => {
+    const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
+    expect(select.options.length).toBeGreaterThan(0);
+    for (const item of [select, ...select.options]) {
+      expect([...item.classList]).toEqual(expect.arrayContaining(["bg-panel", "text-ink"]));
     }
-    expect(modelMenu()).toBeNull();
-    expect(document.activeElement).toBe(modelButton());
-    key("ArrowDown");
-    expect(modelMenu()).not.toBeNull();
-    expect(key("Tab").defaultPrevented).toBe(false);
-    expect(modelMenu()).toBeNull();
-    expect(document.activeElement).toBe(modelButton());
   });
 
   it("shows the model rank only for its best effort and highlights the selected series", () => {
-    const model = openModels().find((item) => item.textContent === "GPT-6.3 Astra")!;
-    act(() => model.focus());
-    press(model, { key: "Enter", code: "Enter", altKey: false, shiftKey: false });
-    expect(modelMenu()).toBeNull();
-    expect(document.activeElement).toBe(modelButton());
-    expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe("gpt-6.3-astra:max");
-    const selected = openModels().find((item) => item.getAttribute("aria-checked") === "true");
-    expect(selected?.textContent).toBe("GPT-6.3 Astra");
-    expect(document.activeElement).toBe(selected);
-    act(() => modelButton().click());
+    const model = host.querySelector<HTMLSelectElement>("[data-mi-model]")!;
+    act(() => {
+      model.value = "gpt-6.3-astra";
+      model.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     const details = () => host.querySelector("[data-mi-details]")!;
     const rank = details().textContent!.match(/#\d+/)?.[0];
     expect(rank).toBeTruthy();
     act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="medium"]')!.click());
     expect(details().textContent).not.toMatch(/#\d+/);
-    expect(details().querySelector("[data-mi-callout]")?.textContent).toContain("57.2");
+    expect(details().querySelector("[data-mi-callout]")?.textContent).toContain("53.7");
     expect(host.querySelector('[data-mi-stop="gpt-6.3-astra:medium"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector("[data-mi-effort][data-mi-selected]")?.getAttribute("data-mi-effort")).toBe("gpt-6.3-astra");
     act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="max"]')!.click());
@@ -434,12 +398,12 @@ describe("score vs cost", () => {
         const grok = host.querySelector<SVGElement>('[aria-label="Grok 4.7 default"]')!;
         act(() => grok.focus());
         const tip = host.querySelector('[role="tooltip"]')?.textContent;
-        expect(tip).toContain("86.9");
-        expect(tip).toContain("82.1-89.5");
+        expect(tip).toContain("86.7");
+        expect(tip).toContain("83.7-89.1");
         expect(tip).toContain("$0.13");
-        expect(tip).not.toContain("86.9%");
+        expect(tip).not.toContain("86.7%");
         pick(chart, locale === "en" ? "Ranked" : "순위");
-        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(12);
+        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(11);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -449,10 +413,10 @@ describe("score vs cost", () => {
   it("plots Intelligence with committed run costs without layout fixtures", async () => {
     MODEL_INDEX_ENTRIES.forEach((entry, i) => { entry.cost = savedCosts[i]; });
     await mount();
-    const opus = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "intelligence" && entry.model === "claude-opus-5-5" && entry.effort === "max")!;
+    const opus = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "intelligence" && entry.model === "claude-opus-5-6" && entry.effort === "max")!;
     expect(opus.cost).toBeGreaterThan(0);
     expect(chosen("Chart")).toBe("Score vs Cost");
-    expect(host.querySelector('[aria-label="Claude Opus 5.5 max"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Claude Opus 5.6 max"]')).not.toBeNull();
     expect(host.textContent).toContain("Cost per task, AA Intelligence Index");
     expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
   });
@@ -467,20 +431,20 @@ describe("score vs cost", () => {
   });
 
   it("plots priced rows and keeps unpriced scores and tooltips available in Ranked", async () => {
-    const low = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-5" && row.effort === "low")!;
-    const max = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-5" && row.effort === "max")!;
+    const low = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-6" && row.effort === "low")!;
+    const max = MODEL_INDEX_ENTRIES.find((row) => row.index === "intelligence" && row.model === "claude-opus-5-6" && row.effort === "max")!;
     const costs = [low.cost, max.cost];
     low.cost = undefined;
     max.cost = 1.25;
     try {
       await mount();
       expect(chosen("Chart")).toBe("Score vs Cost");
-      const priced = host.querySelector<SVGElement>('[aria-label="Claude Opus 5.5 max"]')!;
+      const priced = host.querySelector<SVGElement>('[aria-label="Claude Opus 5.6 max"]')!;
       act(() => priced.focus());
       expect(host.querySelector('[role="tooltip"]')?.textContent).toContain("Cost per task$1.25");
       expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
       pick("Chart", "Ranked");
-      const unpriced = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Opus 5.5low"))!;
+      const unpriced = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Opus 5.6low"))!;
       expect(unpriced).toBeDefined();
       act(() => unpriced.focus());
       const tip = host.querySelector('[role="tooltip"]')?.textContent ?? "";
@@ -502,7 +466,7 @@ describe("score vs cost", () => {
 
   it("plots each effort at its own cost to run, not one list price", () => {
     const x = (effort: string) =>
-      host.querySelector(`[aria-label="Claude Opus 5.5 ${effort}"]`)?.closest<HTMLElement>("[data-mi-move]")?.style.transform.match(/translate\(([\d.]+)px/)?.[1];
+      host.querySelector(`[aria-label="Claude Opus 5.6 ${effort}"]`)?.closest<HTMLElement>("[data-mi-move]")?.style.transform.match(/translate\(([\d.]+)px/)?.[1];
     const xs = ["low", "medium", "high", "xhigh", "max"].map(x);
     expect(xs.every(Boolean), xs.join()).toBe(true);
     expect(new Set(xs).size).toBe(5);
@@ -560,8 +524,8 @@ describe("score hover card", () => {
   });
 
   it("shows each effort's own cost per task over one shared price", () => {
-    const low = hoverTip("Claude Opus 5.5 low");
-    const max = hoverTip("Claude Opus 5.5 max");
+    const low = hoverTip("Claude Opus 5.6 low");
+    const max = hoverTip("Claude Opus 5.6 max");
     const cost = (tip: string) => tip.match(/Cost per task(\$[\d.]+)/)?.[1];
     expect(cost(low), low).toBeDefined();
     expect(cost(max), max).toBeDefined();
@@ -571,15 +535,15 @@ describe("score hover card", () => {
 
   it("names the coding benchmark and hides retired models", () => {
     pick("Benchmark", "Coding");
-    const terminal = hoverTip("Claude Opus 5.5 high");
+    const terminal = hoverTip("Claude Opus 5.6 high");
     expect(terminal).toMatch(/%Terminal-Bench/);
     expect(terminal).toContain("Cost per task");
     expect(terminal).not.toMatch(/95% CI|Harness/);
     pick("Coding Benchmark", "FrontierCode 2.0");
     expect(chosen("Chart")).toBe("Score vs Cost");
-    expect(hoverTip("Claude Opus 5.5 medium")).toContain("Cost per task$1.71");
+    expect(hoverTip("Claude Opus 5.6 medium")).toContain("Cost per task$1.39");
     pick("Chart", "Ranked");
-    expect(rowTip("Claude Opus 5.5medium")).toContain("33.1%FrontierCode 2.0");
+    expect(rowTip("Claude Opus 5.6medium")).toContain("52.9%FrontierCode 2.0");
     pick("Benchmark", "Design");
     expect(host.textContent).not.toContain("GPT-5.6 Terra");
   });
@@ -1032,11 +996,19 @@ describe("full screen chart", () => {
     };
     const mouse = (target: EventTarget, type: string, [clientX, clientY]: [number, number]) =>
       act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 })));
+    const FRAMES = ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] as const satisfies string[];
+    /** Runs the clock frame by frame, so React renders between frames as it does in a browser. */
+    const run = (ms: number, each?: () => void) => {
+      for (let at = 0; at < ms; at += 16) {
+        act(() => vi.advanceTimersByTime(16));
+        each?.();
+      }
+    };
     const zoomed = () => Number(svg().getAttribute("data-mi-zoom"));
-    const spot = (dot: SVGGElement) => dot.style.transform.match(/-?[\d.]+/g)!.map(Number) as [number, number];
+    const spot = (dot: SVGElement) => dot.style.transform.match(/-?[\d.]+/g)!.map(Number) as [number, number];
 
     it("zooms on the wheel, hides the tooltip, pans, and resets on double-click and index change", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: FRAMES });
       await rebuild(false, { width: 780, height: 330 });
       expect(button("Full Screen")).toBeNull();
       const dot = [...svg().querySelectorAll<SVGGElement>("[data-mi-point]")].find((el) => el.style.opacity === "1")!;
@@ -1045,7 +1017,7 @@ describe("full screen chart", () => {
       expect(host.querySelector('[role="tooltip"]')).not.toBeNull();
       expect(wheel(-300, [x, y], 1000).defaultPrevented).toBe(true);
       expect(host.querySelector('[role="tooltip"]')).toBeNull();
-      act(() => vi.advanceTimersByTime(200));
+      run(200);
       expect(zoomed()).toBeGreaterThan(1);
       expect(spot(dot)[0]).toBeCloseTo(x);
       expect(spot(dot)[1]).toBeCloseTo(y);
@@ -1060,7 +1032,7 @@ describe("full screen chart", () => {
       expect(zoomed()).toBe(1);
       expect(svg().querySelector("style")?.textContent).toContain("transform 0s");
       wheel(-300, [x, y], 2000);
-      act(() => vi.advanceTimersByTime(200));
+      run(200);
       expect(zoomed()).toBeGreaterThan(1);
       pick("Benchmark", "Coding");
       expect(zoomed()).toBe(1);
@@ -1074,20 +1046,20 @@ describe("full screen chart", () => {
       let old: [number, number];
 
       beforeEach(async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.useFakeTimers({ toFake: FRAMES });
         await rebuild(false, { width: 780, height: 330 });
         // happy-dom has no layout, so give the hit rect the box it has in a browser.
         hit().getBoundingClientRect = () => ({ left: Number(hit().getAttribute("x")), top: Number(hit().getAttribute("y")) }) as DOMRect;
         dot = badges().find((el) => el.style.opacity === "1")!;
         old = spot(dot);
         wheel(-300, [old[0] + 20, old[1]], 1000);
-        act(() => vi.advanceTimersByTime(40));
+        run(40);
       });
 
       it("opens no tooltip for a dot's old spot, then follows it to the new spot", () => {
         hover(hit(), old);
         expect(tooltip()).toBeNull();
-        act(() => vi.advanceTimersByTime(200));
+        run(200);
         expect(spot(dot)[0]).not.toBeCloseTo(old[0]);
         hover(hit(), spot(dot));
         expect(tooltip()).not.toBeNull();
@@ -1095,12 +1067,63 @@ describe("full screen chart", () => {
 
       it("keeps hover off through a drag that outlasts the wheel", () => {
         mouse(hit(), "mousedown", old);
-        act(() => vi.advanceTimersByTime(200));
+        run(200);
         hover(window, old);
         hover(hit(), old);
         expect(tooltip()).toBeNull();
         mouse(window, "mouseup", old);
       });
+    });
+
+    it("carries axis marks and names with the picture through slow wheel steps", async () => {
+      vi.useFakeTimers({ toFake: FRAMES });
+      await rebuild(false, { width: 780, height: 330 });
+      for (const benchmark of ["Intelligence", "Coding", "Design", "Security", "General Work", "Legal"]) {
+        pick("Benchmark", benchmark);
+        run(700);
+        const points = () => [...svg().querySelectorAll<SVGGElement>("[data-mi-point]")].filter((el) => el.style.opacity === "1");
+        const top = points().sort((a, b) => spot(a)[1] - spot(b)[1])[0]!;
+        const at = spot(top);
+        // Any two dots give the picture's place and size; an axis mark has to sit where they put its value.
+        const whole = (el: SVGGElement) => [Number(el.dataset.miX), Number(el.dataset.miY)] as const;
+        const view = () => {
+          const [a, ...rest] = points();
+          const b = rest.sort((p, q) => Math.abs(whole(q)[0] - whole(a!)[0]) - Math.abs(whole(p)[0] - whole(a!)[0]))[0];
+          if (!a || !b || Math.abs(whole(a)[0] - whole(b)[0]) < 0.02) return undefined;
+          const size = (spot(b)[0] - spot(a)[0]) / (whole(b)[0] - whole(a)[0]);
+          return { size, left: spot(a)[0] - whole(a)[0] * size };
+        };
+        const marks = () => new Map([...svg().querySelectorAll<SVGGElement>("g[data-mi-enter]")]
+          .filter((el) => el.querySelector("line[y1]") && el.style.opacity === "1").map((el) => [el.textContent!, spot(el)[0]]));
+        const start = view()!;
+        const values = new Map([...marks()].map(([text, x]) => [text, (x - start.left) / start.size]));
+        const names = () => new Map([...svg().querySelectorAll<SVGTextElement>("text[data-mi-x]")].map((el) => [el.textContent!, { shown: el.style.opacity === "1", at: spot(el) }]));
+        let before = names();
+        const gone = new Map<string, number>();
+        let frame = 0;
+        for (let step = 0; step < 6; step++) {
+          wheel(-100, [at[0], at[1]], 10_000 + step * 250);
+          run(250, () => {
+            frame++;
+            const now = view();
+            if (now) for (const [text, x] of marks()) {
+              const value = values.get(text);
+              if (value !== undefined) expect(Math.abs(x - now.left - value * now.size), `${benchmark} mark ${text}`).toBeLessThan(1);
+            }
+            const after = names();
+            for (const [name, { shown, at: [x, y] }] of after) {
+              const old = before.get(name)!;
+              if (shown && old.shown) expect(Math.hypot(x - old.at[0], y - old.at[1]), `${benchmark} name ${name}`).toBeLessThan(60);
+              if (!shown && old.shown) gone.set(name, frame);
+              if (shown && !old.shown && gone.has(name)) expect(frame - gone.get(name)!, `${benchmark} name ${name} blinks`).toBeGreaterThan(30);
+            }
+            before = after;
+          });
+        }
+        mouse(svg(), "dblclick", at);
+        run(400);
+        expect(zoomed()).toBe(1);
+      }
     });
 
     it("leaves the phone chart to the page scroll", async () => {
@@ -1131,12 +1154,22 @@ describe("model index provider marks", () => {
     expect(host.querySelector('circle[style*="--mi-other"]')).not.toBeNull();
   });
 
+  it("keeps the picker colors on the chart and unselected provider chips", async () => {
+    for (const [provider, color] of [["meta", "#0081fb"], ["xai", "#8b929c"]] as const) {
+      await act(async () => root.render(createElement("svg", null, createElement(PhoneBadge, { provider, r: 8 }))));
+      expect.soft(host.querySelector("g")!.style.getPropertyValue("--color-ink")).toBe(color);
+      await act(async () => root.render(createElement(ProviderChips, { providers: [provider], value: null, onChange: () => undefined, t })));
+      expect.soft(host.querySelector("svg")!.parentElement!.style.getPropertyValue("--color-ink")).toBe(color);
+    }
+  });
+
   it("contrasts ink marks with pressed chip backgrounds", async () => {
     for (const provider of ["openai", "xai", "meta"] as const) {
       await act(async () => root.render(createElement(ProviderChips, { providers: [provider], value: provider, onChange: () => undefined, t })));
       const chip = host.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
       const mark = chip.querySelector("svg")!;
       expect(chip.className).toContain("bg-ink");
+      if (provider === "meta") expect(mark.style.color).toBe("#0081fb");
       expect(mark.parentElement!.style.getPropertyValue("--color-ink")).toBe("var(--color-panel)");
     }
   });
@@ -1313,10 +1346,12 @@ describe("phone model index", () => {
     try {
       await rebuild();
       pick("Chart", "Chart");
-      const options = openModels();
-      expect(options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
-      act(() => options.find((item) => item.textContent === "GPT-6.3 Astra")!.click());
-      expect(host.querySelector("[data-mi-callout]")?.getAttribute("data-mi-callout")).toBe(`${model}:max`);
+      const select = host.querySelector<HTMLSelectElement>("select[data-mi-model]")!;
+      expect(select.options).toHaveLength(host.querySelectorAll("[data-mi-dot]").length);
+      act(() => {
+        select.value = model;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
       const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-mi-choice]")];
       expect(buttons().map((el) => el.dataset.miChoice)).toEqual(["low", "medium", "high", "xhigh", "max"]);
       for (const button of buttons().reverse()) {
@@ -1398,7 +1433,7 @@ describe("phone model index", () => {
   it("keeps a gap between two chart names so they never read as one", () => {
     const named = [
       { id: "gemini", text: "Gemini 4 Carbon", at: { x: 302, y: 251 } },
-      { id: "opus", text: "Opus 5.5", at: { x: 321, y: 246 } },
+      { id: "opus", text: "Opus 5.6", at: { x: 321, y: 246 } },
     ];
     const placed = placeNames(named, named.map((name) => name.at), { left: 34, top: 14, right: 380, bottom: 346 });
     const [a, b] = named.map(({ id, text }) => {
@@ -1551,7 +1586,7 @@ describe("chart layout", () => {
   it("keeps every phone connector longer than the label halo and the halo off the selection ring", () => {
     const bad: string[] = [];
     let drawn = 0;
-    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.5", "Opus 5.5", "Model Alpha"]) {
+    for (const text of ["Grok 4.7", "GPT-6 Luna", "Sonnet 5.6", "Opus 5.6", "Model Alpha"]) {
       const w = width(text, 12.5);
       // Dots near the top and bottom edges push ring spots back toward the dot.
       for (let y = 2; y <= 118; y += 2) {

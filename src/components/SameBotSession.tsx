@@ -7,12 +7,14 @@ import type { ActiveCall } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { GeminiLive } from "@/lib/live-call/gemini";
 import { SameBotCall } from "@/lib/live-call/same-bot";
+import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { sendInput } from "@/lib/usage-stats";
-import { post, publish, useAnswerSwitch, useCallEnd } from "./LiveCallBar";
+import { callPost, publish, useAnswerSwitch, useCallEnd, useCallEntry } from "./LiveCallBar";
 
 export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { state, dispatch } = useStore();
+  const entry = useCallEntry(bot.id);
   const target = useRef(bot);
   target.current = bot;
   /** The task each of this call's sends went to. */
@@ -20,16 +22,17 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
   const [live] = useState(() => {
     const audio = active.handoff?.audio ?? new CallAudio(active.sound);
     const call = new SameBotCall({
+      entry,
       botId: bot.id,
       engine: () => new GeminiLive(),
       audio,
-      post,
+      gate: new SileroGate(),
+      post: callPost(active),
       prefs: bot.call,
-      send: (text, sendId, unsent, callId) => {
+      send: (text, sendId, unsent) => {
         sentOn.current.set(sendId, target.current.threadId);
         sendInput("call");
-        dispatch({ type: "send", botId: target.current.id, text, threadId: target.current.threadId,
-          sendId, callId, onError: unsent, onRejected: unsent });
+        dispatch({ type: "send", botId: target.current.id, text, threadId: target.current.threadId, sendId, onError: unsent, onRejected: unsent });
       },
     });
     if (active.handoff?.muted) call.mute(true);
@@ -38,9 +41,9 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
   const moved = useAnswerSwitch(active, call, live.audio, snap);
-  const onEnd = useCallEnd(active, snap);
+  const onEnd = useCallEnd(active, call, snap);
   const mounted = useRef(false);
-  const configured = Boolean(state.config?.gemini?.configured);
+  const { configured } = entry.current;
   const messages = visibleMessages(bot);
 
   useEffect(() => {
@@ -86,9 +89,9 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
     call.observe({ busy: Boolean(bot.busy), messages });
   }, [bot.busy, call, messages]);
 
-  // The reply to a send made on a task he has since left never reaches the chat on screen: read it from that task.
+  // A reply can settle while the chat still says busy or after a task switch.
   useEffect(() => watchTurns((threadId) => {
-    if (threadId === target.current.threadId || ![...sentOn.current.values()].includes(threadId)) return;
+    if (![...sentOn.current.values()].includes(threadId)) return;
     void api(`/api/threads/${threadId}/messages?limit=200`).then((page: { messages?: Message[] }) => Array.isArray(page?.messages) && call.settle(page.messages), () => {});
   }), [call]);
 

@@ -18,6 +18,7 @@ vi.mock("./DeviceSwitcher", async (original) => ({
   useDevices: () => [devices, async () => undefined, true] as const,
 }));
 
+import * as stats from "@/lib/usage-stats";
 import { UpdatesRow } from "./SettingsModal";
 
 applyLocale("en");
@@ -47,4 +48,8 @@ it("keeps the plain label on the PC itself", async () => {
   Object.defineProperty(window, "ogb", { value: { updater: { check: async () => undefined, download: async () => undefined, install: async () => undefined, onState: () => () => {} } }, configurable: true });
   await render();
   expect(host.querySelector("button")!.textContent).toBe("Restart and Install");
+  const press = vi.spyOn(stats, "trackButton");
+  await act(async () => host.querySelector("button")!.click());
+  expect(press).toHaveBeenCalledExactlyOnceWith("update-install", "2.0.0");
+  press.mockRestore();
 });

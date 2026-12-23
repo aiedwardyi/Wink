@@ -35,18 +35,30 @@ type Drag = {
 const TAP_ENTER_PX = 32;
 const FLICK_STILL_MS = 100;
 
+/** Over an animated theme only a tapped chat's parts fade in: the painting is up already, and fading it would show the bare page.
+ *  They do not slide, because the scene calms itself under the text column where it stands in this frame. */
+function partsOverScene(stage: HTMLElement): Element[] | undefined {
+  const scene = stage.querySelector("main[data-scene] > [data-chat-scene]");
+  return scene ? [...scene.parentElement!.children].filter((part) => part !== scene) : undefined;
+}
+
 function settle(stages: (HTMLElement | null | undefined)[], from: number, to: number, opacity = 1) {
   const animations: Animation[] = [];
   for (const stage of stages) {
     if (!stage) continue;
     stage.style.transform = to ? `translateX(${to}px)` : "";
-    if (reducedMotion() || typeof stage.animate !== "function") continue;
-    animations.push(stage.animate(
-      [{ transform: `translateX(${from}px)`, opacity }, { transform: `translateX(${to}px)`, opacity: 1 }],
-      { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING },
-    ));
+    const animation = slide(stage, from, to, opacity);
+    if (animation) animations.push(animation);
   }
   return animations;
+}
+
+function slide(node: Element, from: number, to: number, opacity: number) {
+  if (reducedMotion() || !("animate" in node)) return;
+  return node.animate(
+    [{ transform: `translateX(${from}px)`, opacity }, { transform: `translateX(${to}px)`, opacity: 1 }],
+    { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING },
+  );
 }
 
 export type PhoneSwipePeek = { from: string; id: string; step: SwipeStep };
@@ -90,7 +102,14 @@ export function usePhoneSwipe(
     }
     const ids = latest.current.order();
     const dir = Math.sign(ids.indexOf(botId) - ids.indexOf(from));
-    settle([el, rider?.current], ids.includes(from) && ids.includes(botId) ? dir * TAP_ENTER_PX : 0, 0, 0);
+    const parts = partsOverScene(el);
+    if (!parts) {
+      settle([el, rider?.current], ids.includes(from) && ids.includes(botId) ? dir * TAP_ENTER_PX : 0, 0, 0);
+      return;
+    }
+    settle([rider?.current], 0, 0, 0);
+    el.style.transform = "";
+    for (const part of parts) slide(part, 0, 0, 0);
   }, [botId, el, rider]);
 
   const hasBot = Boolean(botId);
@@ -214,7 +233,7 @@ export function usePhoneSwipe(
       cancelAnimationFrame(frame);
       paint();
     };
-    const finish = (commit: boolean) => {
+    const finish = (commit: boolean, at = 0) => {
       if (!drag) return;
       if (drag.axis !== "x") {
         drag = null;
@@ -224,7 +243,8 @@ export function usePhoneSwipe(
       }
       const { botId: current = "", select: go } = latest.current;
       const dx = drag.lastX - drag.x;
-      const step = commit ? swipeStep(dx, drag.velocity, width) : 0;
+      const velocity = at - drag.lastT > FLICK_STILL_MS ? 0 : drag.velocity;
+      const step = commit ? swipeStep(dx, velocity, width) : 0;
       const target = neighborId(drag.ids, current, step);
       const canMove = neighborId(drag.ids, current, dx < 0 ? 1 : -1) !== null;
       const from = dragOffset(dx, canMove);
@@ -254,7 +274,7 @@ export function usePhoneSwipe(
       move("");
       go(target);
     };
-    const onEnd = () => finish(true);
+    const onEnd = (e: TouchEvent) => finish(true, e.timeStamp);
     const onCancel = () => finish(false);
     el.addEventListener("touchstart", onStart, { passive: true });
     el.addEventListener("touchmove", onMove, { passive: false });
@@ -360,7 +380,9 @@ export function useDrawerSwipe(open: boolean, side: SidebarSide, close: () => vo
       if (e.cancelable) e.preventDefault();
       const { side: edge, close: shut } = latest.current;
       const width = drawer.offsetWidth || window.innerWidth;
-      const closes = commit && drawerSwipeCloses(drag.lastX - drag.x, drag.velocity, width, edge);
+      // a finger that stopped before lifting is no flick
+      const velocity = e.timeStamp - drag.lastT > FLICK_STILL_MS ? 0 : drag.velocity;
+      const closes = commit && drawerSwipeCloses(drag.lastX - drag.x, velocity, width, edge);
       drag = null;
       if (reducedMotion()) {
         clearDrawerStyle(drawer, scrim);

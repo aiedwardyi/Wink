@@ -1,7 +1,7 @@
 import type { Message } from "@/state/store";
-import { linkedFileSrc, mediaKey, messageRefs, showKind, type MediaRef } from "./chat-media";
+import { isRoomImage, linkedFileSrc, mediaKey, messageRefs, sharedFileUrl, showKind, type MediaRef } from "./chat-media";
 import type { FileTap } from "./open-file";
-import { hostRoomBase, isRoomPicture, roomFileUrl, type RoomFile } from "./team-rooms";
+import { hostRoomBase, type RoomFile } from "./team-rooms";
 
 export interface MediaSource {
   threadId: string;
@@ -52,7 +52,8 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
 
 const seen = new WeakMap<Message, { roomId?: string; files: MediaFile[] }>();
 
-function messageMedia(threadId: string, message: Message, roomId?: string): MediaFile[] {
+/** What one message brought, in the order the chat shows it. */
+export function messageMedia(threadId: string, message: Message, roomId?: string): MediaFile[] {
   let held = seen.get(message);
   if (!held || held.roomId !== roomId) seen.set(message, held = { roomId, files: messageRefs(message, roomId).map((ref) => mediaFile(threadId, ref, message.at)) });
   return held.files;
@@ -80,7 +81,7 @@ function roomFile(threadId: string, src: string, file: { name: string; type: str
 export function roomMedia(threadId: string, roomId: string, files: ReadonlyArray<RoomFile & { at: number; sender?: string }>): MediaFile[] {
   const base = hostRoomBase(roomId);
   return files.map((file) => {
-    if (isRoomPicture(file)) return { key: file.id, name: file.name, at: file.at, src: roomFileUrl(base, file, true), image: true };
-    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, roomFileUrl(base, file, false), file) };
+    if (isRoomImage(file)) return { key: file.id, name: file.name, at: file.at, src: sharedFileUrl(base, file), image: true };
+    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, sharedFileUrl(base, file), file) };
   });
 }

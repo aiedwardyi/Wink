@@ -106,7 +106,7 @@ describe("POST /api/bots engine discovery", () => {
     const elapsed = Date.now() - started;
     console.log(`create-with-selection: ${elapsed}ms (slow probe ${SLOW_MS}ms)`);
     expect(status).toBe(201);
-    expect(body.bot.modelSelection).toMatchObject(selection);
+    expect(body.bot.modelSelection).toMatchObject({ ...selection, model: "muse-ember-1.1" });
     expect(elapsed).toBeLessThan(SLOW_MS - 1000);
   });
 

@@ -12,6 +12,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { startedTurn } from "./send-receipt.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { continueQueuedDrainIfIdle } from "./steer-queue.ts";
@@ -50,18 +51,19 @@ const runBuild = new Function("scope", `with (scope) { ${source.slice(buildStart
 const selectionSource = source.slice(source.indexOf("function automaticRequirements("), source.indexOf("// New bots prefer"));
 const runSelector = new Function("scope", "with (scope) { " + ts.transpile(selectionSource, { target: ts.ScriptTarget.ESNext }) + " return resolvedBotSelection; }");
 const selectionDeps = {
-  sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+  sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
   accounts: { get: () => undefined, snapshot: [] },
   botAccounts: {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
     catalogInstanceId: (choice: ModelSelection) => choice.instanceId,
     normalizeEffort: (choice: ModelSelection) => choice,
+    messageModel: (choice: ModelSelection) => choice,
     automaticRoute: async (choice: ModelSelection) => choice,
   },
   hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
 };
 
-const MODEL = "claude-opus-5-5";
+const MODEL = "claude-opus-5-6";
 const THREAD = "thread";
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({ id, at: 1_000, role: "user", kind: "text", text, ...patch });
 const turn = (id: string, text: string) => [message(`${id}-u`, text), message(`${id}-b`, "noted", { role: "bot" })];
@@ -142,15 +144,18 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
+      webhook: false,
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: instance.driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
       handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
       store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
-      text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
+      limitWaits: { continuation: () => undefined }, registry: { get: () => undefined }, text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
       botId: bot.id, ownsSend: () => current() && store.taskByThread() === task,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite, taskRecordBlock, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: taskPacketForWrite, stampTaskResumePacket: () => undefined,
       unsettledRequest: () => "", lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn,
+      appendDispatchError: (_botId: string, thread: string, _wake: boolean, detail: string, from?: Message["from"]) =>
+        store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${detail}`, ok: false } }),
     });
     return { ...result, skipTranscript };
   };
@@ -327,13 +332,14 @@ describe("native send path", () => {
     await h.build.idle();
     expect(h.generateText).toHaveBeenCalledTimes(building ? 1 : 0);
     expect(prepared.status).toBe("ready");
-    expect(compaction.isFallbackSummary(prepared.compaction.summary)).toBe(true);
-    expect(prepared.compaction.summary).toContain("The harbor plan is approved.");
-    expect(h.appended.map(row => row.compaction)).toEqual([prepared.compaction]);
-    expect(compaction.repairTarget(h.rows)?.good?.messageId).toBe("saved");
+    // A good summary is preserved instead of overwritten by a stand-in.
+    expect(prepared.compaction).toBeUndefined();
+    expect(prepared.compactionId).toBe("saved");
+    expect(prepared.transcript[0].text).toContain("The harbor plan is approved.");
+    expect(h.appended).toEqual([]);
   });
 
-  it("holds replay checks without retaining the covered text or previous summary", async () => {
+  it("holds the previous summary only in the new parts and keeps covered text out of replay checks", async () => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.rows[0]!.text = "covered harbor record ".repeat(5_000);
     const writes = vi.spyOn(Map.prototype, "set");
@@ -344,15 +350,17 @@ describe("native send path", () => {
     expect(held).toBeDefined();
     expect(held.prefix.length).toBeLessThanOrEqual(64);
     expect(held.previousValue.length).toBeLessThanOrEqual(64);
-    expect(JSON.stringify(held)).not.toMatch(/covered harbor record|The harbor plan is approved/);
+    expect(JSON.stringify(held)).not.toContain("covered harbor record");
+    expect(JSON.stringify(held).match(/The harbor plan is approved/g)).toHaveLength(1);
+    expect(held.compaction.summary).toMatch(/^\[Summary part, up to [^\n]+\]\nThe harbor plan is approved\.\n\n\[Summary part, [^\n]+\]\nthe harbor decisions$/);
   });
 
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
     ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
-    ["room dispatch failure", "  if (store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
+    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  if (cut) {"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
-    ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
+    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n    const now ="],
   ])("resumes a repaired chat after %s", async (_reason, first, last) => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.bot.busy = true;
@@ -360,15 +368,17 @@ describe("native send path", () => {
     expect(h.build.inflight(THREAD)).toBe(false);
     const start = source.indexOf(first);
     expect(start).toBeGreaterThan(0);
-    const release = new Function("scope", `with (scope) { ${source.slice(start, source.indexOf(last, start))} }`);
+    const settledAt = source.indexOf("  const settled = () => queueMicrotask(");
+    const settled = source.slice(settledAt, source.indexOf("\n  });", settledAt) + 6);
+    const release = new Function("scope", `with (scope) { ${settled} ${source.slice(start, source.indexOf(last, start))} }`);
     const noop = () => {};
     const idle = () => { h.bot.busy = false; };
     release({
-      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
-      store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
-      turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
-      lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
-      opts: {}, authority: undefined, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
+      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(), groupLines: { busy: () => undefined }, freed: false,
+      store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: idle, setActivity: idle },
+      turnStartClaims: { delete: idle }, releaseTurnStart: noop, drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), releaseLane: idle, slot: "other", botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
+      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false, showToolCallsEnabled: () => false, cfg: {},
+      opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();
     await h.build.idle();
@@ -736,7 +746,12 @@ describe("native send path", () => {
     if (change === "unchanged") expect(signals).toHaveLength(6);
   });
 
-  it.each(["pin", "effort", "task"])("preserves the valid prefix after late invalidation by %s", async change => {
+  const harborPrefix = {
+    previousCompactionId: "saved",
+    summary: expect.stringMatching(/^\[Summary part, up to [^\n]+\]\nThe harbor plan is approved\.(?:\n\n\[Summary part, [^\n]+\]\nthe harbor decisions){4}$/),
+  };
+
+  it.each(["pin", "effort", "task"])("preserves the valid prefix and finishes inline after late invalidation by %s", async change => {
     const { h, bot } = await automaticReplay();
     const { calls, signals, finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
@@ -753,18 +768,20 @@ describe("native send path", () => {
     if (change === "pin") bot.modelSelection = { ...bot.modelSelection, mode: "pinned" };
     if (change === "effort") bot.modelSelection = { ...bot.modelSelection, effort: "high" };
     await finish(1);
-    expect(calls).toHaveLength(0);
+    // Late invalidation discards stale replay batches, lands the valid prefix, and runs a fresh inline summary.
+    expect(calls.length).toBeGreaterThan(0);
+    while (calls.length) await finish(1);
     const result = await sending;
     expect(signals[3]!.aborted).toBe(true);
-    expect(h.generateText).toHaveBeenCalledTimes(4);
-    expect(h.appended).toHaveLength(1);
-    expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
-    expect(result.dispatchFailed).toBe(true);
-    expect(result.error).toContain("retry this turn");
-    expect(h.store.settleTaskPacket).toHaveBeenCalledOnce();
+    expect(h.appended[0]!.compaction).toMatchObject(harborPrefix);
+    expect(h.appended).toHaveLength(2);
+    expect(h.appended[1]!.compaction.previousCompactionId).toBe(h.appended[0]!.id);
+    expect(compaction.isFallbackSummary(h.appended[1]!.compaction.summary)).toBe(false);
+    expect(result.dispatchFailed).toBeUndefined();
+    expect(result.prepared.status).toBe("ready");
   });
 
-  it("preserves the prefix if the fresh call fails after late invalidation at the inline floor", async () => {
+  it("preserves the prefix and runs on it if the fresh call fails after late invalidation", async () => {
     const { h, bot } = await automaticReplay();
     const { finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
@@ -774,16 +791,18 @@ describe("native send path", () => {
     const sending = h.send("continue");
     await vi.advanceTimersByTimeAsync(0);
     h.record.text = "Change the harbor plan";
-    h.generateText.mockRejectedValue(new Error("summary unavailable"));
+    h.generateText.mockRejectedValueOnce(new Error("summary unavailable"));
     await finish(30_000);
     const result = await sending;
-    // The held call, then two failures in a row, which end the pass.
-    expect(h.generateText).toHaveBeenCalledTimes(3);
-    expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text), { timeoutMs: 60_000 });
+    expect(h.generateText).toHaveBeenCalledTimes(2);
+    expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text));
     expect(h.appended).toHaveLength(1);
-    expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
-    expect(result.dispatchFailed).toBe(true);
-    expect(result.error).toContain("retry this turn");
+    expect(h.appended[0]!.compaction).toMatchObject(harborPrefix);
+    expect(result.dispatchFailed).toBeUndefined();
+    expect(result.prepared.status).toBe("ready");
+    expect(result.prepared.compaction).toBeUndefined();
+    expect(result.prepared.compactionId).toBe(h.appended[0]!.id);
+    expect(result.prepared.transcript[0].text).toContain("the harbor decisions");
   });
 
   it.each(["reference", "provider", "generation", "message", "task", "reserve"])("stops joined replay on a changed %s", async change => {
@@ -836,7 +855,7 @@ describe("native send path", () => {
     await quiet();
     while (due < 30_001) await respond();
     await vi.advanceTimersByTimeAsync(remaining(30_001));
-    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-5" };
+    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-6" };
     await select(bot, sibling);
     while (due < at && calls.length) await respond();
     await vi.advanceTimersByTimeAsync(remaining(at));
@@ -908,7 +927,7 @@ describe("native send path", () => {
     const delayed = new Promise<void>(resolve => { release = resolve; });
     const reload = action === "delete during reload";
     const scope = {
-      ...selectionDeps, store, registry: { get: (key: string) => key === engine.instanceId ? engine : undefined },
+      webhook: false, ...selectionDeps, store, registry: { get: (key: string) => key === engine.instanceId ? engine : undefined },
       describeInstances: vi.fn(async () => { if (!reload) await delayed; return [engine]; }),
       automaticCandidate: () => engine, rememberAutomaticAvailability: vi.fn(),
     };
@@ -919,9 +938,9 @@ describe("native send path", () => {
     const wait = vi.fn(async () => { if (reload) await delayed; });
     const sending = claim({
       currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
-      ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
+      ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, switched: false, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
-      accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,
+      accountRuntime: { holdStarting: vi.fn() }, startedTurn, turnStartedByUser: () => true, OFFICIAL_CODEX_PROVIDER,
       // the send reads the task record before its line is saved
       taskPacketForWrite: (thread: string) => store.taskPacket(thread),
     });
@@ -953,7 +972,7 @@ describe("native send path", () => {
     const { calls, signals, finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
     await h.build.idle();
-    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-5" };
+    const sibling = { threadId: "other", lastInstanceId: "claude", lastModel: "claude-sonnet-5-6" };
     await select(bot, sibling);
     await quiet();
     const completed = Math.floor((at - 2_000) / 8_000);
@@ -1144,11 +1163,11 @@ describe("native send path", () => {
   it("keeps a seeded resume immediate after the background tail fails", async () => {
     const h = await replayHandoff(60);
     h.rows.at(-1)!.text = harbor(155_000);
-    for (let i = 0; i < 2; i++) h.generateText.mockRejectedValueOnce(new Error("unavailable"));
+    h.generateText.mockRejectedValueOnce(new Error("unavailable"));
     h.build.onSettled("bot", THREAD);
     await quiet();
     await h.build.idle();
-    expect(h.generateText).toHaveBeenCalledTimes(2);
+    expect(h.generateText).toHaveBeenCalledOnce();
     h.generateText.mockClear();
     const { prepared, summaryWaitMs } = await h.send();
     expect(prepared.status).toBe("ready");
@@ -1277,7 +1296,8 @@ describe("native send path", () => {
     const compacted = await sending;
     if (finished) expect(compacted.compaction).toBeUndefined();
     else {
-      expect(compaction.isFallbackSummary(compacted.compaction.summary)).toBe(true);
+      expect(compacted.compaction).toBeUndefined();
+      expect(compacted.compactionId).toBe("saved");
       finish("SUMMARY\nlate decisions");
       await h.build.idle();
       expect(h.appended).toHaveLength(0);
@@ -1303,19 +1323,26 @@ describe("native send path", () => {
   });
 
   it("matches the base summary and replay prompt for a settled fixture chat", async () => {
-    vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
-    const h = setup({ messages: [
-      ...turn("memory", "Remember that the blue crate stays at the harbor."),
-      ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
-    ] });
-    h.build.onSettled("bot", THREAD);
-    await h.build.idle();
-    const { prepared } = await h.send();
-    expect(h.generateText).toHaveBeenCalledOnce();
-    expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
-    const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
-    const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"a8f021bb10dfcd158e80ba8a49840dd851d1d4317f8ea2efd120511a50fb1efa"`);
+    const zone = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
+      const h = setup({ messages: [
+        ...turn("memory", "Remember that the blue crate stays at the harbor."),
+        ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
+      ] });
+      h.build.onSettled("bot", THREAD);
+      await h.build.idle();
+      const { prepared } = await h.send();
+      expect(h.generateText).toHaveBeenCalledOnce();
+      expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
+      const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
+      const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
+      expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"09a08e266c0197aed04803ccde60e18c94fdfa594a06563fbfa4bce3945e29f4"`);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it.each([false, true])("shares a projection per send revision (mid-send edit: %s)", async (edit) => {
@@ -1502,7 +1529,7 @@ describe("native send path", () => {
     ["there is no session", (h) => { h.task.resumeCursors = {}; h.task.resumeSeed = undefined; }],
     ["the branch was rewound", (h) => { h.bot.rewound = true; }],
     ["the session was never seeded", (h) => { h.task.resumeSeed = undefined; }],
-    ["the model changed", (h) => { h.task.lastModel = "claude-sonnet-5-5"; }],
+    ["the model changed", (h) => { h.task.lastModel = "claude-sonnet-5-6"; }],
   ])("when %s", (_name, change) => {
     const window = { model: MODEL, tokens: 1_000_000 };
 
@@ -1528,7 +1555,7 @@ describe("native send path", () => {
 
   describe.each([
     ["codex", "gpt-5.5"],
-    ["claudeAgent", "claude-sonnet-5-5"],
+    ["claudeAgent", "claude-sonnet-5-6"],
   ])("with no native point on %s %s", (driverKind, model) => {
     const window = { model, tokens: 200_000 };
     const engine = { driverKind, model, catalog: 200_000 };

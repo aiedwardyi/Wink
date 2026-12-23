@@ -44,6 +44,7 @@ const SKIN_CHROME = Object.freeze({
   terminal: Object.freeze({ color: "#0a0a0b", symbolColor: "#9195a0" }),
   "terminal-dracula": Object.freeze({ color: "#282a36", symbolColor: "#a4abcc" }),
   "terminal-ice": Object.freeze({ color: "#000000", symbolColor: "#8aa8b8" }),
+  "terminal-gray": Object.freeze({ color: "#22272e", symbolColor: "#b0bdca" }),
   "paper-tape": Object.freeze({ color: "#f3eddc", symbolColor: "#5a5446" }),
   logfile: Object.freeze({ color: "#0e0f11", symbolColor: "#8a909a" }),
   multiplexer: Object.freeze({ color: "#0d1014", symbolColor: "#8f9aa8" }),
@@ -90,20 +91,22 @@ const SKIN_CHROME = Object.freeze({
   warp: Object.freeze({ color: "#080a18", symbolColor: "#a9b4dc" }),
   circuit: Object.freeze({ color: "#08111f", symbolColor: "#a3bedf" }),
   "glass-waves": Object.freeze({ color: "#070914", symbolColor: "#b4b8d8" }),
+  "event-horizon": Object.freeze({ color: "#080710", symbolColor: "#e9e4f7" }),
+  "sky-palace": Object.freeze({ color: "#edf6fc", symbolColor: "#0c2134" }),
 });
 
 const DEFAULT_SKIN = "ledger";
 // Mirrors the first-run system pick in src/lib/skins.ts.
 function systemSkin(dark) {
-  return dark === false ? "precision-arcade-light" : "precision-arcade";
+  return dark === false ? "astra" : "astra-dark";
 }
 
-const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "astra", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
+const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "astra", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow", "sky-palace"]);
 const SKIN_PREFERENCE_FILE = "skin-preference.json";
 const LOCAL_STORAGE_DIR = path.join("Local Storage", "leveldb");
 const OMB_SKIN_MARKER = Buffer.from("omb-skin");
 const KNOWN_SKIN_RE =
-  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-arcade-light|precision-arcade|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|astra-dark|astra|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit|glass-waves)(?![A-Za-z0-9_-])/;
+  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal-gray|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-arcade-light|precision-arcade|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|astra-dark|astra|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit|glass-waves|event-horizon|sky-palace)(?![A-Za-z0-9_-])/;
 const MAX_SKIN_ID_LEN = Math.max(...Object.keys(SKIN_CHROME).map((id) => id.length));
 
 function migrateSkin(skin) {
@@ -239,12 +242,24 @@ function readPersistedFont(userDataDir, skin) {
 }
 
 const NATIVE_FONT_SCHEME = "wink-font";
-const bundledFonts = new Map([
+const variableFonts = [
   "Atkinson Hyperlegible Next", "Geist", "IBM Plex Sans", "JetBrains Mono", "Lexend",
   "Literata", "Manrope", "Nunito", "Space Grotesk",
-].map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`]));
+];
+const bundledFonts = [
+  ...variableFonts.map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`, "1 1000"]),
+  ["Inconsolata", "Inconsolata-Var.ttf", "200 900"],
+  ["Ubuntu Mono", "UbuntuMono-Regular.ttf", "400"],
+  ["Ubuntu Mono", "UbuntuMono-Bold.ttf", "700"],
+  ["Share Tech Mono", "ShareTechMono-Regular.ttf", "400"],
+  ["M PLUS 1 Code", "MPLUS1Code-Variable.ttf", "100 700"],
+  ["Anonymous Pro", "AnonymousPro-Regular.ttf", "400"],
+  ["Anonymous Pro", "AnonymousPro-Bold.ttf", "700"],
+  ["NanumGothicCoding", "NanumGothicCoding-Regular.ttf", "400"],
+  ["NanumGothicCoding", "NanumGothicCoding-Bold.ttf", "700"],
+];
 const fontUrl = (file) => `${NATIVE_FONT_SCHEME}://bundle/${file}`;
-const fontFiles = new Map([...bundledFonts.values()].map((file) => [fontUrl(file), file]));
+const fontFiles = new Map(bundledFonts.map(([, file]) => [fontUrl(file), file]));
 const fontBytes = new Map();
 
 // Both window sessions can fetch the shipped faces from their opaque data: pages.
@@ -257,7 +272,8 @@ function serveNativeFonts(protocol, fontsDir) {
     if (!fontBytes.has(fullPath)) fontBytes.set(fullPath, fs.promises.readFile(fullPath).catch(() => null));
     const bytes = await fontBytes.get(fullPath);
     if (!bytes) return new Response(null, { status: 404 });
-    return new Response(bytes, { headers: { "Content-Type": "font/woff2", "Access-Control-Allow-Origin": "*" } });
+    const type = file.endsWith(".ttf") ? "font/ttf" : "font/woff2";
+    return new Response(bytes, { headers: { "Content-Type": type, "Access-Control-Allow-Origin": "*" } });
   });
 }
 
@@ -281,19 +297,19 @@ function readableDanger(danger, { color, symbolColor }) {
  * ink, the face list the app shows, and a <style> with that face and the app's dialog heading (20px semibold).
  */
 function nativePageLook(skin, font, danger) {
-  const faces = font
-    .split(",")
-    .map((family) => family.trim().replace(/^'(.*)'$/, "$1"))
-    .filter((family) => bundledFonts.has(family))
-    .map((family) => `@font-face{font-family:'${family}';src:url(${fontUrl(bundledFonts.get(family))}) format('woff2');font-weight:1 1000;font-display:swap}`)
+  const families = font.split(",").map((family) => family.trim().replace(/^'(.*)'$/, "$1"));
+  const faces = bundledFonts
+    .filter(([family]) => families.includes(family))
+    .map(([family, file, weight]) => `@font-face{font-family:'${family}';src:url(${fontUrl(file)}) format('${file.endsWith(".ttf") ? "truetype" : "woff2"}');font-weight:${weight};font-display:swap}`)
     .join("");
+  const type = skin === "tui" ? ';font-weight:500;font-variation-settings:"wdth" 106' : skin === "tui-ice" ? ";font-weight:450" : "";
   const chrome = skinChrome(skin);
   return {
     ...chrome,
     dangerColor: readableDanger(danger, chrome),
     scheme: skinThemeSource(skin),
     font,
-    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
+    style: `<style>${faces}body{font-family:${font}${type}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
   };
 }
 

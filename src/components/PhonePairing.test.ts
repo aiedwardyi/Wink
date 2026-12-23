@@ -47,7 +47,7 @@ describe("PhonePairing", () => {
     });
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     const { host, root } = await renderView(vi.fn(), onClose);
-    expect(host.querySelector('[aria-label="Phone Pairing QR Code"] svg')).not.toBeNull();
+    expect(host.querySelector('[aria-label="QR Code for Your Phone"] svg')).not.toBeNull();
     expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
     expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
     expect(host.textContent).toMatch(/Expires in [12]:\d\d/);
@@ -199,7 +199,7 @@ describe("PhonePairing", () => {
     phones = [...phones, { id: "p2", name: "iPhone" }];
     paired = { id: "pair-1", phone: { id: "p2", name: "iPhone" } };
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(host.textContent).toContain("iPhone is paired.");
+    expect(host.textContent).toContain("iPhone is connected.");
     expect(onPaired).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
   });
@@ -215,7 +215,7 @@ describe("PhonePairing", () => {
     const { host, root } = await renderView();
     paired = { id: "pair-1", phone: { id: "p2", name: "iPhone" } };
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(host.textContent).not.toContain("iPhone is paired.");
+    expect(host.textContent).not.toContain("iPhone is connected.");
     await act(async () => root.unmount());
   });
 
@@ -235,14 +235,14 @@ describe("PhonePairing", () => {
     phones = [...phones, { id: "p2", name: "Galaxy S25" }];
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
-    expect(host.textContent).not.toContain("Galaxy S25 is paired.");
+    expect(host.textContent).not.toContain("Galaxy S25 is connected.");
     expect(onPaired).toHaveBeenCalledTimes(1);
 
     // Phone A then redeems pair-1
     phones = [...phones, { id: "p3", name: "iPhone" }];
     paired = { id: "pair-1", phone: { id: "p3", name: "iPhone" } };
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(host.textContent).toContain("iPhone is paired.");
+    expect(host.textContent).toContain("iPhone is connected.");
     expect(host.querySelector("[data-pairing-code]")).toBeNull();
     expect(onPaired).toHaveBeenCalledTimes(2);
     await act(async () => root.unmount());
@@ -251,7 +251,7 @@ describe("PhonePairing", () => {
   it("says so when the PC cannot make a code", async () => {
     serve({ "GET /api/phone/devices": () => ({ phones: [] }) });
     const { host, root } = await renderView();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not make a pairing code.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not make a code.");
     expect(button(host, "Make a New Code")).toBeDefined();
     await act(async () => root.unmount());
   });

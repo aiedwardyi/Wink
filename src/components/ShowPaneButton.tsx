@@ -1,5 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef } from "react";
-import { ChatBranches } from "@/lib/chat-branches";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 
 import { cn } from "@/lib/cn";
@@ -10,20 +9,23 @@ import { closePane, togglePaneTool, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { activeWorker } from "@/lib/worker-state";
+import { activeMemberWorkers, hasActiveGroupWorkers } from "./MemberWorkers";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerStripLabel, type WorkerSource } from "./WorkerRows";
 
-/** What togglePane hears about a chat's workers: listed ones or a group's bot jobs open Workers, else a Workers tab when the terminal is there. */
-export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && (workers.jobs || listedFor(workers).length > 0) ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
+export const paneWorkers = (workers?: WorkerSource) =>
+  workers?.readRoster
+    ? hasActiveGroupWorkers(workers) ? "listed" : workers.jobs ? "activity" : undefined
+    : workers && (listedFor(workers).length > 0 || (workers.helpers?.length ?? 0) > 0)
+      ? "listed" : workers?.jobs ? "activity" : workers?.onOpenTerminal ? "tab" : undefined;
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
-  const branches = useContext(ChatBranches);
   const paneOpen = usePaneOpen(threadId);
   const watch = useVerifyWatch();
   const ref = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   useShareWorkers(threadId, inPane ? undefined : workers);
-  const listed = workers ? listedFor(workers) : [];
+  const listed = workers ? (workers.readRoster ? activeMemberWorkers(workers)?.runs ?? [] : listedFor(workers)) : [];
   const hasWorkers = listed.length > 0;
   const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
   const total = openWorkerCount(listed, workers?.livePanes);
@@ -53,8 +55,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
     window.addEventListener("orbit:toggle-worker-menu", onToggle);
     return () => window.removeEventListener("orbit:toggle-worker-menu", onToggle);
   }, [workerTab, inPane, threadId]);
-  return (<>
-    {!inPane && branches?.controls}
+  return (
     <button
       ref={ref}
       type="button"
@@ -73,5 +74,5 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
         </span>
       )}
     </button>
-  </>);
+  );
 }

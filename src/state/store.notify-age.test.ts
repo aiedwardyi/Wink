@@ -10,6 +10,9 @@ vi.mock("@/lib/notify", async (importOriginal) => {
 });
 
 import { showNotification } from "@/lib/notify";
+import { arrivalNonce, resetArrivalGlow } from "@/lib/arrival-glow";
+import { chatNeedsYou, openQuestions, pinnedQuestion } from "@/lib/open-question";
+import { groupUnreadCount } from "@/lib/unread";
 import { StoreProvider, useStore, type Message } from "./store";
 
 class FakeEventSource {
@@ -46,6 +49,7 @@ let unmount: (() => Promise<void>) | null = null;
 
 afterEach(async () => {
   await unmount?.();
+  resetArrivalGlow();
   unmount = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -53,13 +57,13 @@ afterEach(async () => {
   FakeEventSource.last = null;
 });
 
-async function mount() {
+async function mount(groups: (typeof room & { hasMore?: boolean })[] = []) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   // Unknown endpoints fail fast: hydration waits on its peripheral snapshot
   // boundary, and a hanging fetch would hold every frame behind it forever.
   vi.stubGlobal("fetch", vi.fn(async (url: string) =>
     String(url) === "/api/bots?messages=200"
-      ? Response.json({ bots: [botOf("b1", [text("b1", 0)])], groups: [], computerControl: {} })
+      ? Response.json({ bots: [botOf("b1", [text("b1", 0)])], groups, computerControl: {} })
       : Response.json({ error: "not in this test" }, { status: 404 }),
   ));
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -133,5 +137,167 @@ describe("notify toast age gate", () => {
     await resume("s:100");
     await notify(Date.now(), "s:90");
     expect(vi.mocked(showNotification)).toHaveBeenCalledOnce();
+  });
+});
+
+const ask: Message = {
+  id: "ask", at: 1, parentId: null, role: "bot", kind: "options",
+  from: { botId: "b1", name: "Bot", color: "green" },
+  card: { title: "Question", subtitle: "Which?", askUser: true, staysOpen: true, options: ["One", "Two"] },
+};
+const answer: Message = { id: "answer", at: 2, parentId: ask.id, role: "user", kind: "text", answersCard: ask.id, text: "One" };
+const answered = { ...ask, card: { ...ask.card!, answered: answer.text } };
+const dismissed = { ...ask, card: { ...ask.card!, dismissed: true } };
+const room = { id: "room", name: "Group", threadId: "t-room", memberIds: ["b1", "b2"], unread: true, messages: [ask] };
+const group = () => store.state.groups[0]!;
+const alert = (cardId: string, botId = "b1") => ({
+  kind: "notify", at: Date.now(),
+  notification: { ...notification, kind: "question", threadId: room.threadId, botId, title: "Question", body: "Which?", cardId },
+});
+const frame = <T extends { kind: string }>(data: T, seq: number) => FakeEventSource.last!.onmessage!({
+  data: JSON.stringify({ threadId: room.threadId, ...data, seq }), lastEventId: `s:${seq}`,
+});
+
+describe("group question alerts", () => {
+  it("replays questions in order without rescanning loaded pages for each alert", async () => {
+    const live = Array.from({ length: 12 }, (_, i) => ({
+      ...ask, id: `live-${i}`, parentId: undefined, card: { ...ask.card!, subtitle: `Question ${i}` },
+    }));
+    const linked = { ...answer, id: "linked", answersCard: "off-page", parentId: undefined };
+    await mount([{ ...room, hasMore: true, messages: [linked, text("new", 1), text("new", 2), ...live] }]);
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    const history = Array.from({ length: 4000 }, (_, i) => text("history", i));
+    await act(async () => store.dispatch({
+      type: "olderMessages", threadId: room.threadId, before: linked.id, hasMore: true,
+      messages: [ask, answer, ...history],
+    }));
+    await resume("s:16");
+    await act(async () => frame(alert(live[0].id), 3));
+    const rows = group().messages;
+    const middle = rows[2000];
+    const read = vi.fn(() => middle);
+    Object.defineProperty(rows, 2000, { get: read, configurable: true });
+    await act(async () => {
+      frame(alert(ask.id), 4);
+      frame(alert("off-page"), 5);
+      for (const [i, card] of live.slice(1).entries()) frame(alert(card.id), 6 + i);
+    });
+    expect(vi.mocked(showNotification).mock.calls.map(([notice]) => notice.cardId)).toEqual(live.map(card => card.id));
+    const scans = read.mock.calls.length;
+    expect(groupUnreadCount(group())).toBe(2);
+    expect(openQuestions(group()).map(card => card.id)).toEqual(live.map(card => card.id));
+    expect(chatNeedsYou(group())).toBe(true);
+    expect(arrivalNonce(room.id)).toBe(0);
+    expect(scans).toBe(0);
+  });
+
+  it("rechecks overlapping device replies, edits and deletions on the next replay", async () => {
+    const next = { ...ask, id: "next", parentId: ask.id, card: { ...ask.card!, subtitle: "When?" } };
+    const messages = [ask, next];
+    await mount([{ ...room, messages }]);
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    await resume("s:12");
+    await act(async () => {
+      frame(alert(ask.id), 3);
+      frame({ kind: "message", message: answer, imported: true }, 4);
+      frame({ kind: "message", message: answer }, 5);
+      frame(alert(next.id), 6);
+    });
+    expect(group().messages.filter(row => row.id === answer.id)).toHaveLength(1);
+    expect(openQuestions(group()).map(card => card.id)).toEqual([next.id]);
+    await act(async () => {
+      frame({ kind: "message.patch", message: { ...answer, text: "Two", answersCard: next.id } }, 7);
+      frame(alert(next.id), 8);
+      frame(alert(ask.id), 9);
+    });
+    expect(openQuestions(group()).map(card => card.id)).toEqual([ask.id]);
+    await act(async () => {
+      frame({ kind: "group", group: { ...room, messages: [dismissed, next] } }, 10);
+      frame(alert(ask.id), 11);
+      frame(alert(next.id), 12);
+    });
+    expect(vi.mocked(showNotification).mock.calls.map(([notice]) => notice.cardId)).toEqual([next.id, ask.id, next.id]);
+    expect(pinnedQuestion(group())?.id).toBe(next.id);
+    expect(groupUnreadCount(group())).toBe(1);
+    expect(arrivalNonce(room.id)).toBe(0);
+  });
+
+  it("refreshes off-page links after an edit, the last history page and a deletion", async () => {
+    await mount([{ ...room, messages: [answer], hasMore: true }]);
+    await resume("s:10");
+    await act(async () => frame(alert(ask.id), 3));
+    await act(async () => {
+      frame({ kind: "message.patch", message: { ...answer, answersCard: "other" } }, 4);
+      frame(alert(ask.id), 5);
+      frame(alert("other"), 6);
+    });
+    expect(vi.mocked(showNotification).mock.calls.map(([notice]) => notice.cardId)).toEqual([ask.id]);
+    await act(async () => store.dispatch({
+      type: "olderMessages", threadId: room.threadId, before: answer.id, hasMore: false, messages: [dismissed],
+    }));
+    await act(async () => frame(alert(ask.id), 7));
+    await act(async () => {
+      frame({ kind: "group", group: { ...room, messages: [dismissed] } }, 8);
+      frame(alert("other"), 9);
+      frame(alert(ask.id), 10);
+    });
+    expect(vi.mocked(showNotification).mock.calls.map(([notice]) => notice.cardId)).toEqual([ask.id, "other"]);
+    expect(chatNeedsYou(group())).toBe(false);
+  });
+
+  it("settles the sidebar and pin together when a task snapshot is followed by a synced choice", async () => {
+    await mount([{ ...room, threadId: "other", messages: [] }]);
+    await act(async () => frame({ kind: "group", group: { ...room, activeLeafId: ask.id } }, 3));
+    expect(chatNeedsYou(group())).toBe(true);
+    await act(async () => frame({ kind: "message", message: answer, imported: true }, 4));
+    expect(pinnedQuestion({ messages: group().messages })).toBeNull();
+    expect.soft(chatNeedsYou(group())).toBe(false);
+    await act(async () => frame({ kind: "message.patch", message: answered }, 5));
+    await act(async () => frame({ kind: "thread", activeLeafId: answer.id }, 6));
+    expect(chatNeedsYou(group())).toBe(false);
+    expect(group().unread).toBe(true);
+    expect(arrivalNonce(room.id)).toBe(0);
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  it.each([[ask, answer], [answer, ask], [answered], [dismissed], [answer]])("keeps a fresh replay quiet for settled history %#", async (...messages) => {
+    await mount([{ ...room, hasMore: true, messages }]);
+    await resume("s:3");
+    await act(async () => frame(alert(ask.id), 3));
+    expect(chatNeedsYou(group())).toBe(false);
+    expect(pinnedQuestion(group())).toBeNull();
+    expect(arrivalNonce(room.id)).toBe(0);
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  it("keeps an old unanswered question open after closing the view and alerts once for a new card", async () => {
+    await mount([room]);
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    expect(pinnedQuestion(group())?.id).toBe(ask.id);
+    expect(showNotification).not.toHaveBeenCalled();
+    const next = { ...ask, id: "next", parentId: ask.id, card: { ...ask.card!, subtitle: "When?" } };
+    await act(async () => {
+      frame({ kind: "message", message: next }, 3);
+      frame(alert(next.id), 4);
+    });
+    expect(openQuestions(group()).map(row => row.id)).toEqual([ask.id, next.id]);
+    expect(showNotification).toHaveBeenCalledOnce();
+    expect(arrivalNonce(room.id)).toBe(0);
+  });
+
+  it("checks the exact card after a reconnect snapshot and batched patches, even with identical questions", async () => {
+    const other = { ...ask, id: "other", from: { ...ask.from!, botId: "b2" } };
+    const groups = [room];
+    await mount(groups);
+    groups[0] = { ...room, messages: [ask, other] };
+    await act(async () => {
+      frame({ kind: "hello", resumed: false, cursor: "s:3" }, 3);
+      frame({ kind: "message.patch", message: dismissed }, 4);
+      frame(alert(ask.id), 5);
+      frame(alert(other.id, "b2"), 6);
+    });
+    expect(openQuestions(group()).map(row => row.id)).toEqual([other.id]);
+    expect(showNotification).toHaveBeenCalledOnce();
+    expect(vi.mocked(showNotification).mock.calls[0]?.[0]).toMatchObject({ botId: "b2" });
   });
 });

@@ -5,8 +5,6 @@ import type { Turns } from "./turn-index";
 import { cardLayout, dayNumbers, fitWords, lensOut, lowerBound, railFrame, railPick, railPositions, rowAt, type CardLayout, type RailFrame } from "./turn-rail";
 
 export interface TurnRailHooks {
-  /** A virtual transcript knows the current turn even when its first row is off screen. */
-  page?: { current(): string | undefined; messageId(id: string): string };
   /** The chat's index, caught up with the live list; null when it cannot load. */
   turns(): Promise<Turns | null>;
   /** Folds turns the live list gained into `turns`; true when it grew. */
@@ -79,7 +77,7 @@ let warmed = false;
 
 export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: TurnRailHooks): TurnRail {
   const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const hoverless = window.matchMedia("(hover: none)");
+  const hoverless = window.matchMedia("not all and (hover: hover) and (pointer: fine)");
   let RM = reducedQuery.matches;
   const onReduced = () => (RM = reducedQuery.matches);
   reducedQuery.addEventListener?.("change", onReduced);
@@ -177,6 +175,7 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   let idIndex: Map<string, number> | null = null;
 
   const pointY = (e: { clientY: number }) => e.clientY - box.top - G.top;
+  const pointX = (e: { clientX: number }) => e.clientX - box.left;
   const refreshBox = () => {
     const rect = host.getBoundingClientRect();
     box = { left: rect.left, top: rect.top };
@@ -574,13 +573,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   // The Jump to latest pill sits at the transcript's foot; read once each time it shows.
   function pillTop(): number {
     if (pill === undefined) {
-      if (hooks.page) {
-        const button = scroller.ownerDocument.querySelector("[data-scroll-to-end]")?.getBoundingClientRect();
-        const list = scroller.getBoundingClientRect();
-        pill = button && cx < button.right - list.left + 8 && cx + PW > button.left - list.left - 8
-          ? button.top - list.top : null;
-        return pill ?? Infinity;
-      }
       const el = zone.querySelector<HTMLElement>("[data-jump-latest]");
       const rect = el?.getBoundingClientRect();
       // offsetTop, not the rect: the pill pops in from a few px lower
@@ -897,7 +889,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   };
   function topTurn(): number {
     if (!idIndex) idIndex = new Map(turns!.ids.map((id, t) => [id, t]));
-    if (hooks.page) return idIndex.get(hooks.page.current() ?? "") ?? here;
     const log = scroller.firstElementChild;
     const x = box.left + (G.width - G.scrollbar) / 2;
     for (const dy of [24, 48, 80, 120]) {
@@ -934,13 +925,8 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       kick();
     }
   }
-  const readPosition = () => {
-    if (!n || hereRaf || !enabled) return;
-    // The virtual list publishes its reading position in its own scroll frame.
-    hereRaf = requestAnimationFrame(hooks.page ? () => { hereRaf = requestAnimationFrame(updateHere); } : updateHere);
-  };
   const onScroll = () => {
-    readPosition();
+    if (n && !hereRaf) hereRaf = requestAnimationFrame(updateHere);
     // phone: the rail wakes while the reader scrolls, never while a reply streams in
     if (touch && !following && enabled) {
       approach();
@@ -963,7 +949,7 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
     const wasTouch = touch;
     touch = hoverless.matches;
     const sb = scroller.offsetWidth - scroller.clientWidth;
-    const next = railFrame(scroller.offsetWidth, hooks.page ? zone.clientHeight : scroller.clientHeight, sb);
+    const next = railFrame(scroller.offsetWidth, scroller.clientHeight, sb);
     if (!force && touch === wasTouch && next.width === G.width && next.height === G.height && next.scrollbar === G.scrollbar) return;
     G = next;
     host.style.height = `${G.height}px`;
@@ -1076,10 +1062,8 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
     const y = new Float32Array(n);
     const inside = new Uint8Array(n);
     let first = n;
-    const selector = hooks.page ? '[data-message-role="user"][data-message-id]' : "[data-mid]";
-    for (const row of scroller.querySelectorAll<HTMLElement>(selector)) {
-      const id = hooks.page ? hooks.page.messageId(row.dataset.messageId!) : row.dataset.mid!;
-      const t = idIndex.get(id) ?? -1;
+    for (const row of scroller.querySelectorAll<HTMLElement>("[data-mid]")) {
+      const t = idIndex.get(row.dataset.mid!) ?? -1;
       if (t < 0) continue;
       y[t] = t0 + ((row.firstElementChild ?? row).getBoundingClientRect().top - origin) * k;
       inside[t] = 1;
@@ -1124,7 +1108,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
     snap(gz, 0);
     thumbEl.style.visibility = "hidden";
     hit.classList.remove("grabbing");
-    if (hooks.page) readPosition();
   }
 
   // A layout shift that slides the rail under a still mouse enters it where the mouse last moved; only travel shows intent.
@@ -1305,10 +1288,8 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   const zone = host.parentElement ?? host;
   const onZoneMove = (e: PointerEvent) => {
     if (e.pointerType !== "mouse" || !enabled) return;
-    // Pointer moves in a frame don't bubble into the outer rail.
-    const origin = e.currentTarget === scroller ? scroller.getBoundingClientRect() : box;
-    const x = e.clientX - origin.left;
-    const y = e.clientY - origin.top;
+    const x = pointX(e);
+    const y = e.clientY - box.top;
     const dx = G.railX - 10 - x;
     // the composer below shares this box
     const w = y < 0 || y > G.height ? 0 : 1 - clamp((dx - 8) / 150, 0, 1);
@@ -1400,16 +1381,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   zone.addEventListener("pointermove", onZoneMove, { passive: true });
   zone.addEventListener("pointerenter", onZoneEnter);
   zone.addEventListener("pointerleave", onZoneLeave);
-  // A long drag can finish before the virtual list mounts its new rows.
-  const rowsChanged = hooks.page && new MutationObserver(readPosition);
-  rowsChanged?.observe(scroller.parentElement ?? scroller, {
-    childList: true, subtree: true, attributeFilter: ["data-message-id", "data-in-view"],
-  });
-  if (hooks.page) {
-    scroller.addEventListener("pointermove", onZoneMove, { passive: true });
-    scroller.addEventListener("pointerleave", onZoneLeave);
-    scroller.addEventListener("scrollend", readPosition);
-  }
   scroller.addEventListener("scroll", onScroll, { passive: true });
   let resizeRaf = 0;
   const resize = new ResizeObserver(() => {
@@ -1421,7 +1392,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
     resizeRaf = requestAnimationFrame(() => measureFrame());
   });
   resize.observe(scroller);
-  if (hooks.page) resize.observe(zone);
   const onFonts = () => {
     if (n) {
       layoutCard();
@@ -1509,10 +1479,6 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       zone.removeEventListener("pointermove", onZoneMove);
       zone.removeEventListener("pointerenter", onZoneEnter);
       zone.removeEventListener("pointerleave", onZoneLeave);
-      scroller.removeEventListener("pointermove", onZoneMove);
-      scroller.removeEventListener("pointerleave", onZoneLeave);
-      scroller.removeEventListener("scrollend", readPosition);
-      rowsChanged?.disconnect();
       scroller.removeEventListener("scroll", onScroll);
       host.replaceChildren();
     },

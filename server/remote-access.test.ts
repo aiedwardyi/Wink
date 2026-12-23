@@ -5,8 +5,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import * as atomic from "./atomic.ts";
 import { sendStaticFile } from "./compression.ts";
 import {
   apiRequestAuthorized,
@@ -14,23 +15,61 @@ import {
   buildRemoteSetCookie,
   hostMatchesRemote,
   initRemoteAccess,
-  loadOrCreateRemoteKey,
+  loadOrCreateRemoteKeys,
   originAllowedByRemote,
   remoteCookieAuthorized,
-  remoteCookieRefresh,
   remoteKeyMatches,
   remoteLinkUrl,
   remoteHostRetry,
   resolveRemoteHost,
+  RemoteSignIns,
   type RemoteSetup,
 } from "./remote-access.ts";
+import { PHONES_FILE, PhoneDevices } from "./phone-devices.ts";
+import { FakeClock } from "./phone-relay/testing/fake-clock.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
+afterEach(() => vi.restoreAllMocks());
 
 const HOST = "home.tail1234.ts.net";
 const freshDir = () => temps.make(join(tmpdir(), "orbit-remote-"));
+const DAY_MS = 24 * 60 * 60_000;
+const OLD_KEY = "a".repeat(64);
+/** A PC whose phones were linked while all of them shared one key. */
+function sharedDir() {
+  const dir = freshDir();
+  writeFileSync(join(dir, "remote-key.json"), JSON.stringify({ key: OLD_KEY }));
+  return dir;
+}
+/** Nothing can be saved until the returned function runs. */
+function diskFull() {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const spy = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });
+  return () => spy.mockRestore();
+}
+const value = (setCookie: string | undefined) => /^orbit_remote=([^;]*)/.exec(setCookie ?? "")?.[1] ?? "";
+
+/** One PC's sign-ins over its real files; `restart` reads them again. */
+function world(dir = freshDir(), clock = new FakeClock(1_800_000_000_000)) {
+  const phones = new PhoneDevices(dir, clock);
+  const onLink = vi.fn();
+  const signIns = new RemoteSignIns(dir, {
+    tailnetPhone: (token) => phones.authenticate(token, "wkt_")?.phone ?? null,
+    admitTailnet: (name, token, unsaved) => phones.admit(name, "tailnet", undefined, token, unsaved).ok,
+    signOutTailnet: () => { for (const phone of phones.list()) if (phone.tailnet) phones.revoke(phone.id); },
+  }, onLink, () => clock.now());
+  signIns.use({ keys: loadOrCreateRemoteKeys(dir, clock.now()) });
+  const open = (token: string, app = true) => signIns.open(`theme=dark; orbit_remote=${token}`, app);
+  const move = () => value(signIns.pageCookie(open(OLD_KEY, false)!, {}));
+  const link = (headers = {}) => {
+    const token = value(signIns.redeem(signIns.linkKey ?? null, headers));
+    open(token);
+    return token;
+  };
+  return { dir, clock, phones, signIns, onLink, open, move, link, restart: () => world(dir, clock) };
+}
 
 describe("remote access", () => {
   it("stays off without ORBIT_REMOTE_HOST", () => {
@@ -44,7 +83,7 @@ describe("remote access", () => {
   });
 
   it("rejects a wrong or missing handshake key", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(remoteKeyMatches("0".repeat(64), key)).toBe(false);
     expect(remoteKeyMatches(undefined, key)).toBe(false);
     expect(remoteKeyMatches(null, key)).toBe(false);
@@ -54,7 +93,7 @@ describe("remote access", () => {
   });
 
   it("mints a cookie on the correct key that authorizes /api/*", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(remoteKeyMatches(key, key)).toBe(true);
     const setCookie = buildRemoteSetCookie(key);
     expect(setCookie).toContain(`orbit_remote=${key}`);
@@ -66,14 +105,14 @@ describe("remote access", () => {
   });
 
   it("keeps the local boot-token path working", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(apiRequestAuthorized(true, undefined, key)).toBe(true);
     expect(apiRequestAuthorized(true, undefined, undefined)).toBe(true);
     expect(apiRequestAuthorized(false, undefined, key)).toBe(false);
   });
 
   it("refuses the cookie alone on the terminal bridge route", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, "/api/internal/terminal-bridge")).toBe(false);
     expect(apiRequestAuthorized(true, `orbit_remote=${key}`, key, "/api/internal/terminal-bridge")).toBe(true);
     expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, "/api/internal/agents")).toBe(false);
@@ -82,7 +121,7 @@ describe("remote access", () => {
   });
 
   it("lets the remote cookie drive the desktop updater", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     for (const path of ["/api/update/state", "/api/update/check", "/api/update/download", "/api/update/install"]) {
       expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, path)).toBe(true);
       expect(apiRequestAuthorized(false, "orbit_remote=wrong", key, path)).toBe(false);
@@ -91,19 +130,21 @@ describe("remote access", () => {
   });
 
   it("lets the remote cookie read a bot terminal snapshot", () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { key } = loadOrCreateRemoteKeys(freshDir());
     expect(apiRequestAuthorized(false, `orbit_remote=${key}`, key, "/api/bots/bot-1/terminal")).toBe(true);
     expect(apiRequestAuthorized(true, undefined, key, "/api/bots/bot-1/terminal")).toBe(true);
     expect(apiRequestAuthorized(false, undefined, key, "/api/bots/bot-1/terminal")).toBe(false);
   });
 
   it("re-mints the cookie on a shell load it authorizes", async () => {
-    const key = loadOrCreateRemoteKey(freshDir());
+    const { signIns, link } = world();
+    const key = link();
     const staticDir = freshDir();
     writeFileSync(join(staticDir, "index.html"), "<!doctype html>");
     const server = createServer((req, res) => {
-      const remoteCookie = remoteCookieRefresh(req.headers.cookie, key);
-      if (remoteCookie) res.setHeader("set-cookie", remoteCookie);
+      const signIn = signIns.open(req.headers.cookie);
+      const cookie = signIn && signIns.pageCookie(signIn, req.headers);
+      if (cookie) res.setHeader("set-cookie", cookie);
       sendStaticFile(res, join(staticDir, "index.html"), "/", "text/html");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -117,12 +158,180 @@ describe("remote access", () => {
     } finally {
       server.close();
     }
-    expect(remoteCookieRefresh(`orbit_remote=${key}`, undefined)).toBeUndefined();
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const shell = index.slice(index.indexOf("if (method === \"GET\" && !path.startsWith(\"/api/\") && STATIC_DIR)"));
-    expect(shell).toContain("const remoteCookie = remoteCookieRefresh(req.headers.cookie, credentials.remoteKey);");
-    expect(shell).toContain("if (remoteCookie && safe === \"/index.html\") res.setHeader(\"set-cookie\", remoteCookie);");
-    expect(shell).toContain("if (remoteCookie) res.setHeader(\"set-cookie\", remoteCookie);\n          return sendStaticFile(res, join(STATIC_DIR, \"index.html\")");
+    expect(shell).toContain("const cookie = remote && remoteSignIns.pageCookie(remote, req.headers);");
+    expect(shell).toContain("if (safe === \"/index.html\") shellCookie();");
+    expect(shell).toContain("shellCookie();\n          return sendStaticFile(res, join(STATIC_DIR, \"index.html\")");
+  });
+
+  it("uses a link up only once its phone is back, and lists it by what its browser runs on", () => {
+    const { signIns, phones, onLink, open } = world();
+    const key = signIns.linkKey!;
+    const preview = signIns.redeem(key, {});
+    const first = value(signIns.redeem(key, { "user-agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile", "accept-language": "ko-KR,ko" }));
+    expect(value(preview)).toMatch(/^wkt_/);
+    expect(signIns.linkKey).toBe(key);
+    expect(phones.list()).toEqual([]);
+    expect(open(first)?.phone?.name).toBe("Android 휴대폰");
+    expect(onLink).toHaveBeenCalledOnce();
+    expect(signIns.linkKey).not.toBe(key);
+    expect(signIns.redeem(key, {})).toBeUndefined();
+    expect(phones.list()).toHaveLength(1);
+    for (const [agent, name] of [["iPhone; CPU iPhone OS 26_0", "iPhone"], ["iPad; CPU OS 18_0", "iPad"], ["Linux; Android 15", "Android phone"], ["Windows NT 10.0; Win64; x64", "Windows PC"], ["Macintosh; Intel Mac OS X", "Mac"], ["X11; Linux x86_64", "Linux PC"], ["", "Phone"]]) {
+      expect(open(value(signIns.redeem(signIns.linkKey!, { "user-agent": `Mozilla/5.0 (${agent})` })))?.phone?.name).toBe(name);
+    }
+  });
+
+  it("lets nobody in who opened a link before the phone that used it up", () => {
+    const { signIns, phones, open } = world();
+    const [first, stranger] = [1, 2].map(() => value(signIns.redeem(signIns.linkKey!, {})));
+    expect(open(first!)?.phone).toBeTruthy();
+    const next = signIns.linkKey;
+    expect(open(stranger!)).toBeNull();
+    expect(signIns.linkKey).toBe(next);
+    expect(phones.list()).toHaveLength(1);
+  });
+
+  it("does not take a link preview that keeps its cookie for the phone", () => {
+    const { signIns, phones, open } = world();
+    const key = signIns.linkKey!;
+    const preview = value(signIns.redeem(key, {}));
+    expect(open(preview, false)).toBeNull();
+    expect([signIns.linkKey, phones.list()]).toEqual([key, []]);
+    expect(open(value(signIns.redeem(key, {})))?.phone).toBeTruthy();
+  });
+
+  it("starts with every phone still in when the phone link cannot be saved, and saves it at the next start", () => {
+    const dir = sharedDir();
+    const roomAgain = diskFull();
+    const full = world(dir);
+    expect(full.open(OLD_KEY)).toEqual({ key: OLD_KEY, phone: null });
+    expect(full.signIns.linkKey).toMatch(/^[a-f0-9]{64}$/);
+    // Its own sign-in would be lost with a restart, so it keeps the old one until the list can be saved.
+    expect(full.move()).toBe("");
+    roomAgain();
+    const next = full.restart();
+    expect(next.open(next.move())?.phone).toBeTruthy();
+    expect(next.restart().signIns.linkKey).toBe(next.signIns.linkKey);
+  });
+
+  it("leaves the last version's key as it was, and takes phones linked there after going back", () => {
+    const dir = sharedDir();
+    const before = readFileSync(join(dir, "remote-key.json"), "utf8");
+    const updated = world(dir);
+    const own = updated.move();
+    updated.link();
+    expect(readFileSync(join(dir, "remote-key.json"), "utf8")).toBe(before);
+    updated.clock.advance(20 * DAY_MS);
+    const linkedThere = "c".repeat(64);
+    writeFileSync(join(dir, "remote-key.json"), JSON.stringify({ key: linkedThere }));
+    const forward = updated.restart();
+    expect([forward.open(linkedThere)?.key, forward.open(own)?.phone?.name]).toEqual([linkedThere, "Phone"]);
+    forward.clock.advance(30 * DAY_MS - 1);
+    expect(forward.restart().open(linkedThere)).toBeTruthy();
+    forward.clock.advance(1);
+    expect(forward.restart().open(linkedThere)).toBeNull();
+  });
+
+  it("gives a phone that asks again before the first reply arrived the same sign-in, and lists it once", () => {
+    const { signIns, phones, open } = world(sharedDir());
+    const move = (address: string, agent = "iPhone") => value(signIns.pageCookie(open(OLD_KEY, false)!, { "x-forwarded-for": address, "user-agent": agent }));
+    const own = move("100.64.0.1");
+    expect(move("100.64.0.1")).toBe(own);
+    expect(phones.list()).toHaveLength(1);
+    const others = [move("100.64.0.2"), move("100.64.0.1", "iPad")];
+    expect(new Set([own, ...others]).size).toBe(3);
+    phones.revoke(open(own)!.phone!.id);
+    expect(open(move("100.64.0.1"))?.phone).toBeTruthy();
+    expect(open(own)).toBeNull();
+  });
+
+  it("signs no phone out for a wrong PC clock", () => {
+    const release = Date.UTC(2026, 11, 24);
+    const { clock, open, move } = world(sharedDir(), new FakeClock(release - 400 * DAY_MS));
+    const early = move();
+    clock.jump(400 * DAY_MS);
+    expect(open(early)?.phone).toBeTruthy();
+    const late = move();
+    expect(open(late)?.phone).toBeTruthy();
+    clock.jump(100 * DAY_MS);
+    expect(open(late)?.phone).toBeTruthy();
+    clock.jump(-100 * DAY_MS);
+    expect([open(early)?.phone, open(late)?.phone]).toEqual([expect.anything(), expect.anything()]);
+  });
+
+  it("lets a new phone in while the list cannot be saved, and saves it once that works again", () => {
+    const { clock, open, link, restart } = world();
+    const roomAgain = diskFull();
+    const token = link();
+    expect(open(token)?.phone).toBeTruthy();
+    clock.advance(5 * 60_000);
+    expect(open(token)?.phone).toBeTruthy();
+    expect(restart().open(token)).toBeNull();
+    roomAgain();
+    clock.advance(60_000);
+    expect(restart().open(token)?.phone).toBeTruthy();
+  });
+
+  it("ends the shared key with a removed phone once a week has passed since the update", () => {
+    const { clock, signIns, open, restart } = world(sharedDir());
+    clock.advance(7 * DAY_MS - 1);
+    signIns.phoneRemoved();
+    expect(open(OLD_KEY)).toBeTruthy();
+    clock.advance(1);
+    signIns.phoneRemoved();
+    expect(open(OLD_KEY)).toBeNull();
+    expect(restart().open(OLD_KEY)).toBeNull();
+  });
+
+  it("still knows a Tailscale phone after the last version rewrote the list", () => {
+    const { dir, phones, link, restart } = world();
+    const token = link();
+    phones.admit("Galaxy", "google", "sub");
+    const path = join(dir, PHONES_FILE);
+    // That version keeps ids and drops a `via` it does not know.
+    const list = JSON.parse(readFileSync(path, "utf8"));
+    for (const phone of list.phones) if (phone.via === "tailnet") delete phone.via;
+    writeFileSync(path, JSON.stringify(list));
+    const forward = restart();
+    expect(forward.phones.list().map((phone) => [phone.name, phone.tailnet])).toEqual([["Phone", true], ["Galaxy", undefined]]);
+    forward.phones.revoke(forward.open(token)!.phone!.id);
+    expect(forward.open(token)).toBeNull();
+  });
+
+  it("swaps the shared key for an own sign-in on a page load, and knows it no more once no browser can still hold it", () => {
+    const dir = sharedDir();
+    const old = OLD_KEY;
+    const before = world(dir);
+    expect(readFileSync(join(dir, "remote-link.json"), "utf8")).not.toContain(old);
+    expect(before.signIns.redeem(old, {})).toBeUndefined();
+    const own = value(before.signIns.pageCookie(before.open(old)!, {}));
+    expect(own).toMatch(/^wkt_/);
+    before.clock.advance(30 * DAY_MS - 1);
+    const late = before.restart();
+    expect(late.open(old)).toEqual({ key: old, phone: null });
+    expect(late.open(own)?.phone).toBeTruthy();
+    late.clock.advance(1);
+    expect(late.open(old)).toBeNull();
+    expect(late.open(own)?.phone).toBeTruthy();
+  });
+
+  it("ends every sign-in, and the link a removed phone could have kept", () => {
+    const { signIns, phones, open, link } = world();
+    const token = link();
+    const kept = signIns.linkKey!;
+    const unused = value(signIns.redeem(kept, {}));
+    phones.revoke(open(token)!.phone!.id);
+    signIns.phoneRemoved();
+    expect([open(token), open(unused), signIns.redeem(kept, {})]).toEqual([null, null, undefined]);
+    const other = link();
+    expect(phones.authenticate(other)).toBeNull();
+    signIns.use({ keys: { key: "b".repeat(64), shared: null }, rotated: true });
+    expect(open(other)).toBeNull();
+    expect(phones.list()).toEqual([]);
+    const relay = phones.admit("Pixel", "google", "sub");
+    expect(relay.ok && open(relay.token)).toBeNull();
   });
 
   it("rejects unrelated hostnames when remote mode is on", () => {
@@ -147,30 +356,31 @@ describe("remote access", () => {
     expect(originAllowedByRemote(`https://user@${HOST}`, HOST)).toBe(false);
   });
 
-  it("persists one stable key per data dir", () => {
+  it("keeps the link key across boots until a phone uses it", () => {
     const dir = freshDir();
-    const first = loadOrCreateRemoteKey(dir);
-    expect(first).toMatch(/^[a-f0-9]{64}$/);
-    expect(loadOrCreateRemoteKey(dir)).toBe(first);
-    expect(readFileSync(join(dir, "remote-key.json"), "utf8")).toContain(first);
-    expect(loadOrCreateRemoteKey(freshDir())).not.toBe(first);
+    const first = loadOrCreateRemoteKeys(dir);
+    expect(first).toEqual({ key: expect.stringMatching(/^[a-f0-9]{64}$/), shared: null });
+    expect(loadOrCreateRemoteKeys(dir)).toEqual(first);
+    expect(readFileSync(join(dir, "remote-link.json"), "utf8")).toContain(first.key);
+    expect(loadOrCreateRemoteKeys(freshDir()).key).not.toBe(first.key);
   });
 
   it("never passes the key to the boot logger", () => {
     const dir = freshDir();
     const lines: string[] = [];
-    const { host, key } = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST }, dir, (l) => lines.push(l));
+    const { host, keys } = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST }, dir, (l) => lines.push(l));
+    const key = keys?.key;
     expect(host).toBe(HOST);
     expect(key).toMatch(/^[a-f0-9]{64}$/);
     expect(lines).toEqual([
-      `Remote mode on: https://${HOST}/remote?key=<redacted> (key in ${join(dir, "remote-key.json")})`,
+      `Remote mode on: https://${HOST}/remote?key=<redacted> (key in ${join(dir, "remote-link.json")})`,
     ]);
     expect(lines.some((l) => l.includes(key!))).toBe(false);
   });
 
   it("logs nothing and mints no key when off", () => {
     const lines: string[] = [];
-    expect(initRemoteAccess({}, freshDir(), (l) => lines.push(l))).toEqual({ host: undefined, key: undefined });
+    expect(initRemoteAccess({}, freshDir(), (l) => lines.push(l))).toEqual({ host: undefined, keys: null, rotated: false });
     expect(lines).toEqual([]);
   });
 
@@ -184,13 +394,15 @@ describe("remote access", () => {
   it("regenerates the key when ORBIT_REMOTE_ROTATE_KEY is truthy", () => {
     const dir = freshDir();
     const quiet = () => {};
-    const first = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST }, dir, quiet).key;
-    expect(initRemoteAccess({ ORBIT_REMOTE_HOST: HOST, ORBIT_REMOTE_ROTATE_KEY: "0" }, dir, quiet).key).toBe(first);
-    const rotated = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST, ORBIT_REMOTE_ROTATE_KEY: "1" }, dir, quiet).key;
+    const first = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST }, dir, quiet).keys?.key;
+    expect(initRemoteAccess({ ORBIT_REMOTE_HOST: HOST, ORBIT_REMOTE_ROTATE_KEY: "0" }, dir, quiet)).toMatchObject({ keys: { key: first }, rotated: false });
+    const again = initRemoteAccess({ ORBIT_REMOTE_HOST: HOST, ORBIT_REMOTE_ROTATE_KEY: "1" }, dir, quiet);
+    const rotated = again.keys?.key;
+    expect(again).toMatchObject({ keys: { shared: null }, rotated: true });
     expect(rotated).toMatch(/^[a-f0-9]{64}$/);
     expect(rotated).not.toBe(first);
     expect(remoteCookieAuthorized(`orbit_remote=${first}`, rotated)).toBe(false);
-    expect(loadOrCreateRemoteKey(dir)).toBe(rotated);
+    expect(loadOrCreateRemoteKeys(dir).key).toBe(rotated);
   });
 
   describe("tailscale auto-detect", () => {
@@ -283,7 +495,8 @@ describe("remote access", () => {
     });
 
     it("mints a key for the detected host", () => {
-      const { host, key } = initRemoteAccess({}, freshDir(), () => {}, HOST);
+      const { host, keys } = initRemoteAccess({}, freshDir(), () => {}, HOST);
+      const key = keys?.key;
       expect(host).toBe(HOST);
       expect(key).toMatch(/^[a-f0-9]{64}$/);
     });

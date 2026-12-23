@@ -38,6 +38,13 @@ function handleDeviceLinkedFile(target, origin, { createWindow, webContents, ope
   return true;
 }
 
+/** Keeps a page shown inside a Wink window from taking its frame to another site. */
+function keepFrames(webContents, origin) {
+  webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && /^https?:/i.test(event.url) && new URL(event.url).origin !== origin()) event.preventDefault();
+  });
+}
+
 const PEER_TIMEOUT_MS = 8_000;
 
 /** Opens a linked file from the PC that has it; that PC's server decides whether the link may be read. */
@@ -54,4 +61,4 @@ async function openPeerLinkedFile(rawHost, threadId, filePath, { tailnet, sessio
   handleDeviceLinkedFile(target, origin, { ...actions, webContents: session });
 }
 
-module.exports = { handleDeviceLinkedFile, openPeerLinkedFile };
+module.exports = { handleDeviceLinkedFile, keepFrames, openPeerLinkedFile };

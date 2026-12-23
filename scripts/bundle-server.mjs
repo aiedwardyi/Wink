@@ -44,8 +44,10 @@ const ENTRY_POINTS = [
   "thread-sync-v2-worker.ts",
   "backup-worker.ts",
   "boot-reads-worker.ts",
+  "history-worker.ts",
   "cold-thread-worker.ts",
   "web-read-pdf-worker.ts",
+  "shared-files-worker.ts",
   "computer-proxy.ts",
   "container-mcp.ts",
   "vps-container-mcp.ts",
@@ -93,6 +95,43 @@ await build({
 });
 
 const dist = join(root, "dist-server");
+// Keep the encoder replaceable and reuse the speech gate's WebAssembly binary.
+const reading = join(dist, "tts", "local");
+await build({
+  ...serverBundleOptions,
+  entryPoints: [join(server, "tts/local/worker.ts")],
+  outfile: join(reading, "worker.js"),
+  allowOverwrite: true,
+  plugins: [{
+    name: "reading-libraries",
+    setup(builder) {
+      builder.onResolve({ filter: /^(@breezystack\/lamejs|onnxruntime-web|onnxruntime-node)$/ }, ({ path }) => ({
+        path: path === "onnxruntime-web" ? "./ort.node.min.mjs"
+          : path === "onnxruntime-node" ? "./ort-native/dist/index.cjs"
+          : "./lamejs.mjs",
+        external: true,
+      }));
+    },
+  }],
+});
+await build({
+  bundle: true,
+  platform: "node",
+  target: "node20",
+  format: "cjs",
+  entryPoints: [join(root, "node_modules/onnxruntime-node/dist/index.js")],
+  outfile: join(reading, "ort-native/dist/index.cjs"),
+  allowOverwrite: true,
+  external: ["../bin/*"],
+});
+const runtime = join(root, "node_modules/onnxruntime-web/dist");
+await build({
+  ...serverBundleOptions,
+  entryPoints: [join(runtime, "ort.node.min.mjs")],
+  outfile: join(reading, "ort.node.min.mjs"),
+});
+copyFileSync(join(runtime, "ort-wasm-simd-threaded.mjs"), join(reading, "ort-wasm-simd-threaded.mjs"));
+copyFileSync(join(root, "node_modules/@breezystack/lamejs/dist/lamejs.js"), join(reading, "lamejs.mjs"));
 // The quick helper's PreToolUse hook is run by path (drivers/claude-fork.ts), never imported, so no bundle carries it.
 copyFileSync(join(server, "drivers", "side-hook.cjs"), join(dist, "drivers", "side-hook.cjs"));
 

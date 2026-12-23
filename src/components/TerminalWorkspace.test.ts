@@ -695,7 +695,7 @@ it("starts a new shell from an exited session via New shell", async () => {
   expect(exitHandler).toBeTruthy();
   const disposeBefore = terminal.dispose.mock.calls.length;
   await act(async () => { exitHandler!({ id: "session-dead", exitCode: 0 }); });
-  expect(host.textContent).toMatch(/Shell exited|exited/i);
+  expect(host.textContent).toMatch(/The terminal closed\./i);
   const newShellBtn = [...host.querySelectorAll("button")].find((el) => /New shell|새 셸/i.test(el.textContent ?? ""));
   expect(newShellBtn).toBeTruthy();
   await act(async () => { newShellBtn!.click(); });
@@ -704,7 +704,7 @@ it("starts a new shell from an exited session via New shell", async () => {
   expect(open.mock.calls.some((call) => call[0]?.restart === true)).toBe(true);
   expect(terminal.dispose.mock.calls.length).toBe(disposeBefore);
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual(["BEFORE_EXIT", "AFTER_RESTART"]);
-  expect(host.textContent).not.toMatch(/Shell exited \(0\)|exited \(0\)/i);
+  expect(host.textContent).not.toMatch(/The terminal closed\..*Exit code 0/i);
 });
 
 it.each([null, 7])("retains replacement events before restart resolves with exit %s", async (exitCode) => {
@@ -750,7 +750,7 @@ it.each([null, 7])("retains replacement events before restart resolves with exit
   if (exitCode === null) expect(write).toHaveBeenCalledWith("new", "dir\r");
   else {
     expect(write).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("(7)");
+    expect(host.textContent).toContain("Exit code 7");
   }
 });
 
@@ -831,7 +831,7 @@ it("preserves an exit received during snapshot replay", async () => {
   expect(writeCallback).toBeTruthy();
   await act(async () => { exitHandler!({ id: "session-exit", exitCode: 7 }); });
   await act(async () => { writeCallback?.(); await Promise.resolve(); });
-  expect(host.textContent).toMatch(/Shell exited \(7\)|exited \(7\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 7/i);
   expect(terminal.options.disableStdin).toBe(true);
 });
 
@@ -925,7 +925,7 @@ it("never revives an exited session when openShell restart rejects", async () =>
     onClose: vi.fn(),
   })));
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  expect(host.textContent).toMatch(/Shell exited \(5\)|exited \(5\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 5/i);
   expect(terminal.options.disableStdin).toBe(true);
   const restartBtn = [...host.querySelectorAll("button")].find((el) => /New shell|새 셸/i.test(el.textContent ?? ""));
   expect(restartBtn).toBeTruthy();
@@ -938,7 +938,7 @@ it("never revives an exited session when openShell restart rejects", async () =>
   });
   expect(host.textContent).toMatch(/Spawn failed/i);
   // Exited session must remain exited and never accept stdin.
-  expect(host.textContent).toMatch(/Shell exited \(5\)|exited \(5\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 5/i);
   expect(terminal.options.disableStdin).toBe(true);
   await act(async () => { terminal.__emitData("dir\r"); });
   expect(write).not.toHaveBeenCalled();
@@ -1156,7 +1156,7 @@ it("preserves exit received during a rejected restart attempt", async () => {
     await Promise.resolve();
   });
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual(["BEFORE", "FINAL_WORDS"]);
-  expect(host.textContent).toMatch(/Shell exited \(137\)|exited \(137\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 137/i);
   expect(terminal.options.disableStdin).toBe(true);
   await act(async () => { terminal.__emitData("dir\r"); });
   expect(write).not.toHaveBeenCalled();
@@ -1506,8 +1506,9 @@ function paneFixture() {
   const readBot = vi.fn(async () => snapshot);
   const close = vi.fn(async () => {});
   const write = vi.fn(async () => {});
+  const watch = vi.fn(async (_id: string | null) => {});
   const bot = mountBridge({
-    open, readBot, close, write, appearance: vi.fn(async () => null), resize: vi.fn(async () => {}),
+    open, readBot, close, write, watch, appearance: vi.fn(async () => null), resize: vi.fn(async () => {}),
     onData: (cb) => { receive = cb; return vi.fn(); },
     onExit: (cb) => { exits.push(cb); return vi.fn(); },
     onClosed: (cb) => { closed = cb; return vi.fn(); },
@@ -1517,7 +1518,7 @@ function paneFixture() {
   const render = (next = props) => act(async () => root.render(createElement(TerminalWorkspace, next)));
   const names = async () => (await paneRows()).map((row) => row.nick);
   const select = (nick: string | null) => (nick === null ? pickMain() : pickPane(nick));
-  return { props, render, names, select, open, readBot, close, write, snapshot,
+  return { props, render, names, select, open, readBot, close, write, watch, snapshot,
     receive: (event: Parameters<typeof receive>[0]) => receive(event),
     exit: (event: Parameters<Parameters<TerminalBridge["onExit"]>[0]>[0]) => { for (const cb of exits) cb(event); },
     closed: (event: Parameters<typeof closed>[0]) => closed(event),
@@ -1534,10 +1535,20 @@ it.each([
   const messages: Message[] = [{ id: "launch", at: 1, role: "bot", kind: "launch", text: `Launched Worker | ${model} | high\nLabel: Worker | ${model} | high\nWorking folder: C:\\work\nSession: ${sessionId}` }];
   await act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, bot: { ...f.props.bot, messages } })));
   const worker = await paneRow("Worker");
-  const mark = provider === "script" ? createElement(ScrollText, { size: 14, className: "text-ink-secondary", "aria-hidden": true })
-    : provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
+  if (provider === "script") {
+    expect(worker).toBeUndefined();
+    expect(host.querySelector("[data-worker-list] .lucide-scroll-text")).toBeNull();
+    expect(await paneRow("two")).toBeDefined();
+    return;
+  }
+  const mark = provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
     : createElement(Bot, { size: 14, className: "text-ink-secondary", "aria-hidden": true });
-  expect(worker.innerHTML).toContain(renderToStaticMarkup(mark));
+  const expected = document.createElement("span");
+  const markRoot = createRoot(expected);
+  await act(async () => markRoot.render(mark));
+  const markup = expected.innerHTML;
+  await act(async () => markRoot.unmount());
+  expect(worker.innerHTML).toContain(markup);
   expect(worker.firstElementChild?.querySelector("svg")).not.toBeNull();
   expect(host.querySelector("[data-worker-terminal] .lucide-bot, [data-worker-terminal] .lucide-scroll-text")).toBeNull();
 });
@@ -1569,7 +1580,11 @@ it.each([
   await f.render();
   await f.select(null);
   expect(host.querySelector("header h1 svg")).toBeNull();
-  await f.select("one");
+  if (model === "script") {
+    expect(await paneRow("one")).toBeUndefined();
+    await closeList();
+    await act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, paneFocus: { sessionId: "pane-one" } })));
+  } else await f.select("one");
   const h1 = host.querySelector("header h1")!;
   expect(h1.innerHTML).toContain(renderToStaticMarkup(mark));
   expect(h1.querySelector("[aria-hidden]")).not.toBeNull();
@@ -1578,14 +1593,15 @@ it.each([
   expect(host.querySelector("header h1 svg")).toBeNull();
 });
 
-it("lists a script pane with the script icon and offers Close pane on it", async () => {
+it("hides the script and offers Close pane on the remaining worker", async () => {
   const f = paneFixture();
   f.snapshot.panes[1].label = "CI-WAIT | script";
   await f.render();
-  const row = await paneRow("CI-WAIT");
-  expect(row.querySelector(".lucide-scroll-text")).not.toBeNull();
+  expect(await paneRow("CI-WAIT")).toBeUndefined();
+  const row = await paneRow("one");
+  expect(row.querySelector(".lucide-scroll-text")).toBeNull();
   await act(async () => { row.click(); });
-  expect(shownPane()).toBe("CI-WAIT");
+  expect(shownPane()).toBe("one");
   expect(closePaneButton()).not.toBeNull();
 });
 
@@ -1684,6 +1700,33 @@ it("keeps an exited pane listed as an ended row that still opens until the host 
   await act(async () => { f.closed({ botId: "bot-1", id: "pane-one" }); });
   expect(await f.names()).toEqual(["two"]);
   expect(shownPane()).toBe("Desk");
+});
+
+it("says which worker's terminal is on screen, and none while the window is hidden or the chat is in front", async () => {
+  const f = paneFixture();
+  let hidden = false;
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => hidden ? "hidden" : "visible");
+  const flip = async (to: boolean) => { hidden = to; await act(async () => { document.dispatchEvent(new Event("visibilitychange")); }); };
+  const now = () => f.watch.mock.calls.at(-1)?.[0] ?? null;
+  await f.render();
+  expect(now()).toBeNull();
+  await f.select("one");
+  expect(now()).toBe("pane-one");
+  await f.select("two");
+  expect(now()).toBe("pane-two");
+  await flip(true);
+  expect(now()).toBeNull();
+  await flip(false);
+  expect(now()).toBe("pane-two");
+  await f.render({ ...f.props, visible: false });
+  expect(now()).toBeNull();
+  await flip(true);
+  await flip(false);
+  expect(now()).toBeNull();
+  await f.render();
+  expect(now()).toBe("pane-two");
+  await f.select(null);
+  expect(now()).toBeNull();
 });
 
 it("removes host-closed panes and ignores events for other bots", async () => {
@@ -2397,7 +2440,7 @@ it("runs on a web bridge prop with no preload, without new-shell controls, and h
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(write).toHaveBeenCalledWith("session-web", "\x1b[A");
   await act(async () => { exit({ id: "session-web", exitCode: 1 }); });
-  expect(host.textContent).toMatch(/exited/i);
+  expect(host.textContent).toMatch(/The terminal closed\./i);
   expect([...host.querySelectorAll("button")].some((el) => /New shell|Restart|새 셸/i.test(el.textContent ?? ""))).toBe(false);
 });
 

@@ -139,19 +139,22 @@ describe("side pane", () => {
   const altKey = (key: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true })); });
   const shut = () => until(() => !watchPanel());
   const toggles = async (key: string, tool: "workers" | "media" | "check" | "map" | "timeline") => {
+    const group = JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).selectedId === "g1";
+    const tab = (each: string) => (group && each === "workers" ? "people" : each);
     await until(() => document.querySelector("button[data-show-pane-button]"));
     await altKey(key);
-    expect(await onTab(tool)).toBeTruthy();
+    expect(await onTab(tab(tool))).toBeTruthy();
     await altKey(key);
     expect(await shut()).toBe(true);
-    const thread = JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).selectedId === "g1" ? "gt1" : "t1";
+    const thread = group ? "gt1" : "t1";
     await act(async () => { pane.closeTab(thread, tool, null); pane.closeShow(); });
     await act(async () => tool === "media" ? pane.showWorkers(thread) : pane.showMedia(thread));
-    expect(await onTab(tool === "media" ? "workers" : "media")).toBeTruthy();
+    expect(await onTab(tab(tool === "media" ? "workers" : "media"))).toBeTruthy();
     expect(pane.paneTabs(thread)).not.toContain(tool);
     await altKey(key);
-    expect(await onTab(tool)).toBeTruthy();
-    expect(openTab()).toBe(tool);
+    expect(await onTab(tab(tool))).toBeTruthy();
+    if (group && tool === "workers") expect(watchPanel()?.querySelector("[data-pane-people][data-selected]")).toBeTruthy();
+    else expect(openTab()).toBe(tool);
     expect(pane.paneTabs(thread)).toContain(tool);
     await altKey(key);
     expect(await shut()).toBe(true);
@@ -261,7 +264,10 @@ describe("side pane", () => {
 
   it.each(["W", "P", "C", "K", "L"])("Alt+%s answers in every box Alt+W does: chat box, the Timeline search, the Code filter and any other field", async (key) => {
     const entry = { id: "2026-11-19 11:00", key: "Background", picked: "Blue", over: ["Purple"], overPictures: [], files: [], tweaks: [] };
-    vi.stubGlobal("fetch", vi.fn((url: string) => String(url).includes("/memory/topics/decisions.md") ? Promise.resolve(new Response(JSON.stringify({ entries: [entry] }))) : new Promise<Response>(() => {})));
+    vi.stubGlobal("fetch", vi.fn((url: string) =>
+      String(url).includes("/memory/topics/decisions.md") ? Promise.resolve(new Response(JSON.stringify({ entries: [entry] })))
+        : String(url).includes("/tries") ? Promise.resolve(new Response(JSON.stringify({ problems: [] })))
+        : new Promise<Response>(() => {})));
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("textarea[data-orbit-composer]"));
     await act(async () => pane.showTimeline("t1"));
@@ -334,11 +340,12 @@ describe("side pane", () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
-    expect(await onTab("workers")).toBeTruthy();
+    expect(await onTab("activity")).toBeTruthy();
+    await act(async () => pane.showMedia("gt1"));
+    expect(await onTab("media")).toBeTruthy();
     await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-tab] [data-tab-close]")!.click());
     expect(await onTab("tools")).toBeTruthy();
     expect(toolRows().map(row => [row.dataset.paneTool, row.getAttribute("aria-disabled"), row.title])).toEqual([
-      ["workers", null, ""],
       ["media", null, ""],
       ["check", "true", "Shows once this chat has a check"],
     ]);
@@ -348,22 +355,22 @@ describe("side pane", () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], memberIds: ["b1", "b2"], defaultResponder: { kind: "member", botId: "b2" }, busyBotId: "b1" }], selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
-    expect(await onTab("workers")).toBeTruthy();
+    expect(await onTab("activity")).toBeTruthy();
     const people = watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!;
-    expect(people.title).toBe("People");
+    expect(people.title).toBe("Members");
     await act(async () => people.click());
     const list = await until(() => watchPanel()?.querySelector("[data-people-list]"));
     const rows = [...list!.querySelectorAll<HTMLElement>("[data-member]")];
-    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent])).toEqual([["person", "You", "Online"], ["bot", "Juno", "Idle"], ["bot", "Scout", "Working"]]);
+    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent])).toEqual([["person", "Host", "Online"], ["bot", "Juno", "Idle"], ["bot", "Scout", "Working"]]);
     expect(rows.map((row) => row.textContent!.includes("Lead"))).toEqual([false, true, false]);
     // PaneTray draws the list's dividers on each row's only child, as in the worker list.
     expect(rows.map((row) => row.children.length)).toEqual([1, 1, 1]);
     expect(rows.filter((row) => /(^|\s)(bg-|rounded|shadow)/.test(row.firstElementChild!.className))).toEqual([]);
     expect(people.getAttribute("aria-selected")).toBe("true");
-    expect(watchPanel()!.querySelector(".pane-rail-title")?.textContent).toBe("People");
-    await act(async () => watchPanel()!.querySelector<HTMLButtonElement>('[data-pane-tab="workers"] > [role=tab]')!.click());
+    expect(watchPanel()!.querySelector(".pane-rail-title")?.textContent).toBe("Members");
+    await act(async () => pane.showMedia("gt1"));
     expect(watchPanel()!.querySelector("[data-people-list]")).toBeNull();
-    expect(openTab()).toBe("workers");
+    expect(openTab()).toBe("media");
     await pick("b2");
     expect(await until(() => watchPanel()?.querySelector(".pane-rail"))).toBeTruthy();
     expect(watchPanel()!.querySelector("[data-pane-people]")).toBeNull();

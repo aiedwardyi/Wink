@@ -99,7 +99,7 @@ describe("WorkerRow", () => {
   it.each([
     ["working", "Working", "text-accent"],
     ["waiting", "Waiting", "text-warning"],
-    ["failed", "Failed", "text-danger"],
+    ["failed", "Didn't finish", "text-danger"],
     ["done", "Done", "text-success"],
     ["ended", "Ended", "text-ink-secondary"],
   ] as const)("shows %s as a drawn mark and a word in its theme color", (state: WorkerShownState, word, tone) => {
@@ -244,7 +244,7 @@ describe("WorkerRow notes", () => {
   });
 
   it("stops calling a stall stuck once the pane reports or closes", () => {
-    expect(opened([launch, stall], "waiting").textContent).toContain("No screen change for 4 minutes. It may be stuck.");
+    expect(opened([launch, stall], "waiting").textContent).toContain("No change on screen for 4 minutes. It might be stuck, so you can take a look.");
     for (const [messages, state] of [[[launch, stall, note("n2", 3, "DONE GATE branch=x sha=y dirty=no\nshipped")], "done"], [[launch, stall], "ended"]] as const) {
       const text = opened([...messages], state).textContent!;
       expect(text).toContain("No screen change for 4 minutes.");
@@ -319,6 +319,42 @@ describe("WorkerPage", () => {
     return { host, unmount: () => act(async () => root.unmount()) };
   };
 
+  it.each([
+    ["en", "Working", "Waiting", "Failed", "Done", "Ended"],
+    ["ko", "작업 중", "대기 중", "실패", "완료", "종료됨"],
+  ] as const)("shows the worker words and marks in %s without widening the status column", async (locale, working, waiting, failed, done, ended) => {
+    applyLocale(locale);
+    const states = ["waiting", "blocked", "failed", "helpers", "working", "done", "ended"] as const;
+    const { host, unmount } = await page(states.map((state, i) => shown(state, state, `s-${i}`, i)));
+    try {
+      const tags = [...host.querySelectorAll<HTMLElement>("[data-worker-state]")];
+      const words = [waiting, waiting, failed, working, working, done, ended];
+      expect(tags.map(tag => tag.textContent)).toEqual(words);
+      expect(new Set(tags[0]!.dataset.tagFit!.split("\n"))).toEqual(new Set(words));
+      const marks = [".bg-current", ".bg-current", ".lucide-triangle-alert", ".bg-accent", ".bg-accent", ".lucide-check", ".border-current"];
+      const tones = ["text-warning", "text-warning", "text-danger", "text-accent", "text-accent", "text-success", "text-ink-secondary"];
+      for (const [i, tag] of tags.entries()) {
+        expect(tag.querySelector(`[data-worker-mark] ${marks[i]}`)).not.toBeNull();
+        expect(tag.classList.contains(tones[i]!)).toBe(true);
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
+  it.each([["en", "Queued", "Unknown"], ["ko", "대기열", "확인 불가"]] as const)("keeps pending and unreachable group receipts separate in %s", (locale, queued, unknown) => {
+    applyLocale(locale);
+    const job = { botId: "b", bot: "Scout", since: 1 };
+    const source: WorkerSource = { name: "Crew", runs: [], helpers: [
+      { ...job, id: "helper:build", state: "queued" },
+      { ...job, id: "helper:check", state: "unreachable" },
+    ] };
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(WorkerPage, { source, maximized: false, onClose() {} }));
+    expect([...host.querySelectorAll("[data-group-job] [data-worker-state]")].map(tag => tag.textContent)).toEqual([queued, unknown]);
+    expect(host.querySelector("[data-tag-fit], .lucide-check")).toBeNull();
+  });
+
   it.each(["en", "ko"] as const)("fits every status tag to the same labels in %s, so the tags line up", async (locale) => {
     applyLocale(locale);
     const { host, unmount } = await page([shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "failed", "s-2", 2), shown("PIXEL", "working", "s-3", 3), shown("COMET", "done", "s-4", 4)]);
@@ -331,7 +367,7 @@ describe("WorkerPage", () => {
     await unmount();
   });
 
-  it("leaves group job tags as plain labels: no fit copy, and the box rules only reach tags that carry one", async () => {
+  it("keeps Workers for helpers and never reads the group history", async () => {
     const line = (id: string, at: number, author: JobLine["author"], tie?: string): JobLine => ({ id, at, author, tie });
     const input: GroupJobsInput = {
       lines: [line("a1", 1, { kind: "host", id: "", name: "Me" }), line("r1", 2, { kind: "bot", id: "b3", name: "Juno" }, "a1")],
@@ -342,12 +378,13 @@ describe("WorkerPage", () => {
       working: [{ id: "b1", since: 1 }],
       queued: ["b2"],
     };
+    const read = vi.fn(() => input);
     const host = document.createElement("div");
     const root = createRoot(host);
-    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
-    const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
-    expect(tags).toHaveLength(2);
-    for (const tag of tags) expect(tag.hasAttribute("data-tag-fit")).toBe(false);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read, onJump() {} } }, maximized: false, onClose() {} })));
+    expect(read).not.toHaveBeenCalled();
+    expect(host.querySelector("li")).toBeNull();
+    expect(host.textContent).toContain("Workers show up here");
     await act(async () => root.unmount());
     const boxed = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => /^\.show-workers \[data-(worker-state|worker-mark)/.test(rule));
     expect(boxed).toEqual([]);
@@ -415,7 +452,7 @@ describe("WorkerPage", () => {
     const root = createRoot(host);
     await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs, livePanes: new Set(["s-1", "s-2"]), jobs: kind === "group" ? { read: () => input, onJump() {} } : undefined }, maximized: false, onClose() {} })));
     const rows = [...host.querySelectorAll(".show-workers > ul > li > *")];
-    expect(rows).toHaveLength(kind === "group" ? 4 : 2);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.className.split(" ")).toEqual(expect.arrayContaining(["border-b", "border-hairline/40"]));
       expect(row.className).not.toMatch(/slot/);
@@ -694,7 +731,7 @@ describe("WorkerChip", () => {
       expect(list.getAttribute("aria-labelledby")).toBe(list.querySelector("h2")?.id);
       expect(list.querySelector("h2")?.textContent).toBe("Ada's workers");
       expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-        "WAITOpus 5.5 · HighWaiting", "SHIPOpus 5.5 · HighFailed", "COPYOpus 5.5 · HighDone",
+        "WAITOpus 5.5 · HighWaiting", "SHIPOpus 5.5 · HighDidn't finish", "COPYOpus 5.5 · HighDone",
       ]);
       const entry = [...list.querySelectorAll("button")].find((button) => button.textContent?.includes("COPY"))!;
       await act(async () => entry.click());
@@ -705,7 +742,7 @@ describe("WorkerChip", () => {
     }
   });
 
-  it("lists an exited pane last as ended and still opens it", async () => {
+  it("keeps an exited pane Done after its report, lists it last and still opens it", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const onOpen = vi.fn();
     const { host, chip, unmount } = await mount([shown("DONE", "done", "done-1", 1), shown("WORK", "working", "work-1", 2)], {
@@ -875,7 +912,7 @@ describe("WorkerChip", () => {
     }
   });
 
-  it("uses the bot glyph for a waiting script and keeps provider marks in the list", async () => {
+  it("hides a waiting script and keeps the working provider mark", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const { host, chip, unmount } = await mount([
       { run: run("A | Grok 4.7 | high"), state: "working" },
@@ -885,17 +922,17 @@ describe("WorkerChip", () => {
       const desktop = [...host.querySelectorAll("[data-worker-chip-desktop] svg")];
       expect(desktop).toHaveLength(1);
       expect(desktop[0]!.classList.contains("lucide-bot")).toBe(true);
-      expect(host.querySelector("[data-worker-chip-desktop] .bg-warning")).not.toBeNull();
+      expect(host.querySelector("[data-worker-chip-desktop] .bg-warning")).toBeNull();
       const phone = host.querySelector("[data-worker-chip-phone] svg")!;
       expect(phone.classList.contains("lucide-bot")).toBe(true);
       await act(async () => chip()!.click());
       const list = host.querySelector("[data-worker-list]")!;
       expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-        "REL-CHAIN-166scriptWaiting", "AGrok 4.7 · HighWorking",
+        "AGrok 4.7 · HighWorking",
       ]);
       const marks = [...list.querySelectorAll("svg")];
-      expect(marks.map((svg) => svg.classList.contains("lucide-scroll-text"))).toEqual([true, false]);
-      expect(marks[1]!.getAttribute("class") ?? "").not.toContain("lucide");
+      expect(marks.map((svg) => svg.classList.contains("lucide-scroll-text"))).toEqual([false]);
+      expect(marks[0]!.getAttribute("class") ?? "").not.toContain("lucide");
     } finally {
       await unmount();
     }
@@ -910,13 +947,13 @@ describe("WorkerChip", () => {
     const onOpen = vi.fn();
     const { host, root, chip, unmount } = await mount(runs, { livePanes: new Set(["aaaaaaaa-1"]), onOpenTerminalPane: onOpen });
     try {
-      expect(chip()!.getAttribute("aria-label")).toBe("1 Blocked. Show workers");
+      expect(chip()!.getAttribute("aria-label")).toBe("1 Needs help. Show workers");
       expect(host.querySelector("[data-worker-chip-desktop]")!.textContent).toBe("1 worker");
       expect(host.querySelector("[data-worker-chip-phone]")!.textContent).toBe("");
       await act(async () => chip()!.click());
       const list = document.body.querySelector("[data-worker-list]")!;
       expect(list.querySelectorAll("li")).toHaveLength(1);
-      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighBlocked");
+      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighNeeds help");
       await act(async () => list.querySelector<HTMLButtonElement>("li > button")!.click());
       expect(onOpen).toHaveBeenCalledExactlyOnceWith("aaaaaaaa-1");
       await act(async () => root.render(createElement(WorkerChip, { name: "Ada", runs, livePanes: null })));

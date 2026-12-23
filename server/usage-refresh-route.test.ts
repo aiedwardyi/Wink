@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -214,7 +214,13 @@ describe("usage refresh throttle vs runtime reports", () => {
     } }));
     const cached = refreshSchema.parse((await api("POST", "/api/usage/refresh/claudeHappy")).body);
     expect(reportSchema.parse(cached.report)).toEqual(reportSchema.parse(auto.report));
-    const tap = refreshSchema.parse((await api("POST", "/api/usage/refresh/claudeHappy?fresh=1")).body);
-    expect(tap.report?.windows.map((window) => window.usedPercent)).toEqual([28, 7]);
+    const path = join(home, ".claude.json");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    const tap = () => api("POST", "/api/usage/refresh/claudeHappy?fresh=1");
+    expect(reportSchema.parse(refreshSchema.parse((await tap()).body).report)).toEqual(reportSchema.parse(auto.report));
+    expect(JSON.parse(readFileSync(path, "utf8")).cachedUsageUtilization).toEqual(saved.cachedUsageUtilization);
+    saved.cachedUsageUtilization.fetchedAtMs -= 60_000;
+    writeFileSync(path, JSON.stringify(saved));
+    expect(refreshSchema.parse((await tap()).body).report?.windows.map((window) => window.usedPercent)).toEqual([28, 7]);
   });
 });

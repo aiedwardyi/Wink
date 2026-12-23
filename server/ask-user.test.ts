@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
+import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, settledReplayQuestions, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
+import { buildNotification, type Notification } from "./notify.ts";
 import type { MausColor, Message, StoreChange } from "./store.ts";
 import type { TaskAsk } from "./task-asks.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 
 type Bot = { id: string; name: string; color: MausColor };
 
@@ -119,6 +121,53 @@ describe("ask-user endpoint", () => {
     expect(h.appended[0].message.card?.options).toEqual([]);
   });
 
+  it("drops a held question when its sender leaves the room before posting", () => {
+    const rooms = new Map([["bot-a:room-1", { group: {} }]]);
+    const h = harness(rooms);
+    let post: (() => void) | undefined;
+    h.deps.whenSettled = (_botId, _threadId, release) => { post = release; };
+    expect(ask(h.deps, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?" }).status).toBe(202);
+    rooms.clear();
+    post!();
+    expect(h.appended).toEqual([]);
+    expect(h.alerts).toEqual([]);
+  });
+
+  it("replays a room question only while the posted card is still waiting", () => {
+    const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const routes = readFileSync(new URL("./internal-routes.ts", import.meta.url), "utf8");
+    const producer = sliceBetween(routes, "notifyQuestion: ", "whenSettled:", "question alert");
+    const slot = sliceBetween(index, "function replaySlot(", "function writeBroadcastFrame(", "question replay");
+    const replay = sliceBetween(index, "const missed = replayBuffer.filter(", "client.replayedThrough = lastSeq", "question replay");
+    const rows: Message[] = [];
+    const h = harness(new Map([["bot-a:room-1", { group: {} }]]));
+    const alerts: Notification[] = [];
+    const source = `
+      ${slot}
+      const replayBuffer = [];
+      const notify = notification => replayBuffer.push(replaySlot(1, "notify", { notification }, JSON.stringify(notification)));
+      const since = 0, wants = () => true, client = {}, res = { write: frame => alerts.push(JSON.parse(frame)) };
+      const hooks = { ${producer} };
+      const resume = () => { ${replay} };
+    `;
+    const run = evalSlice<{ hooks: Pick<AskUserDeps<Bot>, "notifyQuestion">; resume(): void }>({
+      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows },
+    }, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { hooks, resume };", "question replay");
+    ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?", choices: ["One", "Two"] });
+    rows.push({ ...h.appended[0]!.message, id: "m-1", at: 1 });
+    run.resume();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ kind: "question", threadId: "room-1" });
+    rows.push(said("choice", "One", { answersCard: "m-1" }));
+    run.resume();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.cardId).toBe("m-1");
+    rows.pop();
+    rows[0]!.card!.dismissed = true;
+    run.resume();
+    expect(alerts).toHaveLength(1);
+  });
+
   it("refuses unknown senders, foreign threads and empty questions without posting or alerting", () => {
     const h = harness();
     expect(ask(h.deps, { fromBotId: "ghost", fromThreadId: "thread-a", question: "x" })).toMatchObject({ status: 403, body: { error: "unknown sender" } });
@@ -195,15 +244,14 @@ const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typ
 describe("closed ask_user card note", () => {
   // startTurn's notes block, run on its own with the real helper.
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const from = index.indexOf("  const recallNotes = ");
-  expect(from).toBeGreaterThan(0);
-  const notes = index.slice(from, index.indexOf("\n  let turnTranscript", from));
-  const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
+  const notes = ["  const reportTurn =", "  const closedAsk = closedAskNotes("].map((from, i) =>
+    sliceBetween(index, from, i ? "\n  let turnTranscript" : "\n", "server/ask-user.test.ts")).join("\n");
+  const run = evalSlice<any>({}, `${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-  }).outputText}\nreturn run;`)() as (scope: object) => string;
+  }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
-    activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
-    turnStartedByUser: () => true, opts: undefined, supportsWorkspaceFiles: () => false, instance: {}, threadSyncV2: null,
+    opts: undefined, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
+    recallNotes: [], threadSyncV2: null, webhook: false,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
     accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
 

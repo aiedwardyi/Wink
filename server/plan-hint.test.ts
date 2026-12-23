@@ -124,7 +124,7 @@ describe("plan-save helper hint wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 
   it("marks only typed user turns with the terminal mounted", () => {
-    expect(source).toContain("rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen });");
+    expect(source).toContain("rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen");
     const typed: (opts: StartOpts) => boolean = turnStartedByUser;
     expect(typed({})).toBe(true);
     for (const opts of [{ automationSource: "schedule" }, { cardContinuation: true, paneNoteWake: true }, { cardContinuation: true, keepGoingWake: true }, { commsDepth: 1 }]) expect(typed(opts)).toBe(false);

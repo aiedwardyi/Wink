@@ -99,7 +99,7 @@ describe("terminal resume route", () => {
     f.fetchImpl.mockResolvedValueOnce(Response.json(null, { status: 503 }));
     expect(await f.post()).toEqual({ status: 404, body: { error: "Unknown terminal" } });
     expect(f.rows()).toEqual([]);
-    expect(f.stateNow()).toBe("unknown");
+    expect(f.stateNow()).toBe("waiting");
   });
 
   it("rejects a bridge reply for another session with the same prefix", async () => {
@@ -107,7 +107,7 @@ describe("terminal resume route", () => {
     f.snapshot.sessionId = PANE.slice(0, 8) + "-other";
     expect((await f.post()).status).toBe(404);
     expect(f.rows()).toEqual([]);
-    expect(f.stateNow()).toBe("unknown");
+    expect(f.stateNow()).toBe("waiting");
   });
 
   it.each(["done", "failed", "blocked", "waiting"] as const)("marks a %s worker working with the existing launch note", async (state) => {
@@ -285,12 +285,10 @@ describe("terminal resume route", () => {
   it("wires the module after the same API gate as terminal send", () => {
     // No route seam, so source order proves resume inherits the send gate.
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const signedIn = source.indexOf("const signedIn = credentials.phoneSession || apiRequestAuthorized(credentials.bearerOk");
-    const gate = source.indexOf('if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !signedIn');
+    const gate = source.indexOf("!apiRequestAuthorized(credentials.bearerOk");
     const send = source.indexOf("const sent = await terminalSendResponse(");
     const resume = source.indexOf("const resumed = await terminalResumeResponse(");
-    expect(signedIn).toBeGreaterThan(0);
-    expect(gate).toBeGreaterThan(signedIn);
+    expect(gate).toBeGreaterThan(0);
     expect(send).toBeGreaterThan(gate);
     expect(resume).toBeGreaterThan(send);
     expect(source.slice(resume, resume + 240)).toContain("credentials, cookie: req.headers.cookie");

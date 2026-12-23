@@ -57,6 +57,17 @@ describe("CallCard", () => {
     expect(card.querySelector("ol")!.textContent).toBe("AtlasGood evening. What do you need?YouCan you fix the login page bug?AtlasFix the login page bug. Shall I send that?");
   });
 
+  it("says why a quiet call ended, outside the transcript", async () => {
+    const why: Message = { id: "q", role: "bot", kind: "text", text: "Ended after 10 quiet minutes.", at: at + 600_000, call: { id, voice: true, notice: true, quiet: true } };
+    await mount({ rows: [...rows(), why], live: false, forceOpen: true });
+    const card = host.querySelector("[data-call-card]")!;
+    expect(card.querySelector("[data-call-ended]")!.textContent).toBe(why.text);
+    expect(card.querySelector("ol")!.textContent).not.toContain("quiet minutes");
+    expect(card.querySelector("p")!.textContent).toBe("Can you fix the login page bug?");
+    await render({ rows: [why], live: false });
+    expect(card.textContent!.split(why.text!)).toHaveLength(2);
+  });
+
   it("opens the transcript when search lands on one of its lines", async () => {
     await mount({ rows: rows({ ms: 151_000 }), live: false });
     expect(host.querySelector('[data-mid="l3"]')).toBeNull();

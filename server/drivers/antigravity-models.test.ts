@@ -23,7 +23,7 @@ import { workerCommand } from "../worker-launch.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const MODELS_FIXTURE = JSON.parse(
-  readFileSync(new URL("../../test/fixtures/recorded/antigravity/models-1.5.20.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../test/fixtures/recorded/antigravity/models-1.6.0.json", import.meta.url), "utf8"),
 ) as { reply: { stdout: string } };
 
 const LIVE_AGY_IDS = new Set(
@@ -69,13 +69,15 @@ describe("Gemini models against agy 1.5.20 live list", () => {
     }
   });
 
-  it("static catalog matches the live agy 1.5.20 Gemini chat catalog and default", () => {
+  it("static catalog matches the live agy 1.6.0 Gemini chat catalog and default", () => {
     expect(LIVE_AGY_IDS.has(STATIC_ANTIGRAVITY_MODELS.default), `default=${STATIC_ANTIGRAVITY_MODELS.default}`).toBe(true);
     const catalogGemini = STATIC_ANTIGRAVITY_MODELS.options
       .map((option) => option.id)
       .filter((id) => id.startsWith("gemini-"));
     expect(catalogGemini.slice().sort()).toEqual(LIVE_GEMINI_CHAT_IDS.slice().sort());
+    expect(catalogGemini).toContain("gemini-helium-xhigh");
     expect(catalogGemini).toContain("gemini-4-hydrogen-xhigh");
+    expect(parseAgyModelsOutput(MODELS_FIXTURE.reply.stdout)?.options.filter((option) => option.id.startsWith("gemini-")).map((option) => option.id)).toEqual(catalogGemini);
   });
 
   it("never offers a retired model an older agy still lists", () => {

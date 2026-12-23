@@ -1,6 +1,7 @@
 // Hydrate holds only the newest page of each conversation. Older pages come
 // from the scrollback endpoint one at a time, when the reader reaches the top.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, MESSAGE_PAGE, type Action, type AppState, type Message } from "@/state/store";
 import { captureTranscriptAnchor, distanceFromTranscriptEdge, restoreTranscriptAnchor, restoreTranscriptScroll, type TranscriptAnchor } from "./bottom-follow";
 import { TRANSCRIPT_WINDOW_SIZE, advanceWindow, shouldAdvanceWindow } from "./transcript-window";
@@ -12,6 +13,41 @@ import { useChatPreview } from "./chat-preview";
 const EARLIER_CAP = TRANSCRIPT_WINDOW_SIZE * 2;
 // rows one earlier load mounts at least, so long bubbles still bring a real page
 const EARLIER_ROWS = 40;
+
+const ROWS = "[data-mid], [data-run]";
+const rowId = (row: Element) => row.getAttribute("data-mid") ?? row.getAttribute("data-run") ?? "";
+/** Heights of the rows unmounted below the reader, per transcript. */
+const heights = new WeakMap<HTMLElement, Map<string, number[]>>();
+
+/** The browser adds padding and border to the height it is given for an undrawn box. */
+function contentHeight(box: Element) {
+  const style = getComputedStyle(box);
+  return [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth].reduce((left, edge) => left - (parseFloat(edge) || 0), box.getBoundingClientRect().height);
+}
+
+/** The mounted row that begins at this message. */
+const rowAt = (viewport: HTMLElement, id: string | undefined) =>
+  [...viewport.querySelectorAll(ROWS)].find((el) => el.getAttribute("data-mid") === id || el.getAttribute("data-run")?.endsWith(`:${id}`));
+
+function keepHeights(viewport: HTMLElement) {
+  const kept = heights.get(viewport) ?? new Map<string, number[]>();
+  for (const row of viewport.querySelectorAll(ROWS)) kept.set(rowId(row), [...row.children].map(contentHeight));
+  heights.set(viewport, kept);
+}
+
+/** A row mounted again counts as 80px until it is drawn; a swipe that runs into such rows is thrown back as they grow. */
+function giveHeights(viewport: HTMLElement) {
+  const kept = heights.get(viewport);
+  if (!kept) return;
+  for (const row of viewport.querySelectorAll(ROWS)) {
+    const id = rowId(row);
+    kept.get(id)?.forEach((height, i) => {
+      const box = row.children[i];
+      if (box instanceof HTMLElement && height > 0) box.style.containIntrinsicBlockSize = `auto ${height}px`;
+    });
+    kept.delete(id);
+  }
+}
 
 export function createEarlierWindow(messages: Message[], {
   terminal, renders, workers,
@@ -52,10 +88,9 @@ export function createEarlierWindow(messages: Message[], {
     const cut = at < 0 ? undefined : all[at + EARLIER_CAP];
     if (!cut || !viewport) return null;
     // never unmount a row the reader is about to scroll onto
-    const id = messages[cut.first]?.id;
-    const row = [...viewport.querySelectorAll("[data-mid], [data-run]")].find((el) => el.getAttribute("data-mid") === id || el.getAttribute("data-run")?.endsWith(`:${id}`));
-    const box = row?.lastElementChild?.getBoundingClientRect();
+    const box = rowAt(viewport, messages[cut.first]?.id)?.lastElementChild?.getBoundingClientRect();
     if (box && box.height > 0 && box.top < viewport.getBoundingClientRect().bottom + viewport.clientHeight) return null;
+    keepHeights(viewport);
     return cut.first;
   };
   /** Whether a row on screen begins at this message. */
@@ -72,7 +107,7 @@ export function createEarlierWindow(messages: Message[], {
   return { start, end, renders: starts };
 }
 
-async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
+export async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
   const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}`);
   return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
 }
@@ -306,19 +341,20 @@ export function useJumpWindow(
 }
 
 export function useForwardWindow<W extends { key: string; start: number; end: number | null; expanded?: boolean }>({
-  key, window, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop, setWindow, pauseFollow, renders,
+  key, window, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop, setWindow, pauseFollow, renders, size,
 }: {
   key: string;
   window: W;
   shown: Message[];
   startIndex: number;
   endIndex: number;
-  jump: Pick<ReturnType<typeof useJumpWindow>, "messages" | "forwardFailed" | "newer">;
+  jump?: Pick<ReturnType<typeof useJumpWindow>, "messages" | "forwardFailed" | "newer">;
   scrollRef: React.RefObject<HTMLElement | null>;
   previousScrollTop: React.RefObject<number>;
   setWindow: React.Dispatch<React.SetStateAction<W>>;
   pauseFollow: () => void;
-  renders: (rows: Message[]) => (index: number) => boolean;
+  renders?: (rows: Message[]) => (index: number) => boolean;
+  size?: number;
 }) {
   const anchor = useRef<{ key: string; row: TranscriptAnchor | null } | null>(null);
   const changing = useRef(false);
@@ -328,6 +364,7 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
     changing.current = false;
     const el = scrollRef.current;
     if (el && anchor.current?.key === key) {
+      giveHeights(el);
       if (anchor.current.row) restoreTranscriptAnchor(el, anchor.current.row);
       previousScrollTop.current = el.scrollTop;
     }
@@ -335,8 +372,8 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
   }, [key, shown, startIndex, endIndex, scrollRef, previousScrollTop]);
   return (movingDown: boolean, retry = false) => {
     const el = scrollRef.current;
-    if (!el || (!jump.messages && endIndex >= shown.length) || changing.current) return;
-    if (!retry && (jump.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight))) return;
+    if (!el || (!jump?.messages && endIndex >= shown.length) || changing.current) return;
+    if (!retry && (jump?.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight, el.scrollHeight))) return;
     const commit = (rows: Message[]) => {
       const now = committed.current;
       if (now.window !== window) {
@@ -344,14 +381,18 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
         if (now.window.key === key && now.window.end === null) setWindow((current) => current === now.window ? { ...current, end: now.endIndex } : current);
         return;
       }
+      const next = advanceWindow(startIndex, endIndex, rows.length, size, renders?.(rows));
+      // short newest rows: wait at the last screen rather than unmount the row being read
+      if (!retry && distanceFromTranscriptEdge(el) > el.clientHeight
+        && (rowAt(el, rows[next.start]?.id)?.lastElementChild?.getBoundingClientRect().top ?? -Infinity) > el.getBoundingClientRect().top) return;
       changing.current = true;
       pauseFollow();
       anchor.current = { key, row: captureTranscriptAnchor(el) };
-      const next = advanceWindow(startIndex, endIndex, rows.length, undefined, renders(rows));
-      setWindow((current) => current === window ? { ...current, ...next, expanded: false } : current);
+      setWindow((current) => current === window ? { ...current, ...next } : current);
     };
-    if (endIndex < shown.length) commit(shown);
-    else jump.newer(commit);
+    // drawn before the swipe moves on, or the place put back is one it already left
+    if (endIndex < shown.length) flushSync(() => commit(shown));
+    else jump?.newer(commit);
   };
 }
 

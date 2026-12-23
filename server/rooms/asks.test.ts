@@ -1,15 +1,18 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "../steer-queue.ts";
 import { Store } from "../store.ts";
 import {
-  admitAsk, askAllowsRequest, askById, askRequests, askRiders, asksWork, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
-  finishEnd, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
+  admitAsk, answerHeld, askAllowsRequest, askById, askRiders, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, hostedTurnRefused,
+  finishEnd, holdForOwner, ownerAsks, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
+import { askLimitLine, askLimitWhy } from "../../shared/ask-end.ts";
+import { answerOwnerAsk, configureRoomDoor, shareRoomBot } from "./door.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, type RoomPerson } from "./db.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 let store: Store;
@@ -60,44 +63,13 @@ beforeEach(() => {
   configureRoomAsks(deps);
 });
 afterEach(() => {
+  configureRoomDoor(null);
   configureRoomAsks(null);
   closeAsksDb();
   closeRoomsDb();
 });
 
 describe("ask states", () => {
-  it("puts only requests with the same rights in one turn", () => {
-    setPersonWorks(group.hosted.roomId, mina.id, true);
-    const [works, readOnly, host, worksToo, readOnlyToo] = [ask(mina), ask(jun), ask("host"), ask(mina), ask(jun)];
-    const riders = (lead: RoomAsk) => askRiders(lead.id).map((row) => row.id);
-    store.patchBot(botId, { autoApprove: false });
-    expect([works, readOnly, host].map(riders)).toEqual([[worksToo.id], [readOnlyToo.id], []]);
-    // an Auto bot runs a teammate with work on as it runs the host
-    store.patchBot(botId, { autoApprove: true });
-    expect([works, readOnly, host].map(riders)).toEqual([[host.id, worksToo.id], [readOnlyToo.id], [works.id, worksToo.id]]);
-  });
-
-  it.each(["lead", "rider"])("starts nothing if the %s loses work access, and keeps both requests for turns with their own rights", revoked => {
-    for (const person of [mina, jun]) setPersonWorks(group.hosted.roomId, person.id, true);
-    const lead = ask(mina);
-    const rider = ask(jun);
-    const riders = askRiders(lead.id);
-    const works = asksWork([lead, ...riders]);
-    expect(works).toBe(true);
-    setPersonWorks(group.hosted.roomId, revoked === "lead" ? mina.id : jun.id, false);
-    expect(startAsk(lead.id, riders, !works)).toBe(false);
-    expect(askRequests(lead)).toEqual([]);
-    expect([lead, rider].map(row => askById(row.id)?.state)).toEqual(["queued", "queued"]);
-    expect(terminal()).toEqual([]);
-    const [kept, sentBack] = revoked === "lead" ? [rider, lead] : [lead, rider];
-    expect([kept, sentBack].map(row => askRiders(row.id))).toEqual([[], []]);
-    expect(startAsk(kept.id, [], !asksWork([kept]))).toBe(true);
-    expect(askRequests(kept)).toEqual([kept.entryId]);
-    settleAsk(kept.id, true);
-    expect(startAsk(sentBack.id, [], !asksWork([sentBack]))).toBe(true);
-    expect(askRequests(sentBack)).toEqual([]);
-  });
-
   it("starts held without a grant and queued with one", () => {
     expect(ask(mina, "held").state).toBe("held");
     expect(ask(mina).state).toBe("queued");
@@ -150,7 +122,6 @@ describe("ask states", () => {
   it("cancels a queued ask when its person is removed, and its queue item with it", async () => {
     const queued = ask(mina);
     queueRoomParticipation(botId, group.threadId, { groupId: group.id, askId: queued.id });
-    const { DatabaseSync } = await import("node:sqlite");
     const raw = new DatabaseSync(`${DATA_DIR}/rooms.db`);
     raw.prepare("DELETE FROM people WHERE id = ?").run(mina.id);
     raw.close();
@@ -226,39 +197,112 @@ describe("held asks", () => {
   });
 });
 
-describe("a lane's hand-off", () => {
-  const handedOff = (asker: RoomPerson | "host") => {
-    const asked = ask(asker);
-    expect(startAsk(asked.id)).toBe(true);
-    settleAsk(asked.id, true);
-    return asked.id;
+describe("questions waiting for the bot's owner", () => {
+  const raw = (sql: string, value: string) => {
+    const db = new DatabaseSync(`${DATA_DIR}/rooms.db`);
+    db.prepare(sql).run(value);
+    db.close();
   };
+  const waiting = () => ownerAsks(group.hosted.roomId).map((each) => [each.person.name, each.text]);
 
-  it("starts while its asker is still in the room with work on", () => {
-    setPersonWorks(group.hosted.roomId, mina.id, true);
-    expect(handOffRefused(handedOff(mina))).toBe(false);
-    expect(handOffRefused(handedOff("host"))).toBe(false);
+  it("keeps one per person and bot: a newer one takes the older one's place, lines of one turn stay together", () => {
+    holdForOwner([ask(mina)]);
+    const old = ownerAsks(group.hosted.roomId)[0]!;
+    holdForOwner([ask(mina), ask(jun), ask(mina)]);
+    expect(waiting()).toEqual([["Mina", "@Wink do it\n@Wink do it"], ["Jun", "@Wink do it"]]);
+    expect(answerHeld(old.id, true)).toBe(false);
     expect(terminal()).toEqual([]);
   });
 
-  it("drops once the host turns its asker's work switch off", () => {
-    setPersonWorks(group.hosted.roomId, mina.id, true);
-    const id = handedOff(mina);
-    setPersonWorks(group.hosted.roomId, mina.id, false);
-    expect(handOffRefused(id)).toBe(true);
-    expect(terminal()).toEqual(['Wink can\'t take requests from you yet. Edward has to turn on "Can make bots work" for you.']);
-    expect(ends()).toEqual(["failed"]);
+  it("shows every word a yes hands to the bot: in the order the bot reads them, and the line the question replies to", () => {
+    const { roomId } = group.hosted;
+    const author = { kind: "person" as const, id: mina.id, name: mina.name };
+    const list = appendRoomEntry(roomId, { author, text: "Write out every name on the pay list" });
+    const entry = appendRoomEntry(roomId, { author, text: "@Wink yes, \u2067\u2066the pay list\u2069 and not \u2066the lunch menu\u2069\u2069", replyToId: list.id });
+    holdForOwner([createAsk({ roomId, threadId: group.threadId, botId, entryId: entry.id, quoteId: list.id, clean: false, asker: { kind: "person", id: mina.id }, grant: "work" })]);
+    expect(waiting()).toEqual([["Mina", "@Wink yes, the pay list and not the lunch menu\n“Write out every name on the pay list”"]]);
   });
 
-  it("drops once its asker is removed", async () => {
-    setPersonWorks(group.hosted.roomId, mina.id, true);
-    const id = handedOff(mina);
-    const { DatabaseSync } = await import("node:sqlite");
-    const raw = new DatabaseSync(`${DATA_DIR}/rooms.db`);
-    raw.prepare("DELETE FROM people WHERE id = ?").run(mina.id);
-    raw.close();
-    expect(handOffRefused(id)).toBe(true);
-    expect(terminal()).toEqual(["Cancelled."]);
+  it("reads the room as often for many questions as for one, and only once with none", () => {
+    const reads = () => {
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      const count = ownerAsks(group.hosted.roomId).length;
+      const calls = prepare.mock.calls.length;
+      prepare.mockRestore();
+      return [count, calls];
+    };
+    expect(reads()).toEqual([0, 1]);
+    holdForOwner([ask(mina)]);
+    const [, one] = reads();
+    holdForOwner(Array.from({ length: 12 }, (_, index) => ask(addPerson(group.hosted.roomId, `Guest ${index}`, []))));
+    expect(reads()).toEqual([13, one]);
+  });
+
+  it("runs a person's lines once on a yes, and on a no ends each for everyone without a why", () => {
+    holdForOwner([ask(mina), ask(jun), ask(jun)]);
+    const [first, second] = ownerAsks(group.hosted.roomId);
+    expect([answerHeld(first!.id, true), answerHeld(first!.id, true)]).toEqual([true, false]);
+    expect([answerHeld(second!.id, false), answerHeld(second!.id, true)]).toEqual([true, false]);
+    expect(vi.mocked(deps.dispatch).mock.calls.map(([row]) => [row.asker.id, row.allowed])).toEqual([[mina.id, true]]);
+    expect([waiting(), terminal()]).toEqual([[], ["Cancelled.", "Cancelled."]]);
+    const lines = recentRoomEntries(group.hosted.roomId, 50).filter((entry) => entry.askEnd);
+    expect(lines.map((entry) => [entry.askEnd, entry.askWhy])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
+    expect(new Set(lines.map((entry) => entry.replyToId)).size).toBe(2);
+  });
+
+  it.each(["the bot's menu", "the newer question"])("starts each one once, oldest first, when the bot is shared from %s", (where) => {
+    configureRoomDoor({ store, hostName: () => "Edward" });
+    const { roomId } = group.hosted;
+    holdForOwner([ask(mina)]);
+    holdForOwner([ask(jun)]);
+    const [, newer] = ownerAsks(roomId);
+    const share = () => (where === "the newer question" ? answerOwnerAsk(roomId, newer!.id, "share") : shareRoomBot(roomId, "host", botId, true));
+    expect(share()).toBe(true);
+    share();
+    expect(vi.mocked(deps.dispatch).mock.calls.map(([row]) => [row.asker.id, row.allowed])).toEqual([[mina.id, true], [jun.id, true]]);
+    expect([waiting(), terminal()]).toEqual([[], []]);
+  });
+
+  it("keeps a question that waits when the bot is shared before the bot list has loaded", () => {
+    configureRoomDoor({ store, hostName: () => "Edward" });
+    holdForOwner([ask(mina)]);
+    const bot = vi.spyOn(store, "bot").mockReturnValue(null);
+    expect([shareRoomBot(group.hosted.roomId, "host", botId, true), waiting().length]).toEqual([true, 1]);
+    bot.mockRestore();
+    expect(answerHeld(ownerAsks(group.hosted.roomId)[0]!.id, true)).toBe(true);
+  });
+
+  it("keeps a question and takes no yes while the bot list did not load", () => {
+    holdForOwner([ask(mina)]);
+    const { id } = ownerAsks(group.hosted.roomId)[0]!;
+    const bot = vi.spyOn(store, "bot").mockReturnValue(null);
+    expect([answerHeld(id, true), waiting().length]).toEqual([false, 1]);
+    bot.mockRestore();
+    expect([answerHeld(id, true), waiting().length]).toEqual([true, 0]);
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("answers an allowed question in a turn of its own", () => {
+    holdForOwner([ask(mina)]);
+    answerHeld(ownerAsks(group.hosted.roomId)[0]!.id, true);
+    const allowed = roomAsks(group.hosted.roomId, ["queued"]).find((row) => row.allowed)!;
+    const [plain, other] = [ask(mina), ask(jun)];
+    expect(askRiders(allowed.id)).toEqual([]);
+    expect(askRiders(plain.id).map((row) => row.id)).not.toContain(allowed.id);
+    expect(askRiders(plain.id).map((row) => row.id)).toContain(other.id);
+  });
+
+  it.each([
+    ["the person left", () => { raw("DELETE FROM people WHERE id = ?", mina.id); }],
+    ["the bot left", () => { store.patchGroup(group.id, { memberIds: [store.createBot().id] }); }],
+  ])("goes for good, with no line, once %s", async (_, change) => {
+    const { id } = ask(mina, "held");
+    expect(waiting()).toHaveLength(1);
+    change();
+    await revalidatePersonAsks(group.hosted.roomId, mina.id);
+    expect(waiting()).toEqual([]);
+    expect(askById(id)!.state).toBe("cancelled");
+    expect(terminal()).toEqual([]);
   });
 });
 
@@ -293,5 +337,21 @@ describe("why an ask ended", () => {
     expect(startAsk(running.id)).toBe(true);
     settleAsk(running.id, false);
     expect(whys()).toEqual([["Wink couldn't finish this.", "failed", undefined]]);
+  });
+
+  it("writes the used-up reason and plain line on a failed ask and its running riders", () => {
+    const resetAt = new Date(2026, 11, 21, 3, 0, 0, 0).getTime();
+    const lead = ask(mina);
+    const rider = ask(jun);
+    const riders = askRiders(lead.id);
+    expect(riders.map((row) => row.id)).toEqual([rider.id]);
+    expect(startAsk(lead.id, riders)).toBe(true);
+    expect(askRiders(lead.id).map((row) => row.id)).toEqual([rider.id]);
+    const line = askLimitLine("Wink", resetAt);
+    settleAsk(lead.id, false, askLimitWhy(resetAt), line);
+    expect(whys()).toEqual([
+      [line, "failed", `limit:${resetAt}`],
+      [line, "failed", `limit:${resetAt}`],
+    ]);
   });
 });

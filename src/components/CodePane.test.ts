@@ -16,6 +16,7 @@ let streamed = false;
 class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
 let near = (_node: Element) => true;
+type Seen = (entries: { isIntersecting: boolean }[]) => void;
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
   { id: "b", nick: "BETA", git: true, editedAt: 1, path: "b.ts", files: [{ path: "b.ts", added: 3, removed: 0 }] },
@@ -44,10 +45,11 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); streamed = false; return stream; }));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   near = () => true;
-  vi.stubGlobal("IntersectionObserver", class { call: IntersectionObserverCallback; constructor(call: IntersectionObserverCallback) { this.call = call; } observe(node: Element) { this.call([{ isIntersecting: near(node) } as IntersectionObserverEntry], this as unknown as IntersectionObserver); } disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { call: Seen; constructor(call: Seen) { this.call = call; } observe(node: Element) { this.call([{ isIntersecting: near(node) }]); } disconnect() {} });
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
+    if (path.includes("/prs?")) return Response.json(null);
     if (path.includes("/repo?")) return streamed ? Response.json(repo) : Response.json({ error: "No such worker" }, { status: 404 });
     if (path.includes("/raw?")) return new Response(path.includes(".bin") ? new Uint8Array([0x7f, 0x45, 0, 1]) : "FROM node:24\n");
     if (path.includes("/flow?")) return Response.json(path.includes("cached=1") ? null : flow);
@@ -181,6 +183,16 @@ it("adds and drops files in an open All files tree as the helper's changes land"
   expect(rows()).toEqual(["src", "fresh.ts"]);
   await type("readme");
   expect(rows()).toEqual([]);
+});
+
+it("finds a file whose name the disk keeps in decomposed form", async () => {
+  await show();
+  await click(filesToggle());
+  await click(named('[role="radio"]', "All files"));
+  const name = "회의록.md".normalize("NFD");
+  await emit([{ ...workers[0], files: [...workers[0].files, { path: name, added: 1, removed: 0 }] }, workers[1]]);
+  await type("회의록");
+  expect(rows()).toEqual([name]);
 });
 
 it("updates an open bot tree for a new manual file without giving it a change marker", async () => {
@@ -401,16 +413,7 @@ it("keeps the new diff when a folder event restores the earlier edit time", asyn
   expect(asked().filter(url => url.includes("path=a.txt"))).toHaveLength(3);
 });
 
-it("reads only the diffs near the view, not every changed file", async () => {
-  const files = Array.from({ length: 40 }, (_, i) => ({ path: `f${i}.ts`, added: 1, removed: 0, editedAt: 1 }));
-  near = node => ["f0.ts", "f1.ts", "f2.ts"].includes(node.closest("[data-path]")?.getAttribute("data-path") ?? "");
-  await act(async () => root.render(createElement(CodePane, { botId: "near", threadId: "t1" })));
-  await emit([{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files }]);
-  expect(asked().flatMap(url => url.includes("/file?") ? [new URL(url, "http://x").searchParams.get("path")] : [])).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
-  expect(host.querySelectorAll(".map-code-row")).toHaveLength(3);
-});
-
-it("re-reads only the edited file after a helper edit and keeps its last diff up while it loads", async () => {
+it("re-reads every file after a helper edit and keeps the last diff up while it loads", async () => {
   const disk: Record<string, string> = { "a.ts": "A-v1", "b.ts": "B-v1" };
   const gate: Array<() => void> = [];
   let hold = false;
@@ -422,19 +425,58 @@ it("re-reads only the edited file after a helper edit and keeps its last diff up
     if (hold) await new Promise<void>(go => gate.push(go));
     return Response.json({ lines: [{ kind: "add", text, line: 1 }] });
   }) as typeof fetch);
-  const at = (a: number, b: number): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: Math.max(a, b), files: [{ path: "a.ts", added: 1, removed: 0, editedAt: a }, { path: "b.ts", added: 1, removed: 0, editedAt: b }] }];
+  const at = (path: string, editedAt: number): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt, path, files: [{ path: "a.ts", added: 1, removed: 0 }, { path: "b.ts", added: 1, removed: 0 }] }];
   const text = (path: string) => host.querySelector(`.code-stream-file[data-path="${path}"] .code-diff`)?.textContent;
-  const reads = () => ["a.ts", "b.ts"].map(path => asked().filter(url => url.includes("/file?") && new URL(url, "http://x").searchParams.get("path") === path).length);
   await act(async () => root.render(createElement(CodePane, { botId: "edits", threadId: "t1" })));
-  await emit(at(1, 1));
+  await emit(at("b.ts", 1));
   expect(text("a.ts")).toContain("A-v1");
   disk["a.ts"] = "A-v2";
-  await emit(at(2, 1));
+  await emit(at("a.ts", 2));
   expect(text("a.ts")).toContain("A-v2");
-  expect(reads()).toEqual([2, 1]);
   disk["b.ts"] = "B-v2";
   hold = true;
-  await emit(at(2, 3));
+  await emit(at("b.ts", 3));
+  expect(text("a.ts")).toContain("A-v2");
+  hold = false;
+  while (gate.length) { gate.shift()!(); await settle(); }
+  expect(text("a.ts")).toContain("A-v2");
+  expect(text("b.ts")).toContain("B-v2");
+});
+
+it("reads only the diffs near the view, not every changed file", async () => {
+  const files = Array.from({ length: 40 }, (_, i) => ({ path: `f${i}.ts`, added: 1, removed: 0, stamp: "1" }));
+  near = node => ["f0.ts", "f1.ts", "f2.ts"].includes(node.closest("[data-path]")?.getAttribute("data-path") ?? "");
+  await act(async () => root.render(createElement(CodePane, { botId: "near", threadId: "t1" })));
+  await emit([{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files }]);
+  expect(asked().flatMap(url => url.includes("/file?") ? [new URL(url, "http://x").searchParams.get("path")] : [])).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
+  expect(host.querySelectorAll(".map-code-row")).toHaveLength(3);
+});
+
+it("re-reads only the stamped file after a helper edit and keeps its last diff up while it loads", async () => {
+  const disk = new Map([["a.ts", "A-v1"], ["b.ts", "B-v1"]]);
+  const gate: Array<() => void> = [];
+  let hold = false;
+  vi.mocked(fetch).mockImplementation(async url => {
+    const u = new URL(String(url), "http://x");
+    if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
+    const text = disk.get(u.searchParams.get("path") ?? "");
+    if (hold) await new Promise<void>(go => gate.push(go));
+    return Response.json({ lines: [{ kind: "add", text, line: 1 }] });
+  });
+  let read = 0;
+  const at = (a: string, b: string): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: ++read, revision: `read-${read}`, files: [{ path: "a.ts", added: 1, removed: 0, stamp: a }, { path: "b.ts", added: 1, removed: 0, stamp: b }] }];
+  const text = (path: string) => host.querySelector(`.code-stream-file[data-path="${path}"] .code-diff`)?.textContent;
+  const reads = () => ["a.ts", "b.ts"].map(path => asked().filter(url => url.includes("/file?") && new URL(url, "http://x").searchParams.get("path") === path).length);
+  await act(async () => root.render(createElement(CodePane, { botId: "stamps", threadId: "t1" })));
+  await emit(at("a1", "b1"));
+  expect(text("a.ts")).toContain("A-v1");
+  disk.set("a.ts", "A-v2");
+  await emit(at("a2", "b1"));
+  expect(text("a.ts")).toContain("A-v2");
+  expect(reads()).toEqual([2, 1]);
+  disk.set("b.ts", "B-v2");
+  hold = true;
+  await emit(at("a2", "b2"));
   expect(text("b.ts")).toContain("B-v1");
   hold = false;
   while (gate.length) { gate.shift()!(); await settle(); }
@@ -459,8 +501,13 @@ function fakeLayout(view = 700) {
   const scrolls = new WeakMap<Element, number>();
   const clamp = (value: number) => Math.max(0, Math.min(value, full() - view));
   const proto = HTMLElement.prototype;
-  const saved = ["offsetTop", "scrollTop", "clientHeight", "scrollHeight"].map(name => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
+  const saved = ["offsetTop", "offsetHeight", "scrollTop", "clientHeight", "scrollHeight", "getBoundingClientRect"].map(name => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
   Object.defineProperty(proto, "offsetTop", { configurable: true, get(this: HTMLElement) { return this.matches("[data-path], .code-diff") ? top(this) : 0; } });
+  Object.defineProperty(proto, "offsetHeight", { configurable: true, get(this: HTMLElement) { return height(this); } });
+  Object.defineProperty(proto, "getBoundingClientRect", { configurable: true, value(this: HTMLElement) {
+    const at = this.matches("[data-path], .code-diff") ? top(this) - (host.querySelector(".code-stream")?.scrollTop ?? 0) : 0;
+    return { top: at, bottom: at + height(this), left: 0, right: 0, width: 0, height: height(this) };
+  } });
   Object.defineProperty(proto, "clientHeight", { configurable: true, get(this: HTMLElement) { return this.matches(".code-stream") ? view : 0; } });
   Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: HTMLElement) { return this.matches(".code-stream") ? Math.max(view, full()) : 0; } });
   Object.defineProperty(proto, "scrollTop", { configurable: true,
@@ -471,17 +518,17 @@ function fakeLayout(view = 700) {
       scrolls.set(this, next);
       queueMicrotask(() => this.dispatchEvent(new Event("scroll")));
     } });
-  const seen: Array<{ call: IntersectionObserverCallback; node: Element; last?: boolean }> = [];
-  const sized: Array<{ call: ResizeObserverCallback; nodes: Map<Element, number | undefined> }> = [];
+  const seen: Array<{ call: Seen; node: Element; last?: boolean }> = [];
+  const sized: Array<{ call: () => void; nodes: Map<Element, number | undefined> }> = [];
   vi.stubGlobal("IntersectionObserver", class {
-    call: IntersectionObserverCallback;
-    constructor(call: IntersectionObserverCallback) { this.call = call; }
+    call: Seen;
+    constructor(call: Seen) { this.call = call; }
     observe(node: Element) { seen.push({ call: this.call, node }); }
     disconnect() { for (let i = seen.length - 1; i >= 0; i--) if (seen[i]!.call === this.call) seen.splice(i, 1); }
   });
   vi.stubGlobal("ResizeObserver", class {
-    entry: { call: ResizeObserverCallback; nodes: Map<Element, number | undefined> };
-    constructor(call: ResizeObserverCallback) { this.entry = { call, nodes: new Map() }; sized.push(this.entry); }
+    entry: { call: () => void; nodes: Map<Element, number | undefined> };
+    constructor(call: () => void) { this.entry = { call, nodes: new Map() }; sized.push(this.entry); }
     observe(node: Element) { this.entry.nodes.set(node, undefined); }
     unobserve(node: Element) { this.entry.nodes.delete(node); }
     disconnect() { this.entry.nodes.clear(); sized.splice(sized.indexOf(this.entry), 1); }
@@ -492,21 +539,21 @@ function fakeLayout(view = 700) {
     const box = host.querySelector<HTMLElement>(".code-stream");
     if (box && scrolls.has(box)) scrolls.set(box, clamp(scrolls.get(box)!));
     const scrollTop = box ? box.scrollTop : 0;
-    for (const entry of [...sized]) {
+    for (const entry of sized.slice()) {
       const changed = [...entry.nodes].filter(([node, last]) => node.isConnected && height(node) !== last).map(([node]) => node);
       if (!changed.length) continue;
       for (const node of changed) entry.nodes.set(node, height(node));
       fired = true;
-      entry.call(changed.map(target => ({ target }) as ResizeObserverEntry), entry as unknown as ResizeObserver);
+      entry.call();
     }
-    for (const entry of [...seen]) {
+    for (const entry of seen.slice()) {
       if (!entry.node.isConnected) continue;
       const at = top(entry.node) - (box ? box.scrollTop : scrollTop);
-      const near = at < view * 2 && at + height(entry.node) > 0;
+      const near = at < view * 2 && at + height(entry.node) > -view;
       if (near === entry.last) continue;
       entry.last = near;
       fired = true;
-      entry.call([{ isIntersecting: near, target: entry.node } as IntersectionObserverEntry], entry as unknown as IntersectionObserver);
+      entry.call([{ isIntersecting: near }]);
     }
     return fired;
   };
@@ -518,7 +565,7 @@ function fakeLayout(view = 700) {
       quiet = fired ? 0 : quiet + 1;
     }
   };
-  onTestFinished(() => { for (const [name, descriptor] of saved) { if (descriptor) Object.defineProperty(proto, name, descriptor); else delete (proto as unknown as Record<string, unknown>)[name]; } });
+  onTestFinished(() => { for (const [name, descriptor] of saved) { if (descriptor) Object.defineProperty(proto, name, descriptor); else Reflect.deleteProperty(proto, name); } });
   const place = (path: string) => {
     const box = host.querySelector<HTMLElement>(".code-stream")!;
     const section = host.querySelector<HTMLElement>(`.code-stream [data-path="${path}"]`)!;
@@ -527,45 +574,96 @@ function fakeLayout(view = 700) {
   return { run, place, view };
 }
 
+const rowsOf = async (url: string | URL | Request) => {
+  const u = new URL(String(url), "http://x");
+  if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
+  return Response.json({ lines: Array.from({ length: 25 }, (_, i) => ({ kind: "add", text: `${u.searchParams.get("path")} ${i}`, line: i + 1 })) });
+};
+const thirty = (): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files: Array.from({ length: 30 }, (_, i) => ({ path: `f${String(i).padStart(2, "0")}.ts`, added: 25, removed: 0, stamp: "1" })) }];
+const railFile = (path: string) => host.querySelector<HTMLElement>(`.code-rail-file[title="${path}"]`);
+
+it("asks for the top file before the browser says what is in view, and only for that one", async () => {
+  vi.mocked(fetch).mockImplementation(rowsOf);
+  fakeLayout();
+  await act(async () => root.render(createElement(CodePane, { botId: "first", threadId: "t1" })));
+  await emit(thirty());
+  for (let i = 0; i < 5; i++) await settle();
+  expect(asked().flatMap(url => url.includes("/file?") ? [new URL(url, "http://x").searchParams.get("path")] : [])).toEqual(["f00.ts"]);
+});
+
 it("keeps a file picked in Files on top while the sections before it load", async () => {
-  const files = Array.from({ length: 30 }, (_, i) => ({ path: `f${String(i).padStart(2, "0")}.ts`, added: 25, removed: 0, editedAt: 1 }));
-  vi.mocked(fetch).mockImplementation((async (url: string) => {
-    const u = new URL(String(url), "http://x");
-    if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
-    return Response.json({ lines: Array.from({ length: 25 }, (_, i) => ({ kind: "add", text: `${u.searchParams.get("path")} ${i}`, line: i + 1 })) });
-  }) as typeof fetch);
+  vi.mocked(fetch).mockImplementation(rowsOf);
   const layout = fakeLayout();
   await act(async () => root.render(createElement(CodePane, { botId: "pick", threadId: "t1" })));
-  await emit([{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files }]);
+  await emit(thirty());
   await layout.run();
   expect(layout.place("f15.ts").rows).toBe(0);
   await click(filesToggle());
-  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f27.ts"]'));
+  await click(railFile("f27.ts"));
   await layout.run();
   expect(layout.place("f27.ts")).toEqual({ top: 0, rows: 25 });
   expect(host.querySelector(".code-rail-file[aria-current]")?.getAttribute("title")).toBe("f27.ts");
-  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f29.ts"]'));
+  await click(railFile("f29.ts"));
   await layout.run();
   const last = layout.place("f29.ts");
   expect(last.rows).toBe(25);
   expect(last.top).toBeGreaterThanOrEqual(0);
   expect(last.top).toBeLessThan(layout.view - 38);
   // Once the person scrolls, the pick lets go: sections that load later do not pull the stream back.
-  await click(host.querySelector<HTMLElement>('.code-rail-file[title="f12.ts"]'));
+  await click(railFile("f12.ts"));
   const box = host.querySelector<HTMLElement>(".code-stream")!;
   await act(async () => { box.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); box.scrollTop = 0; });
   await layout.run();
   expect(box.scrollTop).toBe(0);
 });
 
+it("scrolls back to the marked file when it is picked again, and lets go once the focus moves into the stream", async () => {
+  vi.mocked(fetch).mockImplementation(rowsOf);
+  const layout = fakeLayout();
+  await act(async () => root.render(createElement(CodePane, { botId: "again", threadId: "t1" })));
+  await emit(thirty());
+  await click(filesToggle());
+  await click(railFile("f05.ts"));
+  await layout.run();
+  const box = host.querySelector<HTMLElement>(".code-stream")!;
+  await act(async () => { box.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); box.scrollTop += 200; });
+  await layout.run();
+  expect(layout.place("f05.ts").top).toBe(-200);
+  expect(railFile("f05.ts")?.getAttribute("aria-current")).toBe("true");
+  await click(railFile("f05.ts"));
+  expect(layout.place("f05.ts").top).toBe(0);
+  await act(async () => { box.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); box.scrollTop = 0; });
+  await emit(thirty());
+  expect(box.scrollTop).toBe(0);
+});
+
+it("keeps what is being read in place while the files above it load", async () => {
+  vi.mocked(fetch).mockImplementation(rowsOf);
+  vi.stubGlobal("CSS", { escape: CSS.escape, supports: () => false });
+  const layout = fakeLayout();
+  await act(async () => root.render(createElement(CodePane, { botId: "above", threadId: "t1" })));
+  await emit(thirty());
+  await click(filesToggle());
+  await click(railFile("f20.ts"));
+  // The file above is part in view when its diff lands, then the ones before it land out of view.
+  const box = host.querySelector<HTMLElement>(".code-stream")!;
+  await act(async () => { box.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); box.scrollTop -= 100; });
+  const before = layout.place("f20.ts").top;
+  expect(before).toBe(100);
+  await layout.run();
+  expect(layout.place("f19.ts").rows).toBe(25);
+  expect(layout.place("f18.ts").rows).toBe(25);
+  expect(layout.place("f20.ts")).toEqual({ top: before, rows: 25 });
+});
+
 it("reads a file's diff again when the compared commit moves under it", async () => {
   let fork = "one";
-  vi.mocked(fetch).mockImplementation((async (url: string) => {
+  vi.mocked(fetch).mockImplementation(async url => {
     const u = new URL(String(url), "http://x");
     if (!u.pathname.endsWith("/file")) return Response.json(u.pathname.endsWith("/flow") ? null : {});
     return Response.json({ lines: [{ kind: "add", text: `against ${fork}`, line: 1 }] });
-  }) as typeof fetch);
-  const at = (): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: 1, fork, files: [{ path: "a.ts", added: 1, removed: 0, editedAt: 1 }] }];
+  });
+  const at = (): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt: 1, files: [{ path: "a.ts", added: 1, removed: 0, stamp: fork }] }];
   await act(async () => root.render(createElement(CodePane, { botId: "fork", threadId: "t1" })));
   await emit(at());
   expect(host.querySelector(".code-diff")?.textContent).toContain("against one");

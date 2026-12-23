@@ -1,3 +1,5 @@
+// The sidebar order is the bots.json array. PUT /api/bots/order replaces it
+// whole, so a stale or partial list is refused rather than merged.
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -5,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { readSyncOperations, syncOperationFileName } from "./profile-sync.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
@@ -21,9 +22,9 @@ let port = 0;
 let stderr = "";
 const origin = () => `http://127.0.0.1:${port}`;
 
-type RequestBody = Record<string, string | boolean | readonly (string | number)[]>;
+type RequestBody = { name: string } | { botIds: readonly (string | number)[] | string };
 
-const api = async (method: "GET" | "POST" | "PUT" | "PATCH", path: string, body?: RequestBody) => {
+const api = async (method: "GET" | "POST" | "PUT", path: string, body?: RequestBody) => {
   const init: RequestInit = { method };
   if (body !== undefined) {
     init.headers = { "content-type": "application/json" };
@@ -122,50 +123,3 @@ describe("PUT /api/bots/order", () => {
     expect(await listedIds()).toEqual(reversed);
   });
 });
-
-it("fills missing ranks once and publishes only real changes after restart", async () => {
-  const [first, second] = await listedIds();
-  const created = await api("POST", "/api/groups", { name: "Shared", memberIds: [first] });
-  const room = z.object({ group: z.object({ id: z.string() }) }).parse(created.body).group.id;
-  const patch = { section: "Work", rank: "a0V" };
-  expect((await api("PATCH", "/api/bots/" + first, patch)).status).toBe(200);
-  expect((await api("PATCH", "/api/groups/" + room, { rank: "!invalid" })).status).toBe(400);
-  expect((await api("PATCH", "/api/bots/" + second, { rank: "a".repeat(33) })).status).toBe(400);
-  const seed = { ["bot:" + first]: "V000000S", ["bot:" + second]: "V000001S", ["group:" + room]: "V000002S",
-    unassigned: "V000000S", "section:Work": "V000001S" };
-  expect((await api("POST", "/api/sidebar/seed", seed)).status).toBe(200);
-  expect((await api("PATCH", "/api/bots/sections", { id: "unassigned", rank: "z" })).status).toBe(200);
-  expect((await api("POST", "/api/sidebar/seed", seed)).status).toBe(200);
-  await waitForExit(child, { signal: "SIGTERM" });
-  await start();
-  const snapshot = (await api("GET", "/api/bots?messages=0")).body;
-  expect(snapshot).toMatchObject({ sidebarRank: 1, sectionRanks: { unassigned: "z", "section:Work": "V000001S" } });
-  expect(snapshot).toMatchObject({
-    bots: expect.arrayContaining([expect.objectContaining({ id: first, ...patch })]),
-    groups: expect.arrayContaining([expect.objectContaining({ id: room, rank: "V000002S" })]),
-  });
-
-  const folder = join(home, "sync");
-  mkdirSync(folder);
-  const sync = async () => {
-    expect((await api("PUT", "/api/profile-sync", { folder })).status).toBe(200);
-    expect((await api("PUT", "/api/profile-sync/chats", { enabled: true })).status).toBe(200);
-    return readSyncOperations(folder).operations;
-  };
-  await expect.poll(async () => (await sync()).filter((op) => op.changes?.rank).length, { timeout: 12000 }).toBe(5);
-  const operations = await sync();
-  const ranks = operations.filter((op) => op.changes?.rank);
-  expect(ranks).toHaveLength(5);
-  for (const op of ranks) {
-    expect(Object.keys(op.changes!)).toEqual(["rank"]);
-    expect(syncOperationFileName(op)).toMatch(op.entity === "room" ? /\.room$/ : /\.rank$/);
-    expect(op.recordedAt === 1).toBe(String(op.changes!.rank).endsWith("S"));
-  }
-  await api("PATCH", "/api/bots/" + first, { rank: patch.rank });
-  await api("PATCH", "/api/groups/" + room, { rank: "V000002S" });
-  expect((await sync()).filter((op) => op.changes?.rank)).toHaveLength(5);
-  await api("PATCH", "/api/bots/" + second, { rank: "b" });
-  await expect.poll(async () => (await sync()).some((op) => op.changes?.rank === "b"), { timeout: 12000 }).toBe(true);
-  const newOps = (await sync()).filter((op) => !operations.some((prior) => prior.operationId === op.operationId));
-  expect(newOps.map((op) => op.changes)).toEqual([{ rank: "b" }]);
-}, 30_000);

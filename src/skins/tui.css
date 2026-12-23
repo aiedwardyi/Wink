@@ -1,0 +1,88 @@
+@font-face {
+  font-family: "Inconsolata";
+  src: url("/fonts/Inconsolata-Var.ttf") format("truetype");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Ubuntu Mono";
+  src: url("/fonts/UbuntuMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Ubuntu Mono";
+  src: url("/fonts/UbuntuMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Share Tech Mono";
+  src: url("/fonts/ShareTechMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "M PLUS 1 Code";
+  src: url("/fonts/MPLUS1Code-Variable.ttf") format("truetype");
+  font-weight: 100 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Anonymous Pro";
+  src: url("/fonts/AnonymousPro-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Anonymous Pro";
+  src: url("/fonts/AnonymousPro-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "NanumGothicCoding";
+  src: url("/fonts/NanumGothicCoding-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "NanumGothicCoding";
+  src: url("/fonts/NanumGothicCoding-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@scope (:is([data-skin="tui"], [data-skin="tui-black"], [data-skin="tui-amber"], [data-skin="tui-ice"], [data-skin="tui-slate"], [data-skin="tui-smoke"])) to ([data-skin]) {
+  :scope {
+    --font-mono: var(--font-sans);
+    font-variant-ligatures: none;
+  }
+
+  :scope[data-skin="tui"] {
+    font-weight: 500;
+    font-variation-settings: "wdth" 106;
+    --default-mono-font-variation-settings: "wdth" 106;
+  }
+
+  :scope[data-skin="tui-ice"] {
+    font-weight: 450;
+  }
+
+  [data-orbit-message="user"] [data-orbit-message-content] {
+    font-weight: 600;
+  }
+
+  :scope .term-step,
+  :scope .term-search {
+    font-size: 14px;
+  }
+}

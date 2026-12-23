@@ -6,6 +6,8 @@ import { connect } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 
 import { signInPage } from "./google-signin-page.mjs";
+import { handOffPage } from "./tab-page.cjs";
+import { translate } from "./i18n.mjs";
 import { createGoogleAccountController, createGoogleSessionPush, googleClient, googleServerEnv, pkcePair, runGoogleSignIn, watchDevServer } from "./google-signin.mjs";
 
 const CLIENT = { id: "client-id-test", secret: "client-secret-test" };
@@ -117,7 +119,7 @@ describe("google sign-in", () => {
     expect(seen.pages[0].status).toBe(404);
     expect(seen.pages[1]).toMatchObject({ status: 200 });
     expect(seen.pages[1].text).toContain("You can close this tab and go back to Wink.");
-    expect(seen.pages[1].text).toContain('<main><div class="panel"><svg class="logo"');
+    expect(seen.pages[1].text).toContain('<svg width="64" height="64" viewBox="0 0 256 256" role="img" aria-label="Wink"');
     expect(seen.pages[1].text).not.toMatch(/auth-code|refresh-SECRET|me@example.com|https?:\/\/(?!www\.w3\.org)/);
 
     const form = endpoint.calls[0].form;
@@ -132,21 +134,73 @@ describe("google sign-in", () => {
     await openExternal.mock.results[0].value;
     expect(seen.pages[1].text).toContain('<html lang="ko">');
     expect(seen.pages[1].text).toContain("로그인을 마치지 못했어요");
-    expect(seen.pages[1].text).toContain('class="panel"');
+    expect(seen.pages[1].text).toContain("background:#070707");
+    expect(seen.pages[1].text).not.toContain("#16a34a");
   });
 
   it("escapes page text", () => {
-    expect(signInPage({ title: "<b>&", body: '"x"' })).toContain("<h1>&#60;b&#62;&#38;</h1><p>&#34;x&#34;</p>");
+    const page = signInPage({ title: "<b>&", body: '"x"', next: { url: "https://app.getwink.dev/?a=1&b=2", label: "<open>" } });
+    expect(page).toContain('<h1 style="margin:0 0 10px;font-size:18px;display:flex;align-items:center;justify-content:center;gap:8px">&#60;b&#62;&#38;</h1>');
+    expect(page).toContain('<p style="margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">&#34;x&#34;</p>');
+    expect(page).toContain('<a href="https://app.getwink.dev/?a=1&#38;b=2">&#60;open&#62;</a>');
+    expect(page).not.toContain("<b>");
+    expect(page).not.toContain('"x"');
+    expect(page).not.toContain("<open>");
+  });
+
+  it("matches the open-PC tab for the same heading and help line", () => {
+    for (const locale of ["en", "ko"]) {
+      const heading = translate(locale, "google.signedIn");
+      const help = translate(locale, "google.signedInHint");
+      expect(signInPage({ locale, title: heading, body: help })).toBe(handOffPage({ lang: locale, heading, help }));
+    }
+  });
+
+  it("paints the signed-in tab like the open-PC tab, and a failed sign-in has no check", () => {
+    const signedIn = signInPage({ locale: "en", title: translate("en", "google.signedIn"), body: translate("en", "google.signedInHint") });
+    expect(signedIn).toContain("background:#070707");
+    expect(signedIn).toContain("color:#f5f5f5");
+    expect(signedIn).toContain('name="color-scheme" content="dark"');
+    expect(signedIn).toContain("font:14px system-ui,sans-serif");
+    expect(signedIn).toContain("font-size:18px");
+    expect(signedIn).toContain("color:#a1a1aa");
+    expect(signedIn).toContain('width="64" height="64"');
+    expect(signedIn).toContain('aria-label="Wink"');
+    expect(signedIn).toContain('fill="#16a34a"');
+    const failed = signInPage({ locale: "en", title: translate("en", "google.failed"), body: translate("en", "google.failedHint") });
+    expect(failed).not.toContain("#16a34a");
+    expect(failed).not.toContain('aria-hidden="true"');
+    expect(failed).toContain("Sign-in didn&#39;t finish");
+    for (const page of [signedIn, failed]) {
+      expect(page.match(/<main\b/g)).toHaveLength(1);
+      expect(page.match(/<h1\b/g)).toHaveLength(1);
+      expect(page).toMatch(/<main[^>]*>.*<h1[^>]*>.*<\/h1>.*<\/main>/);
+    }
+    const missed = signInPage({ locale: "en", title: translate("en", "google.notCompleted"), body: translate("en", "google.notCompletedHint") });
+    expect(missed).not.toContain("#16a34a");
+    const opening = signInPage({
+      locale: "en",
+      title: translate("en", "google.signedIn"),
+      body: translate("en", "google.openingDashboard"),
+      next: { url: "https://app.getwink.dev/", label: translate("en", "google.openDashboard") },
+    });
+    expect(opening).toContain('<meta http-equiv="refresh" content="1;url=https://app.getwink.dev/">');
+    expect(opening).toContain(`${translate("en", "google.openingDashboard")}</p><a href="https://app.getwink.dev/">${translate("en", "google.openDashboard")}</a>`);
+    expect(opening).toContain("a{color:#a1a1aa;text-decoration:underline}");
+    expect(opening).toContain('fill="#16a34a"');
+    expect(opening).not.toContain("<script");
   });
 
   it("rejects a state mismatch and closes", async () => {
     const endpoint = tokenEndpoint();
+    const activateWindow = vi.fn();
     const { openExternal, seen } = browser((query) => {
       query.set("state", "forged");
       query.set("code", "auth-code");
     });
     let address;
-    await expect(runGoogleSignIn({ client: CLIENT, openExternal, fetch: endpoint.fetch, onListening: (value) => (address = value) })).rejects.toMatchObject({ code: "state-mismatch" });
+    await expect(runGoogleSignIn({ client: CLIENT, openExternal, activateWindow, fetch: endpoint.fetch, onListening: (value) => (address = value) })).rejects.toMatchObject({ code: "state-mismatch" });
+    expect(activateWindow).not.toHaveBeenCalled();
     await openExternal.mock.results[0].value;
     expect(seen.pages[1].status).toBe(400);
     expect(endpoint.fetch).not.toHaveBeenCalled();
@@ -285,6 +339,36 @@ describe("google sign-in", () => {
     expect(saveSession).toHaveBeenCalledExactlyOnceWith({ refreshToken: "refresh-SECRET", sub: "sub-1", email: "me@example.com" }, expect.stringMatching(/^ey/));
   });
 
+  it.each([false, true])("activates Wink once after saving the session (hold=%s)", async (hold) => {
+    const calls = [];
+    const google = createGoogleAccountController({
+      client: CLIENT,
+      openExternal: browser().openExternal,
+      fetch: tokenEndpoint().fetch,
+      saveSession: async () => {
+        await Promise.resolve();
+        calls.push("saved");
+      },
+      activateWindow: () => calls.push("activated"),
+    });
+    expect(await google.signIn({ hold })).toMatchObject({ ok: true });
+    expect(calls).toEqual(["saved", "activated"]);
+    google.finish();
+  });
+
+  it("leaves Wink alone when cancelled during the save", async () => {
+    const activateWindow = vi.fn();
+    const google = createGoogleAccountController({
+      client: CLIENT,
+      openExternal: browser().openExternal,
+      fetch: tokenEndpoint().fetch,
+      saveSession: async () => google.cancel(),
+      activateWindow,
+    });
+    expect(await google.signIn()).toEqual({ ok: false, error: "cancelled" });
+    expect(activateWindow).not.toHaveBeenCalled();
+  });
+
   it("holds the tab until finish, then opens the dashboard only when told", async () => {
     const ok = browser();
     const session = await runGoogleSignIn({ client: CLIENT, openExternal: ok.openExternal, fetch: tokenEndpoint().fetch, hold: true });
@@ -332,20 +416,23 @@ describe("google sign-in", () => {
     const exchangeFails = browser();
     await expect(runGoogleSignIn({ client: CLIENT, openExternal: exchangeFails.openExternal, fetch: tokenEndpoint({ error: "invalid_grant" }).fetch, hold: true })).rejects.toMatchObject({ code: "exchange-failed" });
     await exchangeFails.openExternal.mock.results[0].value;
-    expect(exchangeFails.seen.pages[1].text).toContain("Sign-in failed");
+    expect(exchangeFails.seen.pages[1].text).toContain("Sign-in didn&#39;t finish");
     expect(exchangeFails.seen.pages[1].text).not.toMatch(/signed in|refresh|app\.getwink\.dev/);
 
     const saveFails = browser();
+    const activateWindow = vi.fn();
     const google = createGoogleAccountController({
       client: CLIENT,
       openExternal: saveFails.openExternal,
       fetch: tokenEndpoint().fetch,
       saveSession: vi.fn().mockRejectedValue(new Error("store down")),
+      activateWindow,
       clearSession: vi.fn(),
     });
     expect(await google.signIn({ hold: true })).toEqual({ ok: false, error: "store-failed" });
+    expect(activateWindow).not.toHaveBeenCalled();
     await saveFails.openExternal.mock.results[0].value;
-    expect(saveFails.seen.pages[1].text).toContain("Sign-in failed");
+    expect(saveFails.seen.pages[1].text).toContain("Sign-in didn&#39;t finish");
     expect(saveFails.seen.pages[1].text).not.toMatch(/signed in|refresh|app\.getwink\.dev/);
   });
 
@@ -569,7 +656,7 @@ describe("Google session delivery", () => {
 
   it("lets a held tab go when the app quits", () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    expect(main).toContain('app.on("before-quit", () => googleAccount.cancel());');
+    expect(main).toContain('app.on("before-quit", (e) => e.defaultPrevented || googleAccount.cancel());');
   });
 });
 

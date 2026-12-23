@@ -4,8 +4,9 @@ import { memo, useEffect, useRef, type RefObject } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useSkin } from "@/lib/skins";
 import { catchUpTurns, loadTurns } from "@/lib/turn-index";
-import { createTurnRail, type TurnRail as Rail, type TurnRailHooks } from "@/lib/turn-rail-view";
+import { createTurnRail, type TurnRail as Rail } from "@/lib/turn-rail-view";
 import type { Message } from "@/state/store";
+import { isRealTime } from "../../shared/real-time";
 
 const timeFormats = new Map<string, Intl.DateTimeFormat>();
 const dayFormats = new Map<string, Intl.DateTimeFormat>();
@@ -20,7 +21,6 @@ export const TurnRail = memo(function TurnRail({
   threadId,
   messages,
   scrollRef,
-  page,
   following,
   enabled,
   latestShown,
@@ -32,7 +32,6 @@ export const TurnRail = memo(function TurnRail({
   /** The chat's live list, for turns sent after the index loaded. */
   messages: readonly Message[];
   scrollRef: RefObject<HTMLDivElement | null>;
-  page?: TurnRailHooks["page"];
   following: boolean;
   enabled: boolean;
   /** The Jump to latest pill is up; the card keeps clear of it. */
@@ -53,15 +52,15 @@ export const TurnRail = memo(function TurnRail({
     const host = hostRef.current;
     const scroller = scrollRef.current;
     if (!host || !scroller) return;
-    const time = (ms: number) => format(timeFormats, latest.current.locale, () => new Intl.DateTimeFormat(localeTag(latest.current.locale), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).format(ms);
+    const time = (ms: number) => !isRealTime(ms) ? "" : format(timeFormats, latest.current.locale, () => new Intl.DateTimeFormat(localeTag(latest.current.locale), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).format(ms);
     const day = (ms: number) => {
+      if (!isRealTime(ms)) return "";
       const year = new Date(ms).getFullYear() !== new Date().getFullYear();
       return format(dayFormats, `${latest.current.locale}:${year}`, () =>
         new Intl.DateTimeFormat(localeTag(latest.current.locale), { weekday: "short", month: "short", day: "numeric", year: year ? "numeric" : undefined }),
       ).format(ms);
     };
     const created = createTurnRail(host, scroller, {
-      page,
       turns: () => {
         const id = latest.current.threadId;
         return loadTurns(id).then(
@@ -91,7 +90,7 @@ export const TurnRail = memo(function TurnRail({
       created.destroy();
       rail.current = null;
     };
-  }, [scrollRef, page]);
+  }, [scrollRef]);
 
   useEffect(() => rail.current?.setThread(threadId), [threadId]);
   useEffect(() => rail.current?.setFollowing(following), [following]);

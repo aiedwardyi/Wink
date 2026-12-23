@@ -27,7 +27,7 @@ function Chart({ index = "a", enabled = true, input = "touch" }: { index?: strin
     createElement("text", { "data-mi-label": "", "data-mi-x": 200, "data-mi-y": 100, style: { fontSize: 10.5, transform: "translate(200px, 100px)" } }, "Model"),
     createElement("g", { "data-mi-live-lines": "" }),
     input === "mouse" && createElement("text", { "data-mi-label": "", "data-mi-x": 210, "data-mi-y": 96, "data-mi-ax": 200, "data-mi-ay": 100, style: { transform: "translate(210px, 96px)" } }, "Pinned"),
-    input === "mouse" && createElement("path", { "data-mi-live-lines": "", "data-mi-ax": 200, "data-mi-ay": 100 }),
+    input === "mouse" && createElement("path", { "data-mi-live-lines": "", "data-mi-ax": 200, "data-mi-ay": 100, "data-mi-leader": "204 98 210 96" }),
   );
 }
 
@@ -194,24 +194,32 @@ describe("useChartZoom with a mouse", () => {
   };
   const mouse = (target: EventTarget, type: string, [clientX, clientY]: [number, number]) =>
     act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 })));
-  const settle = () => act(() => vi.advanceTimersByTime(200));
+  let clock: number;
+  let ran: number;
+  /** Runs the next frame 16 ms on; false once the chart asks for no more. */
+  const frame = () => {
+    if (ran >= frames.length) return false;
+    clock += 16;
+    while (ran < frames.length - 1) ran++;
+    act(() => frames[ran++]!(clock));
+    return true;
+  };
+  const settle = () => {
+    let left = 100;
+    while (frame()) if (!left--) throw new Error("the zoom never comes to rest");
+  };
 
   beforeEach(async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    clock = 0;
+    ran = 0;
     await act(async () => root.render(createElement(Chart, { input: "mouse" })));
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it.each([{ deltaY: -100, ctrlKey: false }, { deltaY: -30, ctrlKey: true }])("zooms around the cursor with ctrl $ctrlKey", ({ deltaY, ctrlKey }) => {
     const [center, edge] = host.querySelectorAll("[data-mi-point]");
     expect(wheel(svg(), deltaY, [360, 100], 1000, ctrlKey).defaultPrevented).toBe(true);
-    act(() => frames.at(-1)!(16));
-    expect(spot(edge!)[0]).toBeCloseTo(360);
+    while (frame()) expect(spot(edge!)[0]).toBeCloseTo(360);
     expect(spot(center!)[0]).toBeCloseTo(360 - 160 * 2 ** 0.3);
-    settle();
     expect(scale()).toBeCloseTo(2 ** 0.3);
     expect(spot(edge!)[0]).toBeCloseTo(360);
   });
@@ -219,11 +227,42 @@ describe("useChartZoom with a mouse", () => {
   it("keeps a label and its leader beside their dot while the wheel zooms", () => {
     const center = host.querySelector("[data-mi-point]")!;
     wheel(svg(), -300, [360, 60], 1000);
-    act(() => frames.at(-1)!(16));
+    frame();
     const [x, y] = spot(center);
     const [lx, ly] = spot(host.querySelector("text[data-mi-ax]")!);
     const [tx, ty] = host.querySelector("path[data-mi-ax]")!.getAttribute("transform")!.match(/-?[\d.]+/g)!.map(Number);
     expect([lx! - x!, ly! - y!, tx! - (x! - 200), ty! - (y! - 100)].map((v) => Math.round(v * 1000) / 1000 + 0)).toEqual([10, -4, 0, 0]);
+  });
+
+  it("grows a little every frame through slow wheel steps instead of a whole step at once", () => {
+    const [center, edge] = host.querySelectorAll("[data-mi-point]");
+    // The cursor sits on the edge dot, so that one stays put and the other moves away from it.
+    const width = () => spot(edge!)[0]! - spot(center!)[0]!;
+    let last = width();
+    let most = 1;
+    for (let step = 0; step < 3; step++) {
+      wheel(svg(), -100, [360, 100], 1000 + step * 250);
+      let moved = 0;
+      for (let i = 0; i < 16 && frame(); i++) {
+        expect(width()).toBeGreaterThanOrEqual(last - 0.01);
+        if (width() > last + 0.01) moved++;
+        most = Math.max(most, width() / last);
+        last = width();
+      }
+      expect(moved).toBeGreaterThan(5);
+    }
+    expect(most).toBeLessThan(1.08);
+    settle();
+    expect(scale()).toBeCloseTo(2 ** 0.9);
+  });
+
+  it("stops asking for frames once the picture rests, with no timer left behind", () => {
+    wheel(svg(), -100, [200, 100], 1000);
+    settle();
+    expect(svg().hasAttribute("data-mi-gesture")).toBe(false);
+    const asked = frames.length;
+    expect(frame()).toBe(false);
+    expect(frames).toHaveLength(asked);
   });
 
   it("keeps scrolling the page when a wheel that started outside passes over the chart", () => {

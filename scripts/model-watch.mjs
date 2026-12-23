@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { parseSource, readSource, walk } from "./repo-check.mjs";
+import { get, pageText } from "./model-index/lib.mjs";
 
 const LIST_TIMEOUT_MS = 60_000;
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -30,28 +31,31 @@ const WINK_SOURCES = {
   muse: [
     ["server/drivers/msp/muse.ts", "MSP_MUSE_MODELS"],
     ["server/drivers/acp/muse.ts", "STATIC_MUSE_MODELS"],
-    ["server/usage-refresh.ts", "MUSE_CHECK_MODEL"],
-    ["server/usage-refresh.ts", "MUSE_CHECK_CONTRIBUTOR_MODEL"],
     ["src/lib/cross-model-picker.ts", "MODELS", "museAgent"],
+  ],
+  claude: [
+    ["src/lib/cross-model-picker.ts", "MODELS", "claudeAgent"],
+    ["server/drivers/claude.ts", "STATIC_CLAUDE_MODELS"],
   ],
 };
 // Efforts Wink offers on every model of an engine: [file, declaration] or [file, null, property].
 const WINK_EFFORTS = {
   codex: ["server/drivers/codex.ts", null, "effortLevels"],
   muse: ["server/drivers/msp/muse.ts", "MSP_MUSE_EFFORT_LEVELS"],
+  claude: ["server/drivers/claude.ts", null, "effortLevels"],
 };
 // Lists that name a model without offering it; with the effort defaults and the Model Index they make a model known.
 const KNOWN_SOURCES = { antigravity: [["server/drivers/terminal-proxy.ts", "WORKER_GEMINI_FAMILIES"]] };
-const INDEX_ENGINES = { google: "antigravity", openai: "codex", xai: "grok", meta: "muse" };
-const DRIVER_KINDS = { antigravity: "antigravityAgent", codex: "codex", grok: "grokAgent", muse: "museAgent" };
+const INDEX_ENGINES = { google: "antigravity", openai: "codex", xai: "grok", meta: "muse", anthropic: "claude" };
+const DRIVER_KINDS = { antigravity: "antigravityAgent", codex: "codex", grok: "grokAgent", muse: "museAgent", claude: "claudeAgent" };
 // agy ids carry the effort ("gemini-4-hydrogen-xhigh"); the other tools list efforts per model.
 const EFFORT_IN_ID = new Set(["antigravity"]);
 const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
 const KINDS = ["modelGone", "modelNew", "effortGone", "effortNew"];
 // Muse lists Spark once; Wink's "-contributor" id is the same model run in contributor mode.
 const LISTED_AS = { muse: (id) => id.replace(/-contributor$/, "") };
-// Wink offers Claude through its own Claude engine, not through agy.
-const SKIPPED = { antigravity: (id) => id.startsWith("claude-") };
+// Wink offers Claude through its own Claude engine, not through agy, and drops internal orchestrator aliases.
+const SKIPPED = { antigravity: (id) => id.startsWith("claude-") || /^gemini-pro-orchestrator\b/.test(id) };
 
 class Skip extends Error {}
 
@@ -153,6 +157,15 @@ export function winkModels(read = readSource) {
     const known = new Set(groupModels(named.map((id) => ({ id })), split).keys());
     const levels = WINK_EFFORTS[engine] ? offeredEfforts(read, WINK_EFFORTS[engine]) : [];
     const offered = groupModels(models(sources), split);
+    // Anthropic's latest-model table lists only the first version of each family in the frontier-first picker.
+    if (engine === "claude") {
+      const families = new Set();
+      for (const id of offered.keys()) {
+        const family = id.replace(/-\d+(-\d+)*$/, "");
+        if (families.has(family)) offered.delete(id);
+        families.add(family);
+      }
+    }
     for (const model of offered.values()) model.efforts = effortOrder([...model.efforts, ...levels]);
     return [engine, {
       offered,
@@ -272,16 +285,27 @@ export function mspCall(name, method, params, { env = process.env, timeoutMs = L
   });
 }
 
+async function listClaude(tools) {
+  const overview = pageText(await tools.docs("models/overview"));
+  const ids = overview.match(/^ *Claude API ID ((?:claude-[\w-]+ *)+)$/m)?.[1].trim().split(/ +/);
+  const table = pageText(await tools.docs("build-with-claude/effort")).match(/Level Description Typical use case *\n([\s\S]+?)\n *\n/);
+  const efforts = effortOrder([...(table?.[1] ?? "").matchAll(/^ *([a-z]+) /gm)].map((match) => match[1]));
+  if (!ids?.length || !efforts.length) throw new Skip("Claude model or effort table unreadable");
+  return ids.map((id) => ({ id, name: id.replace(/-(\d+)-(\d+)$/, " $1.$2").replaceAll("-", " ").replace(/\b[a-z]/g, (c) => c.toUpperCase()), efforts }));
+}
+
 // Auto-update and sign-in are switched off: a list check must not change the install or start a login.
 const LISTERS = {
   antigravity: async (tools) => parseAgy(await tools.run("agy", ["models"], { AGY_CLI_DISABLE_AUTO_UPDATE: "true" })),
   codex: async (tools) => parseCodex(await tools.run("codex", ["debug", "models"])),
   grok: async (tools) => parseGrok(await tools.run("grok", ["models"])),
   muse: async (tools) => parseMuse(await tools.msp("muse", "model/list", {}, { MUSE_NO_AUTO_UPDATE: "1", MUSE_LOGIN: "0" })),
+  claude: listClaude,
 };
 
 function realTools(env = process.env) {
   return {
+    docs: async (page) => (await get(`https://platform.claude.com/docs/en/${page}`)).text,
     run: (name, args, extra = {}) => runTool(name, args, { env: { ...env, ...extra } }),
     msp: (name, method, params, extra = {}) => mspCall(name, method, params, { env: { ...env, ...extra } }),
   };
@@ -305,6 +329,7 @@ function diffModels(listed, wink) {
 }
 
 async function checkEngine(engine, tools, wink) {
+  if (engine === "claude" && !tools.docs) return { status: "not checked", why: "Claude docs unavailable" };
   try {
     const listed = await LISTERS[engine](tools);
     if (!listed.length) return { status: "skipped", why: "listed no models" };
@@ -331,10 +356,9 @@ function summaryLine(report, driftFile) {
 export async function watchModels({ tools = realTools(), wink = winkModels(), dir = WATCH_DIR, now = new Date() } = {}) {
   const engines = {};
   await Promise.all(Object.keys(LISTERS).map(async (engine) => { engines[engine] = await checkEngine(engine, tools, wink); }));
-  engines.claude = { status: "not checked", why: "claude has no model list command that runs on the existing sign-in" };
   let previous = null;
   try { previous = JSON.parse(readFileSync(path.join(dir, "last.json"), "utf8")); } catch {}
-  const ordered = Object.fromEntries([...Object.keys(LISTERS), "claude"].map((engine) => [engine, engines[engine]]));
+  const ordered = Object.fromEntries(Object.keys(LISTERS).map((engine) => [engine, engines[engine]]));
   const drift = Object.values(ordered).some(drifted);
   const report = { checkedAt: now.toISOString(), drift, changed: driftOf(ordered) !== driftOf(previous?.engines), engines: ordered };
   mkdirSync(dir, { recursive: true });

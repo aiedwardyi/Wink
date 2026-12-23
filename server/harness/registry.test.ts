@@ -196,6 +196,25 @@ describe("ProviderRegistry", () => {
     } finally { await registry.disposeAll(); }
   });
 
+  it.each([true, false])("preserves cliMissing=%s in saved probes across restart", async (cliMissing) => {
+    const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
+    const configs = { a: { driver: "fake" } };
+    const first = new ProviderRegistry([makeFakeDriver().driver], { cacheDir });
+    const next = new ProviderRegistry([makeFakeDriver().driver], { cacheDir });
+    try {
+      await first.load(configs);
+      first.get("a")!.snapshot = async () => ({ state: "unavailable", cliMissing });
+      await first.describe();
+      await next.load(configs);
+      expect(next.describeSaved()[0].snapshot.cliMissing).toBe(cliMissing);
+      expect(next.cliMissing("a")).toBe(cliMissing);
+    } finally {
+      await Promise.all([first.disposeAll(), next.disposeAll()]);
+      removeTestData(cacheDir);
+    }
+  });
+
+
   it("preserves auth completion in saved probes across restart", async () => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const configs = { a: { driver: "fake" } };
@@ -401,6 +420,11 @@ describe("ProviderRegistry", () => {
   });
 
   it.skipIf(process.platform !== "win32")("uses the resolved Muse CLI for login and logout", async () => {
+    // Hide this PC's own Muse install: a native launcher on PATH or in LOCALAPPDATA wins before WSL.
+    vi.stubEnv("LOCALAPPDATA", mkdtempSync(join(testHome(), "local-")));
+    vi.stubEnv("PATH", testHome());
+    vi.stubEnv("OMB_EXTRA_PATH", "");
+    resetPathCacheForTests();
     const registry = new ProviderRegistry([BUILT_IN_DRIVERS.find((driver) => driver.driverKind === "museAgent")!]);
     setWslGateForTests({ env: {}, listRunning: () => "test-distro" });
     vi.spyOn(procs, "execCli").mockImplementation((cli, _args, _opts, callback) => {
@@ -420,6 +444,8 @@ describe("ProviderRegistry", () => {
       await registry.disposeAll();
       setWslGateForTests(null);
       vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      resetPathCacheForTests();
     }
   });
 
@@ -628,7 +654,9 @@ describe("ProviderRegistry", () => {
     await registry.startSignIn("engine", false, "pc:");
     await registry.startSignIn("engine", true, "pc:");
     const [desktop, phone] = start.mock.calls;
-    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual([args, false, desktopPaste]);
+    const windowsGemini = kind === "antigravityAgent" && process.platform === "win32";
+    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual(windowsGemini ? [deviceArgs, true, true] : [args, false, desktopPaste]);
+    if (windowsGemini) expect(desktop[5]).toMatchObject({ mode: "code", openLink: true });
     expect([phone[2], phone[3]?.[key], phone[5]?.paste]).toEqual([deviceArgs, value, true]);
     await registry.disposeAll();
   });
@@ -823,13 +851,13 @@ describe("ProviderRegistry", () => {
     await recovered.disposeAll();
   });
 
-  it.each([2, 3])("discards a cached missing flag from probe revision %s", async (revision) => {
+  it("discards a cached missing flag from probe revision 2", async () => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const { driver } = makeFakeDriver();
     const registry = new ProviderRegistry([driver], { cacheDir });
     try {
       const config = { driver: "fake" };
-      const key = createHash("sha256").update(JSON.stringify([revision, process.platform, config, driver.defaultConfig(), driver.models, null])).digest("hex");
+      const key = createHash("sha256").update(JSON.stringify([2, process.platform, config, driver.defaultConfig(), driver.models, null])).digest("hex");
       const snapshot = { state: "unavailable", reason: "`fake` CLI not found", cliMissing: true };
       writeFileSync(join(cacheDir, "provider-probes.json"), JSON.stringify({ a: { key, snapshot, cliCandidates: [], models: driver.models } }));
       await registry.load({ a: config });

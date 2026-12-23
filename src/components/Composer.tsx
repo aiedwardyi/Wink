@@ -1,13 +1,18 @@
+import { pauseReading } from "@/lib/tts/reading";
+import { serverWords } from "@/lib/server-error-text";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
+import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
 import {
   botDraftId,
   claimRoomHolds,
   draftRevision,
   forgetFailedComposerSend,
+  carriesPicture,
   getRoomHolds,
   keepMentionPicks,
   markDraftEdited,
@@ -20,9 +25,13 @@ import {
   rememberQueuedDraft,
   returnSendsToComposer,
   setMentionPicks,
-  setRoomHolds,
-  settleRoomSend,
+  changeRoomHolds,
+  roomHoldGone,
+  endRoomHolds,
+  restoredSendId,
+  takeQueuedDraft,
   takeRestoredSendId,
+  unsentChips,
   updateDraftAttachment,
   useComposerDraft,
   useFailedComposerSends,
@@ -32,12 +41,12 @@ import {
 } from "@/lib/drafts";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { BotModelLine } from "./BotModelLine";
-import { CallStart } from "./CallControls";
+import { CallGear } from "./CallSettings";
 import { DismissButton } from "./DismissButton";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
+import { FileDropOverlay } from "./FileDropOverlay";
 import {
   appendPastedText,
-  attachmentBasename,
   composeMessage,
   fileAttachment,
   fitsOneSend,
@@ -47,17 +56,15 @@ import {
   isImageFile,
   isLongPaste,
   movePasteAnchors,
+  notePaste,
+  pasteMarks,
   pasteAttachment,
   rereadEmptyImages,
-  roomCopyPath,
   shrinksImage,
   uploadAttachment,
-  uploadAttachmentFile,
   visibleComposerNotice,
   type Attachment,
   type ComposerThreadNotice,
-  type FileAttachment,
-  type ImageAttachment,
   type PasteAttachment,
   type UploadAttachment,
 } from "@/lib/composer-attachments";
@@ -70,12 +77,16 @@ import {
   uploadJobs,
   type UploadDone,
 } from "@/lib/big-upload";
+import { sendPicture, uploadedFile } from "@/lib/chip-upload";
+import { dropWaitingFiles, filesOf, keepWaitingFiles, needsUpload, waitingText } from "@/lib/waiting-files";
 import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
+import { pickedList } from "../../shared/chat-options";
 import { EVERYONE_MENTION, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
+import type { OwnerAskPin } from "./OwnerAsk";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -86,21 +97,24 @@ import {
   modelForNextSend,
   peelNextBusyRoomSend,
   rearmRoomFlushHold,
-  roomLineSteers,
+  roomLineTaker,
 } from "@/lib/composer-busy";
-import { composerIsBusy } from "@/lib/send-accept";
+import { composerIsBusy, waitingAccepted, withAcceptedMessages } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
-import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
+import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
-import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
+import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { warmCallAudio } from "@/lib/live-call/warm-audio";
 import { dismissCallNote } from "@/lib/live-call/active";
 import { useRainbowBox } from "@/lib/rainbow-box";
 import { RainbowRing } from "./RainbowRing";
+import { ARRIVAL_GLOW_ANIMATION, prefersReducedMotion } from "@/lib/arrival-glow";
+import { dictationRefused } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
 import { chatMovedOn, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
@@ -108,11 +122,12 @@ import { usePresence } from "@/lib/use-presence";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useCatchingUp } from "@/lib/use-catching-up";
+import type { RoomAway } from "@/lib/group-jobs";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
-import { trackFeature } from "@/lib/usage-stats";
+import { trackButton, trackFeature } from "@/lib/usage-stats";
 
 import { LOCAL_TAG, unwrapPastes } from "../../shared/room-routing";
 
@@ -134,8 +149,8 @@ export type RoomPerson = { id: string; name: string; owner?: string };
 
 export type RoomBotStatus = { id: string; text: string; failed?: boolean };
 
-/** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly`: the host's bots only answer this sender, by `rule`. */
-export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule } };
+/** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly.bots` only answer this sender; `rule` is who a plain line wakes; an older host has no `canShare`. */
+export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule; bots: readonly string[]; canShare: boolean } };
 /** One empty list, so a bot chat's editText keeps its identity and a running dictation stays on. */
 const NO_PEOPLE: readonly RoomPerson[] = [];
 
@@ -145,25 +160,8 @@ const roomPicture = (id: string) => {
   return file && { file, picture: isRoomPicture(file) };
 };
 
-function uploadedFile(id: string, result: UploadDone, uploadId?: string, picture?: UploadAttachment["picture"]): FileAttachment | ImageAttachment {
-  if (picture === "image") return { kind: "image", id, path: result.path, name: result.name, size: result.size, mime: result.type };
-  const file = fileAttachment(result.name, result.path, result.size, result.type);
-  file.id = id;
-  file.uploadId = uploadId;
-  if (result.preview) file.preview = result.preview;
-  return file;
-}
-
 const saveUpload = (draftId: string, chipId: string) => (result: UploadDone, uploadId?: string) =>
   updateDraftAttachment(draftId, chipId, (a) => (a.kind === "upload" ? uploadedFile(chipId, result, uploadId, a.picture) : a));
-
-const sendPicture = (file: File, chip: UploadAttachment) => chip.document ? async (signal: AbortSignal): Promise<UploadDone> => {
-  const saved = await uploadAttachmentFile(file, true, signal);
-  return { path: saved.path, name: saved.name ?? attachmentBasename(file.name), size: saved.bytes, type: file.type };
-} : chip.picture ? async (signal: AbortSignal): Promise<UploadDone> => {
-  const saved = await uploadAttachmentFile(file, false, signal);
-  return { path: saved.path, name: file.name || "pasted image", size: saved.bytes, type: saved.mime };
-} : undefined;
 
 interface ComposerDraftSnapshot extends ComposerSendSnapshot {
   reply: Message | null;
@@ -194,6 +192,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     text: entry.draft.text,
     requestText: entry.draft.requestText,
     sendId: entry.draft.sendId,
+    pasted: entry.draft.pasted,
     threadId: entry.draft.threadId,
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
@@ -212,6 +211,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       draftId,
       revision: hold.revision,
       sendId: hold.sendId,
+      pasted: hold.pasted,
       text: hold.text,
       requestText: hold.requestText,
       attachments: hold.attachments,
@@ -223,29 +223,9 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
   };
 }
 
-/** A native composing flag can stay true after Hangul commits. */
-export function useComposerIme() {
-  const composing = useRef(false);
-  const endedAt = useRef(0);
-  const hangul = useRef(false);
-  const read = () => ({ composing: composing.current, justEnded: Date.now() - endedAt.current < 50, hangul: hangul.current });
-  const events = {
-    onCompositionStart() {
-      composing.current = true;
-      endedAt.current = 0;
-    },
-    onCompositionEnd(e: React.CompositionEvent<HTMLTextAreaElement>) {
-      composing.current = false;
-      endedAt.current = Date.now();
-      hangul.current = isHangul(e.data);
-    },
-    onBlur() {
-      composing.current = false;
-      endedAt.current = 0;
-    },
-  };
-  return { events, read };
-}
+const NO_OWNER_ASKS: readonly OwnerAskPin[] = [];
+// cards that showed over an empty box: only those does the next message answer
+const seenBeforeTyping = new Set<string>();
 
 /** Renders the editable message composer and its pending attachments. */
 export function Composer({
@@ -255,12 +235,12 @@ export function Composer({
   members,
   onEditLast,
   onSend,
-  needsConnection,
   replyTo,
   onClearReply,
   onConsumeReply,
   onRestoreReply,
   composerRef,
+  mentionRef,
   locked = false,
   focusBlocked = false,
   call,
@@ -268,6 +248,8 @@ export function Composer({
   callButton,
   callBot,
   heldSlot,
+  away,
+  ownerAsks = NO_OWNER_ASKS,
 }: {
   bot?: Bot;
   group?: Group;
@@ -276,12 +258,12 @@ export function Composer({
   onEditLast?: () => void;
   /** Fired on the user's own send (or retry): the view re-anchors to latest. */
   onSend?: () => void;
-  needsConnection?: boolean | "inactive_subscription";
   replyTo?: Message | null;
   onClearReply?: () => void;
   onConsumeReply?: () => void;
   onRestoreReply?: (message: Message, threadId: string) => void;
   composerRef?: { current: HTMLTextAreaElement | null };
+  mentionRef?: { current: ((peer: { id: string; name: string }) => void) | null };
   /** New rooms keep the composer inert until their setup is saved or skipped. */
   locked?: boolean;
   focusBlocked?: boolean;
@@ -294,6 +276,10 @@ export function Composer({
   callBot?: Bot;
   /** The room transcript's tail, where Ctrl+Enter holds show as 1:1 queued bubbles. */
   heldSlot?: HTMLElement | null;
+  /** A shared group's bots whose PC is off. */
+  away?: RoomAway;
+  /** Teammates' questions that wait for my yes. */
+  ownerAsks?: readonly OwnerAskPin[];
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -314,32 +300,40 @@ export function Composer({
   const stoppable = busy || Boolean(room?.onStop) || Boolean(group?.botChain);
   // a room steers into its working member's turn
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
-  const canSteer =
-    Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
+  const takesLines = (worker?: Bot) => Boolean(worker) && state.instances.find((i) => i.instanceId === worker!.modelSelection.instanceId)?.capabilities?.queueing === true;
+  const canSteer = takesLines(steerBot);
   const routingPeople = group?.hosted ? groupRoutingPeople(group) : undefined;
   const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
-  const openAsker = group && groupQuestionAsker({ messages: group.messages }, members ?? []);
-  // only a line that member alone would answer joins its turn
-  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, routingPeople, teammateBots, openAsker?.id));
+  const groupMessages = useMemo(() => (group ? withAcceptedMessages(group.messages, acceptedSends) : undefined), [group, acceptedSends]);
+  const openAsker = group && groupQuestionAsker({ messages: groupMessages! }, members ?? []);
+  // only a line one working member alone would answer joins its turn
+  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => {
+    const taker = group?.busyBotId ? roomLineTaker(message, members ?? [], group.busyBotId, reply ?? pickedList(groupMessages!, message, Boolean(picked?.length)), picked, routingPeople, teammateBots, openAsker?.id, group.replying) : undefined;
+    return takesLines(taker) ? taker : undefined;
+  };
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
-  const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
+  const threadMessages = group ? groupMessages! : bot ? visibleMessages(bot) : [];
   const approvals = useMemo(() => pendingApprovals(threadMessages), [threadMessages]);
   const approval = approvals[0];
   const repliedTo = (id?: string) => (id && threadMessages.find((message) => message.id === id)) || null;
   // A bot's open ask_user question pins above the composer but never locks
   // it; a pending approval shows first and the pin waits behind it.
-  const chatMessages = group ? group.messages : (bot?.messages ?? []);
+  const chatMessages = group ? groupMessages! : (bot?.messages ?? []);
   const pageHead = (group ?? bot)?.pageHead;
   const hasMore = (group ?? bot)?.hasMore;
-  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore }, threadMessages), [chatMessages, pageHead, hasMore, threadMessages]);
-  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore }) : [];
+  const activeLeafId = group ? undefined : bot?.activeLeafId;
+  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore, activeLeafId }, threadMessages), [chatMessages, pageHead, hasMore, activeLeafId, threadMessages]);
+  const asks = approval ? NO_OWNER_ASKS : pinned ? ownerAsks.filter((ask) => !ask.onSend) : ownerAsks;
+  const questions = [...(pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore, activeLeafId }) : []), ...asks.map((ask) => ask.message)];
+  const newest = asks.at(-1)?.message ?? pinned;
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
   const [questionPick, setQuestionPick] = useState<{ id: string; newest: string } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");
-  const question = ((!pickHidden || questionPick?.newest === pinned?.id) && questions.find((open) => open.id === questionPick?.id)) || pinned;
+  const question = ((!pickHidden || questionPick?.newest === newest?.id) && questions.find((open) => open.id === questionPick?.id)) || newest;
+  const ownerAsk = asks.find((ask) => ask.message === question);
   const questionIndex = question ? questions.indexOf(question) : -1;
-  const jumpId = question ? questionJumpId(threadMessages, question, pinned, Boolean(group ? group.hasMore : bot?.hasMore)) : null;
+  const jumpId = question && !ownerAsk ? questionJumpId(threadMessages, question, pinned, Boolean(group ? group.hasMore : bot?.hasMore)) : null;
   const questionMovedOn = useMemo(() => question ? chatMovedOn(chatMessages, question) : false, [chatMessages, question]);
   const dismissQuestion = () => {
     if (!question) return;
@@ -352,7 +346,7 @@ export function Composer({
       : (bot?.name ?? t("chrome.aBot"))
     : "";
   const approvalBot = group
-    ? members?.find((member) => member.id === approval?.message.from?.botId) ??
+    ? members?.find((member) => member.id === (approval?.message.from?.botId ?? approval?.message.card?.askerId)) ??
       members?.find((member) => member.id === group.busyBotId)
     : bot;
   // Per-thread draft: switching bots unmounts this component, so both the
@@ -533,6 +527,7 @@ export function Composer({
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
       markDraftEdited(draftId);
+      notePaste(draftId, attachment.text);
       textRef.current = nextText;
       setText(nextText);
       // a paste anchored at the same spot but listed later stays after this one
@@ -571,6 +566,8 @@ export function Composer({
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null); // Esc'd or pressed away from this @ until the next edit
+  const [glowKey, setGlowKey] = useState(0);
+  const pendingCaret = useRef<number | null>(null);
   const [stoppingBotId, setStoppingBotId] = useState<string | null>(null);
   const stopping = !group && Boolean(bot) && stoppingBotId === bot?.id;
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -590,10 +587,38 @@ export function Composer({
     input.setSelectionRange(input.value.length, input.value.length);
     setCaret(input.value.length);
   }, [draftId]);
-  const ime = useComposerIme();
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
+    if (at === null) return;
+    pendingCaret.current = null;
+    inputRef.current?.setSelectionRange(at, at);
+  }, [text]);
+  useEffect(() => {
+    setGlowKey(0);
+  }, [draftId]);
+  // IME composition: native isComposing can stay true after Hangul
+  // commits, which used to make Enter insert a newline instead of send.
+  const composingRef = useRef(false);
   const botId = bot?.id;
-  const taskFolder = bot?.tasks?.find((task) => task.threadId === threadId)?.cwd;
-  const folder = taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
+  const folder = projectFolder(bot, threadId);
+  const [overChat, setOverChat] = useState(false);
+  const focusAfterDrop = useCallback(() => {
+    const input = inputRef.current;
+    if (focusBlocked || !input || input.readOnly || input.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+    if (document.hidden || !input.checkVisibility({ visibilityProperty: true }) || input.closest("main")?.querySelector("[data-chat-find]")) return;
+    focusComposerIfAllowed(document, { composer: input });
+  }, [focusBlocked]);
+  useEffect(() => {
+    const main = inputRef.current?.closest("main");
+    if (!main || !botId || group || locked || preview) return;
+    return folderRowDrop(main, botId, setOverChat, ({ path, entry }) => {
+      const file = folderFilePath(folder, path);
+      if (!attachmentsRef.current.some(item => item.kind === "file" && item.path === file)) {
+        addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
+      }
+      return true;
+    }, focusAfterDrop);
+  }, [botId, group, locked, preview, folder, addAttachments, focusAfterDrop]);
   const selection = bot?.modelSelection;
   const prewarmKey = JSON.stringify([botId, threadId, selection?.instanceId, selection?.model, selection?.effort, folder]);
   const prepared = useRef<string | null>(null);
@@ -611,6 +636,8 @@ export function Composer({
     if (document.activeElement === inputRef.current) requestBotPrewarm();
   }, [requestBotPrewarm]);
 
+  const compositionEndedAtRef = useRef(0);
+  const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
   const baseText = useRef("");
 
@@ -647,9 +674,10 @@ export function Composer({
   const imageTargetsSupport = (message: string, after: boolean, reply: Message | null, picked?: readonly string[]) => {
     if (room) return "supported";
     const rule = openAsker ? { kind: "member" as const, botId: openAsker.id } : group?.defaultResponder;
+    const steered = busy && !after ? roomSteers(message, reply, picked) : undefined;
     const responders = group
-      ? busy && !after && steerBot && roomSteers(message, reply, picked)
-        ? [steerBot]
+      ? steered
+        ? [steered]
         : roomRespondersForComposer(message, members ?? [], { defaultResponder: rule ?? group.defaultResponder }, reply, picked, routingPeople, teammateBots)
       : bot
         ? [{ modelSelection: modelForNextSend(bot, { busy, canSteer: canSteer && !after }) }]
@@ -665,7 +693,7 @@ export function Composer({
   const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, picks);
   // the host's bots this line wakes, told before Send that they can only answer
   const readOnlyBots = room?.readOnly && text.trim()
-    ? roomResponders(text, room.bots ?? [], room.readOnly.rule, replyTo, mentionPicks(draftId), room.people?.map((person) => person.name)).filter((roomBot) => !roomBot.owner)
+    ? roomResponders(text, room.bots ?? [], room.readOnly.rule, replyTo, mentionPicks(draftId), room.people?.map((person) => person.name)).filter((roomBot) => room.readOnly!.bots.includes(roomBot.id))
     : [];
   const engineSupportsImages = imageSupport !== "unsupported";
   // `draft` marks a refusal of the box's own picture, sent with `after`
@@ -739,20 +767,50 @@ export function Composer({
     else fitComposerHeight(el, parseFloat(getComputedStyle(el).lineHeight) || 24);
   }, [text, nativeSizing]);
 
+  const applyMention = useCallback(
+    (peer: { id: string; name: string }, replaceFrom: number, replaceTo: number, highlight = false) => {
+      const current = composerSendSourceText(inputRef.current?.value, textRef.current);
+      const before = current.slice(0, replaceFrom);
+      const after = current.slice(replaceTo);
+      const prefix = before && !/\s$/.test(before) ? " " : "";
+      const suffix = after.startsWith(" ") ? "" : " ";
+      const at = replaceFrom + prefix.length;
+      const next = `${before}${prefix}@${peer.name}${suffix}${after}`;
+      editText(next, group || room ? { id: peer.id, at } : undefined);
+      const newCaret = at + peer.name.length + 2;
+      pendingCaret.current = newCaret;
+      setCaret(newCaret);
+      // picking completes this tag — close the popup so the next Enter sends
+      setDismissedAt(at);
+      inputRef.current?.focus();
+      if (highlight && !prefersReducedMotion()) setGlowKey((n) => n + 1);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setSelectionRange(newCaret, newCaret);
+      });
+    },
+    [editText, group, room],
+  );
+
   const pickMention = (peer: MentionChoice) => {
     if (!mention) return;
-    const after = text.slice(caret);
-    const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
-    editText(next, group || room ? { id: peer.id, at: mention.start } : undefined);
-    const newCaret = mention.start + peer.name.length + 2;
-    setCaret(newCaret);
-    // picking completes this tag — close the popup so the next Enter sends
-    setDismissedAt(mention.start);
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.setSelectionRange(newCaret, newCaret);
-    });
+    applyMention(peer, mention.start, caret);
   };
+
+  useLayoutEffect(() => {
+    if (!mentionRef) return;
+    mentionRef.current = (peer) => {
+      if (locked) return;
+      const input = inputRef.current;
+      const current = composerSendSourceText(input?.value, textRef.current);
+      const start = input ? Math.min(input.selectionStart ?? current.length, current.length) : current.length;
+      const end = input ? Math.min(input.selectionEnd ?? start, current.length) : start;
+      applyMention(peer, start, end, true);
+    };
+    return () => {
+      mentionRef.current = null;
+    };
+  }, [mentionRef, locked, applyMention]);
 
   // Rooms hold client-side lines while a member speaks and flush them FIFO
   // once the room settles. 1:1 mid-turn sends still POST (the harness
@@ -775,22 +833,36 @@ export function Composer({
     };
   }, []);
   const commitQueued = useCallback((next: QueuedGroupSend[]) => {
+    const store = composerDraftStore();
+    const has = (entries: QueuedGroupSend[], sendId: string) => entries.some((entry) => entry.draft.sendId === sendId);
+    const before = queuedRef.current;
     queuedRef.current = next;
     setQueued(next);
-    setRoomHolds(composerDraftStore(), draftId, next.map(roomHoldFromQueued));
+    // only this window's own change: another window's lines stay, and one it took back stays gone
+    const saved = changeRoomHolds(store, draftId, (stored) => [
+      ...stored.filter((hold) => has(next, hold.sendId) || !has(before, hold.sendId)),
+      ...next.filter((entry) => !has(before, entry.draft.sendId)).map(roomHoldFromQueued),
+    ]);
+    if (!saved) endRoomHolds(draftId, before.map((entry) => entry.draft.sendId).filter((sendId) => !has(next, sendId)));
+    return saved;
   }, [draftId]);
   const dropQueued = useCallback((sendId: string) => {
     commitQueued(queuedRef.current.filter((entry) => entry.draft.sendId !== sendId));
   }, [commitQueued]);
   const stopRoom = (groupId: string) => {
     // held lines would otherwise flush the moment the room settles
-    returnSendsToComposer(draftId, threadId, queuedRef.current.map((entry) => entry.draft));
+    const held = queuedRef.current;
     commitQueued([]);
+    returnSendsToComposer(draftId, threadId, held.map((entry) => entry.draft));
     dispatch({ type: "interruptGroup", groupId });
   };
   const [queuedMenu, setQueuedMenu] = useState<MessageMenuRequest | null>(null);
+  const waitingLines = holdsRoom || (room && !preview) ? waitingAccepted(acceptedSends) : [];
   const queuedActions = (entry: QueuedGroupSend) => ({
-    cancel: () => dropQueued(entry.draft.sendId),
+    cancel: () => {
+      dropQueued(entry.draft.sendId);
+      if (needsUpload(entry.draft.attachments)) dropWaitingFiles(entry.draft.attachments);
+    },
     sendNow: group && roomSteers(entry.text, repliedTo(entry.replyToId), entry.draft.mentionIds) ? () => {
       // the hold may have flushed while its menu was open
       if (!queuedRef.current.some((held) => held.draft.sendId === entry.draft.sendId)) return;
@@ -805,7 +877,7 @@ export function Composer({
         mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
-        keep: { draftId: entry.draft.draftId, text: entry.draft.text },
+        keep: { draftId: entry.draft.draftId, text: entry.draft.text, pasted: entry.draft.pasted, ...filesOf(entry.draft) },
         onError: () => restoreDraft(entry.draft),
       });
     } : undefined,
@@ -816,15 +888,18 @@ export function Composer({
     setImageNotice(problem ? { threadId, text: t(problem.key, problem.vars) } : null);
   // a picked file has no chip until its intake ends, so Send waits on the count
   const [preparing, setPreparing] = useState(0);
-  const pickFiles = async (picked: readonly File[], startedAt = performance.now()) => {
+  const pickFiles = async (picked: readonly File[], startedAt = performance.now(), onAccepted?: () => void) => {
     if (!picked.length || room?.offline) return;
-    if (room) {
-      const kept = attachmentsRef.current.filter((a): a is UploadAttachment => a.kind === "upload");
+    if (room || group?.hosted) {
+      const empty = picked.filter((file) => !file.size);
+      picked = picked.filter((file) => file.size);
+      const kept = attachmentsRef.current.flatMap((a) => (a.kind === "paste" ? [] : [{ name: a.name, size: a.size, type: a.kind === "image" ? a.mime : a.type ?? "" }]));
       const problem = filesProblem([...kept, ...picked]);
-      showRoomProblem(problem);
-      if (!problem) editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
-      return;
+      showRoomProblem(problem ?? (empty.length ? { key: "teamRoom.emptyFile", vars: { name: empty.map((file) => file.name).join(", ") } } : null));
+      if (problem || !picked.length) return;
     }
+    onAccepted?.();
+    if (room) return editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
     setPreparing((count) => count + 1);
     try {
       const { attachments: added, uploads, notice } = await intakeFiles(picked, {
@@ -832,7 +907,7 @@ export function Composer({
         allowImages: engineSupportsImages,
         getPath: pathForFile,
         shrunkPath: shrunkPicture,
-        roomCopy: group?.hosted ? roomCopyPath : undefined,
+        keepFiles: Boolean(group?.hosted),
       });
       if (added.length) addAttachments(added, uploads, startedAt);
       // Keep file-specific failures beside the attachments. A successful
@@ -854,12 +929,24 @@ export function Composer({
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
-  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
+  const busyChrome = composerBusyChrome({ busy, canSteer: group ? Boolean(roomSteers(text, replyTo ?? null, picks)) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
+  const unsentFiles = attachments.filter((attachment) => attachment.kind === "upload");
+  // while the PC is out of reach a line takes its files along and waits with them
+  const linkDown = state.hasConnected && !state.connected;
+  const goesAlong = (chip: UploadAttachment) => {
+    const job = jobs.get(chip.id);
+    return Boolean(job && (linkDown || job.unreachable));
+  };
   const uploading = room
-    ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
-    : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
+    ? roomSending || unsentFiles.some((attachment) => !roomFile(attachment.id))
+    : preparing > 0 || !unsentFiles.every(goesAlong);
+  const ownerAskId = ownerAsk?.message.id;
+  useEffect(() => {
+    if (ownerAskId && !hasContent) seenBeforeTyping.add(ownerAskId);
+  }, [ownerAskId, hasContent]);
   const messageSent = () => {
+    if (ownerAskId && seenBeforeTyping.has(ownerAskId)) ownerAsk?.onSend?.();
     dismissCallNote();
     onSend?.();
   };
@@ -872,7 +959,13 @@ export function Composer({
     if (!liveText && !files.length) return;
     const sentReply = replyTo ?? null;
     const picks = mentionPicks(draftId);
-    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id, picks));
+    const replyToId = sentReply?.roomEntryId ?? sentReply?.id;
+    const request = startRoomSend(draftId, target.base, liveText, files, held.map((chip) => chip.id), replyToId, picks, (line) => {
+      let waits = false;
+      const waiting = sent.map((chip) => (roomPicture(chip.id)?.picture ? { ...chip, picture: "image" as const } : chip));
+      dispatch({ type: "sendRoom", threadId: target.base, text: liveText, replyToId, mentionIds: picks, ...line, keep: { draftId, text: liveText, attachments: waiting }, onWaits: () => { waits = true; } });
+      return waits;
+    });
     if (!request) return;
     setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
@@ -882,7 +975,6 @@ export function Composer({
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
     showRoomProblem(failed);
-    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed), picks);
     if (failed) {
       if (sentReply) onRestoreReply?.(sentReply, target.base);
       return;
@@ -895,37 +987,47 @@ export function Composer({
   );
   const retryFailedSend = (failed: FailedComposerSend) => {
     if (locked) return;
-    if (failed.requestText.includes("<attached-image ")) {
+    const result = trackButton("retry", failed.sendId);
+    if (carriesPicture(failed.requestText, failed.attachments)) {
       const support = imageTargetsSupport(failed.text, Boolean(failed.after), repliedTo(failed.replyToId), failed.mentionIds);
       if (support !== "supported") {
+        result("error");
         showImageSupportNotice(support);
         return;
       }
     }
-    forgetFailedComposerSend(draftId, failed.id);
+    forgetFailedComposerSend(draftId, failed.id, true);
+    const line = { requestText: failed.requestText, attachments: failed.attachments ?? [] };
+    const took = failed.attachments ? {} : { attached: failed.attached };
     const retry = {
       sendId: failed.sendId,
       text: failed.requestText,
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
-      keep: { draftId, text: failed.text },
+      keep: { draftId, text: failed.text, pasted: failed.pasted, ...filesOf(line), ...took },
       onError: () => {
+        result("error");
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
           text: failed.text,
-          requestText: failed.requestText,
+          requestText: line.requestText,
+          pasted: failed.pasted,
           replyToId: failed.replyToId,
           threadId: failed.threadId,
           after: failed.after,
           mentionIds: failed.mentionIds,
+          ...unsentChips(line.attachments),
+          ...took,
         });
       },
     };
     if (group) {
       dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds });
     } else if (bot) {
-      dispatch({ type: "send", botId: bot.id, ...retry });
+      dispatch({ type: "send", botId: bot.id, ...retry,
+        onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
+      });
     }
     messageSent();
   };
@@ -946,35 +1048,40 @@ export function Composer({
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
     const mentionIds = groupPicks(liveText);
-    if (attachments.some((attachment) => attachment.kind === "image")) {
+    const refused = () => {
+      const retry = restoredSendId(draftId);
+      trackButton(retry ? "retry" : "send", retry ?? draftId, "error");
+    };
+    if (attachments.some((attachment) => attachment.kind === "image" || (attachment.kind === "upload" && attachment.picture === "image"))) {
       const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionIds);
       if (support !== "supported") {
+        refused();
         showImageSupportNotice(support, { after });
         return;
       }
     }
-    const t = composeMessage(liveText, attachments);
+    const t = unsentFiles.length ? waitingText(liveText, attachments) : composeMessage(liveText, attachments);
     if (!t) return;
-    if (needsConnection) {
-      if (needsConnection === true) showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
-      return;
-    }
     if (!fitsOneSend(t)) {
+      refused();
       showNotice(tooLongNotice);
       return;
     }
     const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
     if (roomTooLong) {
+      refused();
       showRoomProblem(roomTooLong);
       return;
     }
     hapticTick();
+    const restored = restoredSendId(draftId);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
-      sendId: takeRestoredSendId(draftId) ?? crypto.randomUUID(),
+      sendId: restored ?? crypto.randomUUID(),
       text: liveText,
       requestText: t,
+      pasted: pasteMarks(draftId, t),
       attachments: [...attachments],
       reply: replyTo ?? null,
       replyToId: replyTo?.id,
@@ -982,24 +1089,25 @@ export function Composer({
       after,
       mentionIds,
     };
-    setMentionPicks(draftId, undefined);
+    const result = trackButton(restored ? "retry" : "send", sentDraft.sendId);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
-    // Clear the live box before React re-renders so a second Enter in this
-    // tick cannot resend the same line, and the next fill+Enter reads the
-    // new DOM value instead of a stale QUEUE-0 draft.
-    if (inputRef.current) inputRef.current.value = "";
     setAttachmentNotice(null);
+    // a line leaves the box only once it is kept or on its way
+    let kept = true;
+    const onNoRoom = () => {
+      kept = false;
+      result("error");
+    };
     if (action === "enqueue" && group) {
       const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
-      commitQueued([...queuedRef.current, pending]);
-      setText("");
-      for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
-      setAttachments([]);
-      onConsumeReply?.();
-      messageSent();
-      return;
-    }
-    if (group) {
+      const before = queuedRef.current;
+      if (!commitQueued([...before, pending]) && composerDraftStore()) {
+        commitQueued(before);
+        return onNoRoom();
+      }
+      if (needsUpload(sentDraft.attachments)) void keepWaitingFiles(sentDraft.attachments);
+      result("ok");
+    } else if (group) {
       dispatch({
         type: "sendGroup",
         groupId: group.id,
@@ -1008,11 +1116,11 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         mentionIds: sentDraft.mentionIds,
-        keep: { draftId, text: liveText },
-        onError: () => restoreDraft(sentDraft),
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted, ...filesOf(sentDraft), onNoRoom },
+        onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+      rememberQueuedDraft(sentDraft.sendId, sentDraft);
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1021,10 +1129,19 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
-        keep: { draftId, text: liveText },
-        onError: () => restoreDraft(sentDraft),
+        onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted, ...filesOf(sentDraft), onNoRoom },
+        onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
+      if (!kept) takeQueuedDraft(sentDraft.sendId);
     }
+    if (!kept) return;
+    takeRestoredSendId(draftId);
+    setMentionPicks(draftId, undefined);
+    // Clear the live box before React re-renders so a second Enter in this
+    // tick cannot resend the same line, and the next fill+Enter reads the
+    // new DOM value instead of a stale QUEUE-0 draft.
+    if (inputRef.current) inputRef.current.value = "";
     setText("");
     for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
     setAttachments([]);
@@ -1077,7 +1194,7 @@ export function Composer({
       setTerminalSendPreview(null);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      if (/stale|changed|generation/i.test(message)) {
+      if (/stale|changed|generation/i.test(serverWords(cause))) {
         setTerminalSendError(t("terminal.staleTerminal"));
         setTerminalSendPreview(null);
       } else {
@@ -1097,7 +1214,9 @@ export function Composer({
     if (roomFlushLock.current || queued.length === 0) return;
     const { next, rest } = peelNextBusyRoomSend(queued);
     if (!next) return;
-    if (next.text.includes("<attached-image ")) {
+    const store = composerDraftStore();
+    if (roomHoldGone(store, draftId, next.draft.sendId)) return void commitQueued(rest);
+    if (carriesPicture(next.text, next.draft.attachments)) {
       const support = imageTargetsSupport(next.draft.text, false, repliedTo(next.replyToId), next.draft.mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support, { after: false });
@@ -1106,6 +1225,11 @@ export function Composer({
         return;
       }
     }
+    const flushNext = () => {
+      if (!mountedRef.current) return;
+      roomFlushLock.current = false;
+      commitQueued(rearmRoomFlushHold(queuedRef.current));
+    };
     roomFlushLock.current = true;
     commitQueued(rest);
     dispatch({
@@ -1118,12 +1242,10 @@ export function Composer({
       mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
-      keep: { draftId: next.draft.draftId, text: next.draft.text },
+      keep: { draftId: next.draft.draftId, text: next.draft.text, pasted: next.draft.pasted, ...filesOf(next.draft), onEnded: flushNext },
       onError: () => {
         restoreDraft(next.draft);
-        if (!mountedRef.current) return;
-        roomFlushLock.current = false;
-        commitQueued(rearmRoomFlushHold(queuedRef.current));
+        flushNext();
       },
     });
   }, [busy, queued, group, members, state.instances, dispatch, restoreDraft, commitQueued, locked, preview]);
@@ -1148,12 +1270,12 @@ export function Composer({
         editText(base ? `${base} ${line.text}` : line.text);
       }
     });
-    const offEnd = bridge.onSpeechEnd(({ code }) => {
+    const offEnd = bridge.onSpeechEnd(({ code, reason }) => {
       setRecording(false);
       if (code === 2) {
         setSpeechError(t("composer.dictationMacOnly"));
       } else if (code === 1) {
-        setSpeechError(t("composer.dictationPermission"));
+        setSpeechError(t(dictationRefused(reason) ? "composer.dictationPermission" : "errors.request"));
       }
     });
     void bridge.speechStart();
@@ -1171,6 +1293,7 @@ export function Composer({
       return;
     }
     baseText.current = text.trim();
+    if (!recording) pauseReading();
     if (!recording) trackFeature("voice.dictate");
     setRecording((r) => !r);
   };
@@ -1228,8 +1351,8 @@ export function Composer({
           <DismissButton onClick={() => setTerminalSendError(null)} />
         </div>
       )}
-      {/* a tall question lifts the cap to most of what the keyboard leaves */}
-      <div className="pointer-events-auto relative flex max-h-[60dvh] w-full flex-col has-[[data-tall]]:max-h-[85dvh]">
+      {/* a tall question, or one only a choice answers, lifts the cap to most of what the keyboard leaves */}
+      <div className="pointer-events-auto relative flex max-h-[60dvh] w-full flex-col has-[[data-tall]]:max-h-[85dvh] has-[[data-card-part]]:max-h-[85dvh]">
         {pickerOpen && (
           <div
             ref={pickerRef}
@@ -1247,6 +1370,7 @@ export function Composer({
                 className={cn(
                   "flex w-full items-center gap-2.5 px-3 py-2 text-left",
                   i === highlight ? "bg-raised-hover" : "",
+                  away?.ids.has(peer.id) && "[&>*:not(:last-child)]:opacity-60",
                 )}
               >
                 {peer.person ? (
@@ -1274,7 +1398,7 @@ export function Composer({
                   <span className="block truncate text-[14px] font-medium text-ink">{peer.label ?? peer.name}</span>
                   {peer.bot && <BotModelLine bot={peer.bot} />}
                 </span>
-                <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
+                <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : away?.ids.has(peer.id) ? t("chrome.deviceOffline") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
               </button>
             ))}
           </div>
@@ -1289,6 +1413,11 @@ export function Composer({
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
           </p>
         ))}
+        {away?.waits.map((bot) => (
+          <p key={bot.id} data-room-bot-offline role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
+            {t("teamRoom.botOffline", { bot: bot.name, name: bot.pc || t("teamRoom.host") })}
+          </p>
+        ))}
         {chain ? (
           <p data-bot-chain role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botChain", { n: chain })}
@@ -1296,7 +1425,8 @@ export function Composer({
         ) : null}
         {room?.readOnly && readOnlyBots.length > 0 && (
           <p data-room-read-only role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
-            {t("teamRoom.readOnlyHint", { name: readOnlyBots.map((roomBot) => roomBot.name).join(", "), host: room.readOnly.host })}
+            {t("teamRoom.readOnlyHint", { name: readOnlyBots.map((roomBot) => roomBot.name).join(", ") })}
+            {room.readOnly.canShare && ` ${t(readOnlyBots.length === 1 ? "teamRoom.readOnlyShareOne" : "teamRoom.readOnlyShareMany", { host: room.readOnly.host })}`}
           </p>
         )}
         {room?.status?.map((row) => (
@@ -1321,7 +1451,7 @@ export function Composer({
               type="button"
               onClick={() => retryFailedSend(failed)}
               disabled={locked}
-              className="shrink-0 rounded px-2 py-1 font-medium hover:bg-danger/10"
+              className={cn(CARD_BUTTON, "shrink-0 px-2 py-1 font-medium hover:bg-danger/10")}
             >
               {t("composer.retry")}
             </button>
@@ -1336,10 +1466,13 @@ export function Composer({
             </button>
           </div>
         ))}
-        {heldSlot && createPortal(queued.map((entry, index) => {
-          const message: Message = { id: entry.draft.sendId, role: "user", kind: "text", text: entry.text, at: entry.at, placeholder: true };
+        {heldSlot && createPortal([
+          ...waitingLines.map((entry) => ({ sendId: entry.sendId, text: entry.text, at: entry.at ?? 0, next: true, actions: { sendNow: undefined, cancel: () => dispatch({ type: "cancelWaiting", threadId, sendId: entry.sendId }) } })),
+          ...queued.map((entry) => ({ sendId: entry.draft.sendId, text: entry.text, at: entry.at, next: busy, actions: queuedActions(entry) })),
+        ].map((entry, index) => {
+          const message: Message = { id: entry.sendId, role: "user", kind: "text", text: entry.text, at: entry.at, placeholder: true };
           return (
-            <div key={entry.draft.sendId} className="contents" data-mid={entry.draft.sendId}>
+            <div key={entry.sendId} className="contents" data-mid={entry.sendId}>
               <Bubble
                 botId={steerBot?.id ?? ""}
                 threadId={threadId}
@@ -1352,8 +1485,8 @@ export function Composer({
                 message={message}
                 editing={false}
                 isLastBotText={false}
-                sendsNext={busy && index === 0}
-                queuedActions={queuedActions(entry)}
+                sendsNext={entry.next && index === 0}
+                queuedActions={entry.actions}
                 onStartEdit={() => {}}
                 onCancelEdit={() => {}}
                 onSubmitEdit={() => {}}
@@ -1385,29 +1518,32 @@ export function Composer({
             <PendingQuestionPanel
               key={question.id}
               message={question}
+              head={ownerAsk?.head}
               askerName={questionAsker}
               count={questions.length}
               index={questionIndex}
               onJump={jumpId ? () => dispatch({ type: "focusMessage", threadId, messageId: jumpId }) : undefined}
               onStep={(step, folded) => {
                 const next = questions[questionIndex + step];
-                if (!next || !pinned) return;
+                if (!next || !newest) return;
                 foldQuestion(next.id, folded);
-                setQuestionPick({ id: next.id, newest: pinned.id });
+                setQuestionPick({ id: next.id, newest: newest.id });
               }}
               typed={text}
               attached={attachments.length}
               replying={Boolean(replyTo)}
               movedOn={questionMovedOn}
               onPick={(choice) => {
-                if (group) dispatch({ type: "answerGroupCard", groupId: group.id, messageId: question.id, answer: choice });
+                if (ownerAsk) ownerAsk.onPick(choice);
+                else if (group) dispatch({ type: "answerGroupCard", groupId: group.id, messageId: question.id, answer: choice });
                 else if (bot) dispatch({ type: "answerCard", botId: bot.id, messageId: question.id, answer: choice });
               }}
-              onDismiss={dismissQuestion}
+              onDismiss={ownerAsk ? undefined : dismissQuestion}
             />
           )}
         </DockCard>
         <div inert={locked}>
+        {overChat && <div className="pointer-events-none"><FileDropOverlay label={t("composer.dropToAttach")} /></div>}
         <ComposerAttachments
           disabled={locked}
           items={shownAttachments}
@@ -1423,9 +1559,8 @@ export function Composer({
           notice={attachmentNotice}
           onNotice={showNotice}
           localFile={room ? roomPicture : undefined}
-          onDropFiles={(files) => void holdReload(pickFiles(files))}
+          onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
           dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
-          roomCopy={group?.hosted ? roomCopyPath : undefined}
           quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
         />
         </div>
@@ -1454,6 +1589,17 @@ export function Composer({
           }}
         >
           {rainbow !== "off" && <RainbowRing theme={rainbow === "theme"} />}
+          {glowKey > 0 && (
+            <span
+              key={glowKey}
+              aria-hidden
+              data-composer-glow=""
+              className="arrival-glow pointer-events-none absolute inset-0 rounded-[inherit]"
+              onAnimationEnd={(event) => {
+                if (event.animationName === ARRIVAL_GLOW_ANIMATION) setGlowKey(0);
+              }}
+            />
+          )}
           {question && <HiddenQuestionDot id={question.id} count={questions.length} />}
           <input
             ref={fileInput}
@@ -1505,7 +1651,7 @@ export function Composer({
             setDismissedAt(null);
           }}
           onPaste={(e) => {
-            const imageFiles = Array.from(e.clipboardData.files).filter((file) => room || isImageFile(file));
+            const imageFiles = Array.from(e.clipboardData.files).filter((file) => room || group?.hosted || isImageFile(file));
             if (imageFiles.length) {
               e.preventDefault();
               // same intake as a pick, so an oversized image takes the big-file route
@@ -1515,7 +1661,11 @@ export function Composer({
             // a wall of text becomes a chip instead of burying the input
             const pasted = e.clipboardData.getData("text/plain");
             // A pasted-text chip reaches people as raw markup.
-            if (room || !isLongPaste(pasted)) return;
+            if (room) return;
+            if (!isLongPaste(pasted)) {
+              notePaste(draftId, pasted);
+              return;
+            }
             e.preventDefault();
             // Preserve native paste replacement semantics: if text was
             // selected, the attachment replaces that selection.
@@ -1542,10 +1692,19 @@ export function Composer({
           }}
           onKeyUp={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
           onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-          {...ime.events}
+          onCompositionStart={() => {
+            composingRef.current = true;
+            compositionEndedAtRef.current = 0;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            compositionEndedAtRef.current = Date.now();
+            compositionHangulRef.current = isHangul(e.data);
+          }}
           onBlur={() => {
             prepared.current = null;
-            ime.events.onBlur();
+            composingRef.current = false;
+            compositionEndedAtRef.current = 0;
           }}
           onFocus={requestBotPrewarm}
           onKeyDown={(e) => {
@@ -1560,7 +1719,8 @@ export function Composer({
                 setHighlight((h) => (h + delta + candidates.length) % candidates.length);
                 return;
               }
-              if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime.read()) !== "none") || e.key === "Tab") {
+              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
+              if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
                 e.preventDefault();
                 pickMention(candidates[highlight]);
                 return;
@@ -1579,7 +1739,9 @@ export function Composer({
             }
             // Shift+Enter inserts a newline; plain Enter sends, except on touch
             const enter = composerEnterIntent(e, {
-              ...ime.read(),
+              composing: composingRef.current,
+              justEnded: Date.now() - compositionEndedAtRef.current < 50,
+              hangul: compositionHangulRef.current,
               touch: window.matchMedia?.("(pointer: coarse)").matches,
             });
             if (enter === "send" || enter === "send-after") {
@@ -1587,7 +1749,7 @@ export function Composer({
               send(enter === "send-after");
             }
             if (e.key === "Escape" && recording) setRecording(false);
-            else if (e.key === "Escape" && replyTo && onClearReply && !ime.read().composing && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+            else if (e.key === "Escape" && replyTo && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
               // stopPropagation keeps one press from also closing a window or document listener's panel
               e.preventDefault();
               e.stopPropagation();
@@ -1650,7 +1812,22 @@ export function Composer({
           </button>
           </>
           )}
-          {caller && !hasContent && !locked && !callSlot.mounted && (callButton ?? (onCall && <CallStart bot={caller} onCall={onCall} />))}
+          {(callButton || onCall) && caller && !hasContent && !locked && !callSlot.mounted && (callButton ?? (
+            <>
+              <CallGear bot={caller} room={!bot} className="max-md:-my-1" />
+              <button
+                type="button"
+                onClick={onCall}
+                onPointerEnter={(event) => { if (event.pointerType === "mouse") warmCallAudio(); }}
+                onFocus={warmCallAudio}
+                aria-label={t("composer.call", { name: caller.name })}
+                title={t("composer.call", { name: caller.name })}
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink hover:brightness-110"
+              >
+                <Phone size={16} />
+              </button>
+            </>
+          ))}
           </div>
         </div>
         </div>

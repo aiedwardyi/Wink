@@ -81,7 +81,7 @@ describe("memory notes prompt", () => {
     seed("populated");
     const solo = source.split("\n").find((line) => line.includes('tracePart("memory", privateWorkspace ?'))!.trim().replace(/\s*\+$/, "");
     const room = source.split("\n").find((line) => line.includes('(workspace ? `\\n${memorySystemPrompt('))!.trim().replace(/\s*\+$/, "");
-    const context = { cfg, bot: { id: botId, ...setting }, privateWorkspace: true, workspace: true, lane: false, memoryNotesEnabled, memorySystemPrompt, tracePart: (_kind: string, text: string) => text };
+    const context = { cfg, bot: { id: botId, ...setting }, privateWorkspace: true, workspace: true, lane: false, beside: false, parallel: false, memoryNotesEnabled, memorySystemPrompt, tracePart: (_kind: string, text: string) => text };
     expect(runInNewContext(solo, context)).toBe(memorySystemPrompt(botId, false, enabled));
     expect(runInNewContext(room, context)).toBe(`\n${memorySystemPrompt(botId, false, enabled).trim()}`);
   });

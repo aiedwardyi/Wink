@@ -6,7 +6,7 @@ import { Copy, KeyRound, LogIn, LogOut, Trash2, UsersRound } from "lucide-react"
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
-import { openRoomDetails } from "@/lib/room-details";
+import { openGroupPeople } from "@/lib/show-pane";
 import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
 import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -105,9 +105,9 @@ export function TeamRoomSidebarActions({ group, onClose }: { group: Group; onClo
   };
   return (
     <>
-      <button type="button" onClick={() => { dispatch({ type: "select", id: group.id }); openRoomDetails(dispatch); onClose(); }} className={ITEM}>
+      <button type="button" onClick={() => { dispatch({ type: "select", id: group.id }); dispatch({ type: "toggleSettings", open: false }); openGroupPeople(group.threadId); onClose(); }} className={ITEM}>
         <UsersRound size={16} className="text-ink-secondary" />
-        {t("teamRoom.people")}
+        {t("show.members")}
       </button>
       <button type="button" onClick={() => void copy()} className={ITEM}>
         <Copy size={16} className="text-ink-secondary" />

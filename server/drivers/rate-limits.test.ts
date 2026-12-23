@@ -511,6 +511,15 @@ describe("chatUsageLimit", () => {
   it.each(["You've hit your session limit · resets 3am (Asia/Seoul)", "You've hit your weekly limit · resets Nov 3"])("marks Claude's own limit wording: %s", (message) => {
     expect(chatUsageLimit("claude", { error: "rate_limit", result: message }, windows, true, now)?.usageLimit).toEqual({ resetsAt: reset });
   });
+  it("keeps typed Codex model caps distinct from account limits", () => {
+    expect(chatUsageLimit("codex", { type: "usageLimitExceeded", message: "You've hit your GPT-6.3 limit" }, windows, true, now)?.usageLimit)
+      .toEqual({ resetsAt: null, model: true });
+  });
+  it("never borrows a shared window reset for a named model cap", () => {
+    const message = "You've reached your Opus limit";
+    expect(chatUsageLimit("claude", message, windows, true, now)?.usageLimit).toEqual({ resetsAt: null, model: true });
+    expect(chatUsageLimit("claude", { message, resetsAt: reset - 1000 }, windows, true, now)?.usageLimit).toEqual({ resetsAt: reset - 1000, model: true });
+  });
   it("keeps an unknown reset null instead of inventing a delay", () => {
     expect(chatUsageLimit("claude", "You've hit your limit", [], true, now)?.usageLimit).toEqual({ resetsAt: null });
   });
@@ -522,6 +531,12 @@ describe("chatUsageLimit", () => {
     expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", resets_at: reset / 1000,
       message: "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 3:40 AM." }, [], true, now)?.usageLimit)
       .toEqual({ resetsAt: reset });
+  });
+  it("leaves a time-only Codex reset read just after midnight unknown", () => {
+    const receipt = new Date(2026, 11, 8, 0, 0, 2).getTime();
+    const failure = { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 11:59 PM." };
+    expect(chatUsageLimit("codex", failure, [], true, receipt)?.usageLimit).toEqual({ resetsAt: null });
+    expect(chatUsageLimit("codex", { ...failure, resets_at: reset / 1000 }, [], true, receipt)?.usageLimit).toEqual({ resetsAt: reset });
   });
   it("rejects Codex's typed plan-entitlement failure", () => {
     expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus." }, windows, true, now)).toBeNull();

@@ -8,7 +8,9 @@ import type { RateLimitsReport } from "./rate-limits-store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 export const KEEP_GOING_INTERVAL_MS = 30 * 60_000;
+export const KEEP_GOING_DAILY_CAP = 12;
 export const KEEP_GOING_USAGE_FRESH_MS = 2 * 60 * 60_000;
+const DAY_ZONE = "Asia/Seoul";
 const RECEIPTS_KEPT = 40;
 export const KEEP_GOING_RULES =
   `Agentic Mode is on. Don't end a turn while this task has a pending step you can do and nothing is running: start it. No question cards or "want me to" offers: decide on merit and report what you did. Ask only for logins, deletes, money, or push/merge/release rules.`;
@@ -22,6 +24,7 @@ export type KeepGoingSkip =
   | "busy"
   | "queued"
   | "waiting"
+  | "daily-cap"
   | "no-task-record"
   | "blockers"
   | "no-approved-step"
@@ -54,6 +57,8 @@ const entrySchema = z.object({
   steps: z.array(z.string()),
   approvedAt: z.number(),
   startAfter: startAfterSchema.optional(),
+  /** What the person was last told this task needs from them. */
+  waiting: z.string().optional(),
   paused: z.enum(["no-progress", "bot-paused", "usage-unknown", "usage-stale"]).optional(),
   receipts: z.array(receiptSchema),
 });
@@ -87,6 +92,8 @@ export interface KeepGoingDeps {
   dispatch(botId: string, prompt: string, options: KeepGoingTurnOptions): Promise<void>;
   /** The failure rule paused this bot. */
   paused(botId: string, threadId: string): void;
+  /** The task stands still until the person helps. Called once for each new need. */
+  waiting(botId: string, threadId: string, need: string): void;
   changed(botId: string): void;
   log?(line: string): void;
   file?: string;
@@ -106,6 +113,21 @@ export function keepGoingPrompt(step: string): string {
   return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}"); mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.`;
 }
 
+function seoulParts(now: number): Record<string, string> {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: DAY_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+}
+
+const seoulDay = (now: number) => {
+  const parts = seoulParts(now);
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+
 function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
   if (!report || report.windows.length === 0) return "usage-unknown";
   const observed = Date.parse(report.observedAt);
@@ -120,6 +142,12 @@ function moved(packet: TaskResumePacket | null, before: Receipt["before"]): bool
   }
   const current = Object.fromEntries(packet.plan.map((item) => [normalizeStep(item.step), item.status]));
   return Object.keys(current).length !== Object.keys(before).length || Object.entries(current).some(([step, status]) => before[step] !== status);
+}
+
+/** What the bot wrote down as needed from the person. A failed turn gets another try, and a request ends with its turn. */
+function needFromPerson(packet: TaskResumePacket): string {
+  if (!packet.plan.some((item) => item.status === "pending" || item.status === "active")) return "";
+  return packet.blockers.filter((item) => !item.request && (item.kind === "input" || item.kind === "login")).map((item) => item.note).join("; ");
 }
 
 const isBusyRejection = (error: unknown) => (error as { code?: unknown } | null)?.code === "BOT_BUSY";
@@ -158,6 +186,7 @@ export class KeepGoing {
       revision: (previous?.revision ?? 0) + 1,
       steps: [...new Set((packet?.plan ?? []).filter((item) => item.status === "pending").map((item) => normalizeStep(item.step)))],
       approvedAt: now,
+      waiting: previous?.threadId === threadId ? previous.waiting : undefined,
       receipts: previous?.receipts ?? [],
     };
     this.lastCheck.set(botId, now);
@@ -165,29 +194,16 @@ export class KeepGoing {
   }
 
   /** Stops future dispatch only; running work and panes are left alone. */
-  disable(botId: string, byUser = true): void {
-    if (byUser) this.userTurns.delete(botId);
+  disable(botId: string): void {
     const entry = this.bots[botId];
     if (!entry) return;
     entry.on = false;
     entry.revision++;
-    if (byUser) entry.paused = "bot-paused";
-    else if (entry.paused !== "bot-paused") delete entry.paused;
+    delete entry.paused;
     delete entry.startAfter;
+    delete entry.waiting;
     this.lastCheck.delete(botId);
-    if (!this.save()) {
-      throw Object.assign(new Error("Agentic Mode is off, but Wink could not save that. Try again before you restart."), { status: 409 });
-    }
-  }
-
-  /** A later approval cannot authorize a wake already waiting to start. */
-  wakeGuard(botId: string, threadId: string) {
-    const revision = this.bots[botId]?.revision;
-    return () => {
-      if (this.bots[botId]?.revision !== revision || !this.rules(botId, threadId)) {
-        throw Object.assign(new Error("Agentic Mode wake cancelled"), { code: "BOT_BUSY" });
-      }
-    };
+    this.save();
   }
 
   /** Turn instructions while the switch is on and unpaused. */
@@ -204,10 +220,9 @@ export class KeepGoing {
     else this.userTurns.delete(botId);
   }
 
-  /** Auto can start this task or retry a stall. Only the person can override a Stop. */
-  fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown, auto = false): { ok: true } | { error: string } {
-    const canStart = this.userTurns.get(botId) === threadId || (auto && this.bots[botId]?.paused !== "bot-paused");
-    if (!on) this.disable(botId, false);
+  /** Only a user-typed turn may approve; any turn may delay or turn off. */
+  fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown): { ok: true } | { error: string } {
+    if (!on) this.disable(botId);
     else if (this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode runs only in this bot's own chat, not in a group or another task. Tell the user to turn it on there." };
     else if (startAfter !== undefined) {
       const parsed = startAfterSchema.safeParse(startAfter);
@@ -217,7 +232,7 @@ export class KeepGoing {
       if (entry.ownerDeviceId !== this.deps.deviceId()) return { error: "Agentic Mode belongs to another PC" };
       if (entry.threadId !== threadId || this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode task changed" };
       if (entry.paused === "no-progress" || entry.paused === "bot-paused") {
-        if (!canStart) {
+        if (this.userTurns.get(botId) !== threadId) {
           return { error: `Agentic Mode stays paused (${entry.paused === "no-progress" ? "two tries made no progress" : "the user asked to stop"}) until a turn the user typed turns it on` };
         }
         this.enable(botId, threadId, packet);
@@ -226,7 +241,7 @@ export class KeepGoing {
       current.startAfter = parsed.data;
       current.revision++;
       this.save();
-    } else if (!canStart) return { error: "only a turn the user started with their own message can turn Agentic Mode on" };
+    } else if (this.userTurns.get(botId) !== threadId) return { error: "only a turn the user started with their own message can turn Agentic Mode on" };
     else this.enable(botId, threadId, packet);
     return { ok: true };
   }
@@ -234,7 +249,7 @@ export class KeepGoing {
   pause(botId: string, reason: NonNullable<Entry["paused"]>): void {
     const entry = this.bots[botId];
     if (!entry?.on) return;
-    if (entry.paused && (reason !== "bot-paused" || entry.paused === reason)) return;
+    if (entry.paused && !(reason === "bot-paused" && usagePause(entry.paused))) return;
     entry.paused = reason;
     this.save();
     this.deps.changed(botId);
@@ -325,7 +340,7 @@ export class KeepGoing {
       this.log(`Agentic Mode: ${botId} dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
       return { skipped: "dispatch-failed" };
     }
-    this.log(`Agentic Mode: ${botId} started a pending step`);
+    this.log(`Agentic Mode: ${botId} started "${gate.step}"`);
     return { dispatched: gate.step };
   }
 
@@ -348,10 +363,27 @@ export class KeepGoing {
     if (entry.startAfter) return { skipped: "waiting" };
     const packet = this.deps.packet(threadId);
     if (!packet) return { skipped: "no-task-record" };
-    if (packet.blockers.length > 0) return { skipped: "blockers" };
+    if (this.needsPerson(botId, entry, needFromPerson(packet))) return { skipped: "blockers" };
+    const today = seoulDay(now);
+    if (entry.receipts.filter((receipt) => seoulDay(receipt.at) === today).length >= KEEP_GOING_DAILY_CAP) {
+      return { skipped: "daily-cap" };
+    }
     const next = packet.plan.find((item) => item.status === "pending");
     if (!next) return { skipped: "no-approved-step" };
     return { step: next.step, before: structuredClone(packet.plan) };
+  }
+
+  /** Says a new need once, or the task would stand still and look switched on. */
+  private needsPerson(botId: string, entry: Entry, need: string): boolean {
+    if (need === (entry.waiting ?? "")) return need !== "";
+    if (need) entry.waiting = need;
+    else delete entry.waiting;
+    const last = entry.receipts.at(-1);
+    // a try that found what it needs is not a failed one
+    if (need && last?.outcome === "pending") last.outcome = "progress";
+    this.save();
+    if (need) this.deps.waiting(botId, entry.threadId, need);
+    return need !== "";
   }
 
   /** Grades the last dispatch; two in a row without progress pause the switch. */
@@ -383,14 +415,12 @@ export class KeepGoing {
     (this.deps.log ?? console.info)(line);
   }
 
-  private save(): boolean {
+  private save(): void {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       writeFileAtomic(this.file, `${JSON.stringify({ v: 1, bots: this.bots }, null, 2)}\n`, { mode: 0o600 });
-      return true;
     } catch (error) {
       console.error("Agentic Mode: save failed", error);
-      return false;
     }
   }
 }

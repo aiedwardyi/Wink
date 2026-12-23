@@ -2,7 +2,7 @@ import { providerDestination } from "../shared/local-models.ts";
 import { currentModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
-import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
+import { automaticSiblings, type AutomaticCandidate, type AutomaticCapability, type AutomaticRotation } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
 import { DREAM_GEMINI, type DreamJudges, type JudgeOut } from "./dream-judge.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
@@ -11,7 +11,7 @@ import type { BotRecord, Store } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { ENGINE_NAMES } from "./turn-context.ts";
 
-const SIGNED_OUT = "This account is signed out. Sign in again, then send your message.";
+export const SIGNED_OUT = "This account is signed out. Sign in again, then send your message.";
 export const SIGN_IN_UNCONFIRMED = "This account's sign-in isn't confirmed yet.";
 const cliMissing = (engine: string) => `${engine} isn't installed or isn't answering on this PC.`;
 
@@ -19,21 +19,40 @@ export class BotAccounts {
   private readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
   private readonly store: Store;
+  private readonly rotation?: () => AutomaticRotation | undefined;
+  private readonly geminiKeyMode?: () => boolean;
   private readonly captured: (threadId: string) => ProviderInstance | null;
 
   constructor(accounts: AccountService, registry: ProviderRegistry, store: Store, hooks: {
+    rotation?(): AutomaticRotation | undefined;
+    geminiKeyMode?(): boolean;
     captured(threadId: string): ProviderInstance | null;
   }) {
     this.accounts = accounts;
     this.registry = registry;
     this.store = store;
     this.captured = hooks.captured;
+    this.rotation = hooks.rotation;
+    this.geminiKeyMode = hooks.geminiKeyMode;
   }
 
-  resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = []): ModelSelection {
+  resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = [], fresh = false): ModelSelection {
     const saved = this.normalizeEffort(bot.modelSelection);
     const selection = this.offered(this.catalogInstanceId(saved), this.current(saved));
     const accountId = this.routedAccount(selection.instanceId);
+    const supports = (instance: ProviderInstance) => required.every(capability =>
+      capability === "approvalReview" ? !!instance.reviewPermission : instance.adapter.capabilities[capability] === true);
+    const rotation = fresh && selection.mode === "automatic" && this.rotation?.();
+    if (rotation) {
+      const id = accountId ?? selection.instanceId;
+      const main = this.registry.get(id);
+      const local = providerDestination(main?.driverKind, selection.model, main?.models);
+      for (const slot of local ? [] : automaticSiblings(id, selection.model, rotation)) {
+        try {
+          if (supports(this.validate(slot.id, selection))) return { ...selection, instanceId: slot.id };
+        } catch (error) { if (!(error instanceof AccountError)) throw error; }
+      }
+    }
     if (!accountId) {
       if (this.accounts.drains[selection.instanceId]) throw new AccountError("This account is draining. Use Set as Main on the Usage page");
       if (this.accounts.get(selection.instanceId)) throw new AccountError("Use Set as Main on the Usage page before starting this engine");
@@ -41,7 +60,7 @@ export class BotAccounts {
       return selection;
     }
     const instance = this.validate(accountId, selection);
-    if (required.some((capability) => capability === "approvalReview" ? !instance.reviewPermission : instance.adapter.capabilities[capability] !== true)) {
+    if (!supports(instance)) {
       throw new AccountError("This account cannot run this bot's tools. Use Set as Main on the Usage page to choose another account");
     }
     return { ...selection, instanceId: accountId };
@@ -55,6 +74,11 @@ export class BotAccounts {
 
   catalogInstanceId(selection: ModelSelection) {
     return this.routedAccount(selection.instanceId) ?? selection.instanceId;
+  }
+
+  /** A message names the engine: an account id means nothing on another PC, and a new Main is no model switch. */
+  messageModel(selection: ModelSelection): ModelSelection {
+    return { ...selection, instanceId: this.accounts.get(selection.instanceId)?.of ?? selection.instanceId };
   }
 
   normalizeEffort(selection: ModelSelection): ModelSelection {
@@ -71,8 +95,7 @@ export class BotAccounts {
       const main = instances.find((row) => row.instanceId === id);
       return { ...instance, pickerSnapshot: id && this.registry.accountChecking(id) ? { state: "checking" }
         : id && this.available(id) && main ? main.snapshot
-          : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing,
-              reason: main?.snapshot.reason ?? instance.snapshot.reason },
+          : { state: "unavailable", cliMissing: main?.snapshot.cliMissing ?? instance.snapshot.cliMissing },
         ...(main?.models ? { pickerModels: main.models } : {}),
       };
     });
@@ -133,14 +156,29 @@ export class BotAccounts {
     };
   }
 
-  useForBots(id: string) {
+  private validateMain(id: string) {
     const account = this.accounts.list().find((row) => row.id === id);
     if (!account) throw new AccountError("Unknown account", 404);
     if (!this.available(id)) throw new AccountError("This account is unavailable or draining. Sign in again in Settings > Connections", 409, "main-unavailable");
     for (const bot of this.visibleBots()) {
       for (const selection of this.selections(bot)) if (selection.instanceId === account.of) this.validate(id, this.offered(id, selection), bot);
     }
-    return this.accounts.setDefault(account.of, id);
+    return account.of;
+  }
+
+  useForBots(id: string, guard?: () => boolean) {
+    return this.accounts.setDefault(this.validateMain(id), id, guard);
+  }
+
+  canRotate(id: string, selection: ModelSelection, requirements: (bot: BotRecord) => AutomaticCapability[], requester: BotRecord) {
+    try {
+      const base = this.validateMain(id);
+      const instance = this.validate(id, selection);
+      const supports = (bot: BotRecord) => requirements(bot).every(capability =>
+        capability === "approvalReview" ? Boolean(instance.reviewPermission) : instance.adapter.capabilities[capability] === true);
+      if (!supports(requester) || this.offered(id, selection).model !== selection.model) return false;
+      return this.visibleBots().every(bot => !this.selections(bot).some(choice => choice.instanceId === base) || supports(bot));
+    } catch { return false; }
   }
 
   // undefined: no Main configured. null: Main configured but unavailable.
@@ -221,6 +259,8 @@ export class BotAccounts {
   }
 
   routedAccount(of: string) {
+    const base = this.registry.get?.(of);
+    if (base?.driverKind === "antigravityAgent" && !base.account && (this.geminiKeyMode?.() ?? base.adapter?.capabilities?.rateLimits === false)) return undefined;
     const id = this.accounts.defaultFor(of) ?? of;
     const drain = this.accounts.drains[id];
     return drain && drain.phase !== "failed" ? drain.destinationId : id !== of ? id : undefined;

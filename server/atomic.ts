@@ -5,8 +5,9 @@
 // ones. Without this, an interrupted writeFileSync produces half-written JSON
 // that fails to parse on next boot and is silently treated as empty state.
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { extname } from "node:path";
+import { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
+import type { z } from "zod";
 
 /** renameSync, retried a few times while a brief Windows lock holds either file. */
 export function renameRetrying(from: string, to: string): void {
@@ -27,7 +28,9 @@ export function retryingBusy<T>(work: () => T): T {
 
 /** keep: the file this replaces stays there, linked just before the rename, so the caller can see a save that landed in it; none to replace throws. */
 export function writeFileAtomic(path: string, data: string | Uint8Array, options: { mode?: number; keep?: string } = {}): void {
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  // The file fits, but adding the temporary suffix can exceed the filesystem's component size.
+  const suffix = `.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = Buffer.byteLength(basename(path) + suffix) > 255 ? join(dirname(path), suffix) : path + suffix;
   let fd: number | null = null;
   try {
     // Apply sensitive-file permissions to the temporary inode itself. The
@@ -64,5 +67,22 @@ export function setAsideFile(path: string): void {
     renameSync(path, `${path.slice(0, path.length - ext.length)}.bad-${Date.now()}${ext}`);
   } catch (e) {
     if (!(e instanceof Error && "code" in e && e.code === "ENOENT")) throw e;
+  }
+}
+
+/** What `schema` makes of a JSON file: `none` without one, and after a damaged one is put aside. A file that cannot be read now throws, since the next save would write over it. */
+export function readJsonFile<T>(path: string, schema: z.ZodType<T>, none: T): T {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "ENOENT") return none;
+    throw e;
+  }
+  try {
+    return schema.parse(JSON.parse(text));
+  } catch {
+    setAsideFile(path);
+    return none;
   }
 }

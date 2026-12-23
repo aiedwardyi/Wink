@@ -12,19 +12,20 @@ import {
   execFile,
   type ChildProcess,
   type ChildProcessByStdio,
+  type ExecException,
   type ExecFileOptions,
   type SpawnOptions,
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
+import { fileURLToPath, URL } from "node:url";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { isAbsolute, join, resolve, win32 } from "node:path";
-import { cliWords, findCliCandidates, hasCliFile, preferCli, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
+import { cliWords, findCliCandidates, hasCliFile, preferCli, resolveCliSpawn, updatedCli, type ResolvedSpawn } from "./env-path.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
-import { isWslCommand, wslBlockedReason, wslProbeAllowed } from "./wsl-gate.ts";
-import { cliNotAnswering, cliNotFound, type ProviderSnapshot } from "./contracts.ts";
+import { isWslCommand, wslProbeAllowed } from "./wsl-gate.ts";
 
 export { killCliTree } from "./kill-cli-tree.ts";
 
@@ -127,6 +128,17 @@ export function cliRevision(cli: string): string | null {
 }
 
 const MISSING_TARGET = "wink-cli-target-missing";
+class MissingCliTarget extends Error {}
+
+function claudePlaceholder(file: string): boolean {
+  if (process.platform !== "win32" || !/[\\/]node_modules[\\/]@anthropic-ai[\\/]claude-code[\\/]bin[\\/]claude\.exe$/i.test(file)) return false;
+  try {
+    // Only the exact npm stub left by a skipped postinstall proves absence.
+    return statSync(file).size === 256 && createHash("sha256").update(readFileSync(file)).digest("hex") === "c694da5264b4c60346ab7d89ab29538b15b933096ecc76c9dbb1ad7bae1a2ab2";
+  } catch {
+    return false;
+  }
+}
 
 function wslLookup(args: string[]): string[] | null {
   let i = 0;
@@ -139,14 +151,17 @@ function wslLookup(args: string[]): string[] | null {
 }
 
 function powershellLookup(args: string[], commandAt: number): string[] {
-  const source = args.slice(commandAt + 1).join(" ").replaceAll("'", "''");
+  const source = Buffer.from(args.slice(commandAt + 1).join(" "), "utf16le").toString("base64");
   // Inspect the configured command without running its script or arguments.
   const script = String.raw`
-$ast = [System.Management.Automation.Language.Parser]::ParseInput('${source}', [ref]$null, [ref]$null)
+$source = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${source}'))
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
 $statements = @($ast.EndBlock.Statements)
 if ($statements.Count -eq 0) { return }
-foreach ($statement in ($statements | Select-Object -SkipLast 1)) {
-  if ($statement -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or $statement.Left.Extent.Text -notmatch '^\[(?:System\.)?Threading\.Thread\]::CurrentThread\.Current(?:UI)?Culture$') { return }
+for ($i = 0; $i -lt $statements.Count - 1; $i++) {
+  $statement = $statements[$i]
+  if ($statement -isnot [System.Management.Automation.Language.AssignmentStatementAst]) { return }
+  if ($statement.Left.Extent.Text -notmatch '^(?:\$env:(?!PATH$|PATHEXT$)\w+|\[(?:System\.)?Threading\.Thread\]::CurrentThread\.Current(?:UI)?Culture)$') { return }
 }
 $pipeline = $statements[-1].PipelineElements
 if ($pipeline.Count -ne 1 -or $pipeline[0] -isnot [System.Management.Automation.Language.CommandAst]) { return }
@@ -158,21 +173,34 @@ catch [System.Management.Automation.CommandNotFoundException] { '${MISSING_TARGE
   return [...args.slice(0, commandAt), "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
 }
 
-export async function cliAbsent(err: Error | null, cli: string, opts: ExecFileOptions = {}): Promise<boolean> {
+export async function cliAbsent(err: (Error & Partial<ExecException>) | null, cli: string, opts: ExecFileOptions = {}, optionalWsl = false): Promise<boolean> {
   if (!err) return false;
-  if (err instanceof MissingNativeBinary) return true;
-  const { code, killed, signal } = err as Error & { code?: string | number; killed?: boolean; signal?: string };
+  if (err instanceof MissingCliTarget) return true;
+  const { code, killed, signal } = err;
   if (killed || signal || code === "ABORT_ERR") return false;
   const [command = "", ...args] = cliWords(cli);
-  const cwd = typeof opts.cwd === "string" ? opts.cwd : process.cwd();
+  const cwd = opts.cwd instanceof URL ? fileURLToPath(opts.cwd) : opts.cwd ?? process.cwd();
   const wsl = isWslCommand(cli);
   if (wsl && !wslProbeAllowed()) return false;
   if (code === "ENOENT") return !hasCliFile(command, cwd, opts.env);
-  if (typeof code !== "number") return false;
+  if (!Number.isInteger(code)) return false;
+
+  const launcherName = win32.basename(command);
+  if (/^node(?:\.exe)?$/i.test(launcherName) && /\.[cm]?js$/i.test(args[0] ?? "") && !args[0].startsWith("-")) {
+    return !hasCliFile(resolve(cwd, args[0]), cwd, opts.env);
+  }
+  if (process.platform === "win32" && /^cmd(?:\.exe)?$/i.test(launcherName)) {
+    const mode = args.findIndex((arg) => /^\/c$/i.test(arg));
+    if (mode < 0) return false;
+    const target = args[mode + 1];
+    if (!target || /[&|<>^%!()\r\n]/.test(target)) return false;
+    if (/\s/.test(target) && !(isAbsolute(target) && /\.(?:cmd|bat|exe|com)$/i.test(target))) return false;
+    return !hasCliFile(target, cwd, opts.env);
+  }
 
   let lookup: string[] | null = null;
   if (wsl) lookup = wslLookup(args);
-  else if (process.platform === "win32" && /^(?:powershell|pwsh)(?:\.exe)?$/i.test(win32.basename(command))) {
+  else if (process.platform === "win32" && /^(?:powershell|pwsh)(?:\.exe)?$/i.test(launcherName)) {
     const mode = args.findIndex((arg) => /^-(?:c|command|f|file)$/i.test(arg));
     if (mode >= 0 && args[mode + 1]) {
       if (/^-f/i.test(args[mode])) return !hasCliFile(resolve(cwd, args[mode + 1]), cwd, opts.env);
@@ -184,34 +212,10 @@ export async function cliAbsent(err: Error | null, cli: string, opts: ExecFileOp
   const env = process.platform === "win32" ? withPathExt(opts.env ?? process.env) : opts.env;
   return new Promise<boolean>((done) => {
     execFile(launcher, lookup, { cwd: opts.cwd, env, timeout: opts.timeout ?? 8000, signal: opts.signal, windowsHide: true, encoding: "utf8" },
-      (error, stdout) => done(!error && stdout.trim() === MISSING_TARGET));
+      (error, stdout) => done(error
+        ? optionalWsl && Number.isInteger(error.code) && !error.killed && !error.signal
+        : stdout.trim() === MISSING_TARGET));
   }).catch(() => false);
-}
-
-class VersionError extends Error {}
-class MissingNativeBinary extends Error {}
-
-// With npm postinstall disabled, the package can leave a shell script in place of the Windows binary.
-function missingNativeBinary(file: string): boolean {
-  if (process.platform !== "win32" || !/[\\/]@anthropic-ai[\\/]claude-code[\\/]bin[\\/]claude\.exe$/i.test(file)) return false;
-  try {
-    return statSync(file).size < 4096 && readFileSync(file, "utf8").startsWith('echo "Error: claude native binary not installed."');
-  } catch { return false; }
-}
-
-export async function versionFailure(
-  misses: { cli: string; err: Error }[],
-  opts: ExecFileOptions,
-  blocked?: ProviderSnapshot,
-): Promise<ProviderSnapshot> {
-  for (const { cli, err } of misses) {
-    if (await cliAbsent(err, cli, opts)) continue;
-    const { killed, code } = err as Error & { killed?: boolean; code?: string };
-    if (killed || code === "ETIMEDOUT") return cliNotAnswering(cli, "The version check timed out.");
-    if (code === "EACCES" || code === "EPERM") return cliNotAnswering(cli, "Access to the launcher was denied.");
-    return cliNotAnswering(cli, err instanceof VersionError ? err.message : undefined);
-  }
-  return blocked ?? cliNotFound(misses[0]!.cli);
 }
 
 export function execCli(
@@ -222,9 +226,10 @@ export function execCli(
 ): void {
   const versionProbe = args.length === 1 && args[0] === "--version";
   if (versionProbe && isWslCommand(cli) && !wslProbeAllowed()) {
-    return queueMicrotask(() => cb(new VersionError(wslBlockedReason("This engine")), "", ""));
+    return queueMicrotask(() => cb(new Error("WSL version probe is blocked"), "", ""));
   }
   const resolved = resolveCli(cli, args);
+  if (versionProbe && resolved.missingTarget) return queueMicrotask(() => cb(new MissingCliTarget(resolved.missingTarget), "", ""));
   const { account, accountDriver, ...options } = opts;
   // agy's --bg-updater gets its own console, which windowsHide can't reach.
   if (process.platform === "win32") options.env = withPathExt({ ...(options.env ?? process.env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
@@ -234,46 +239,56 @@ export function execCli(
   const versionKey = versionProbe ? binaryKey(cli, resolved, opts.env) : null;
   const known = versionKey ? versionByBinary.get(versionKey) : undefined;
   if (known !== undefined) return queueMicrotask(() => cb(null, known, ""));
+  const launchError = (error: Error & Partial<ExecException>) =>
+    versionProbe && !error.killed && !error.signal && error.code !== "ABORT_ERR" && error.code !== "ETIMEDOUT" && claudePlaceholder(resolved.command)
+      ? new MissingCliTarget(resolved.command) : error;
   try {
     execFile(resolved.command, launch.args, { ...options, ...(account ? { env: launch.env } : {}), windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
-      if (versionProbe && err && /\bPSSecurityException\b/i.test(stderr)) {
-        return cb(new VersionError("The execution policy blocked the launcher script."), "", stderr);
-      }
       if (versionProbe && !err && !stdout.trim()) return cb(new Error("Empty version"), "", stderr);
       if (versionKey && !err) {
         if (versionByBinary.size >= VERSION_CACHE_MAX) versionByBinary.clear();
         versionByBinary.set(versionKey, stdout);
       }
-      cb(err, stdout, stderr);
+      cb(err && launchError(err), stdout, stderr);
     });
   } catch (error) {
-    if (versionProbe && missingNativeBinary(resolved.command)) return queueMicrotask(() => cb(new MissingNativeBinary(), "", ""));
-    queueMicrotask(() => cb(error instanceof Error ? error : new Error(String(error)), "", ""));
+    // Windows throws here, not in the callback, for a file it can't start (npm's placeholder claude.exe).
+    queueMicrotask(() => cb(launchError(error instanceof Error ? error : new Error(String(error))), "", ""));
   }
 }
 
-/** Keep the first working copy on PATH for subsequent launches. */
-export function cliVersion(cli: string, opts: ExecFileOptions & AccountLaunchOptions, cb: (version: string | null, failure?: ProviderSnapshot) => void): void {
-  execCli(cli, ["--version"], opts, (err, stdout) => {
-    if (!err) return cb(stdout.trim());
-    const misses = [{ err, cli }];
+const timedOut = (err: (Error & { killed?: boolean; code?: string | number | null }) | null) =>
+  Boolean(err && ((err.killed && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") || err.code === "ETIMEDOUT"));
+
+/** `cli --version`, else the first later `cli` on PATH that answers, which every later spawn of `cli` then runs. */
+export function cliVersion(
+  cli: string,
+  opts: ExecFileOptions & AccountLaunchOptions & { stopOnTimeout?: boolean },
+  cb: (version: string | null, timedOut?: boolean, misses?: { cli: string; err: Error }[]) => void,
+): void {
+  const { stopOnTimeout, ...execOpts } = opts;
+  execCli(cli, ["--version"], execOpts, (err, stdout) => {
+    if (!err) return cb(stdout.trim(), false);
+    if (stopOnTimeout && timedOut(err)) return cb(null, true);
     // Two npm shims can both run node.exe; only the whole launch tells them apart.
     const launch = (file: string) => JSON.stringify(resolveCli(file));
     const failed = launch(cli);
-    preferCli(cli, null);
+    // One slow start says nothing against the copy an update installed and checked: an older one may answer now, but not replace it.
+    const keep = timedOut(err) && updatedCli(cli) !== undefined;
+    if (!keep) preferCli(cli, null);
     const rest = findCliCandidates(cli).filter((file) => file !== cli && launch(file) !== failed);
+    const misses = [{ cli, err }];
+    let slow = timedOut(err);
     const next = (i: number): void => {
-      if (i === rest.length) {
-        void versionFailure(misses, opts).then((failure) => cb(null, failure));
-        return;
-      }
-      execCli(rest[i], ["--version"], opts, (err, stdout) => {
-        if (err) {
-          misses.push({ err, cli: rest[i] });
-          return next(i + 1);
+      if (i === rest.length) return cb(null, slow, misses);
+      execCli(rest[i], ["--version"], execOpts, (err, stdout) => {
+        if (!err) {
+          if (!keep) preferCli(cli, rest[i]);
+          return cb(stdout.trim(), false);
         }
-        preferCli(cli, rest[i]);
-        cb(stdout.trim());
+        misses.push({ cli: rest[i], err });
+        if (timedOut(err)) slow = true;
+        next(i + 1);
       });
     };
     next(0);

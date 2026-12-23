@@ -21,7 +21,7 @@ function engine(instanceId: string, driverKind: string, ids: string[]): Instance
 
 function desktop() {
   vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: !query.includes("reduce") && query.split(", ").some((part) => !part.startsWith("(max-width")),
+    matches: !query.includes("reduce") && query.split(", ").some((part) => !part.startsWith("(max-")),
     media: query,
     onchange: null,
     addEventListener: () => undefined,
@@ -38,11 +38,11 @@ async function picker() {
   const { ModelPickerControl } = await import("./ModelPicker");
   const { I18nProvider } = await import("@/lib/i18n");
   const instances = [
-    engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+    engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"]),
   ];
-  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-5", effort: "high", mode: "pinned" } };
+  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude-opus-5-6", effort: "high", mode: "pinned" } };
   const control = (open: boolean) => createElement(ModelPickerControl, { key: "picker", bot, store: { state: { instances, selectedId: "bot-1" }, dispatch: vi.fn(), refreshInstances: async () => undefined }, defaultOpen: open, dial: true });
   return async (...opens: boolean[]) => {
     if (!root) {
@@ -160,13 +160,14 @@ describe("the dial's idle warm", () => {
   it.each([
     ["precision-arcade-light", "theme", true],
     ["notebook", "light", true],
+    ["astra-dark", "theme", true],
     ["notebook", "theme", true],
     ["precision-arcade-light", "dark", false],
-  ] as const)("decodes silk only at idle for the light dial (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
+  ] as const)("decodes the wave only at idle (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
     desktop();
     localStorage.setItem("omb-skin", skin);
     localStorage.setItem("omb-model-picker-look", look);
-    decode.mockRejectedValue(new Error("missing silk"));
+    decode.mockRejectedValue(new Error("missing wave"));
     const render = await picker();
     await render(false);
     await wait(2000);
@@ -174,13 +175,13 @@ describe("the dial's idle warm", () => {
     await runIdle();
     expect(warm()).not.toBeNull();
     expect(decode).toHaveBeenCalledTimes(silk ? 1 : 0);
-    if (silk) expect(decode.mock.contexts[0]).toMatchObject({ src: expect.stringContaining("dial-silk.jpg") });
+    if (silk) expect(decode.mock.contexts[0]).toMatchObject({ src: expect.stringContaining(skin === "astra-dark" ? "astra-dark-dial.webp" : "astra-dial.webp") });
     await paint();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
     expect(document.querySelectorAll("[data-model-picker-content] .dial-card")).toHaveLength(5);
   });
 
-  it("releases the silk image after decoding even if the picker never opens", async () => {
+  it("releases the wave image after decoding even if the picker never opens", async () => {
     desktop();
     localStorage.setItem("omb-skin", "precision-arcade-light");
     const render = await picker();

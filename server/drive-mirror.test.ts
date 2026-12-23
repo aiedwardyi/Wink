@@ -96,7 +96,7 @@ describe("Drive mirror", () => {
     ["changes/000000000001-device-home-op.style", "own"], ["changes/000000000001-device-work-op.style", "once"],
     ["memory-v2/bot/aaaaaaaaaaaa.json", "own"], ["memory-v2 (1)/bot/aaaaaaaaaaaa.json", "own"], ["memory-v2 (2)/bot/bbbbbbbbbbbb.json", "peer"],
     ["threads-v2/bot/thread/writer-home/head.json", "own"], ["threads-v2 (1)/bot/thread/writer-home/head.json", "own"], ["threads-v2 (2)/bot/thread/writer-work/head.json", "peer"],
-    ["threads-v2/bot/thread/writer-home/seg-1-2.json.gz", "once"], ["assets/a.png", "once"], ["pictures/a.png", "once"], ["workspace.json", "once"],
+    ["threads-v2/bot/thread/writer-home/seg-1-2.json.gz", "once"], ["threads-v2/bot/thread/writer-home/from-writer-gone-3-4.json.gz", "once"], ["threads-v2/bot/thread/writer-home/from-writer-gone-4.json.gz", "unknown"], ["assets/a.png", "once"], ["pictures/a.png", "once"], ["workspace.json", "once"],
     ["threads/bot/thread.conflict-work-1.json", "once"], ["threads/bot/thread.deleted.json", "once"], ["memory/bot/.ancestry/MEMORY.md.json", "once"],
     ["board/device-home/p0123456789abcdef01234567.json", "own"], ["board/device-work/p0123456789abcdef01234567.json", "peer"],
     ["board/device-home/deleted.json", "own"], ["board/device-work/deleted.json", "peer"],
@@ -292,6 +292,7 @@ describe("Drive mirror", () => {
     let sync: GoogleSync | undefined;
     const open = "threads-v2/bot/z-open/writer-home";
     const other = "threads-v2 (1)/aaa/a-other/writer-home";
+    const chatStore = { botByThread: () => ({}), groupByThread: () => null, messagesFor: () => [{ id: "m1" }], oldFileWaits: () => false };
     const downloaded = () => drive.downloads.map((id) => decodeDrivePath(drive.records.get(id)!.file.name)!);
 
     async function boot(clock: { now: number }, opened: () => string | null, pull: (threadId: string) => void, pc = pcs[1]) {
@@ -426,7 +427,7 @@ describe("Drive mirror", () => {
     it("switches chats without a synchronous save or a wait", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const route = createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir: dirname(pcs[1].statePath), pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -451,7 +452,7 @@ describe("Drive mirror", () => {
       saveProfileSyncSettings(dataDir, loadProfileSyncSettings(dataDir));
       const settings = readFileSync(profile, "utf8");
       const routes = () => createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir, pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -493,7 +494,7 @@ describe("Drive mirror", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const dataDir = dirname(pcs[1].statePath);
       const routes = () => createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir, pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -805,6 +806,78 @@ describe("Drive mirror", () => {
     expect(summary.conflicts).toEqual(["assets/a.png"]);
     expect(read(pcs[0], "assets/a.png")).toBe("oldest");
     expect(drive.records.get(second.id)!.bytes.toString()).toBe("newer variant");
+  });
+
+  it("downloads the highest-generation peer chat head even when an older copy was modified later", async () => {
+    const path = "threads-v2/bot/thread/writer-work/head.json";
+    const head = (generation: number) => JSON.stringify({
+      v: 2, threadId: "thread", writerId: "writer-work", generation,
+      sealedThrough: generation, firstSeq: generation + 1, lastSeq: generation, seen: {}, versions: [],
+    });
+    const highest = seed(path, head(3));
+    const older = seed(path, head(2));
+    await pcs[0].mirror.syncOnce();
+    expect(read(pcs[0], path)).toBe(head(3));
+    expect(table(pcs[0]).files[path].driveId).toBe(highest.id);
+    drive.edit(highest.id, Buffer.from(head(1)));
+    await mirrorFor(pcs[0]).syncOnce();
+    expect(read(pcs[0], path)).toBe(head(2));
+    expect(table(pcs[0]).files[path].driveId).toBe(older.id);
+    expect(drive.records.get(highest.id)?.bytes.toString()).toBe(head(1));
+  });
+
+  it("lands a readable peer head while retrying an unreadable Drive duplicate", async () => {
+    const path = "threads-v2/bot/thread/writer-work/head.json";
+    const head = JSON.stringify({ v: 2, threadId: "thread", writerId: "writer-work", generation: 2,
+      sealedThrough: 1, firstSeq: 2, lastSeq: 1, seen: {}, versions: [] });
+    const unreadable = seed(path, "older duplicate");
+    const readable = seed(path, head);
+    const denied = vi.fn(() => Response.json({ error: {} }, { status: 403 }));
+    const client = createDriveClient({ getAccessToken: async () => "test-access", fetch: async (input, init) => {
+      const url = new URL(String(input));
+      return url.searchParams.get("alt") === "media" && url.pathname.endsWith(`/${unreadable.id}`) ? denied() : withParents(input, init);
+    } });
+    const mirror = mirrorFor(pcs[0], { client });
+    expect(await mirror.syncOnce()).toMatchObject({ downloaded: [path], failed: [path] });
+    expect(read(pcs[0], path)).toBe(head);
+    expect(table(pcs[0]).files[path].driveId).toBe(readable.id);
+    expect(await mirror.syncOnce()).toMatchObject({ failed: [path] });
+    expect(denied).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips oversized Drive head metadata and cancels a media read that exceeds the head limit", async () => {
+    const path = "threads-v2/bot/thread/writer-work/head.json";
+    const head = JSON.stringify({ v: 2, threadId: "thread", writerId: "writer-work", generation: 2,
+      sealedThrough: 1, firstSeq: 2, lastSeq: 1, seen: {}, versions: [] });
+    const advertised = seed(path, "advertised oversized");
+    drive.records.get(advertised.id)!.file.size = "4294967296";
+    seed(path, head);
+    let misreportedId: string | undefined;
+    const requestedOversized = vi.fn(() => new Response("oversized"));
+    const cancel = vi.fn();
+    let chunks = 0;
+    const client = createDriveClient({ getAccessToken: async () => "test-access", fetch: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("alt") === "media") {
+        if (url.pathname.endsWith(`/${advertised.id}`)) return requestedOversized();
+        if (url.pathname.endsWith(`/${misreportedId}`)) return new Response(new ReadableStream({
+          pull(controller) {
+            if (++chunks <= 4) controller.enqueue(new Uint8Array(512 * 1024));
+            else controller.close();
+          },
+          cancel,
+        }));
+      }
+      return withParents(input, init);
+    } });
+    const mirror = mirrorFor(pcs[0], { client });
+    expect.soft((await mirror.syncOnce()).downloaded).toEqual([path]);
+    expect.soft(requestedOversized).not.toHaveBeenCalled();
+    misreportedId = seed(path, "misreported media size").id;
+    const summary = await mirror.syncOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(summary.failed).toEqual([path]);
+    expect(read(pcs[0], path)).toBe(head);
   });
 
   it("uses the newest own duplicate while preserving every remote copy", async () => {

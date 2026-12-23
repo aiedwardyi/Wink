@@ -17,7 +17,7 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
   const { state, dispatch } = useStore();
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
-  const bot = active && (state.bots.find((candidate) => candidate.id === active.botId) ?? active.bot);
+  const bot = active && (state.bots.find((candidate) => candidate.id === active.botId) ?? (active.openaiTrial ? undefined : active.bot));
   const snap = useSyncExternalStore(live?.call.subscribe ?? noop, () => live?.call.state(), () => undefined);
   const [now, setNow] = useState(() => Date.now());
   const box = useRef<HTMLDivElement>(null);
@@ -52,8 +52,9 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
   const { call } = live;
   const talking = snap.status === "listening" || snap.status === "speaking" || snap.status === "working";
   const paused = snap.status === "paused";
-  const open = () => (paused ? call.resume() : dispatch({ type: "select", id: bot.id }));
-  const label = paused ? words.paused : words.openCall.replace("{bot}", () => bot.name);
+  const blocked = live.trial && snap.noSound;
+  const open = () => (paused || (narrow && blocked) ? call.resume() : dispatch({ type: "select", id: bot.id }));
+  const label = (narrow && blocked ? words.noSound : paused ? words.paused : words.openCall).replace("{bot}", () => bot.name);
   const icon = "flex size-8 shrink-0 items-center justify-center rounded-full max-md:size-10";
   const dot = (
     <span
@@ -85,7 +86,7 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
     <div data-call-widget={snap.status} className={className}>
       {pending && <OrderCard bot={bot} live={live} narrow />}
       {note}
-      {paused && (snap.noSound ? <div className="flex pb-1.5"><SoundPill bot={bot} live={live} /></div> : <ResumeButton live={live} />)}
+      {(paused || blocked) && (snap.noSound ? <div className="flex pb-1.5"><SoundPill bot={bot} live={live} /></div> : <ResumeButton live={live} />)}
       <div className="flex min-w-0 items-center gap-1 rounded-xl border border-hairline/50 bg-card py-1 pl-1 pr-1.5 shadow-sm">
         <button type="button" aria-label={label} title={label} onClick={open} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-raised max-md:min-h-10">
           <BotAvatar bot={bot} size={24} />
@@ -94,7 +95,7 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
           <span className="sr-only">{words[snap.status]}</span>
           {snap.startedAt !== undefined && <span className="shrink-0 text-[12px] tabular-nums text-ink-secondary">{clock(now - snap.startedAt)}</span>}
         </button>
-        {talking && (
+        {(talking || (live.trial && paused)) && (
           <button type="button" aria-pressed={snap.muted} aria-label={snap.muted ? words.unmute : words.mute} title={snap.muted ? words.unmute : words.mute} onClick={() => call.mute(!snap.muted)} className={cn(icon, snap.muted ? "bg-control text-ink" : "text-ink-secondary hover:bg-control hover:text-ink")}>
             {snap.muted ? <MicOff size={16} /> : <Mic size={16} />}
           </button>

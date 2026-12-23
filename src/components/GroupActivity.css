@@ -1,0 +1,148 @@
+/* The group's Activity page. The Plan: circles down the list, each step's joined to the next by a line.
+   Only transform, opacity and stroke offset move. Its two curves and the roll-up live in lib/motion-character.ts. */
+.group-activity {
+  --act-card: light-dark(color-mix(in oklab, white 86%, var(--color-card)), var(--tray-plate-top));
+  --act-rule: light-dark(color-mix(in oklab, var(--color-hairline) 82%, transparent), var(--color-hairline));
+  --act-on: var(--color-accent);
+  --act-ok: var(--color-success);
+  --act-ok-ink: light-dark(color-mix(in oklab, var(--act-ok) 94%, black), color-mix(in oklab, var(--act-ok) 82%, white));
+}
+.activity-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 14px 16px 12px; }
+.activity-head > h2 { font-size: 16px; font-weight: 600; line-height: 22px; letter-spacing: -.01em; text-wrap: balance; }
+.activity-pills { position: relative; flex: none; }
+.activity-pills > i { position: absolute; top: 0; right: 0; }
+.activity-pill { --c: var(--act-on); display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px 0 9px; border-radius: 99px; background: color-mix(in oklab, var(--c) 9%, var(--act-card)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--c) 26%, transparent); color: light-dark(var(--c), color-mix(in oklab, var(--c) 82%, white)); font-size: 12.5px; font-style: normal; font-weight: 550; line-height: 18px; white-space: nowrap; }
+.activity-pill:is([data-state="run"], [data-state="ask"])::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+.activity-pill[data-state="done"] { --c: var(--act-ok); }
+.activity-pill[data-state="rest"] { --c: var(--color-ink-secondary); }
+
+.activity-title { font-size: 14px; font-weight: 550; line-height: 20px; overflow-wrap: anywhere; word-break: keep-all; }
+.activity-title:not(.line-clamp-2, .line-clamp-3) { display: block; }
+.activity-who { margin-top: 1px; color: var(--color-ink-secondary); font-size: 13px; line-height: 20px; }
+.activity-who:not(.line-clamp-2) { display: flex; align-items: center; gap: 6px; }
+.activity-face { display: grid; flex: none; place-items: center; }
+.activity-time { flex: none; margin-left: auto; color: var(--color-ink-secondary); font-size: 12px; line-height: 20px; text-align: right; font-variant-numeric: tabular-nums; }
+.activity-time > b { display: block; color: var(--color-accent-text); font-weight: 550; }
+.activity-row { display: flex; gap: 8px; width: 100%; padding: 9px 16px 9px 58px; text-align: left; }
+.activity-card { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; width: calc(100% - 74px); margin: 0 16px 12px 58px; padding: 13px 15px 11px; border: 1px solid var(--tray-edge-soft); border-radius: 12px; background: var(--act-card); box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .22)), 0 6px 16px -8px light-dark(rgb(16 24 40 / .1), rgb(0 0 0 / .4)); text-align: left; }
+@media (hover: hover) and (pointer: fine) { button.activity-card:hover { background: color-mix(in oklab, var(--color-raised) 50%, var(--act-card)); } }
+.group-activity .activity-card[aria-current] { background: color-mix(in oklab, var(--act-on) 8%, var(--act-card)); border-color: color-mix(in oklab, var(--act-on) 45%, transparent); box-shadow: none; }
+.activity-card .activity-title { font-size: 14.5px; font-weight: 600; letter-spacing: -.005em; text-wrap: pretty; }
+.activity-card .activity-who { margin-top: 0; line-height: 19px; }
+/* as wide as its longest word, so a title never wraps anew when its step ends */
+.activity-card > .activity-time { align-self: start; min-width: 58px; font-size: 12.5px; }
+.activity-line { grid-column: 1 / -1; min-height: 23px; margin-top: 9px; font-size: 13px; line-height: 23px; }
+.activity-words { display: grid; grid-template-columns: 32px auto minmax(0, 1fr); align-items: center; column-gap: 12px; min-height: 23px; }
+.activity-words > svg { justify-self: center; color: var(--color-accent-text); }
+.activity-words[data-state="ask"] { font-weight: 600; line-height: 19px; white-space: normal; }
+.activity-words[data-state="queued"], .activity-words[data-state="queued"] > svg { color: var(--color-ink-secondary); }
+.activity-words[data-state="done"] { color: var(--act-ok-ink); font-weight: 600; }
+.activity-words[data-state="done"] > svg { fill: var(--act-ok); stroke: var(--act-card); }
+
+/* History: the bot's face stands where the Plan has its circle */
+.activity-log li { --y: 30px; position: relative; display: flow-root; }
+.activity-log .activity-face { align-self: flex-start; margin: 5px 2px 0 -42px; }
+.activity-did { color: var(--color-ink-secondary); font-size: 14px; line-height: 20px; }
+.activity-did[data-state="done"] { color: var(--act-ok-ink); }
+.activity-did:is([data-state="working"], [data-state="ask"], [data-state="failed"]), .activity-log .activity-who > svg { color: var(--color-accent-text); }
+.activity-log .activity-who > svg { flex: none; }
+.activity-shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0 3px; color: var(--color-ink-secondary); font-size: 12px; line-height: 20px; }
+.activity-shot { position: relative; display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; outline: 1px solid color-mix(in oklab, var(--color-ink) 9%, transparent); outline-offset: -1px; background: var(--color-raised); font-size: 13px; font-weight: 550; }
+.activity-shot > img { position: absolute; inset: 0; }
+
+/* a word that rolls over; the one that leaves lies in the <i> beside it */
+.plan-swap { position: relative; display: inline-grid; grid-template-columns: minmax(0, 1fr); overflow-y: clip; vertical-align: bottom; font-variant-numeric: tabular-nums; }
+.plan-swap > * { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-swap > i { height: 0; overflow: visible; font-style: normal; }
+.plan-swap > i > * { display: block; }
+
+.plan-list { position: relative; }
+.plan-list li { --y: 19px; position: relative; display: flow-root; }
+.plan-list li[data-kind="pile"] { --y: 28px; padding: 6px 0 0; }
+.plan-list li[data-kind="card"] { --y: 30px; }
+.plan-list li[data-kind="old"] { --y: 17px; }
+.plan-ghosts { position: absolute; inset: 0; pointer-events: none; }
+.plan-ghosts > * { position: absolute; }
+.plan-ghosts > :not(.plan-dot) { left: 0; }
+.plan-ghosts > li { right: 0; list-style: none; }
+.plan-pile { display: flex; align-items: center; gap: 4px; width: 100%; height: 44px; padding: 0 16px 0 58px; font-size: 14px; font-weight: 600; line-height: 20px; text-align: left; }
+.plan-pile > svg { color: var(--color-ink-secondary); transition: transform var(--motion-large) var(--ease-standard); }
+.plan-pile[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.activity-row.plan-old { align-items: center; height: 34px; padding-block: 0; color: var(--color-ink-secondary); }
+.plan-old .activity-title { font-size: 13px; font-weight: 400; }
+
+/* the line from one circle's edge to the next; the light runs down it as the arc passes */
+.plan-line { --gap: 14.4px; position: absolute; top: calc(var(--y) + var(--gap)); bottom: -5px; left: 31px; width: 2px; overflow: hidden; border-radius: 1px; background: var(--act-rule); transform-origin: 50% 0; pointer-events: none; }
+.plan-line[data-far] { bottom: -11px; }
+[data-kind="card"] > .plan-line { --gap: 24.5px; }
+[data-kind="card"] > .plan-line:is([data-state="queued"], [data-state="begun"]), [data-kind="pile"] > .plan-line { --gap: 18.5px; }
+[data-kind="old"] > .plan-line { --gap: 12px; }
+.plan-line > i { position: absolute; inset: 0; background: color-mix(in oklab, var(--act-ok) 82%, var(--act-card)); transform: scaleY(0); transform-origin: 50% 0; }
+.plan-line[data-state="done"] > i:first-child { transform: none; transition: transform calc(var(--motion-large) * 1.5) var(--plan-ease) var(--motion-large); }
+.plan-line > .plan-flow { background: none; opacity: 0; transform: none; transition: opacity calc(var(--motion-large) * .83) linear calc(var(--motion-large) * .58); }
+.plan-line > .plan-flow[data-flow] { opacity: 1; }
+.plan-flow::after { content: ""; position: absolute; inset: 0 0 auto; height: 60%; background: linear-gradient(180deg, transparent, var(--act-on) 78%, transparent); opacity: 0; transform: translateY(-100%); }
+
+/* a step's circle: 56 px for the glow around it, the circle itself 29 */
+.plan-dot { position: absolute; top: calc(var(--y) - 28px); left: 4px; width: 56px; height: 56px; fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.plan-dot > span, .plan-dot svg, .plan-turn { position: absolute; inset: 0; }
+.plan-dot svg { width: 56px; height: 56px; overflow: visible; }
+.plan-dot > span { transition: transform var(--motion-large) var(--plan-ease); }
+.plan-dot[data-kind="card"] > span { transition-duration: calc(var(--motion-large) * 2.08); }
+.plan-dot[data-kind="row"] > span { transform: scale(.72); }
+.plan-dot[data-kind="old"] > span { transform: scale(.56); }
+/* a step that rolls up goes in behind it */
+.plan-dot[data-kind="pile"] { z-index: 1; }
+/* one element, disc and sign: a long History scrolls past hundreds */
+.plan-dot[data-kind="mark"] { top: 33px; left: 35px; width: 16px; height: 16px; overflow: visible; border: .8px solid transparent; border-radius: 50%; }
+.plan-dot i { position: absolute; border-radius: 50%; }
+.plan-disc { inset: 12.75px; border: 1.5px solid var(--act-rule); background: var(--act-card); }
+.plan-disc.plan-on { border-color: color-mix(in oklab, var(--act-on) 30%, var(--act-card)); background: color-mix(in oklab, var(--act-on) 13%, var(--act-card)); }
+.plan-disc.plan-ok { border-color: color-mix(in oklab, var(--act-ok) 46%, var(--act-card)); background: color-mix(in oklab, var(--act-ok) 17%, var(--act-card)); }
+.plan-halo { inset: 6.75px; border: 1.5px solid color-mix(in oklab, var(--act-on) 34%, var(--act-card)); }
+.plan-halo.plan-ok { border-color: color-mix(in oklab, var(--act-ok) 38%, var(--act-card)); }
+.plan-glow { inset: -3px; }
+.plan-glow::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, transparent 60%, color-mix(in oklab, var(--act-on) 34%, transparent) 66%, transparent); }
+.plan-glow.plan-ok::after { background: radial-gradient(closest-side, transparent 60%, color-mix(in oklab, var(--act-ok) 30%, transparent) 66%, transparent); }
+.plan-ask { inset: 12.8px; background: var(--act-on); stroke: var(--color-accent-ink); stroke-width: 2.1; }
+.plan-ask > svg { inset: -12.8px; }
+.plan-check { stroke: var(--act-ok); stroke-width: 2.2; stroke-dasharray: 100 101; stroke-dashoffset: 100; }
+.plan-turn circle { stroke: var(--act-on); stroke-width: 2.4; stroke-dasharray: 100 100; stroke-dashoffset: 100; }
+.plan-turn circle.plan-ok { stroke: var(--act-ok); }
+
+.plan-dot :is(.plan-on, .plan-ok, .plan-glow, .plan-halo, .plan-ask, .plan-turn circle) { opacity: 0; transition: opacity var(--motion-large); }
+.plan-halo { transform: scale(.84); }
+.plan-glow.plan-ok { transform: scale(.92); }
+/* it wakes a moment after the list starts to move */
+.plan-dot[data-state="run"] :is(.plan-on, .plan-glow, .plan-halo, .plan-turn circle):not(.plan-ok) { opacity: 1; transform: none; stroke-dashoffset: 73; transition: opacity calc(var(--motion-large) * 1.75) var(--plan-draw) calc(var(--motion-large) * .83), transform calc(var(--motion-large) * 1.75) var(--plan-draw) calc(var(--motion-large) * .83), stroke-dashoffset calc(var(--motion-large) * 1.75) var(--plan-draw) calc(var(--motion-large) * .83); }
+.plan-dot[data-state="ask"] :is(.plan-on, .plan-glow, .plan-halo, .plan-ask):not(.plan-ok), .plan-dot:is([data-state="queued"], [data-state="begun"]) .plan-on { opacity: 1; transform: none; }
+/* it ends: the arc closes, blue turns green, the check draws itself, and the line runs on to the next step */
+.plan-dot[data-state="done"] :is(.plan-disc.plan-ok, .plan-on) { transition: opacity calc(var(--motion-large) * .83) linear calc(var(--motion-large) * .58); }
+.plan-dot[data-state="done"] .plan-disc.plan-ok { opacity: 1; }
+.plan-dot[data-state="done"] .plan-check { stroke-dashoffset: 0; transition: stroke-dashoffset calc(var(--motion-large) * 1.08) var(--plan-draw) calc(var(--motion-large) * .83); }
+.plan-dot[data-state="done"] .plan-turn circle { stroke-dashoffset: 0; transition: stroke-dashoffset calc(var(--motion-large) * 1.08) var(--plan-ease), opacity calc(var(--motion-large) * .83) linear calc(var(--motion-large) * .58); }
+.plan-dot[data-fresh] :is(.plan-halo, .plan-turn circle).plan-ok { opacity: 1; }
+.plan-dot[data-fresh] .plan-halo { transform: none; }
+/* its green glow opens slowly: the list moves on once it has */
+.plan-dot[data-fresh] :is(.plan-halo, .plan-glow) { transition: opacity calc(var(--motion-large) * .83) linear calc(var(--motion-large) * .58), transform calc(var(--motion-large) * 3.85) var(--plan-draw) calc(var(--motion-large) * .58); }
+.plan-dot[data-fresh] .plan-glow.plan-ok { opacity: .8; transform: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-dot:is([data-state="run"], [data-fresh]) .plan-turn { animation: plan-turn 2.4s linear infinite; }
+  .plan-dot:is([data-state="run"], [data-fresh]) .plan-glow:not(.plan-ok)::after { animation: plan-breathe 2.4s ease-in-out infinite; }
+  .plan-line:is([data-state="run"], [data-fresh]) > .plan-flow::after { animation: plan-flow 2.4s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) { .plan-turn { display: none; } }
+@keyframes plan-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+@keyframes plan-breathe { 0%, 100% { opacity: .55; } 50% { opacity: .85; } }
+/* sets off as the arc passes the foot of its circle */
+@keyframes plan-flow {
+  0%, 22% { transform: translateY(-100%); opacity: 0; }
+  30% { opacity: .65; }
+  48% { opacity: 1; }
+  66% { opacity: .65; }
+  74%, 100% { transform: translateY(167%); opacity: 0; }
+}
+html[data-orbit-idle] .plan-dot:is([data-state="run"], [data-fresh]) .plan-turn,
+html[data-orbit-idle] .plan-dot:is([data-state="run"], [data-fresh]) .plan-glow:not(.plan-ok)::after,
+html[data-orbit-idle] .plan-line:is([data-state="run"], [data-fresh]) > .plan-flow::after { animation-play-state: paused; }

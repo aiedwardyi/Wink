@@ -95,10 +95,15 @@ describe("install tiles", () => {
   });
 
   it("tracks installtile.open once on mount", () => {
+    const press = vi.spyOn(usageStats, "trackButton");
     const track = vi.spyOn(usageStats, "trackFeature");
     render();
     see();
     expect(track).toHaveBeenCalledExactlyOnceWith("installtile.open");
+    act(() => shown()!.dispatchEvent(new Event("ended")));
+    expect(press).not.toHaveBeenCalled();
+    act(() => dots()[2].click());
+    expect(press).toHaveBeenCalledExactlyOnceWith("install-tile", "2", "ok");
   });
 
   it("labels the tiles", () => {

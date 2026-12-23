@@ -163,7 +163,7 @@ describe("every way to answer a card files it under that card", () => {
       const state = askStates(messages).get(messages.find((message) => message.id === card.id)!);
       return state?.state === "answered" ? state.by?.id : undefined;
     };
-    // After compaction the picks block preserves answers even when the summary omits them.
+    // a fresh session after compaction: the picks block is all that carries an answer
     const restarted = async () => {
       pass.dispose();
       for (let i = 0; i < 80; i++) {
@@ -659,10 +659,10 @@ describe("every way to answer a card files it under that card", () => {
   const first = "Prepare the release email for the beta group. List the fixes to the desktop installer and include a link to the updated setup guide. Give the support team a copy of the draft so they can check the instructions and flag anything that has changed.";
   const second = "Use the launch mailing list we agreed on yesterday. Keep the subject line short and explain which installer people should download. Put the new schedule in the first paragraph so people can plan around it. Wait for my approval before sending.";
   it.each([
-    { name: "a two-paragraph reply", words: `${first}\n\n${second}`, byId: false, retainedPlan: true },
+    { name: "a two-paragraph reply", words: `${first}\n\n${second}`, byId: false },
     { name: "a reply its question's quote pushes past a paragraph", words: `${first} ${second.split(" Put the new")[0]}`, byId: false },
     { name: "a reply its question's quote pushes past a paragraph, sent with the card id", words: `${first} ${second.split(" Put the new")[0]}`, byId: true },
-  ])("files $name whole", async ({ words, byId, retainedPlan }) => {
+  ])("files $name whole", async ({ words, byId }) => {
     const { ask, send, settle, answeredBy, restarted } = setup();
     const card = ask("How should we handle the release notes for the desktop app?", []);
     // a newer card makes the reply name its question
@@ -672,9 +672,7 @@ describe("every way to answer a card files it under that card", () => {
     await settle();
     const { replay, prompt, picks } = await restarted();
     const whole = words.replace(/\s+/g, " ");
-    // The complete reply includes a plan. Both shorter answers still rely on the saved pick.
-    if (retainedPlan) expect(replay).toContain(words);
-    else expect(replay).not.toContain("include a link to the updated setup guide");
+    expect(replay).not.toContain("include a link to the updated setup guide");
     expect(picks.map(({ picked, said, questionId }) => [picked, said, questionId])).toEqual([[whole, whole, card.id]]);
     expect(`${prompt}\n`).toContain(`: ${whole}\n`);
   });

@@ -1,3 +1,4 @@
+import { ordered } from "../shared/usage-order.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 
@@ -12,7 +13,7 @@ const signInSchema = z.object({ device: z.boolean().optional() }).strict();
 const addSchema = signInSchema.extend({ of: z.string().refine(isInstanceId) });
 // `login` is the sign-in the client's row showed (shownLogin): a different one there now is not the client's to end.
 const removalSchema = z.object({ destinationId: z.string().refine(isInstanceId).optional(), login: z.string().nullable().optional() }).strict();
-const codeSchema = z.object({ generation: z.number().int().positive(), code: z.string().min(1).max(4096).refine((code) => !/[^!-~]/.test(code)) }).strict();
+const codeSchema = z.object({ generation: z.number().int().positive(), code: z.string().trim().min(1).max(4096).refine((code) => !/[^!-~]/.test(code)) }).strict();
 const nameSchema = z.object({ nickname: z.string().nullable() }).strict();
 
 export function createAccountRoutes(lifecycle: AccountLifecycle, registry: ProviderRegistry, deps: {
@@ -67,8 +68,7 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
         const instances = await registry.describeCached();
         // Main goes to the first ready account in the order Usage and Connections show.
         const order = deps.usageOrder?.()?.[lifecycle.accounts.get(id)?.of ?? id] ?? [];
-        const rank = (accountId: string) => order.includes(accountId) ? order.indexOf(accountId) : order.length;
-        const destination = lifecycle.accounts.list().sort((a, b) => rank(a.id) - rank(b.id)).find((account) => {
+        const destination = ordered(lifecycle.accounts.list(), order, row => row.id).find((account) => {
           const instance = instances.find((row) => row.instanceId === account.id);
           if (instance?.snapshot.state !== "available" || instance.snapshot.authenticated !== true) return false;
           try { lifecycle.bots!.destination(id, account.id); return true; }

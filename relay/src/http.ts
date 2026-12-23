@@ -18,6 +18,7 @@ import { BAD_EAB_REQUEST, eabRequestSchema, type EabIssuer } from "./eab.ts";
 import { BAD_REQUEST, enrollRequestSchema, type Enroller } from "./enroll.ts";
 import { BAD_GOOGLE_ENROLL, googleEnrollRequestSchema, type GoogleEnroller } from "./google-enroll.ts";
 import type { Hub } from "./hub.ts";
+import { installCountry } from "./install-country.ts";
 import { RateLimiter, type RelayLimits } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import { peerPrefix, rateKey } from "./net-util.ts";
@@ -311,7 +312,7 @@ export function createApiServer(opts: ApiOptions): Server {
         const large = (error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE";
         return reply(res, large ? 413 : 400, { error: large ? "too-large" : "bad-request" });
       }
-      const result = await stats.submit(parsed);
+      const result = await stats.submit(parsed, installCountry(req.socket.remoteAddress));
       return reply(res, result.status, result.body);
     }
 

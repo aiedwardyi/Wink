@@ -13,12 +13,6 @@ interface ReactionMark {
   by: string;
 }
 
-export function toggledReactions(marks: ReactionMark[] = [], emoji: string, by: string) {
-  const at = marks.findIndex(mark => mark.emoji === emoji && mark.by === by);
-  const next = at >= 0 ? marks.filter((_, i) => i !== at) : [...marks, { emoji, by }];
-  return next.length ? next : undefined;
-}
-
 export interface ReactionMessage {
   id: string;
   text?: string;
@@ -109,7 +103,7 @@ export function reactionSystemGuidance(direct = false): string {
 
 /** Appended only when the react tool is actually mounted on this turn. */
 export function reactionToolGuidance(): string {
-  return "Use react to add an emoji to a message.";
+  return "You can also react to the user's message yourself with the react tool. React when it genuinely fits the moment (wins, approvals, thanks, jokes), roughly 1 in 3 user messages, never every message, and never just because a message contains a particular word.";
 }
 
 // bot reactions on user messages are the bot's own output, not feedback;

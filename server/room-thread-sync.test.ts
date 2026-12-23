@@ -1,17 +1,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { createGroupRoutes } from "./group-routes.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, readMessage, withMessageTransaction } from "./message-db.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
+import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
+import { ThreadSyncV2 } from "./thread-sync-v2.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { testBootReads } from "./testing/boot-rows.ts";
+import { testHome } from "./testing/test-home.ts";
 
 const OWN = "own-writer";
 
@@ -49,7 +52,7 @@ describe("room sends and chat sync", () => {
     syncHold.release(group.threadId);
     await vi.advanceTimersByTimeAsync(200);
     await sent;
-    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "hi", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "hi", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
   });
 
@@ -68,6 +71,59 @@ describe("room sends and chat sync", () => {
 });
 
 describe("room chats from another PC", () => {
+  it("keeps room tasks and delete callbacks behind the commit and ignores a different DM thread", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Plans", []);
+    const dm = store.createGroup("Direct", [], true);
+    const deleted = vi.fn();
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id, deleted });
+    const row = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "original" });
+    const events = vi.fn();
+    store.onChange(events);
+    const prior = structuredClone(group);
+    const incoming = { cursor: 1, kind: "row" as const, rowId: row.id, value: { ...row, text: "changed" }, conflict: false };
+    rooms.apply(dm.id, "other", [incoming]);
+    expect(readMessage("other", row.id)).toBeUndefined();
+    expect(() => withMessageTransaction(() => {
+      rooms.apply(group.id, "other", [incoming]);
+      rooms.apply(group.id, group.threadId, [{ cursor: 2, kind: "delete", rowId: "", value: null, conflict: false }]);
+      throw new Error("abort");
+    })).toThrow("abort");
+    expect(group).toEqual(prior);
+    expect(store.messagesFor(group.threadId)).toEqual([row]);
+    expect(readMessage("other", row.id)).toBeUndefined();
+    expect(readMessage(group.threadId, row.id)).toEqual(row);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events).not.toHaveBeenCalled();
+  });
+
+  it("keeps a synced wake hidden and imports its reply once across replay", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Marketing", []);
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id });
+    const events: string[] = [];
+    store.onChange((change) => {
+      if (change.type === "message" && change.imported) events.push(change.message.id);
+    });
+    const wake = { id: "wake", at: 10, role: "bot", kind: "routine.run", text: "Routine completed.",
+      routineRun: { runId: "r", routineId: "routine", routineName: "Check in", status: "completed", wake: true } };
+    const reply = { id: "reply", at: 11, role: "bot", kind: "text", text: "Launch confirmed." };
+    const apply = (value: typeof wake | typeof reply) => rooms.apply(group.id, group.threadId, [
+      { cursor: value.at, kind: "row", rowId: value.id, value, conflict: false },
+    ]);
+    apply(wake);
+    expect(group.unread).toBe(false);
+    expect(store.messagesFor(group.threadId)[0].routineRun?.wake).toBe(true);
+    expect(turnAddedMessage(store.messagesFor(group.threadId), 0)).toBe(false);
+    store.patchGroup(group.id, { unread: true, readAt: 9 });
+    apply(reply);
+    apply(reply);
+    expect(group.unread).toBe(true);
+    expect(turnAddedMessage(store.messagesFor(group.threadId), 0)).toBe(true);
+    expect(events).toEqual(["wake", "reply"]);
+    expect(store.messagesFor(group.threadId).map(m => m.id)).toEqual(["wake", "reply"]);
+  });
+
   it("tells the server when a peer's delete removes the active task", () => {
     const store = new Store(() => ({ instanceId: "fake", model: "m" }));
     const group = store.createGroup("Plans", []);
@@ -124,5 +180,48 @@ describe("room chats from another PC", () => {
     expect(pc.store.messagesFor(group.threadId).map((message) => message.text)).toEqual(["after"]);
     pc.sync.stop();
     await pc.sync.close();
+  });
+
+  it("never hands on another PC's updates of a group, also when its newest file overtakes an older one", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (botId) => botId });
+    const group = store.createGroup("Plans", []);
+    const { threadId } = group;
+    const scope = { botSyncId: `room-${group.id}`, threadId };
+    const temp = () => mkdtempSync(join(testHome(), "room-hand-on-"));
+    const [folder, remote] = [temp(), temp()];
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true, target: (id) => rooms.target(id),
+      bots: () => [], running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, rooms,
+    })!;
+    const peer = new ThreadSyncV2({ dataDir: temp(), folder: remote, deviceId: "peer" });
+    try {
+      const { writerId } = await peer.state(scope);
+      const dir = (root: string, writer: string) => join(root, "threads-v2", scope.botSyncId, threadId, writer);
+      mkdirSync(dir(folder, writerId), { recursive: true });
+      let parentId: string | null = null;
+      for (const [id, text] of [["one", "first"], ["two", "x".repeat(500_000)]]) {
+        await peer.commit(scope, [
+          { kind: "row", value: { id, role: "user", kind: "text", text, parentId, at: 2 } },
+          { kind: "head", value: id },
+        ]);
+        parentId = id;
+        await peer.flush(scope);
+        copyFileSync(join(dir(remote, writerId), "head.json"), join(dir(folder, writerId), "head.json"));
+        await sync.pull(threadId);
+      }
+      expect(readdirSync(dir(remote, writerId)).some((name) => name.startsWith("seg-"))).toBe(true);
+      // The file with "one" is still on its way here, which looks like a hole the other PC left.
+      expect(store.messagesFor(threadId).map((message) => message.id)).toEqual(["one"]);
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "on top" });
+      await sync.flush(threadId);
+      await sync.pull(threadId);
+      expect(existsSync(dir(folder, sync.writerId))).toBe(true);
+      expect(readdirSync(dir(folder, sync.writerId)).filter((name) => name.startsWith("from-"))).toEqual([]);
+    } finally {
+      await peer.close();
+      await sync.close();
+      closeMessageDb();
+    }
   });
 });

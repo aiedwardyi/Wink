@@ -6,7 +6,8 @@ import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, p
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
-import { hostRoomBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
+import { serverWords } from "@/lib/server-error-text";
+import { groupPictureBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
 import { stateForBot } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
@@ -18,12 +19,13 @@ import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
 import { type SidebarDensity } from "@/lib/sidebar-preferences";
 import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
+import { BOT_DRAG_TYPE } from "@/lib/use-sidebar-drag-scroll";
 import { chatNeedsYou } from "@/lib/open-question";
 import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
-import { formatCollapsedUnreadBadge, unreadReplyCount } from "@/lib/unread";
+import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
-import { listedHelpers } from "@/lib/helper-record";
+import { parseWorkerLabel, scriptPane } from "@/lib/worker-runs";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
@@ -127,7 +129,7 @@ function GroupListItem({
   const last = group.messages.filter(isShownMessage).at(-1);
   const question = chatNeedsYou(group);
   const asking = question || routineRinging(state.routineRuns, group.threadId, group.tasks);
-  const unreadCount = useMemo(() => unread ?? unreadReplyCount(group.unread, group.readAt, group.messages), [unread, group.unread, group.readAt, group.messages]);
+  const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages]);
   const lastAt = at ?? last?.at;
   const iconLabel = [asking ? t(question ? "ask.rowHasQuestion" : "routine.rowRang", { name: group.name }) : group.name, unreadCount ? t("chrome.unreadReplies", { count: unreadCount }) : null].filter(Boolean).join(" · ");
   const select = () => {
@@ -175,7 +177,7 @@ function GroupListItem({
       data-sidebar-row-id={group.id}
       data-joined-room-row={joined || undefined}
       data-sidebar-needs-you={asking || undefined}
-      data-sidebar-chat-unread={group.unread || undefined}
+      data-sidebar-chat-unread={unreadCount > 0 || undefined}
       title={density === "icons" ? group.name : undefined}
       {...dragProps}
     >
@@ -239,7 +241,7 @@ function GroupListItem({
         aria-keyshortcuts={drag?.onMove ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       >
         <span className="relative shrink-0">
-          {joined ? <RoomPicture src={picture} size={density === "compact" ? 32 : 48} /> : group.hosted && (isTeamRoom(group) || group.picture) ? <RoomPicture src={roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture)} size={density === "compact" ? 32 : 48} /> : <StackedMauses members={members} density={density} />}
+          {joined ? <RoomPicture src={picture} size={density === "compact" ? 32 : 48} /> : isTeamRoom(group) || group.picture ? <RoomPicture src={roomPictureUrl(groupPictureBase(group), group.picture)} size={density === "compact" ? 32 : 48} /> : <StackedMauses members={members} density={density} />}
           <UnreadCountBadge count={unreadCount} selected={selected} />
         </span>
         <div className={cn("@container/rowtext min-w-0 flex-1", density === "icons" && "hidden")}>
@@ -325,11 +327,8 @@ function BotListItem({
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.terminalPanes[bot.id];
-  const helpers = useMemo(() => listedHelpers(visible, bot.workerHistory).size, [visible, bot.workerHistory]);
-  const paneStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
-  const workerCount = helpers + (paneStatus ? paneLabels?.length ?? 0 : 0);
-  const workerStatus = helpers ? t(workerCount === 1 ? "workers.countOne" : "workers.countMany", { count: workerCount }) : paneStatus;
+  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.terminalPanes[bot.id];
+  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
     () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),
@@ -366,7 +365,7 @@ function BotListItem({
           // pose - N idle rows bobbing at display rate was most of the app's
           // visible-idle CPU (states are keyword-derived, so "working" can be
           // decorative; busy/unread/motion are the real signals).
-          animated={Boolean(bot.busy) || Boolean(bot.unread) || (mascotMotion?.kind ?? "none") !== "none"}
+          animated={Boolean(bot.busy || elsewhere) || Boolean(bot.unread) || (mascotMotion?.kind ?? "none") !== "none"}
         />
         {model && (
           <span
@@ -391,13 +390,6 @@ function BotListItem({
             )}
           >
             <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
-          </span>
-        )}
-        {workerCount > 0 && (
-          <span data-sidebar-worker-count={workerCount} role="img" aria-label={workerStatus}
-            className={cn(COUNT_BADGE, "bg-accent text-accent-ink", selected ? "ring-raised" : "ring-panel",
-              (unreadCount || terminalAttention) && "right-auto -left-1")}>
-            {workerCount}
           </span>
         )}
         {terminalAttention && terminalCopy ? (
@@ -474,7 +466,7 @@ function BotListItem({
           <div className="min-w-0 flex-1">
             {workerStatus ? (
               <div data-sidebar-worker-status className={cn("truncate text-ink-secondary", density === "compact" ? "text-xs leading-tight" : "text-[13px]")}>{workerStatus}</div>
-            ) : (expandedModelLabel || bot.busy) && (
+            ) : (expandedModelLabel || bot.busy || elsewhere) && (
               <div
                 data-sidebar-model-row
                 className={cn(
@@ -483,9 +475,9 @@ function BotListItem({
                 )}
               >
                 {expandedModelLabel && <span data-sidebar-model-label className="min-w-0 flex-1 truncate">{expandedModelLabel}</span>}
-                {bot.busy && (elsewhere
+                {(bot.busy || elsewhere) && (elsewhere
                   ? <span data-sidebar-working-where className={cn("min-w-0 truncate", expandedModelLabel && "max-w-[70%]")}>{t(elsewhere.kind === "routine" ? "chrome.workingOn" : "chrome.workingIn", { name: elsewhere.name })}</span>
-                  : <span className="shrink-0 truncate">{t(bot.activity === "waiting-on-you" ? "chrome.waitingForYou" : "chrome.working")}</span>)}
+                  : <span className="shrink-0 truncate">{t("chrome.working")}</span>)}
               </div>
             )}
           </div>
@@ -519,9 +511,10 @@ function BotListItem({
     ? {
         draggable: true,
         onDragStart: (event: React.DragEvent) => {
+          if (event.target !== event.currentTarget || event.dataTransfer.types?.length) return;
           event.dataTransfer.effectAllowed = "move";
           // a custom type: text fields ignore it, so the row never drops in as text
-          event.dataTransfer.setData("application/x-orbit-bot", bot.id);
+          event.dataTransfer.setData(BOT_DRAG_TYPE, bot.id);
           drag.onStart();
         },
         onDragOver: (event: React.DragEvent) => {
@@ -806,7 +799,7 @@ function RecentlyDeletedPanel({
       if (bots.length === 1) onClose();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setError(message.includes("open in another app") ? t("chrome.restoreFolderBusy", { name: bot.name }) : message);
+      setError(serverWords(cause).includes("open in another app") ? t("chrome.restoreFolderBusy", { name: bot.name }) : message);
     } finally {
       setBusyId(null);
     }

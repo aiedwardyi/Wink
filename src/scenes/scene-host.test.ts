@@ -17,7 +17,7 @@ function flush(n = 1) {
   }
 }
 
-function scene(pauseOnBlur = false, lasts = Infinity) {
+function scene(pauseOnBlur = false, lasts = Infinity, layer = document.createElement("div")) {
   const drawn: number[] = [];
   const seen: SceneEvent["name"][] = [];
   const module: SceneModule = {
@@ -31,7 +31,7 @@ function scene(pauseOnBlur = false, lasts = Infinity) {
       dispose: () => undefined,
     }),
   };
-  host = startScene(document.createElement("div"), module, root);
+  host = startScene(layer, module, root);
   return { drawn, seen };
 }
 
@@ -52,23 +52,18 @@ afterEach(() => {
 });
 
 describe("chat scene host", () => {
-  it("locates a send inside the page relative to the scene", () => {
+  it("rests a covered chat and resumes its turn on uncover", async () => {
     const layer = document.createElement("div");
-    const frame = document.body.appendChild(document.createElement("iframe"));
-    try {
-      const box = frame.contentDocument!.body;
-      Object.defineProperty(frame.contentWindow!, "frameElement", { value: frame });
-      layer.getBoundingClientRect = () => new DOMRect(200, 10, 900, 700);
-      frame.getBoundingClientRect = () => new DOMRect(200, 60, 900, 650);
-      box.getBoundingClientRect = () => new DOMRect(50, 500, 800, 100);
-      host = startScene(layer, {
-        pauseOnBlur: true,
-        create(api) {
-          expect(api.rectIn(box)).toMatchObject({ x: 50, y: 550, cx: 450, cy: 600 });
-          return { frame: () => false, event() {}, dispose() {} };
-        },
-      });
-    } finally { frame.remove(); }
+    layer.dataset.chatScene = "";
+    layer.dataset.covered = "true";
+    const { drawn } = scene(true, Infinity, layer);
+    host!.emit({ name: "busy" });
+    flush(3);
+    expect(drawn).toEqual([]);
+    delete layer.dataset.covered;
+    await Promise.resolve();
+    flush(2);
+    expect(drawn).toHaveLength(2);
   });
 
   it("runs no frames until an event asks, and stops when the scene is done", () => {

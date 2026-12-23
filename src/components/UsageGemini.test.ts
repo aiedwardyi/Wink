@@ -11,7 +11,9 @@ vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { instances: [], bots: [], terminalPanes: {} }, dispatch: vi.fn(), refreshInstances: async () => {} }),
 }));
 vi.mock("@/lib/use-usage-board", () => ({ useUsageBoard: () => ({ board: h.board, status: "ready", pending: {}, failed: new Set() }) }));
+import { checkAiUpdate, resetAiUpdates } from "@/lib/ai-updates";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { api, type InstanceInfo } from "@/state/store";
 import { UsageDesk } from "./UsageDesk";
 import { ChatPlanMeters } from "./ChatPlanMeters";
 
@@ -89,4 +91,31 @@ it.each([["signed-out", true], ["signed-out", false], ["cli-missing", true], ["u
   expect(section!.querySelector("[data-cells]")).toBeNull();
   expect(host.textContent).not.toContain("82%");
   expect(section!.querySelector('[data-account-row="gemini"]')?.textContent).toContain("Not signed in");
+});
+
+it("shows Gemini's Update button in Usage for an Antigravity update and posts to that AI", async () => {
+  resetAiUpdates();
+  Object.defineProperty(window, "ogb", { value: { platform: "win32" }, configurable: true });
+  // SAFETY: the update check and Usage button read only these fields.
+  const gemini = { instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini", snapshot: { state: "available", version: "1.5.29" } } as InstanceInfo;
+  const calls: { path: string; method?: string }[] = [];
+  vi.mocked(api).mockImplementation((async (path: string, init?: RequestInit) => {
+    calls.push({ path, method: init?.method });
+    if (!path.includes("/update")) return {};
+    return { update: init?.method === "POST"
+      ? { status: "updated", installed: "1.5.30", latest: "1.5.30" }
+      : { status: "available", installed: "1.5.29", latest: "1.5.30" } };
+  }) as typeof api);
+  await act(async () => { await checkAiUpdate(gemini); });
+  await render();
+  const slot = host.querySelector('[data-usage-engine="gemini"] [data-usage-update]');
+  expect(slot).not.toBeNull();
+  const button = slot!.querySelector<HTMLButtonElement>("button")!;
+  expect(button.title).toBe("Update Gemini to 1.5.30");
+  await act(async () => button.click());
+  await act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); });
+  expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/api/instances/antigravity/update"]);
+  expect(slot!.textContent).toContain("v1.5.30");
+  resetAiUpdates();
+  Reflect.deleteProperty(window, "ogb");
 });

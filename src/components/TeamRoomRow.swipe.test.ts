@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale } from "@/lib/i18n";
+import { forgetTranslations } from "@/lib/room-translate";
 import type { RoomLine } from "@/lib/team-rooms";
 
 import { TeamRoomTranscript } from "./TeamRoomRow";
@@ -21,7 +22,7 @@ const lines: RoomLine[] = [
 ];
 const onReply = vi.fn();
 const translate = vi.fn(async () => new Response(JSON.stringify({ text: "I organized the materials." })));
-const fetch = vi.fn((path: string) => path.endsWith("/entries/e1/translate")
+const fetch = vi.fn((path: string, init?: RequestInit) => path.endsWith("/entries/e1/translate") && init?.method === "POST"
   ? translate() : Promise.resolve(new Response(JSON.stringify({ available: true }))));
 let host: HTMLDivElement;
 let root: Root;
@@ -62,6 +63,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fetch);
   fetch.mockClear();
+  forgetTranslations();
   translate.mockClear();
   onReply.mockReset();
   time = 0;

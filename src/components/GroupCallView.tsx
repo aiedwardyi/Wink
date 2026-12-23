@@ -15,7 +15,10 @@ import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
 import { isShownMessage } from "@/lib/shown-message";
 import { useStoreDispatch, type Bot, type Group, type Message } from "@/state/store";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { dictationRefused } from "@/lib/desktop";
+import { t } from "@/lib/i18n";
 import { MausAvatar } from "./Avatar";
 import { CallTargetButton } from "./CallView";
 import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./PendingApproval";
@@ -301,7 +304,9 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         setNote(
           reason === "helper-build-failed"
             ? "The dictation helper couldn't be built. Install Apple's Command Line Tools and try again."
-            : "Dictation needs Microphone + Speech Recognition access in System Settings.",
+            : dictationRefused(reason)
+              ? "Dictation needs Microphone + Speech Recognition access in System Settings."
+              : t("errors.request"),
         );
         return;
       }
@@ -444,7 +449,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
             : "Working";
 
   return (
-    <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-6 bg-app/95 px-8 backdrop-blur-sm">
+    <div data-call-cover="" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-6 bg-app/95 px-8 backdrop-blur-sm">
       <button
         onClick={() => endCall(group.id)}
         aria-label="Hang up"
@@ -519,7 +524,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
           <span>{note}</span>
           <button
             onClick={listen}
-            className="rounded-full border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10"
+            className={cn(CARD_BUTTON, "border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10")}
           >
             Try microphone again
           </button>
@@ -531,14 +536,14 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
         {speaker.isSpeaking() && (
           <button
             onClick={interruptSpeech}
-            className="rounded-full border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised"
+            className={cn(CARD_BUTTON, "border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised")}
           >
             Interrupt
           </button>
         )}
         <button
           onClick={() => endCall(group.id)}
-          className="flex items-center gap-2 rounded-full bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110"
+          className={cn(CARD_BUTTON, "flex items-center gap-2 bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110")}
         >
           <PhoneOff size={16} /> Hang up
         </button>

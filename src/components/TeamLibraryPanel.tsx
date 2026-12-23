@@ -4,6 +4,7 @@ import { teamImportPreview, type PendingTeamImport } from "@/lib/team-import";
 import { trackFeature } from "@/lib/usage-stats";
 import type { Routine } from "@/lib/routines";
 import { api, useStore, type Bot, type Group } from "@/state/store";
+import { TabScroll } from "./TabScroll";
 import {
   ArrowLeft,
   BookOpen,
@@ -624,7 +625,7 @@ export function TeamLibraryPanel({
               )}
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7 pt-5 sm:px-8">
+            <TabScroll tab={tab} className="px-6 pb-7 pt-5 sm:px-8">
               {tab === "explore" && (
                 <div>
                   <div className="mb-3 text-[12px] font-medium text-ink-secondary">
@@ -884,7 +885,7 @@ export function TeamLibraryPanel({
                   {error && <div role="alert" className="mt-4 rounded-lg bg-danger/10 px-3 py-2 text-[12.5px] text-danger">{error}</div>}
                 </div>
               )}
-            </div>
+            </TabScroll>
           </>
         )}
       </div>

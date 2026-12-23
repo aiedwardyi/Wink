@@ -24,12 +24,15 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../../contracts.ts";
-import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
+import { currentModel } from "../../../shared/replaced-models.ts";
+import { versionFailure } from "../cli-version.ts";
+import { newEventId, newId } from "../../contracts.ts";
+import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
-import { execCli, killCliTree, setCliPriority, spawnCli, versionFailure } from "../../procs.ts";
+import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
@@ -77,7 +80,7 @@ export interface MspSupport {
   install?: EngineInstall;
   credentialEnv?: readonly string[];
   transformEnv?(env: Record<string, string | undefined>, config: MspMuseConfig): void;
-  isAuthenticated(env: Record<string, string | undefined>, config: MspMuseConfig): boolean | undefined | Promise<boolean | undefined>;
+  isAuthenticated(env: Record<string, string | undefined>, config: MspMuseConfig, options: { nativeOnly: boolean }): boolean | undefined | Promise<boolean | undefined>;
   account?(env: Record<string, string | undefined>): string | undefined;
   requireAuthenticationBeforeSpawn?: boolean;
   /** Map an MSP turn error to a provider code (auth shapes). */
@@ -90,7 +93,7 @@ export interface MspSupport {
   /** Extra `serve` argv for this CLI's `--version` line. */
   serveArgs?(version: string | null, wsl: boolean, model?: string | null): string[];
   /** The engine exe and env to start a host with, skipping the CLI's launcher; null keeps the launcher. */
-  directHost?(cli: string, env: Record<string, string | undefined>): { command: string; env: Record<string, string | undefined> } | null;
+  directHost?(cli: string, env: Record<string, string | undefined>): { command: string; version: string; env: Record<string, string | undefined> } | null;
   /** One-shot text for summaries, outside any MSP session. */
   text?(ctx: CliTextContext): CliText;
 }
@@ -285,20 +288,29 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const effectiveCli = () => wslCli ?? baseCli;
       let cliVersion: string | null = null;
       const isWslCli = () => isWslCommand(effectiveCli());
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> =>
+      const isAuthenticated = (env: NodeJS.ProcessEnv) => support.isAuthenticated(env, config, { nativeOnly: !!cliVersion && !isWslCli() });
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
-            if (err) onMiss?.(err, target);
-            if (!err) cliVersion = stdout.trim();
-            resolve(err ? null : stdout.trim());
+          // The launcher's version file and matching exe already identify the installed build.
+          // A cold PowerShell start can outlast --version, so never wait for it in the picker.
+          const direct = support.directHost?.(target, probeEnv);
+          if (snapshotMisses && direct) {
+            cliVersion = direct.version;
+            return resolve(cliVersion);
+          }
+          const env = direct ? { ...probeEnv, MUSE_NO_AUTO_UPDATE: "1" } : probeEnv;
+          execCli(target, ["--version"], { timeout: 8000, env }, (err, stdout) => {
+            if (err) snapshotMisses?.push({ err, cli: target });
+            cliVersion = err ? direct?.version ?? null : stdout.trim();
+            resolve(cliVersion);
           });
         });
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
-      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]) => {
         const tried = new Set([baseCli]);
-        if (await probe(baseCli, probeEnv, onMiss)) {
+        if (await probe(baseCli, probeEnv, snapshotMisses)) {
           wslCli = null;
           return true;
         }
@@ -306,14 +318,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const wrapped = support.wslProbeWrapper?.(baseCli) ?? null;
           if (wrapped && !tried.has(wrapped)) {
             tried.add(wrapped);
-            if (await probe(wrapped, probeEnv, onMiss)) {
+            if (await probe(wrapped, probeEnv, snapshotMisses)) {
               wslCli = wrapped;
               return true;
             }
           }
           if (!wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
-          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, onMiss))) {
+          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, snapshotMisses))) {
             wslCli = resolved;
             return true;
           }
@@ -352,7 +364,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const listeners = new Set<RuntimeEventListener>();
       interface Turn {
         turnId: string;
-        interrupt: () => void;
+        interrupt: (reason?: "sendNow") => void;
         asks: Map<string, Ask>;
       }
       const active = new Map<string, Turn>();
@@ -510,11 +522,12 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const openSession = async (
         host: Host,
         request: Request,
-        shape: Pick<SendTurnInput, "threadId" | "resumeCursor" | "model"> & Partial<Pick<SendTurnInput, "readOnly" | "ownerText">>,
+        shape: Pick<SendTurnInput, "threadId" | "resumeCursor" | "model"> & Partial<Pick<SendTurnInput, "readOnly">>,
         sessionRoot: string,
         sessionConfig: object,
       ) => {
-        const model = shape.model;
+        let { model } = shape;
+        if (model) model = currentModel(DRIVER_KIND, model);
         const opened = (result: any) => {
           host.sessionId = typeof result?.session?.sessionId === "string" ? result.session.sessionId : null;
           host.model = typeof result?.session?.modelId === "string" ? result.session.modelId : null;
@@ -551,6 +564,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // the fallback text carries the history the skipped resume would have
           if (typeof shape.resumeCursor === "string") host.fellBack = true;
         }
+        if (!model && host.model) model = currentModel(DRIVER_KIND, host.model);
         if (model && model !== host.model) {
           // Mid-session switch (cursor.ts configureSession is the ACP
           // twin): unlike cursor there is no argv pin to fall back on,
@@ -668,18 +682,18 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const asks = new Map<string, Ask>();
         // Stop can land before the real interrupt is installed below; a
         // claimed or racing host dies at once and keeps nothing.
-        let cancelled = false;
+        let interrupted = false;
         let claimed: Lease | null = null;
         let racer: Host | null = null;
         let raced = false;
         const earlyInterrupt = () => {
-          cancelled = true;
+          interrupted = true;
           claimed?.release("stopped");
           if (racer) void closeHost(racer);
         };
         active.set(threadId, { turnId, interrupt: earlyInterrupt, asks });
         try {
-          if (support.requireAuthenticationBeforeSpawn && await withWslProbeReason("turn", () => support.isAuthenticated(env, config)) === false) {
+          if (support.requireAuthenticationBeforeSpawn && await withWslProbeReason("turn", () => isAuthenticated(env)) === false && !interrupted) {
             emit({ ...base(threadId, turnId), type: "turn.started" });
             emit({ ...base(threadId, turnId), type: "runtime.error", message: support.loginNote, signIn: true });
             active.delete(threadId);
@@ -688,12 +702,13 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
     emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required" });
             return { turnId };
           }
-          if (!(await withWslProbeReason("turn", () => ensureCli(env)))) {
+          const cliReady = !interrupted && await withWslProbeReason("turn", () => ensureCli(env));
+          if (!cliReady && !interrupted) {
             emit({ ...base(threadId, turnId), type: "turn.started" });
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: wslProbeAllowed("turn") ? `\`${effectiveCli()}\` CLI not found` : wslBlockedReason(support.displayName),
+              message: isWslCli() && !wslProbeAllowed("turn") ? wslBlockedReason(support.displayName) : `\`${effectiveCli()}\` CLI not found`,
               setup: true,
             });
             active.delete(threadId);
@@ -709,8 +724,10 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             pool.invalidate({ instanceId, incarnation }, "identity changed");
           }
         } catch (err) {
-          active.delete(threadId);
-          throw err;
+          if (!interrupted) {
+            active.delete(threadId);
+            throw err;
+          }
         }
 
         // Behind the wsl wrapper the host is a Linux process: Windows
@@ -720,14 +737,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const captured = capture();
         // the read-only host resumes this session elsewhere, so a kept host would continue stale history
         if (turn.readOnly) pool.invalidate(keyFor(threadId), "read-only turn");
-        const own = !cancelled && !turn.readOnly && identity && checked === prepares
+        const own = !interrupted && !turn.readOnly && identity && checked === prepares
           ? pool.take(keyFor(threadId), warmFingerprint(eligibility(turn, captured)), captured, turn.resumeCursor)
           : "miss";
         if (own === "busy") {
           active.delete(threadId);
           throw new Error("a turn is already running on this thread");
         }
-        const taken = cancelled || turn.readOnly ? "miss" : own !== "miss" ? own : pool.take(keyFor(HANDSHAKE), handshakeFingerprint(turn.model), capture(""), undefined);
+        const taken = interrupted || turn.readOnly ? "miss" : own !== "miss" ? own : pool.take(keyFor(HANDSHAKE), handshakeFingerprint(turn.model), capture(""), undefined);
         claimed = typeof taken === "object" ? ("hit" in taken ? taken.hit : taken.pending) : null;
         let host: Host | null = typeof taken === "object" && "hit" in taken ? (hosts.get(taken.hit) ?? null) : null;
         if (host && !host.alive()) {
@@ -742,7 +759,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         }
         emit({ ...base(threadId, turnId), type: "turn.started" });
         if (!host?.sessionId) emit({ ...base(threadId, turnId), type: "turn.stage", stage: "setup" });
-        if (claimed && !host && !cancelled) {
+        if (claimed && !host && !interrupted) {
           const pending = claimed;
           const adopt = (preparing.get(pending) ?? Promise.resolve(false)).then((ok) => {
             const prepared = ok && !pending.signal.aborted ? hosts.get(pending) : undefined;
@@ -787,13 +804,13 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             claimed = null;
           }
         }
-        if (cancelled) {
+        if (interrupted) {
           if (host) void closeHost(host);
           claimed?.release("stopped");
           active.delete(threadId);
           turnTimer.mark("turnDone");
-    turnTimer.finish();
-    emit({ ...base(threadId, turnId), type: "turn.completed", ok: true, stopReason: "cancelled" });
+          turnTimer.finish();
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted" });
           return { turnId };
         }
         const reused = !!host && !raced;
@@ -824,7 +841,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         };
         const tokenReports = new Set<string>();
         const kinds: ItemKinds = new Map();
-        const openTools = new Set<string>();
+        const openTools = new Map<string, string>();
         const buffers = new Map<string, string>();
         let latestUsageObservedAt: string | null = null;
         let completionPending = false;
@@ -833,7 +850,6 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         let expectedCommand: string | null = null;
         let promptSent = false;
         let finishing = false;
-        let interrupted = false;
         let interruptTimer: ReturnType<typeof setTimeout> | null = null;
         let pendingText = "";
         // Poisoned-resume retry state (one retry max): recovered flips on the single retry.
@@ -841,6 +857,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         // The system text this turn carried, and whether the host compacted it away.
         let systemSent: string | undefined;
         let compacted = false;
+        let compacting = false;
         // the ledger keys a session by the cursor the store keeps, so pruning a dropped cursor takes its system text
         const cursor = (sessionId: string) => cursorOf(sessionId, guestText(turn));
         const bound: Array<() => void> = [];
@@ -855,15 +872,19 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           pendingText = "";
           emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
         }
-        const completeTool = (itemId: string, ok: boolean) => {
-          if (!openTools.delete(itemId)) return;
-          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok });
+        const completeTool = (itemId: string, ok: boolean, status?: string, text?: string) => {
+          const toolName = openTools.get(itemId);
+          if (toolName === undefined) return;
+          openTools.delete(itemId);
+          const errorCode = !ok ? safeToolErrorCode({ toolName, status, text }) : undefined;
+          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok, ...(errorCode ? { errorCode } : {}) });
         };
         const settle = (ok: boolean, stopReason: string | null) => {
           if (state.settled) return;
           state.settled = true;
+          const completed = ok && stopReason === null;
           if (state.sessionId && compacted) systemHeld.forget(cursor(state.sessionId));
-          else if (state.sessionId && systemSent && ok && stopReason === null) systemHeld.record(cursor(state.sessionId), systemSent);
+          else if (state.sessionId && systemSent && completed) systemHeld.record(cursor(state.sessionId), systemSent);
           else if (state.sessionId) systemHeld.keep(cursor(state.sessionId));
           if (interruptTimer) clearTimeout(interruptTimer);
           for (const ask of [...asks.values()]) ask.finish("deny", "system");
@@ -871,9 +892,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // event must see a free thread (adapter contract), and the kept
           // host must already be ready for the turn it sends.
           active.delete(threadId);
-          const kept = ok && stopReason === null && retain();
-          flushText();
-          for (const itemId of openTools) completeTool(itemId, false);
+          const kept = !turn.webhook && completed && retain();
+          if (completed) flushText();
+          for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");
     turnTimer.finish();
     emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, ...(state.usage ? { usage: state.usage } : {}) });
@@ -911,13 +932,17 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           idle(turnHost);
           return true;
         };
-        const fail = (message: string, signIn = false, stopReason: string | null = "rpc_error") => {
-          emit({ ...base(threadId, turnId), type: "runtime.error", message, signIn: signIn || undefined });
+        const fail = (message: string, signIn: false | "required" | "expired" = false, stopReason: string | null = "rpc_error", planSpent = false) => {
+          if (state.settled) return;
+          if (interrupted) return settle(false, "interrupted");
+          emit({ ...base(threadId, turnId), type: "runtime.error", message, signIn: signIn ? true : undefined,
+            signedOut: signIn === "expired" || undefined, planSpent: planSpent || undefined });
           settle(false, stopReason);
         };
         const startTurnOn = async (targetSessionId: string, fullText: string) => {
           const commandId = uuidv7();
           expectedCommand = commandId;
+          if (interrupted || (turn.canContinue && !turn.canContinue())) return settle(false, "interrupted");
           const request = channel.request(
             "turn/start",
             {
@@ -932,6 +957,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           );
           if (!promptSent) {
             promptSent = true;
+            turn.onPromptSent?.();
             emit({ ...base(threadId, turnId), type: "turn.stage", stage: "prompt-sent" });
           }
           const ack: any = await request;
@@ -947,7 +973,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         // and false on any throw, so callers fail exactly as before.
         const recoverIncompatible = async (message: string): Promise<boolean> => {
           try {
-            if (recovered || !turnHost.resumedOk) return false;
+            if (interrupted || state.settled || recovered || !turnHost.resumedOk) return false;
             if (!INCOMPATIBLE_HISTORY.test(message)) return false;
             if (typeof turn.resumeCursor !== "string") return false;
             recovered = true;
@@ -957,12 +983,12 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                 commandId: uuidv7(),
                 workspaceRoot: sessionRoot,
                 ...sessionConfig,
-                ...(turn.model ? { modelId: turn.model } : {}),
+                ...(turn.model ? { modelId: currentModel(DRIVER_KIND, turn.model) } : {}),
               },
               SESSION_TIMEOUT,
             );
             const freshId = typeof started?.session?.sessionId === "string" ? started.session.sessionId : null;
-            if (!freshId) return false;
+            if (!freshId || interrupted || state.settled) return false;
             state.sessionId = freshId;
             state.mspTurnId = null;
             state.model = typeof started?.session?.modelId === "string" ? started.session.modelId : null;
@@ -1016,6 +1042,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         ): Promise<boolean> => {
           const choice = pickChoice(ask.choices, want);
           if (!choice?.choiceId || state.sessionId === null) {
+            if (interrupted || state.settled) return false;
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
@@ -1058,7 +1085,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           if (!approvalId || seenApprovals.has(approvalId)) return;
           seenApprovals.add(approvalId);
           const tool = String(params?.toolName ?? "tool").slice(0, 80);
-          const summary = String(params?.rawArgs ?? params?.toolName ?? tool).slice(0, 200);
+          const args = String(params?.rawArgs ?? params?.toolName ?? tool);
+          const summary = args.slice(0, 200);
           if (turn.readOnly) {
             // a read-only turn approves nothing, whatever the instance's Auto
             void decideApproval({ approvalId, requirementId: params?.currentRequirementId, choices }, "deny").catch(
@@ -1123,7 +1151,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                 });
             },
             timer: setTimeout(() => {
-              emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
+              if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
               asks.get(requestId)?.finish("deny", "timeout");
             }, ASK_TIMEOUT_MS),
           };
@@ -1136,6 +1164,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             ...guardInput(params),
             choices: choices.map((c: ApprovalChoice) => String(c?.label ?? "")).filter(Boolean),
           });
@@ -1206,7 +1235,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               }
             },
             timer: setTimeout(() => {
-              emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
+              if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
               asks.get(requestId)?.finish("deny", "timeout");
             }, ASK_TIMEOUT_MS),
           };
@@ -1261,6 +1290,10 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               return;
             }
           } else if (tag !== undefined && tag !== state.mspTurnId) return;
+          if (p.item?.kind === "compaction") {
+            if (method === "item/started") compacting = true;
+            if (method === "item/completed") compacting = false;
+          }
           switch (method) {
             case "approval/requested":
               openApproval(p);
@@ -1278,20 +1311,21 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               const seen = kinds.has(itemId);
               kinds.set(itemId, item.kind);
               if (item.kind === "toolCall" && !seen) {
-                flushText();
-                openTools.add(itemId);
+                if (!interrupted) flushText();
+                const toolTitle = typeof item.tool === "string" ? item.tool.slice(0, 80) : "tool";
+                openTools.set(itemId, toolTitle);
                 emit({
                   ...base(threadId, turnId),
                   type: "item.started",
                   itemType: "tool",
                   itemId,
-                  title: typeof item.tool === "string" ? item.tool.slice(0, 80) : "tool",
+                  title: toolTitle,
                 });
               }
               break;
             }
             case "item/delta": {
-              if (typeof p.itemId === "string" && typeof p.delta === "string") {
+              if (!interrupted && typeof p.itemId === "string" && typeof p.delta === "string") {
                 const stream = textStreamFor(kinds, p.itemId, p.field);
                 if (stream) {
                   buffers.set(p.itemId, (buffers.get(p.itemId) ?? "") + p.delta);
@@ -1303,10 +1337,17 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             case "item/completed": {
               const itemId = p.item?.itemId ?? p.item?.id;
               if (p.item?.kind === "toolCall" && typeof itemId === "string") {
-                completeTool(itemId, p.item.status === "completed");
+                const errText = typeof p.item.error === "string"
+                  ? p.item.error
+                  : typeof p.item.error?.message === "string"
+                    ? p.item.error.message
+                    : typeof p.item.output === "string"
+                      ? p.item.output
+                      : undefined;
+                completeTool(itemId, p.item.status === "completed", typeof p.item.status === "string" ? p.item.status : undefined, errText);
               }
               const item = p.item as { id?: string; kind?: string; text?: unknown } | undefined;
-              if (item?.kind === "agentMessage") {
+              if (!interrupted && item?.kind === "agentMessage") {
                 const text = typeof item.text === "string"
                   ? item.text
                   : (typeof item.id === "string" ? (buffers.get(item.id) ?? "") : "");
@@ -1349,6 +1390,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               break;
             }
             case "turn/foregroundCompleted": {
+              if (interrupted) break;
               // The answer is done; Muse keeps running background items
               // until turn/completed, which alone ends the turn.
               flushText();
@@ -1359,6 +1401,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               break;
             }
             case "turn/completed": {
+              if (interrupted) return settle(false, "interrupted");
               const terminal = p.terminal as string | undefined;
               if (terminal === "completed") {
                 if (!completionPending) {
@@ -1376,15 +1419,16 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                   // retry before failing exactly as before.
                   void recoverIncompatible(message).then((ok) => {
                     if (!ok && !state.settled) {
-                      fail(message, false, typeof p.reason === "string" ? p.reason : "failed");
+                      fail(message, false, typeof p.reason === "string" ? p.reason : "failed", p.error?.quota?.limitKind === "tierLimit");
                     }
                   });
                   break;
                 }
+                const expired = p.error?.kind === "authRequired" && p.error.retryable === false && /^login expired\.?$/i.test(p.error.message);
                 fail(
                   p.error?.message ? String(p.error.message) : (typeof p.reason === "string" ? p.reason : "failed"),
-                  auth,
-                  auth ? "auth_required" : (typeof p.reason === "string" ? p.reason : "failed"),
+                  expired ? "expired" : "required",
+                  "auth_required",
                 );
               }
               break;
@@ -1401,13 +1445,13 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
 
         active.set(threadId, {
           turnId,
-          interrupt: () => {
+          interrupt: (reason) => {
+            if (reason === "sendNow" && (compacting || interrupted)) return;
             interrupted = true;
             // No session yet (init in flight): nothing to interrupt, stop
             // like the ACP core does pre-prompt.
             if (!state.sessionId) {
-              stop();
-              settle(true, "cancelled");
+              settle(false, "interrupted");
               return;
             }
             // Interrupt acceptance is not completion: the turn is over when
@@ -1418,7 +1462,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               ...(state.mspTurnId ? { turnId: state.mspTurnId } : {}),
             });
             if (interruptTimer) return;
-            interruptTimer = setTimeout(() => settle(true, "cancelled"), INTERRUPT_GRACE_MS);
+            interruptTimer = setTimeout(() => settle(false, "interrupted"), INTERRUPT_GRACE_MS);
             interruptTimer.unref?.();
           },
           asks,
@@ -1494,6 +1538,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           provider: DRIVER_KIND,
           capabilities: {
             sessionModelSwitch: "in-session",
+            interruptOnSend: true,
             rateLimits: true,
             askApproval: !config.fullAuto,
             effortLevels: support.effortLevels,
@@ -1509,8 +1554,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           sendTurn,
           // fullAuto answers every approval itself (openApproval); the rest reach Wink
           access: (turn) => (config.fullAuto && !turn.readOnly ? FREE_ACCESS : routedAccess(turn)),
-          interruptTurn: async (threadId) => {
-            active.get(threadId)?.interrupt();
+          interruptTurn: async (threadId, _turnId, reason) => {
+            active.get(threadId)?.interrupt(reason);
           },
           respondToRequest,
           hasSession: (threadId) => active.has(threadId),
@@ -1527,21 +1572,19 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         snapshot: (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
           withWslProbeReason(opts?.rescan ? "rescan" : "passive", async (): Promise<ProviderSnapshot> => {
             const env = childEnv();
-            const explicitWsl = isWslCommand(baseCli);
-            const gated = (support.wslProbeWrapper !== undefined || explicitWsl) && !wslProbeAllowed();
             const misses: { err: Error; cli: string }[] = [];
-            const resolved = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
+            const resolved = await resolveCli(env, misses);
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              const blocked = gated ? lastSnapshot ?? cliNotAnswering(baseCli, wslBlockedReason(support.displayName)) : undefined;
-              return versionFailure(misses, { env }, blocked);
+              const blocked = isWslCli() && !wslProbeAllowed() ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+              return versionFailure(effectiveCli(), misses, { env }, blocked);
             }
             const version = cliVersion;
-            const authenticated = await support.isAuthenticated(env, config);
+            const authenticated = await isAuthenticated(env);
             const label = authenticated ? support.account?.(env) : undefined;
             remember(hashOf(label));
             const ready: ProviderSnapshot = { state: "available", version, authenticated, account: label };
-            if (!gated) lastSnapshot = ready;
+            lastSnapshot = isWslCli() ? ready : null;
             return ready;
           }),
         generateText: text?.generateText,
@@ -1553,7 +1596,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const round = ++prepares;
           const env = childEnv();
           try {
-            if (support.requireAuthenticationBeforeSpawn && await support.isAuthenticated(env, config) === false) {
+            if (support.requireAuthenticationBeforeSpawn && await isAuthenticated(env) === false) {
               lastCapture = null;
               pool.invalidate({ instanceId, incarnation }, "signed out");
               return;

@@ -185,9 +185,9 @@ describe("typed value lines", () => {
     ["a bold heading", "**Open Questions**"],
     ["tab-separated headers", "Variable\tWhat it holds\tExample\tHow to use it"],
     ["a label after a colon", "Plan: Next Steps for launch"],
-    ["a model id", "switch to claude-opus-5-5 for this"],
+    ["a model id", "switch to claude-opus-5-6 for this"],
     ["model codes", "use GPT-5 and gpt-4o here"],
-    ["a model name before its version", "switch to Claude Opus 5.5 for this"],
+    ["a model name before its version", "switch to Claude Opus 5.6 for this"],
     ["code identifiers", "the bug is in useState and MyComponent"],
   ])("reads no name or pick from %s", (_name, text) => {
     expect(typedValueLines([user(text)]).flatMap((entry) => entry.keys).filter((key) => /^(?:name|pref):/.test(key))).toEqual([]);

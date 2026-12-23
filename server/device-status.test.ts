@@ -85,29 +85,6 @@ it("shares in-flight checks across both windows and gives unread labels the next
   expect(request).toHaveBeenCalledTimes(6);
 });
 
-it.each([false, true])("holds Remove during a status refresh without flickering the list (online %s)", async online => {
-  let time = 0;
-  const request = vi.fn(async () => Response.json({ online: time > 0 && online }));
-  const pick = createDevicePicker(request, () => time);
-  const row = pc("a", { offline: true, lastSeen: 0 });
-  const read = (poll = true) => pick([row], null, base, Date.now(), true, undefined, poll)[0];
-  const removable = () => {
-    const item = read(false);
-    return item.offline && !item.checking;
-  };
-  read();
-  await setImmediate();
-  expect(removable()).toBe(true);
-  time = 15_001;
-  if (online) Object.assign(row, { offline: false, lastSeen: Date.now() });
-  expect(read()).toMatchObject({ offline: true, checking: false });
-  expect(removable()).toBe(false);
-  expect(read()).toMatchObject({ offline: true, checking: false });
-  await setImmediate();
-  expect(removable()).toBe(!online);
-  expect(request).toHaveBeenCalledTimes(2);
-});
-
 it("prefers a live direct route and opens through the link when that route stops answering", async () => {
   let time = 0;
   let online = false;

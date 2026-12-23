@@ -191,8 +191,8 @@ describe("Gemini usage follows the login, not a restart", () => {
       setMode(mode);
       const held = await refresh();
       const { account, text } = await gemini();
-      expect(text).not.toContain("- Gemini (Main): no usage report yet");
-      expect(text).toContain(`- Gemini (Main): verify your account at ${VERIFY_LINK}`);
+      expect(text).not.toContain("- Gemini 1 (Main): no usage report yet");
+      expect(text).toContain(`- Gemini 1 (Main): verify your account at ${VERIFY_LINK}`);
       expect(account).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
       expect(held.error).toBeUndefined();
       expect(await connections()).toEqual(before);
@@ -201,8 +201,12 @@ describe("Gemini usage follows the login, not a restart", () => {
       expect((await refresh()).report?.windows).toHaveLength(2);
       const allowed = await gemini();
       expect(allowed.account).toMatchObject({ signIn: "ready", windows: [{ id: "five_hour" }, { id: "seven_day" }] });
+      expect(allowed.account?.poolWindows?.map(window => window.id)).toEqual(["gemini:five_hour", "gemini:seven_day", "3p:five_hour", "3p:seven_day"]);
       expect(allowed.account?.verifyUrl).toBeUndefined();
-      expect(allowed.text).toContain("- Gemini (Main): 5h 70% left");
+      expect(allowed.text).toContain("- Gemini 1 (Main): Gemini Models 5h 70% left");
+      expect(allowed.text).toContain("; Gemini Models 7d 91% left");
+      expect(allowed.text).toContain("; Claude and GPT models 5h 100% left");
+      expect(allowed.text).toContain("; Claude and GPT models 7d 100% left");
       setMode("signedout");
       await refresh();
     }

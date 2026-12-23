@@ -10,13 +10,15 @@ import { z } from "zod";
 import { applyCredentialAllowlist, scrubbedEnv } from "./config.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { acpChildEnv } from "./drivers/acp/core.ts";
+import { GEMINI_SIGNED_OUT } from "./drivers/antigravity-auth.ts";
+import { antigravityQuotaPids, antigravityRpcPids, assertSafeAntigravityHome, firstAntigravityDriver } from "./drivers/antigravity-home.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
-import { classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
+import { STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
 import { antigravityRateLimitWindows, codexRateLimitWindows, codexSingleWindow, grokRateLimitWindows, museUsageReport, usageLimitFromError } from "./drivers/rate-limits.ts";
 import { createMspChannel, MspRpcError, uuidv7 } from "./drivers/msp/protocol.ts";
 import { augmentedPath, toWslPath } from "./env-path.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
-import { observedRateLimits, type RateLimitsReport } from "./rate-limits-store.ts";
+import { observedRateLimits, supersededByHit, type RateLimitsMap, type RateLimitsReport } from "./rate-limits-store.ts";
 import { parseJson, type JsonValue } from "./schema.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
 import { awaitDyingAppServers, codexHome, retireAppServer } from "./drivers/codex-catalog.ts";
@@ -35,7 +37,8 @@ type UsageRefreshStatus =
   | "limit_reached";
 /** `cleared`: the provider answered that this login has no plan quota, so the caller drops the stored report. */
 type Result = { report?: Report; error?: string; retryAt: number; status?: UsageRefreshStatus; resetsAt?: number | null; cleared?: true };
-type Options = { instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; tap?: boolean; maxAgeMs?: number };
+type UsageBinding = { identity: string; valid(): boolean };
+type Options = { binding?: UsageBinding; instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; tap?: boolean; maxAgeMs?: number };
 const usableReport = (report: Report | undefined): report is Report =>
   Boolean(report && report.windows.length > 0 && Number.isFinite(Date.parse(report.observedAt)));
 const percent = z.number().finite().nonnegative();
@@ -54,7 +57,7 @@ export function usageRefreshResponse(instanceId: string, result: Result, now = D
     status: result.status, resetsAt: result.resetsAt };
 }
 
-export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext): Promise<JsonValue> {
+export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext, binding?: UsageBinding): Promise<JsonValue> {
   const home = account?.home ?? codexHome(env);
   if (account) await awaitDyingAppServers(2_000, home);
   return new Promise((resolve, reject) => {
@@ -86,11 +89,20 @@ export async function readUsageRpc(cli: string, env: NodeJS.ProcessEnv, account?
         const message = rpcMessage.parse(parseJson(line));
         if (message.id !== 1 && message.id !== 2 && message.id !== 3) return;
         if (message.error) return finish(undefined, message.error.code);
-        if (message.id === 1) { send("initialized"); send("account/rateLimits/read", 2); if (account) send("account/read", 3); }
-        else if (!account) finish(message.result);
+        if (message.id === 1) {
+          send("initialized");
+          if (!binding) send("account/rateLimits/read", 2);
+          if (account || binding) send("account/read", 3);
+        } else if (!account && !binding) finish(message.result);
         else {
           if (message.id === 2) usage = message.result;
-          if (message.id === 3) identity = message.result;
+          if (message.id === 3) {
+            identity = message.result;
+            if (binding) {
+              if (parseCodexAccount(identity).identity !== binding.identity || !binding.valid()) return finish(undefined, 401);
+              send("account/rateLimits/read", 2);
+            }
+          }
           if (usage !== undefined && identity !== undefined) {
             if (parseCodexAccount(identity).type !== "chatgpt") return finish(undefined, 401);
             finish({ ...z.record(z.string(), z.json()).parse(usage), account: z.object({ account: z.json() }).parse(identity).account });
@@ -292,6 +304,10 @@ export function isCsrfRejection(body: string): boolean {
   return /^(missing|invalid) CSRF token$/i.test(message);
 }
 
+// Only the same open connection can carry a standalone reading across the addition of an idle login.
+type QuotaListener = { pid: string; port: number; secure: boolean; socket: IncomingMessage["socket"] };
+const firstListeners = new WeakMap<object, QuotaListener>();
+
 /** Quota from the local Antigravity language server — the same
  * RetrieveUserQuotaSummary RPC behind agy's own `/usage`. The server only
  * exists while agy or the IDE runs, on a random loopback port behind a
@@ -305,7 +321,7 @@ export function isCsrfRejection(body: string): boolean {
 export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Promise<JsonValue> {
   const started = Date.now();
   const remaining = () => 15_000 - (Date.now() - started);
-  const shellEnv = { ...process.env, ...env };
+  const shellEnv = scrubbedEnv(env);
   const run = (command: string, args: string[]): Promise<string | null> =>
     new Promise((resolve) => {
       execFile(
@@ -315,7 +331,10 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         (error, stdout) => resolve(error ? null : stdout),
       );
     });
-  const post = (secure: boolean, port: number, path: string): Promise<{ status: number; json: JsonValue; body?: string } | null> =>
+  const first = firstAntigravityDriver(env);
+  const scoped = antigravityRpcPids(env);
+  const previous = first && scoped?.size === 0 ? firstListeners.get(first) : undefined;
+  const post = (secure: boolean, port: number, path: string): Promise<{ status: number; json: JsonValue; body?: string; socket?: IncomingMessage["socket"] } | null> =>
     new Promise((resolve) => {
       if (remaining() <= 0) {
         resolve(null);
@@ -330,6 +349,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         headers: { "content-type": "application/json", "connect-protocol-version": "1", "content-length": Buffer.byteLength(body) },
       };
       const done = (response: IncomingMessage) => {
+        const socket = response.socket;
         let text = "";
         response.on("data", (chunk) => {
           text += chunk;
@@ -345,7 +365,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
             return;
           }
           try {
-            resolve({ status, json: parseJson(text) });
+            resolve({ status, json: parseJson(text), socket });
           } catch {
             resolve(null);
           }
@@ -358,14 +378,17 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
       });
       request.on("error", () => resolve(null));
       request.setTimeout(Math.max(1, remaining()));
-      request.write(body);
-      request.end();
+      request.on("socket", socket => {
+        if (previous && socket !== previous.socket) request.destroy(new Error("refresh"));
+        else request.end(body);
+      });
     });
   return (async (): Promise<JsonValue> => {
     const base = cli.split(/[\\/]/).pop()?.trim() || "agy";
     const windows = process.platform === "win32";
-    const listing = windows ? await run("tasklist", ["/FO", "CSV", "/NH"]) : await run("ps", ["-ax", "-o", "pid=,command="]);
-    const pids = new Set<string>();
+    if (previous && !previous.socket.destroyed) scoped?.add(previous.pid);
+    const listing = scoped ? null : windows ? await run("tasklist", ["/FO", "CSV", "/NH"]) : await run("ps", ["-ax", "-o", "pid=,command="]);
+    const pids = scoped ?? new Set<string>();
     if (listing) {
       for (const line of listing.split("\n")) {
         if (windows) {
@@ -389,7 +412,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
       }
     }
     if (pids.size === 0) throw new Error("refresh");
-    const ports: number[] = [];
+    const ports = new Map<number, string>();
     if (windows) {
       const table = await run("netstat", ["-ano", "-p", "TCP"]);
       if (table) {
@@ -398,7 +421,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
           if (cells.length >= 4 && cells[3] === "LISTENING" && pids.has(cells[4] ?? "")) {
             const local = cells[1] ?? "";
             const port = Number(local.startsWith("127.0.0.1:") || local.startsWith("[::1]:") ? local.slice(local.lastIndexOf(":") + 1) : "");
-            if (Number.isInteger(port) && port > 0 && !ports.includes(port) && ports.length < 4) ports.push(port);
+            if (Number.isInteger(port) && port > 0 && ports.size < 4) ports.set(port, cells[4]);
           }
         }
       }
@@ -408,35 +431,54 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         if (!open) continue;
         for (const match of open.matchAll(/(?:127\.0\.0\.1|\[?::1\]?):(\d+)/g)) {
           const port = Number(match[1]);
-          if (Number.isInteger(port) && port > 0 && !ports.includes(port) && ports.length < 4) ports.push(port);
+          if (Number.isInteger(port) && port > 0 && ports.size < 4) ports.set(port, pid);
         }
-        if (ports.length >= 4) break;
+        if (ports.size >= 4) break;
       }
     }
-    if (ports.length === 0) throw new Error("refresh");
+    if (!ports.size) throw new Error("refresh");
     let auth = false;
-    for (const port of ports) {
+    for (const [port, pid] of ports) {
       if (remaining() <= 0) break;
       for (const secure of [true, false] as const) {
+        if (previous && (previous.port !== port || previous.secure !== secure)) continue;
+        const accept = (data: JsonValue, socket?: IncomingMessage["socket"]) => {
+          const owners = antigravityRpcPids(env);
+          if (owners && !owners.has(pid) && !(previous && firstAntigravityDriver(env) === first && socket === previous.socket)) throw new Error("refresh");
+          if (!owners && first && socket) firstListeners.set(first, { pid, port, secure, socket });
+          return data;
+        };
         const quota = await post(secure, port, agyQuotaPaths[0]);
         if (!quota) continue;
         if (quota.status === 401 || quota.status === 403) {
           if (!isCsrfRejection(quota.body ?? "")) auth = true;
           continue;
         }
-        if (quota.status === 200 && antigravityRateLimitWindows(quota.json).length > 0) return quota.json;
+        if (quota.status === 200 && antigravityRateLimitWindows(quota.json).length > 0) return accept(quota.json, quota.socket);
         const status = await post(secure, port, agyQuotaPaths[1]);
         if (!status) continue;
         if (status.status === 401 || status.status === 403) {
           if (!isCsrfRejection(status.body ?? "")) auth = true;
           continue;
         }
-        if (status.status === 200 && antigravityRateLimitWindows(status.json).length > 0) return status.json;
+        if (status.status === 200 && antigravityRateLimitWindows(status.json).length > 0) return accept(status.json, status.socket);
         break;
       }
     }
     throw new Error(auth ? "signin" : "refresh");
   })();
+}
+
+// Keep the binding limits for routing and each pool for Usage.
+function antigravityPools(payload: JsonValue, now: number) {
+  const groups = z.object({ groups: z.array(z.looseObject({ name: z.string().optional(), displayName: z.string().optional() })) });
+  const result = z.union([z.object({ response: groups }).transform(value => value.response), groups]).safeParse(payload);
+  if (!result.success) return [];
+  return result.data.groups.flatMap(group => {
+    const name = group.displayName ?? group.name;
+    const pool = name === "Gemini Models" ? "gemini" : name === "Claude and GPT models" ? "3p" : undefined;
+    return pool ? antigravityRateLimitWindows({ groups: [group] }, now).map(window => ({ ...window, id: pool + ":" + window.id })) : [];
+  });
 }
 
 /** Antigravity quota for usage refresh: the /usage command first (no
@@ -458,7 +500,8 @@ export function readAntigravityQuota(
       return await usage(cli, env);
     } catch (error) {
       // agy said there is no plan quota to scrape, or Google holds the account: the language-server leg would only repeat it.
-      if (error instanceof AgyVerifyRequired || (error instanceof Error && error.message === "noplan")) throw error;
+      if (error instanceof AgyVerifyRequired || (error instanceof Error && (error.message === "noplan" || error.message === GEMINI_SIGNED_OUT))) throw error;
+      if (antigravityQuotaPids(env)?.size === 0) throw error;
       return rpc(cli, env);
     }
   })();
@@ -480,8 +523,7 @@ class MuseUsageFailure extends Error {
 
 // Check now: limits only arrive inside a model reply, so the check is one tiny
 // turn at minimal effort with tools off, in the mode the instance's bots use.
-const MUSE_CHECK_MODEL = "muse-spark-1.3";
-const MUSE_CHECK_CONTRIBUTOR_MODEL = "muse-spark-1.3-contributor";
+const MUSE_CHECK_MODEL = STATIC_MUSE_MODELS.default;
 const MUSE_CHECK_PROMPT = "Reply with: ok";
 const MUSE_CHECK_TURN_MS = 90_000;
 const MUSE_CHECK_THROTTLE_MS = 60_000;
@@ -489,16 +531,15 @@ const museCheckStarted = z.object({ session: z.object({ sessionId: z.string() })
 const museCheckCompleted = z.object({ sessionId: z.string(), terminal: z.string().optional(), error: z.unknown().optional(), reason: z.string().optional() });
 const museErrorMessage = z.object({ message: z.string() });
 
-/** Contributor only when the instance has bots and all of them run Contributor; Standard otherwise. */
 export function museCheckModel(botModels: readonly string[]): string {
-  return botModels.length > 0 && botModels.every((model) => model.endsWith("-contributor")) ? MUSE_CHECK_CONTRIBUTOR_MODEL : MUSE_CHECK_MODEL;
+  return STATIC_MUSE_MODELS.options.find(({ id }) => botModels.length && botModels.every((model) => model === id))?.id ?? MUSE_CHECK_MODEL;
 }
 
 /** Read the stable MSP usage snapshot from a normal `muse serve` host. With
  * `check`, a memory-only host in an empty temp folder runs one turn first. */
 async function readMuseUsageOnce(cli: string, childEnv: NodeJS.ProcessEnv, check = false, model = MUSE_CHECK_MODEL): Promise<JsonValue> {
   const cwd = check ? mkdtempSync(join(tmpdir(), "omb-muse-check-")) : homedir();
-  const args = check ? ["serve", "--no-session-log", "--disable-shell", "--disable-write"] : ["serve"];
+  const args = check ? ["serve", "--no-session-log", "--disable-shell", "--disable-write", "--contributor-mode", "off"] : ["serve"];
   const child = spawnCli(cli, args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"] });
   const channel = createMspChannel(child);
   let failed = false;
@@ -655,6 +696,7 @@ export function canRefreshUsage(driver: string, environment: NodeJS.ProcessEnv =
 }
 
 export function createUsageRefresh(deps: {
+  rateLimits?: RateLimitsMap;
   rpc?: typeof readUsageRpc;
   billing?: typeof readGrokBillingRpc;
   antigravity?: typeof readAntigravityQuota;
@@ -670,11 +712,15 @@ export function createUsageRefresh(deps: {
   accountVerify?: (instanceId: string, link: string, login: string | undefined) => void;
   /** agy said `login` has no plan (an API key, a Cloud login, signed out): Google is not holding it. */
   accountNoPlan?: (instanceId: string, login: string) => void;
+  /** Runs a Gemini read through the account's own sign-in check, which can refuse it. */
+  accountRun?: <T>(instanceId: string, run: () => Promise<T>) => Promise<T>;
   claude?: typeof readClaudeUsage;
   random?: () => number;
 } = {}) {
   const clock = deps.now ?? Date.now;
   const claudeProbe = createClaudeUsageProbe({ read: deps.claude, now: clock, random: deps.random });
+  // The Claude probe can return the same windows again from its own cache.
+  const superseded = new WeakMap<RateLimitWindow[], Report>();
   const cache = new Map<string, { retryAt: number; settled: boolean; pending: Promise<Result> }>();
   const credentials = new Map<string, string>();
   const skipped = new Set<string>();
@@ -694,10 +740,20 @@ export function createUsageRefresh(deps: {
     // Before the epoch: noticing a new sign-in here invalidates this account first.
     const login = driver === "antigravityAgent" ? deps.accountLogin?.(options.instanceId) : undefined;
     // Claude reads are cached per login by its probe below.
-    const key = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
+    const slot = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
+    const key = options.binding ? slot + ":" + options.binding.identity : slot;
     const epoch = epochs.get(options.instanceId);
+    const initial = deps.rateLimits?.get(options.instanceId);
+    const retainHit = (result: Result): Result => {
+      const current = deps.rateLimits?.get(options.instanceId);
+      if (!current || current === result.report) return result;
+      const windows = result.report?.windows;
+      if (!supersededByHit(initial, current, result.report) && (!windows || superseded.get(windows) !== current)) return result;
+      if (windows && driver === "claudeAgent") superseded.set(windows, current);
+      return { ...result, cleared: undefined, report: current, status: result.status === "fresh" ? "retained" : result.status };
+    };
     const cached = driver === "claudeAgent" ? undefined : cache.get(key);
-    if (cached && (!cached.settled || (!options.fresh && !options.tap && clock() < cached.retryAt))) return cached.pending;
+    if (cached && (!cached.settled || (!options.fresh && !options.tap && clock() < cached.retryAt))) return cached.pending.then(retainHit);
     const retryAt = clock() + (deps.throttleMs ?? 30_000);
     active.set(options.instanceId, (active.get(options.instanceId) ?? 0) + 1);
     let released = false;
@@ -714,10 +770,13 @@ export function createUsageRefresh(deps: {
         const env = options.account ? accountLaunch(options.account, driver, [], merged).env : merged;
         const home = env.HOME || env.USERPROFILE || homedir();
         let windows: RateLimitWindow[];
+        let poolWindows: RateLimitWindow[] | undefined;
         let singleWindow = false;
         let observedAt: string | undefined;
         if (driver === "codex") {
-          const payload = await (deps.rpc ?? readUsageRpc)(options.cli || "codex", env, options.account);
+          const rpc = deps.rpc ?? readUsageRpc;
+          const cli = options.cli || "codex";
+          const payload = await (options.binding ? rpc(cli, env, options.account, options.binding) : rpc(cli, env, options.account));
           if (options.account) {
             if (epochs.get(options.instanceId) !== epoch) return { retryAt: 0 };
             const identity = parseCodexAccount(payload);
@@ -741,8 +800,17 @@ export function createUsageRefresh(deps: {
           windows = grokRateLimitWindows(await billing(options.cli || "grok", env));
           // grok's first answer after renewing an expired login can lack the plan tier
           if (!windows.length) windows = grokRateLimitWindows(await billing(options.cli || "grok", env));
+          singleWindow = windows.length === 1;
         } else if (driver === "antigravityAgent") {
-          windows = antigravityRateLimitWindows(await (deps.antigravity ?? readAntigravityQuota)(options.cli || "agy", env), clock());
+          if (options.account) assertSafeAntigravityHome(options.account.home, { config: true });
+          applyCredentialAllowlist(env);
+          const cli = options.cli || "agy";
+          const run = (read: () => Promise<JsonValue>) => deps.accountRun?.(options.instanceId, read) ?? read();
+          // judged by agy's own command: the local service can still answer after that failed
+          const quota = await (deps.antigravity ? run(() => deps.antigravity!(cli, env)) : readAntigravityQuota(cli, env, { usage: () => run(() => readAntigravityUsageCommand(cli, env)) }));
+          const at = clock();
+          windows = antigravityRateLimitWindows(quota, at);
+          poolWindows = antigravityPools(quota, at);
         } else if (driver === "museAgent") {
           const payload = await (deps.muse ?? readMuseUsage)(options.cli || museDefaultCli(), env, { model: options.museModel });
           const report = museUsageReport(payload);
@@ -757,13 +825,14 @@ export function createUsageRefresh(deps: {
           // One read per login, not per instance: every instance on a config dir shares it.
           const login = options.account?.id ?? (env.CLAUDE_CONFIG_DIR || join(home, ".claude"));
           if (!options.account) credentials.set(options.instanceId, login);
-          const report = await claudeProbe(options.cli || "claude", env, options.account, login, options);
+          const report = await claudeProbe(options.cli || "claude", env, options.account, options.binding ? key : login, options);
           if (!report) return { report: previous, retryAt, status: "no_observation" };
           windows = report.windows;
           observedAt = report.observedAt;
+          singleWindow = report.singleWindow === true;
         }
         if (!windows.length) throw new Error("refresh");
-        const report = { windows, observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
+        const report = { windows, ...(poolWindows?.length && { poolWindows }), observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
         if (observedAt !== undefined && usableReport(previous) && Date.parse(report.observedAt) <= Date.parse(previous.observedAt)) {
           return { report: previous, status: "retained", retryAt };
         }
@@ -785,7 +854,7 @@ export function createUsageRefresh(deps: {
         }
         const auth = error instanceof MuseUsageFailure
           ? error.kind === "auth"
-          : error instanceof Error && error.message === "signin";
+          : error instanceof Error && (error.message === "signin" || error.message === GEMINI_SIGNED_OUT);
         return {
           report: previous,
           ...(driver === "museAgent" ? { status: auth ? "auth_error" as const : "transport_error" as const } : {}),
@@ -794,7 +863,7 @@ export function createUsageRefresh(deps: {
         };
       }
     })();
-    const guarded = pending.then((result) => epochs.get(options.instanceId) !== epoch ? { retryAt: 0 } : result)
+    const guarded = pending.then((result) => epochs.get(options.instanceId) !== epoch ? { retryAt: 0 } : retainHit(result))
       .finally(release);
     const bucket = flying.get(options.instanceId) ?? new Set<Promise<unknown>>();
     bucket.add(guarded);

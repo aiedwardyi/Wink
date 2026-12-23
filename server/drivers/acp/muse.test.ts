@@ -4,13 +4,24 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { MuseAgentDriver, STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, museIsAuthenticated, museSignInCommand, museWslFallbackCli, resolveWslMuseCli, withWslKeySharing } from "./muse.ts";
+import { MuseAgentDriver, STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, museIsAuthenticated, museSubscription, museSignInCommand, museWslFallbackCli, resolveWslMuseCli, withWslKeySharing } from "./muse.ts";
 import { BUILT_IN_DRIVERS } from "../builtIn.ts";
 import { augmentedPath, resolveCliSpawn } from "../../env-path.ts";
 import { createTempDirs } from "../../testing/cleanup.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
+
+it("requires a subscription email and refuses key overrides", () => {
+  const auth = join(temps.make(join(tmpdir(), "omb-muse-login-")), "auth.json");
+  const env = { MUSE_AUTH_PATH: auth };
+  const login = { access_token: "fixture", user_email: "person@example.test" };
+  writeFileSync(auth, JSON.stringify({ providers: { meta: login } }));
+  expect(museSubscription(env)).toBe(login.user_email);
+  expect(museSubscription({ ...env, META_API_KEY: "fixture" })).toBeUndefined();
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { ...login, api_key: "fixture" } } }));
+  expect(museSubscription(env)).toBeUndefined();
+});
 
 describe("Meta Muse driver catalog", () => {
   it("includes Ember from the recorded CLI model list", () => {
@@ -37,11 +48,9 @@ describe("Meta Muse driver catalog", () => {
     expect(museIsAuthenticated(env, undefined, { platform: "darwin" })).toBe(true);
   });
 
-  it("serves exactly the three Meta Muse models with the required labels", () => {
-    expect(STATIC_MUSE_MODELS.default).toBe("muse-spark-1.3");
+  it("serves only Muse Ember with its picker label", () => {
+    expect(STATIC_MUSE_MODELS.default).toBe("muse-ember-1.1");
     expect(STATIC_MUSE_MODELS.options).toEqual([
-      { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-      { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
       { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
     ]);
   });

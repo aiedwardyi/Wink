@@ -6,37 +6,12 @@ import { Readable } from "node:stream";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createBotChatRoutes } from "./bot-chat-routes.ts";
-import { DATA_DIR } from "./config.ts";
-import { closeMessageDb, messageDatabase } from "./message-db.ts";
-import { SendSequencer } from "./send-idempotency.ts";
-import { startedTurn } from "./send-receipt.ts";
-import * as queue from "./steer-queue.ts";
-import { Store, type Message } from "./store.ts";
 import { FakeDrive } from "./testing/fake-drive.ts";
-import { createSyncEngine } from "./thread-sync-v2-engine.ts";
-import { createThreadMigration } from "./thread-sync-v2-migration.ts";
-import { createThreadSyncV2Store, type SyncStoreHost } from "./thread-sync-v2-store.ts";
+import type { Message } from "./store.ts";
 import type { SyncHead, SyncVersion, ThreadSyncV2 } from "./thread-sync-v2.ts";
 import { testBootReads } from "./testing/boot-rows.ts";
+import { freshModules } from "./testing/fresh-modules.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
-
-// The copy matrix varies packet contents and arrival order. Run the same disk-backed
-// engine locally for these cases so each permutation does not start another JS runtime.
-// The transport, timing and durable queue tests still use the worker.
-const localTransport: NonNullable<SyncStoreHost["openTransport"]> = (options) => {
-  const engine = createSyncEngine(options);
-  const migration = createThreadMigration(options, engine);
-  return {
-    failed: false,
-    pull: async (scope) => engine.pull(scope),
-    flush: async (...args) => engine.flush(...args),
-    threads: async (bot) => engine.threads(bot),
-    legacyThreads: async (bot) => migration.discover(bot),
-    migrate: migration.step,
-    close: async () => {}, // The fixture closes the shared database after the store drains.
-  };
-};
 
 let root: string;
 let close = async () => {};
@@ -44,6 +19,7 @@ let releaseDownload = () => {};
 
 beforeEach(() => {
   root = mkdtempSync(join(testHome(), "sync-hold-"));
+  vi.stubEnv("OMB_DATA_DIR", join(root, "data"));
 });
 
 afterEach(async () => {
@@ -53,13 +29,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   removeTestData(root);
-  // The test file owns this profile. Only restarts within one case share its files.
-  removeTestData(DATA_DIR);
 });
 
-async function boot(google = false, openTransport?: SyncStoreHost["openTransport"]) {
+async function boot(google = false) {
   await close();
-  const dataDir = DATA_DIR;
+  freshModules();
+  const { Store } = await import("./store.ts");
+  const queue = await import("./steer-queue.ts");
+  const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+  const { createBotChatRoutes } = await import("./bot-chat-routes.ts");
+  const { SendSequencer } = await import("./send-idempotency.ts");
+  const { startedTurn } = await import("./send-receipt.ts");
+  const { closeMessageDb, messageDatabase } = await import("./message-db.ts");
+  const dataDir = join(root, "data");
   const folder = google ? join(dataDir, "google-drive") : join(root, "folder");
   mkdirSync(folder, { recursive: true });
   const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
@@ -68,7 +50,6 @@ async function boot(google = false, openTransport?: SyncStoreHost["openTransport
   if (fresh) store.adoptSyncedTask(bot.id, { threadId: "thread", title: "Chat", createdAt: 1 }, [], null, true);
   let enabled = true;
   const sync = createThreadSyncV2Store({
-    openTransport,
     store, dataDir, deviceId: "local", bootReads: testBootReads(dataDir), folder: () => enabled ? folder : null, enabled: () => enabled,
     target: (threadId) => threadId === "thread" ? { botId: bot.id, botSyncId: "bot" } : null,
     bots: () => [{ botId: bot.id, botSyncId: "bot" }], running: () => Boolean(store.bot(bot.id)?.busy),
@@ -340,9 +321,6 @@ describe("sends while a chat catches up", () => {
     expectHeld(receipt);
     expect(JSON.parse(readFileSync(join(h.dataDir, "queued-sends.json"), "utf8"))[0].items[0]).toMatchObject({ syncUntil: expect.any(Number), sendId: "sync-hold-send-0001" });
     const restarted = await boot();
-    // Restart the store and queue from disk without reloading the server modules.
-    expect(restarted.store === h.store).toBe(false);
-    expect(restarted.store.constructor).toBe(h.store.constructor);
     restarted.drain();
     expect(restarted.run).not.toHaveBeenCalled();
     restarted.deliverSegment();
@@ -628,7 +606,7 @@ describe("sends while a chat catches up", () => {
   const copies = (["lower", "equal", "higher"] as const).flatMap((generation) => (["same", "different"] as const)
     .flatMap((bytes) => (["stored", "later", "next", "sealed", "spanning"] as const).map((packets) => ({ generation, bytes, packets }))));
   it.each(copies)("holds a $generation generation copy with $bytes $packets packets only while a correction is due", async ({ generation, bytes, packets }) => {
-    const h = await boot(true, localTransport);
+    const h = await boot(true);
     h.deliverSegment();
     const segmentPath = "threads-v2/bot/thread/peer/seg-1-2.json.gz";
     const sealed: SyncHead = JSON.parse(gunzipSync(readFileSync(join(h.folder, segmentPath))).toString());
@@ -695,7 +673,7 @@ describe("sends while a chat catches up", () => {
   const fuzz = [...conflicts, ...matching].flatMap((layout) => (["stored", "same pull", "next pull", "after a matching segment"] as const)
     .map((arrival) => ({ ...layout, arrival, differs: layout.seq ? `differs at ${layout.seq}, ${layout.position} the seal` : "matches" })));
   it.each(fuzz)("holds a send beside a copy sealed at $cut whose seg-$first-$last $differs ($arrival) only while a correction is due", async ({ seq, cut, first, last, arrival }) => {
-    const h = await boot(true, localTransport);
+    const h = await boot(true);
     h.deliverSegment();
     const doc: SyncHead = { ...JSON.parse(h.head), generation: 111 };
     writeFileSync(join(h.folder, h.headPath), JSON.stringify(doc));
@@ -752,7 +730,7 @@ describe("sends while a chat catches up", () => {
     .flatMap((layout) => (["own folder", "other dup folder", "primary"] as const).flatMap((root) => (["listed", "unlisted"] as const)
       .flatMap((listing) => (["before", "after"] as const).map((restart) => ({ ...layout, root, listing, restart, differs: layout.seq ? `differs at ${layout.seq}` : "matches" })))));
   it.each(rooted)("holds a send $restart a restart beside a copy ($listing) sealed at $cut with seg-$first-$last in the $root that $differs only while a correction is due", async ({ seq, cut, first, last, root, listing, restart }) => {
-    let h = await boot(true, localTransport);
+    let h = await boot(true);
     h.deliverSegment();
     const doc: SyncHead = { ...JSON.parse(h.head), generation: 111 };
     writeFileSync(join(h.folder, h.headPath), JSON.stringify(doc));
@@ -772,7 +750,7 @@ describe("sends while a chat catches up", () => {
     for (const [path, data] of heads) put(path, data);
     put(`${folder}/bot/thread/peer/seg-${first}-${last}.json.gz`, gzipSync(JSON.stringify(part(1, first - 1, last, changed))));
     await h.sync.pull("thread");
-    if (restart === "after") h = await boot(true, localTransport);
+    if (restart === "after") h = await boot(true);
     const { syncHold } = await import("./sync-hold.ts");
     const ids = { profileDeviceId: "local", writerId: h.own, memoryDeviceId: "a".repeat(12) };
     const listed = () => [...heads].filter(([path]) => listing === "listed" || path !== copy);

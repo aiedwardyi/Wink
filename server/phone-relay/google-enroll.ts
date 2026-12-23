@@ -22,6 +22,7 @@ export type GoogleJoinResult = { ok: true } | { ok: false; error: GoogleJoinErro
 
 export interface GoogleEnrollOptions {
   dataDir: string;
+  ticketDir?: string;
   base: string;
   /** This PC's Google sign-in. */
   sub(): string | null | undefined;
@@ -91,7 +92,7 @@ export async function enrollWithGoogle(options: GoogleEnrollOptions, deps: Googl
   if (ticketIssue) return refused("enroll-failed", `relay sent an unusable ticket: ${ticketIssue}`);
   const accountIssue = accountProblem(parsed.data.account, identity, googleSubHash(sub), now());
   if (accountIssue) return refused("enroll-failed", `relay sent an unusable account ticket: ${accountIssue}`);
-  writeTicket(options.dataDir, parsed.data.ticket);
-  writeAccount(options.dataDir, parsed.data.account);
+  writeTicket(options.ticketDir ?? options.dataDir, parsed.data.ticket);
+  writeAccount(options.ticketDir ?? options.dataDir, parsed.data.account);
   return { ok: true };
 }

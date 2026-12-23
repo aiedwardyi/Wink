@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
 import * as usageStats from "@/lib/usage-stats";
+import { StoreProvider } from "@/state/store";
 import { AboutYouCard, resetImportDraftForTest } from "./AboutYouCard";
 
 const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
@@ -31,6 +32,7 @@ describe("About You card", () => {
       return Response.json({ error: `no route ${path}` }, { status: 404 });
     });
     vi.stubGlobal("fetch", request);
+    vi.stubGlobal("EventSource", class { close() {} });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     localStorage.setItem("omb-locale", "en");
@@ -45,7 +47,19 @@ describe("About You card", () => {
     vi.unstubAllGlobals();
   });
 
-  const render = () => act(async () => root.render(createElement(I18nProvider, null, createElement(AboutYouCard))));
+  const render = () => act(async () => root.render(createElement(I18nProvider, null,
+    createElement(StoreProvider, null, createElement(AboutYouCard)),
+  )));
+  /** Opens the card once its PC is connected: a failed read is then a failure, not a PC that is away. */
+  const renderConnected = async () => {
+    vi.stubGlobal("EventSource", class {
+      onopen?: () => void;
+      constructor() { queueMicrotask(() => this.onopen?.()); }
+      close() {}
+    });
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, null))));
+    await render();
+  };
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
 
@@ -69,6 +83,8 @@ describe("About You card", () => {
     });
     await render();
     const row = () => host.querySelector("[data-local-notes]")!;
+    expect(host.querySelectorAll("[data-local-notes]")).toHaveLength(1);
+    expect(row().closest("[data-import-card]")).not.toBeNull();
     expect(row().textContent).toContain("Found notes from Claude Code on this PC");
     expect(request.mock.calls.filter(([, init]) => init?.method)).toEqual([]);
     expect(row().textContent).not.toContain("data scientist");
@@ -159,7 +175,7 @@ describe("About You card", () => {
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(track).not.toHaveBeenCalled();
-    await click("Add to Memory");
+    await click("Add to memory");
     expect(track).toHaveBeenCalledExactlyOnceWith("memory.import");
     track.mockRestore();
   });
@@ -170,7 +186,7 @@ describe("About You card", () => {
     const base = request.getMockImplementation()!;
     request.mockImplementation(async (path: string, init?: RequestInit) =>
       down && path === "/api/about-you" && !init?.method ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
-    await render();
+    await renderConnected();
     expect(host.textContent).toContain("Couldn't load your memories.");
     expect(host.textContent).not.toContain("Bring what ChatGPT");
     down = false;
@@ -184,18 +200,22 @@ describe("About You card", () => {
     let lists = 0;
     request.mockImplementation(async (path: string, init?: RequestInit) =>
       path === "/api/about-you" && !init?.method && !lists++ ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
-    await render();
+    await renderConnected();
     expect(host.textContent).toContain("Couldn't load your memories.");
     await act(async () => {
       const box = host.querySelector("textarea")!;
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Speaks Korean and English.\nSource: ChatGPT");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click("Add to Memory");
+    await click("Add to memory");
     expect(host.querySelector("[data-about-you-source]")).not.toBeNull();
+    await click("View in Settings");
+    expect(host.querySelector("[data-about-you-source] li")?.textContent).toBe(sources[0].facts[0]);
     await click("Remove");
     await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((node) => node.textContent === "Remove")!.click());
     expect(host.querySelector("[data-about-you-source]")).toBeNull();
+    expect(host.querySelector("[data-import-saved]")).toBeNull();
+    expect(host.querySelector("[data-import-card] textarea")).not.toBeNull();
     expect(host.textContent).not.toContain("Couldn't load your memories.");
   });
 
@@ -218,9 +238,12 @@ describe("About You card", () => {
 
   it("copies the prompt, then adds one paste for every bot with no bot to pick", async () => {
     await render();
-    expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
-    expect(host.textContent).not.toContain("Import Memory");
-    expect(button("Add to Memory").disabled).toBe(true);
+    expect(host.querySelectorAll("textarea")).toHaveLength(1);
+    expect(host.querySelector("[data-import-card] textarea")).not.toBeNull();
+    expect(button("Add to memory").disabled).toBe(true);
+    expect(button("Paste")).toBeDefined();
+    expect(button("Copy Prompt")).toBeUndefined();
+    await click("See the prompt");
     expect(host.textContent).toContain("I'm moving to a new AI assistant called Wink.");
     expect(host.textContent).not.toContain("Copy Prompt");
     await click("Copy Prompt");
@@ -232,23 +255,26 @@ describe("About You card", () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- The user is Dana Park; call her Dana.\nSource: ChatGPT");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click("Add to Memory");
+    expect(button("Only this bot")).toBeUndefined();
+    await click("Add to memory");
     const post = request.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(post[0]).toBe("/api/about-you");
     expect(JSON.parse(String(post[1].body))).toEqual({ text: "- The user is Dana Park; call her Dana.\nSource: ChatGPT" });
     expect(host.textContent).not.toContain("Bring what ChatGPT");
-    const done = host.querySelector('[role="status"]')!;
-    expect(done.textContent).toBe("Successfully added memory from ChatGPT!");
-    expect(done.classList.contains("text-success")).toBe(true);
-    expect(host.textContent).not.toMatch(/Added \d+ new|Nothing new|look like passwords|Keep/);
+    const done = host.querySelector("[data-import-saved]")!;
+    expect(done.textContent).toContain("Added 2 facts from ChatGPT · All my bots");
+    expect(done.textContent).toContain("Left out 1 that looked like passwords or keys.");
     expect(host.querySelector("[data-import-skipped]")).toBeNull();
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPTImported Nov 30");
     expect(host.querySelector("textarea")).toBeNull();
-    expect(button("Add More")).toBeDefined();
+    await click("Add another AI");
+    expect(host.querySelector("textarea")?.value).toBe("");
+    expect(host.querySelector("[data-about-you-source]")).not.toBeNull();
   });
 
   it("keeps the copy tap area real and shows focus only for the keyboard", async () => {
     await render();
+    await click("See the prompt");
     const copy = button("Copy Prompt");
     expect(copy.className).toContain("[@media(pointer:coarse)]:after:content-['']");
     expect(copy.classList.contains("hover:bg-raised-hover")).toBe(true);
@@ -260,6 +286,7 @@ describe("About You card", () => {
 
   it("shows the whole prompt in a box that grows to fit it, with no scrollbar, on a distinct surface", async () => {
     await render();
+    await click("See the prompt");
     const prompt = host.querySelector<HTMLElement>("[tabindex='0']")!;
     expect(prompt.textContent).toBe(en["aboutYou.prompt"]);
     expect(prompt.className).not.toMatch(/(^|\s)(max-)?h-/);
@@ -299,7 +326,7 @@ describe("About You card", () => {
       saved = sources;
       throw new TypeError("Failed to fetch");
     });
-    await click("Add to Memory");
+    await click("Add to memory");
     expect(host.querySelector('[role="status"]')?.textContent).toBe("Couldn't confirm the save. Check the list before adding it again.");
     expect(host.textContent).not.toContain("Nothing was changed");
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
@@ -316,7 +343,7 @@ describe("About You card", () => {
     });
     await render();
     await type("- The user is Dana Park; call her Dana.");
-    await click("Add to Memory");
+    await click("Add to memory");
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
     await first.release();
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
@@ -331,13 +358,13 @@ describe("About You card", () => {
     });
     await render();
     await type("- The user is Dana Park; call her Dana.");
-    await click("Add to Memory");
+    await click("Add to memory");
     expect(host.querySelector("textarea")!.disabled).toBe(true);
     await act(async () => root.unmount());
     root = createRoot(host);
     await render();
     expect(host.querySelector("textarea")!.disabled).toBe(true);
-    expect(button("Add to Memory").disabled).toBe(true);
+    expect(button("Add to memory").disabled).toBe(true);
     await post.release();
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
     expect(host.querySelector("textarea")?.value).toBe("");
@@ -360,20 +387,21 @@ describe("About You card", () => {
     await click("Remove");
     await act(async () => inDialog("Remove").click());
     expect(deleted()).toBe(true);
-    expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
+    expect(host.querySelector("[data-about-you-source]")).toBeNull();
+    expect(host.querySelector("[data-import-card] textarea")).not.toBeNull();
   });
 
-  it("a paste with nothing to import is not called a success, and skipped lines are not listed", async () => {
+  it("a paste with no facts is not called a success", async () => {
     request.mockImplementation(async (_path: string, init?: RequestInit) => init?.method === "POST"
-      ? Response.json({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 1, flagged: ["Office door PIN: 4417"], sources: [] })
+      ? Response.json({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 0, flagged: [], sources: [] })
       : Response.json({ sources: [] }));
     await render();
-    await type("- Office door PIN: 4417\nSource: ChatGPT");
-    await click("Add to Memory");
+    await type("Source: ChatGPT");
+    await click("Add to memory");
     const note = host.querySelector('[role="status"]')!;
     expect(note.textContent).toBe("No facts found in that reply.");
     expect(note.classList.contains("text-success")).toBe(false);
-    expect(host.textContent).not.toContain("4417");
+    expect(host.querySelector("[data-import-saved]")).toBeNull();
   });
 
   it("a paste that adds nothing new says so instead of calling it a success", async () => {
@@ -381,9 +409,9 @@ describe("About You card", () => {
       ? Response.json({ source: "ChatGPT", found: 2, added: 0, duplicates: 2, hidden: 0, flagged: [], sources })
       : Response.json({ sources }));
     await render();
-    await click("Add More");
+    expect(button("Add More")).toBeUndefined();
     await type("- The user is Dana Park; call her Dana.\n- Speaks Korean and English.\nSource: ChatGPT");
-    await click("Add to Memory");
+    await click("Add to memory");
     const note = host.querySelector('[role="status"]')!;
     expect(note.textContent).toBe("Nothing new. It was all saved already.");
     expect(note.classList.contains("text-success")).toBe(false);
@@ -394,7 +422,7 @@ describe("About You card", () => {
     await render();
     await type("- The user is Dana Park; call her Dana.\nSource: ChatGPT");
     await click("메모리에 추가");
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("ChatGPT에서 메모리를 가져왔어요!");
+    expect(host.querySelector("[data-import-saved]")?.textContent).toContain("ChatGPT에서 2개 추가 · 모든 봇");
     expect(host.textContent).toContain("가져온 메모리");
   });
 

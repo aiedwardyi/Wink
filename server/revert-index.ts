@@ -104,7 +104,7 @@ const revertId = (revert: Revert) => revert.pr ? `#${revert.pr}` : revert.sha.sl
 export function revertHoldText(card: string, { file, revert }: RevertHit): string {
   const undid = revert.undid.prs.length ? revert.undid.prs.map((pr) => `#${pr}`).join(", ") : revert.undid.shas.map((sha) => sha.slice(0, 9)).join(", ");
   const what = undid ? `it undid ${undid}${revert.undid.subject ? ` "${clip(revert.undid.subject)}"` : ""}` : "see what it undid";
-  return `Held (look first): ${card} names ${file}, which revert ${revertId(revert)} (${new Date(revert.at).toISOString().slice(5, 10)}) changed; ${what}. Read both, then add a "Look-first:" line in the card saying how this card differs. Then send the spawn again.`;
+  return `Held (look first): ${card} names ${file}, which revert ${revertId(revert)} (${new Date(revert.at).toISOString().slice(5, 10)}) changed; ${what}. Read both, then add a "Look-first:" line under ## Already built saying how this card differs. Then send the spawn again.`;
 }
 
 /** The ndjson row a would-hold logs. */

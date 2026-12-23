@@ -1,0 +1,145 @@
+import { messageDatabase } from "./message-db.ts";
+import type { HelperActivity } from "../shared/helper-job.ts";
+import type { Message, Store } from "./store.ts";
+import { paneLaunch } from "./worker-permissions.ts";
+import type { PaneCounts } from "./terminal-snapshot.ts";
+import type { PaneRequest } from "./worker-panes.ts";
+import type { WorkerTurnResolver } from "./worker-turn.ts";
+
+interface PaneDeps {
+  store?: Pick<Store, "activeLeaf" | "patchRow">;
+  caller(token: string): { botId: string; threadId: string; webhook?: true } | undefined;
+  resolve: WorkerTurnResolver;
+  room(slot: string): string;
+  ask?(slot: string): string | undefined;
+  /** Whether someone else had a part in the bot's turn in this chat. */
+  guest?(botId: string, room: string): boolean;
+  /** Whether this turn runs on the owner's own request. */
+  asked?(botId: string, slot: string): boolean;
+  /** Whether only the owner is behind this turn. */
+  asOwner?(botId: string, slot: string): boolean;
+}
+
+function database() {
+  const db = messageDatabase();
+  db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
+  db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS owner_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
+  return db;
+}
+
+/** Whether someone else's turn gave any of these panes work since its last report. */
+export function guestPanes(bot: string, panes: readonly string[]): boolean {
+  const query = database().prepare("SELECT 1 FROM guest_panes WHERE pane = ? AND bot = ?");
+  return panes.some((pane) => query.get(pane, bot));
+}
+
+/** Whether only the owner's own requests ever gave these panes work. A pane without a row doesn't count. */
+export function ownPanes(bot: string, panes: readonly string[]): boolean {
+  const query = database().prepare("SELECT 1 FROM own_panes WHERE pane = ? AND bot = ?");
+  return panes.every((pane) => query.get(pane, bot));
+}
+
+/** Whether each of these notes comes from a helper only the owner's own turns ever gave work. */
+export function ownerNotes(bot: string, notes: readonly (Pick<Message, "workerSessionId"> | undefined)[]): boolean {
+  const query = database().prepare("SELECT 1 FROM owner_panes WHERE pane = ? AND bot = ?");
+  return notes.every((note) => note?.workerSessionId && query.get(note.workerSessionId, bot));
+}
+
+export function panesReported(bot: string, panes: readonly string[], before: number) {
+  const query = database().prepare("DELETE FROM guest_panes WHERE pane = ? AND bot = ? AND at <= ?");
+  for (const pane of panes) query.run(pane, bot, before);
+}
+
+export function webhookPane(bot: string, pane: string): boolean {
+  return Boolean(database().prepare("SELECT 1 FROM webhook_panes WHERE pane = ? AND bot = ?").get(pane, bot));
+}
+
+export function paneOrigin(bot: string, pane: string): string | undefined {
+  return database().prepare("SELECT thread FROM pane_origins WHERE pane = ? AND bot = ?").get(pane, bot)?.thread as string | undefined;
+}
+
+type InRoom = (bot: string, thread: string) => boolean;
+
+/** The group a pane works for. Once the group is gone or its bot left, the pane's news goes to the bot's open chat, like any other pane's. */
+export function paneRoom(bot: string, pane: string, inRoom: InRoom): string | undefined {
+  const origin = paneOrigin(bot, pane);
+  return origin !== undefined && inRoom(bot, origin) ? origin : undefined;
+}
+
+export function chatPanes(body: PaneCounts | { error: string }, current: (botId: string) => string | undefined, inRoom: InRoom) {
+  if (!("sessions" in body) || !body.sessions) return body;
+  const counts: Record<string, number> = {};
+  const panes: Record<string, string[]> = {};
+  const threads: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> = {};
+  for (const [bot, labels] of Object.entries(body.panes)) {
+    const personal = current(bot);
+    const ids = body.sessions[bot];
+    if (ids?.length !== labels.length) continue;
+    ids.forEach((sessionId, index) => {
+      const thread = paneRoom(bot, sessionId, inRoom) ?? personal;
+      if (thread && thread === personal) counts[bot] = (panes[bot] ??= []).push(labels[index]);
+      if (thread) (threads[thread] ??= []).push({ sessionId, label: labels[index], ...(thread !== personal && { botId: bot }), script: body.scripts?.[sessionId] });
+    });
+  }
+  return { counts, panes, threads };
+}
+
+export function paneAsk(bot: string, pane: string): string | undefined {
+  const value = database().prepare("SELECT ask FROM pane_origins WHERE pane = ? AND bot = ?").get(pane, bot)?.ask;
+  return typeof value === "string" ? value : undefined;
+}
+
+export function createPaneOwners(deps: PaneDeps) {
+  const writers = new Map<string, string>();
+  function remember(bot: string, pane: string, thread: string, ask?: string, webhook = false) {
+    if (webhook) database().prepare("INSERT OR IGNORE INTO webhook_panes VALUES (?, ?)").run(pane, bot);
+    database().prepare("INSERT OR IGNORE INTO pane_origins VALUES (?, ?, ?, ?)").run(pane, bot, thread, ask ?? null);
+  }
+  function activity(bot: string, pane: string, next: HelperActivity) {
+    const thread = paneOrigin(bot, pane);
+    if (!thread || !deps.store) return;
+    const launch = paneLaunch(thread, deps.store.activeLeaf(thread), pane);
+    if (!launch) return;
+    const prior = launch.workerActivity;
+    if (prior && (prior.at > next.at || (prior.state === next.state && (prior.recorded || !next.recorded)) || prior.state === "done" || prior.state === "failed")) return;
+    deps.store.patchRow(thread, launch.id, { workerActivity: next });
+  }
+  return {
+    activity,
+    claim({ botId, paneId, caller, recoveredFrom, opening, activity: update }: PaneRequest) {
+      if (update) {
+        activity(botId, paneId, update);
+        return;
+      }
+      if (recoveredFrom) {
+        const origin = paneOrigin(botId, recoveredFrom);
+        if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
+        database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
+        for (const table of ["own_panes", "owner_panes"]) database().prepare(`INSERT OR REPLACE INTO ${table} SELECT ?, bot FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, recoveredFrom, botId);
+        return;
+      }
+      const source = caller && deps.caller(caller);
+      const turn = source && source.botId === botId && deps.resolve(botId, source.threadId);
+      if (!source || !turn || turn.readOnly) throw new Error("This chat has no active terminal turn.");
+      const owner = writers.get(paneId);
+      if (owner && owner !== source.threadId) throw new Error("Your other chat is using this pane, so you can only read it until that turn finishes.");
+      const room = deps.room(source.threadId);
+      const guest = deps.guest?.(botId, room);
+      const own = deps.asked?.(botId, source.threadId) && !guest && !source.webhook;
+      for (const [table, holds] of [["own_panes", own], ["owner_panes", own && deps.asOwner?.(botId, source.threadId)]] as const) {
+        if (!holds) database().prepare(`DELETE FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, botId);
+        else if (!paneOrigin(botId, paneId)) database().prepare(`INSERT OR IGNORE INTO ${table} VALUES (?, ?)`).run(paneId, botId);
+      }
+      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, room, deps.ask?.(source.threadId), source.webhook);
+      if (guest) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
+      writers.set(paneId, source.threadId);
+      return source.threadId;
+    },
+    settled(threadId: string) {
+      for (const [pane, writer] of writers) if (writer === threadId) writers.delete(pane);
+    },
+  };
+}

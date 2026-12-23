@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale, useI18n, type Translate } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
-import { clearReplyDraft, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
+import { clearReplyDraft, setMentionPicks, unconfirmedSends, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
@@ -19,7 +19,10 @@ import { roomResponder } from "../../shared/room-routing";
 import type { Bot } from "@/state/store-types";
 
 const joined = vi.hoisted(() => ({ view: null as (JoinedView & { entries: [] }) | null, dispatched: [] as unknown[] }));
-vi.mock("@/lib/joined-rooms", () => ({ useJoinedRoom: () => joined.view }));
+vi.mock("@/lib/joined-rooms", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/joined-rooms")>()),
+  useJoinedRoom: () => joined.view,
+}));
 vi.mock("@/lib/room-files-state", () => ({ useRoomFilesState: () => ({ deleted: [], error: null }) }));
 vi.mock("@/lib/room-translate", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/room-translate")>(),
@@ -105,7 +108,7 @@ it.each([
   expect(host.querySelector("[data-my-bot-turn]")).toBeNull();
 });
 
-it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work which host bots a line wakes, before Send", async (locale) => {
+it.each(["en", "ko"] as const)("tells a %s teammate which host bots only answer them when a line wakes, before Send", async (locale) => {
   applyLocale(locale);
   const teamBots = [{ id: "tb1", name: "Sora Coder", color: "blue", owner: "p2" }];
   joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }, { id: "p2", name: "Sora" }], bots: [{ id: "b1", name: "Wink", color: "blue" }, { id: "b2", name: "Pip", color: "teal" }], teamBots, answers: { kind: "member", botId: "b2" } };
@@ -113,7 +116,7 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
   expect(hint()).toBeNull();
   await type("@Wink fix the login page");
-  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink 봇은 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
+  expect(hint()).toBe(locale === "en" ? "Wink can read and answer you." : "Wink 봇은 읽고 답할 수 있어요.");
   await type("what's left?");
   expect(hint()).toContain("Pip");
   await type("@Sora lunch?");
@@ -124,6 +127,29 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   await render("joined");
   await type("@Wink fix the login page");
   expect(hint()).toBeNull();
+  // a newer host: one bot shared, the other not
+  Object.assign(joined.view!.state!, { workers: [], bots: [{ id: "b1", name: "Wink", color: "blue", shared: true }, { id: "b2", name: "Pip", color: "teal" }] });
+  await render("joined");
+  await type("@Wink fix the login page now");
+  expect(hint()).toBeNull();
+  await type("@Pip fix it");
+  expect(hint()).toBe(locale === "en" ? "Pip can read and answer you. Hana can share it so it can do more." : "Pip 봇은 읽고 답할 수 있어요. Hana 님이 봇을 모두와 함께 쓰면 더 맡길 수 있어요.");
+  joined.view!.state!.bots![0]!.shared = false;
+  await render("joined");
+  await type("@Wink @Pip fix it");
+  expect(hint()).toBe(locale === "en" ? "Wink, Pip can read and answer you. Hana can share them so they can do more." : "Wink, Pip 봇은 읽고 답할 수 있어요. Hana 님이 봇을 모두와 함께 쓰면 더 맡길 수 있어요.");
+});
+
+it("offers Share with everyone on a question about my own bot beside an older host", async () => {
+  joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }], bots: [], teamBots: [{ id: "tb1", name: "Scout", color: "blue", owner: "p1" }] };
+  joined.view!.myBots = [{ id: "tb1", botId: "b1" }];
+  joined.view!.ownerAsks = [{ id: "ask", botId: "tb1", person: { id: "host", name: "Hana" }, text: "When is lunch?" }];
+  const choices = () => [...host.querySelectorAll('[role="region"][data-pending-question] button')].map((button) => button.textContent).filter(Boolean);
+  await render("joined");
+  expect(choices()).toEqual(["Allow once", "Share with everyone", "Don't allow"]);
+  joined.view!.me.host = true;
+  await render("joined");
+  expect(choices()).toEqual(["Allow once", "Don't allow"]);
 });
 
 it("counts a sent @mention of a room bot as mention.use", async () => {
@@ -142,8 +168,19 @@ it("tells a teammate what they can do here until they say something", async () =
   const can = () => host.querySelector("[data-room-can]")?.textContent ?? null;
   joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
   await render("joined");
-  expect(can()).toBe('You can talk with everyone here. Hana\'s bots read and answer you until Hana turns on "Can make bots work" for you.');
+  expect(can()).toBe("You can talk with everyone here. Hana's bots read and answer you until Hana shares them with everyone.");
   joined.view!.state!.people[0] = { id: "p1", name: "Mina", works: true };
+  await render("joined");
+  expect(can()).toBe("You can talk with everyone here and ask Hana's bots to work.");
+  const three = (...shared: boolean[]) => ({ workers: [], bots: ["Wink", "Pip", "Rag"].map((name, at) => ({ id: name, name, color: "blue", shared: shared[at] })) });
+  Object.assign(joined.view!.state!, three(true, false, true));
+  await render("joined");
+  expect(can()).toBe("You can talk with everyone here and ask Wink and Rag to work.");
+  applyLocale("ko");
+  await render("joined");
+  expect(can()).toBe("여기 있는 모두와 이야기하고 Wink 및 Rag 봇에게 일을 맡길 수 있어요.");
+  applyLocale("en");
+  Object.assign(joined.view!.state!, three(true, true, true));
   await render("joined");
   expect(can()).toBe("You can talk with everyone here and ask Hana's bots to work.");
   Object.assign(joined.view!, { entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "person", id: "p1", name: "Mina" }, text: "hi all" }] });
@@ -197,7 +234,7 @@ describe("room file drop", () => {
     await render();
     await drag("drop", [file("program.exe", "application/octet-stream")]);
     await send();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Only pictures, video, audio, PDF, zip, Office and text files can be shared.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Only JPG, PNG, GIF and WebP pictures, MP4, MOV and WebM video, MP3, WAV and M4A sound, PDF, zip, Office and text files can be shared.");
     expect(host.textContent).toContain("program.exe");
     expect(fetch).toHaveBeenCalledOnce();
   });
@@ -212,6 +249,17 @@ describe("room file drop", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Up to 50 files per message.");
     expect(host.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([["host", "blank.txt is empty.", "en"], ["joined", "blank.txt 파일이 비어 있어요.", "ko"]] as const)("says a file is empty to the %s side and keeps the others", async (side, line, locale) => {
+    applyLocale(locale);
+    await render(side);
+    await drag("drop", [new File([], "blank.txt"), file("notes.txt")]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(line);
+    expect(host.textContent).toContain("notes.txt");
+    await type("here");
+    await send();
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => String(path).split("?")[0].split("/").at(-1))).toEqual(["files", "send"]);
   });
 
   it.each(["en", "ko"] as const)("keeps the %s highlight across nested enters and clears it on drop", async (locale) => {
@@ -483,7 +531,9 @@ describe("room mentions", () => {
   });
 
   it("offers teammate bots in a host room with no local bots", async () => {
-    await act(async () => root.render(createElement(TeamRoomView, { group: { ...group, room: { people: peers, teamBots } } as TeamRoom })));
+    // SAFETY: `group` is already a TeamRoom; only its room is replaced, with the fields the view reads.
+    const hosted = { ...group, room: { people: peers, teamBots, online: ["p2"] } } as TeamRoom;
+    await act(async () => root.render(createElement(TeamRoomView, { group: hosted })));
     expect((await openMentions()).map((option) => option.textContent)).toEqual(["Sora Coder · Sora'sAgent", "SoraPerson"]);
   });
 
@@ -588,7 +638,7 @@ describe("room focus", () => {
     joined.view!.status = "left";
     (joined.view as JoinedView).gone = true;
     await render("joined");
-    expect(host.textContent).toContain(locale === "en" ? "This group is gone." : "없어진 그룹이에요.");
+    expect(host.textContent).toContain(locale === "en" ? "This group was closed." : "이 그룹은 닫혔어요.");
   });
 
   it("leaves the phone keyboard closed and handles a left room", async () => {
@@ -747,16 +797,16 @@ describe("room box is the 1:1 box", () => {
 });
 
 describe("room header", () => {
-  const labels = () => [...host.querySelector("main")!.firstElementChild!.querySelectorAll("button")].map((each) => each.getAttribute("aria-label"));
+  const labels = () => [...host.querySelector("main > :not([data-chat-scene])")!.querySelectorAll("button")].map((each) => each.getAttribute("aria-label"));
 
-  it("keeps only the name, the bell and the side pane, side pane last", async () => {
+  it("keeps only the name and the side pane, side pane last", async () => {
     await render();
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Side pane"]);
   });
 
-  it("gives a joined room its name, bell and side pane", async () => {
+  it("gives a joined room its name and side pane", async () => {
     await render("joined");
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Side pane"]);
   });
 
   it("opens Room details from the name", async () => {
@@ -830,6 +880,22 @@ describe("room reply target", () => {
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     (joined.view as unknown as { entries: unknown[] }).entries = [entry];
+  });
+
+  it("keeps a guest message with its quote and picks until accepted", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    await render("joined");
+    await pick();
+    await type("@Mina answer");
+    setMentionPicks("joined:r9", ["p2"], box().value);
+    await send();
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]?.body));
+    const held = unconfirmedSends();
+    expect(box().value).toBe("");
+    await act(async () => finish(reply({ ok: true })));
+    expect(held).toMatchObject([{ draftId: "joined:r9", send: { text: "@Mina answer", replyToId: "e1", mentionIds: ["p2"], sendId: body.sendId } }]);
+    expect(unconfirmedSends()).toEqual([]);
   });
 
   it("keeps the chip on Escape, like a 1:1 chat", async () => {

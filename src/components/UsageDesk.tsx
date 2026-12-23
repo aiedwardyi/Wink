@@ -24,6 +24,7 @@ import { useStore } from "@/state/store";
 import { setUsageMode, useUsageMode } from "@/lib/usage-preferences";
 import { ordered, reorderable, useUsageDrag } from "@/lib/use-usage-drag";
 import { useUsageSwitch } from "@/lib/use-usage-switch";
+import { UsageUpdateAction } from "./AiUpdates";
 import { EngineSignIn } from "./EngineSetup";
 import { Fold } from "./Fold";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -42,6 +43,8 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const ENGINE_NAME: Record<string, string> = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" };
 export const ENGINE_DRIVER: Record<string, string> = { claude: "claudeAgent", codex: "codex", grok: "grokAgent", gemini: "geminiAgent", muse: "museAgent" };
+/** Update lookup only: Gemini's AI reports as antigravityAgent; the logo above stays ENGINE_DRIVER's. */
+const ENGINE_UPDATE_DRIVER: typeof ENGINE_DRIVER = { ...ENGINE_DRIVER, gemini: "antigravityAgent" };
 const TONE_TEXT: Record<ChartTone, string> = { ok: "text-ink", warn: "text-warning", out: "text-danger" };
 export const engineName = (engine: string) => ENGINE_NAME[engine] ?? engine;
 
@@ -247,20 +250,23 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   if (account.signIn === "signed-out" && instance && (settings || !accountReady(instance))) control = <div className="min-w-0 [grid-area:1/2] has-[span]:[grid-area:2/1/auto/-1] has-[span]:justify-self-end"><EngineSignIn instance={instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName={cn(spot, BUTTON)} /></div>;
   else if (account.signIn === "signed-out") control = <button type="button" data-sign-in="" onClick={signIn} className={cn(spot, BUTTON)}>{t("engines.signIn")}</button>;
   else if (account.signIn === "verify" && account.verifyUrl) control = <button type="button" data-verify="" onClick={() => openOutside(account.verifyUrl!)} className={cn(spot, BUTTON)}>{t("usage.desk.verifyButton")}</button>;
-  else if (account.signIn === "ready" && checked && !account.codexPromo) control = <span data-main-check="" className={cn(spot, "border-transparent text-accent-text")}>{t("accounts.main")}</span>;
-  else if (account.signIn === "ready" && !account.credit && !account.codexPromo) control = (
+  else if (account.signIn === "ready" && !checked && !account.credit && !account.codexPromo) control = (
     <button type="button" data-use="" aria-label={switching ? undefined : t("usage.desk.useAria", { name: account.name })}
       aria-busy={switching || undefined} aria-disabled={Boolean(pending) || undefined}
       onClick={() => requestMain(engine.base, account.id, reloadInstances)} className={cn(spot, BUTTON)}>
       {switching ? t("usage.desk.switching") : t("usage.desk.use")}
     </button>
   );
+  if (checked) {
+    const main = <span data-main-check="" className={cn(spot, "border-transparent text-accent-text")}>{t("accounts.main")}</span>;
+    control = control ? <div className="flex min-w-0 items-center gap-1 [grid-area:1/2] has-[[data-sign-in-open]]:[grid-area:2/1/auto/-1] has-[[data-sign-in-open]]:justify-end">{main}{control}</div> : main;
+  }
   return (
     <div data-account-row={account.id} data-usage-switched={highlight || undefined} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: account.name })))}
       className={cn(ACCOUNT_ROW, !reorder && "outline-none")}>
       <div data-account-head="" className="usage-account-head">
         <div className="usage-account-identity min-w-0">
-          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok"].includes(engine.engine)} emailName={emailName} />}
+          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok", "gemini"].includes(engine.engine)} emailName={emailName} />}
           {email && <span data-account-email="" className="usage-email">{email}</span>}
         </div>
         {control}
@@ -432,6 +438,7 @@ function EngineSection({ engine, board, state, stacked, terminal, clock, label, 
         <span data-engine-name="" className="min-w-0 truncate">{label}</span>
         <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className={cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", folded && "-rotate-90")} />
       </button>
+      <UsageUpdateAction kind={ENGINE_UPDATE_DRIVER[engine.engine] ?? engine.engine} />
       {folded ? main && <FoldSummary engine={engine} account={main} clock={clock} /> : arrows && <span className="ml-auto flex shrink-0">{arrows}</span>}
     </div>
   );

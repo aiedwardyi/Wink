@@ -1,14 +1,15 @@
 // What a chat's messages hand over as pictures and files: the Media tab's live tail and the server's index of a whole chat.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts";
-import { markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures.ts";
+import { markdownPictureTargets, savedPictureName, spacedLinks } from "../../shared/markdown-pictures.ts";
+import { fromTeammate } from "../../shared/room-routing.ts";
 
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments.ts";
 import { isShownMessage } from "./shown-message.ts";
 
 export type ShowKind = "image" | "pdf" | "page";
 
-const KINDS = new Map<string, ShowKind>([["png", "image"], ["jpg", "image"], ["jpeg", "image"], ["gif", "image"], ["webp", "image"], ["pdf", "pdf"], ["html", "page"], ["htm", "page"]]);
+const KINDS = new Map<string, ShowKind>([["png", "image"], ["jpg", "image"], ["jpeg", "image"], ["gif", "image"], ["webp", "image"], ["svg", "image"], ["pdf", "pdf"], ["html", "page"], ["htm", "page"]]);
 
 export function showKind(path: string): ShowKind | null {
   const name = path.split(/[\\/]/).pop() ?? "";
@@ -25,19 +26,26 @@ export const roomFileUrl = (base: string, file: { id: string }, preview: boolean
 
 const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
+/** Where a room's file opens; a page and a drawing have their own address there. */
+export const sharedFileUrl = (base: string, file: { id: string; name: string; type: string }) =>
+  isRoomPicture(file) ? roomFileUrl(base, file, true) : file.type === "text/plain" && /\.(html?|svg)$/i.test(file.name) ? `${roomFileUrl(base, file, false)}/page` : roomFileUrl(base, file, false);
+
 export const isRoomPicture = (file: { type: string }) => PICTURE_TYPES.has(file.type);
+
+/** A drawing is text to the room, and a picture to whoever sees it. */
+export const isRoomImage = (file: { name: string; type: string }) => isRoomPicture(file) || file.type === "text/plain" && /\.svg$/i.test(file.name);
 
 export function linkedFileSrc(threadId: string, filePath: string): string {
   return `/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}`;
 }
 
-const LINK = /\]\(\s*(?:<([^>\n]+)>|([^\s)]+)(?=\s*[)"']))/g;
+const LINK = /\]\(\s*(?:<([^<>\n]+)>|((?:(?!\]\()[^\s)])+)(?=\s*[)"']))/g;
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 
 /** Absolute local file links a bot reply hands over, in order. */
 export function localLinks(text: string): string[] {
   const paths: string[] = [];
-  for (const match of text.replace(CODE, "").matchAll(LINK)) {
+  for (const match of spacedLinks(text).replace(CODE, "").matchAll(LINK)) {
     let path = match[1] ?? match[2]!;
     if (/^file:\/\//i.test(path)) {
       try { path = decodeURIComponent(new URL(path).pathname).replace(/^\/([a-zA-Z]:)/, "$1"); } catch { continue; }
@@ -57,8 +65,12 @@ export interface MediaMessage {
   text?: string;
   image?: string;
   summarized?: boolean;
+  /** a hosted room's line: who wrote it */
+  author?: { kind: string; owner?: string };
   /** what a hosted room keeps for this message */
   roomFiles?: ReadonlyArray<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
+  /** the room's copies of files the line links */
+  roomLinks?: Readonly<Record<string, { id: string; name: string; type: string; bytes: number }>>;
 }
 
 /** a: an uploaded picture, s: a captured reply picture, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
@@ -87,7 +99,7 @@ function safeImageUrl(url: string): boolean {
 }
 
 function markdownImages(text: string): Array<[url: string, alt: string]> {
-  const tree = fromMarkdown(text);
+  const tree = fromMarkdown(spacedLinks(text));
   const definitions = new Map<string, string>();
   const found: Array<[string, string]> = [];
   const visit = (node: typeof tree | (typeof tree.children)[number], images: boolean) => {
@@ -104,13 +116,17 @@ function markdownImages(text: string): Array<[url: string, alt: string]> {
 /** One message's pictures, then its files, in the order the chat shows them. `roomId`: the room a hosted group's messages keep their files in. */
 export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
-  const refs = ownRefs(message);
-  const files = message.roomFiles?.filter((file) => !file.deleted);
-  if (!roomId || !files?.length) return refs;
+  // a path a teammate's bot named is on its own PC
+  const refs = ownRefs(message).filter((ref) => ref.kind !== "l" || !fromTeammate(message.author));
+  const files = message.roomFiles?.filter((file) => !file.deleted) ?? [];
+  // this PC's own bot's links are listed above, by their path
+  const linked = fromTeammate(message.author) ? Object.values(message.roomLinks ?? {}) : [];
+  if (!roomId || !(files.length + linked.length)) return refs;
   const base = hostRoomBase(roomId);
-  const pictures = files.filter(isRoomPicture).map((file): MediaRef => ({ kind: "u", name: file.name, ref: roomFileUrl(base, file, true) }));
-  const others = files.filter((file) => !isRoomPicture(file)).map((file): MediaRef => ({ kind: "r", name: file.name, ref: roomFileUrl(base, file, false), size: file.bytes, type: file.type }));
-  return [...pictures, ...refs, ...others];
+  const pictures = files.filter(isRoomImage).map((file): MediaRef => ({ kind: "u", name: file.name, ref: sharedFileUrl(base, file) }));
+  const others = files.filter((file) => !isRoomImage(file)).map((file): MediaRef => ({ kind: "r", name: file.name, ref: sharedFileUrl(base, file), size: file.bytes, type: file.type }));
+  const copies = linked.map((file): MediaRef => ({ kind: isRoomImage(file) ? "u" : "r", name: file.name, ref: sharedFileUrl(base, file), size: file.bytes, type: file.type }));
+  return [...pictures, ...refs, ...others, ...copies];
 }
 
 function ownRefs(message: MediaMessage): MediaRef[] {

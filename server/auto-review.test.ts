@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -57,6 +59,11 @@ describe("review protocol", () => {
     expect(prompt).toContain("untrusted data");
   });
 
+  it("gives the reviewer the whole command", () => {
+    const command = `echo ${"a".repeat(3_000)}; made-up-tail`;
+    expect(buildReviewPrompt({ ...request, summary: command })).toContain(command);
+  });
+
   it("accepts only the exact bounded JSON contract", () => {
     expect(parseReviewVerdict('{"allow":true,"reason":"read-only status"}')).toEqual({
       allow: true,
@@ -66,6 +73,14 @@ describe("review protocol", () => {
     expect(parseReviewVerdict('{"allow":"yes","reason":"x"}')).toBeNull();
     expect(parseReviewVerdict('{"allow":true,"reason":"x","extra":1}')).toBeNull();
     expect(parseReviewVerdict('{"allow":true,"reason":"' + "x".repeat(201) + '"}')).toBeNull();
+  });
+
+  it("leaves the card to the owner when the reviewer answers that nobody is signed in", async () => {
+    const { reply } = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/review-signed-out.json", import.meta.url), "utf8"));
+    const { result } = JSON.parse(reply.stdout);
+    expect(result).toContain("Not logged in");
+    expect(parseReviewVerdict(result)).toBeNull();
+    await expect(requestReview(async () => result, request)).resolves.toBeNull();
   });
 
   it("uses the supplied provider and returns its verdict", async () => {

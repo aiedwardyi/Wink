@@ -32,16 +32,26 @@ type Scene = {
   /** Ms to wait before asking for the next frame; none or 0 asks at once. */
   idle?(): number;
   event(event: SceneEvent): void;
+  /** Before its chat closes: let go of the layer. With `enter`, the scene can move to the next chat. */
+  leave?(): void;
+  /** `api.layer` is the next chat's now. At rest unless that chat works; false when the scene cannot draw any more. */
+  enter?(working: boolean): boolean;
   dispose(): void;
 };
 
 export type SceneModule = { pauseOnBlur: boolean; create(api: SceneApi): Scene };
+/** A chat's scene must be able to move: a scene without `leave` and `enter` would leave a bare page on every chat switch. */
+export type ChatSceneModule = { pauseOnBlur: boolean; create(api: SceneApi): Required<Pick<Scene, "leave" | "enter">> & Scene };
 
-export type SceneHost = { emit(event: SceneEvent): void; running(): boolean; stop(): void };
-
-export function sceneColumn(main: Element | null) {
-  return main?.querySelector("[data-orbit-transcript] > div, [data-scene-column]");
-}
+export type SceneHost = {
+  emit(event: SceneEvent): void;
+  running(): boolean;
+  /** Rests off screen until `enter` or `stop`; false when this scene cannot move, so it must be stopped. */
+  leave(): boolean;
+  /** Goes on in another chat's layer, drawn before that chat first paints; false when it must be stopped. */
+  enter(layer: HTMLElement, working: boolean): boolean;
+  stop(): void;
+};
 
 /** `look` carries the skin; a theme tile is its own, while rest always follows `root`. */
 export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLElement = document.documentElement, look: HTMLElement = root): SceneHost {
@@ -55,7 +65,7 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const paused = () => {
     const idle = root.getAttribute("data-orbit-idle");
-    return offscreen || idle === "hidden" || (module.pauseOnBlur && idle === "blur");
+    return offscreen || api.layer.hasAttribute("data-covered") || idle === "hidden" || (module.pauseOnBlur && idle === "blur");
   };
   const halt = () => {
     if (!on) return;
@@ -100,10 +110,9 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
     },
     rectIn(el) {
       const a = el.getBoundingClientRect();
-      const b = layer.getBoundingClientRect();
-      const frame = el.ownerDocument !== layer.ownerDocument ? el.ownerDocument.defaultView?.frameElement?.getBoundingClientRect() : undefined;
-      const x = a.left + (frame?.left ?? 0) - b.left;
-      const y = a.top + (frame?.top ?? 0) - b.top;
+      const b = api.layer.getBoundingClientRect();
+      const x = a.left - b.left;
+      const y = a.top - b.top;
       return { x, y, w: a.width, h: a.height, cx: x + a.width / 2, cy: y + a.height / 2 };
     },
     after(ms, fn) {
@@ -122,13 +131,17 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   };
   // Same frame as idle-motion's attribute write: the observer runs before the next paint.
   const idle = new MutationObserver(recheck);
-  idle.observe(root, { attributes: true, attributeFilter: ["data-orbit-idle"] });
   // A theme tile scrolled out of view draws nothing until it is back.
   const view = "IntersectionObserver" in globalThis ? new IntersectionObserver((entries) => {
     offscreen = !entries[entries.length - 1]!.isIntersecting;
     recheck();
   }) : undefined;
-  view?.observe(layer);
+  const watch = () => {
+    idle.observe(root, { attributes: true, attributeFilter: ["data-orbit-idle"] });
+    if (api.layer.hasAttribute("data-chat-scene")) idle.observe(api.layer, { attributes: true, attributeFilter: ["data-covered"] });
+    view?.observe(api.layer);
+  };
+  watch();
   const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const onMotion = () => {
     if (reducedMotion()) {
@@ -139,16 +152,35 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   };
   motion?.addEventListener?.("change", onMotion);
 
+  const rest = () => {
+    halt();
+    want = false;
+    idle.disconnect();
+    view?.disconnect();
+    for (const id of timers) clearTimeout(id);
+    timers.clear();
+  };
+
   return {
     emit: (event) => scene.event(event),
     running: () => on,
+    leave() {
+      if (!scene.leave || !scene.enter) return false;
+      rest();
+      scene.leave();
+      return true;
+    },
+    enter(next, working) {
+      next.append(...api.layer.childNodes);
+      api.layer = next;
+      offscreen = false;
+      if (!scene.enter?.(working)) return false;
+      watch();
+      return true;
+    },
     stop() {
-      halt();
-      want = false;
-      idle.disconnect();
-      view?.disconnect();
+      rest();
       motion?.removeEventListener?.("change", onMotion);
-      for (const id of timers) clearTimeout(id);
       scene.dispose();
     },
   };

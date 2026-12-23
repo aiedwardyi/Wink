@@ -3,14 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { CommsCallers } from "./comms-caller.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 
 import { RoutineManager, type RoutineManagerOptions } from "./routines.ts";
 import { cancelWake, setWake, WAKE_MAX_PENDING } from "./self-wake.ts";
-import { relayAvailable } from "./phone-relay/mode.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -26,7 +25,7 @@ function harness() {
   const file = join(dir, "routines.json");
   let now = START;
   let busy = false;
-  const fired: Array<{ botId: string; threadId: string; line: string }> = [];
+  const fired: Array<{ botId: string; threadId: string; line: string; webhook?: true }> = [];
   const emitted: any[] = [];
   const options = (): RoutineManagerOptions => ({
     file,
@@ -35,7 +34,7 @@ function harness() {
     botState: () => busy ? "busy" : "ready",
     createTask: () => ({ threadId: "detached" }),
     startTurn: async () => { throw new Error("a wake never runs detached"); },
-    startChatTurn: async (run, line) => { fired.push({ botId: run.botId, threadId: run.sourceThreadId!, line }); },
+    startChatTurn: async (run, line) => { fired.push({ botId: run.botId, threadId: run.sourceThreadId!, line, webhook: run.webhook }); },
     onRunChanged: (run) => ({ threadId: run.sourceThreadId ?? "bot-chat", messageId: `card-${run.id}` }),
   });
   let manager = new RoutineManager(options());
@@ -52,34 +51,46 @@ function harness() {
 const wake = (h: ReturnType<typeof harness>, at: string, note = "resume the deploy check", botId = "bot-1", threadId = "chat-7") =>
   setWake(h.manager, { botId, threadId, at, note }, START);
 
+type WakeBody = { fromBotId?: string; fromThreadId?: string; at?: string; note?: string; cancel?: string };
+
+function wakeRoute(h: ReturnType<typeof harness>, webhookTurn?: (threadId: string) => boolean) {
+  const callers = new CommsCallers();
+  const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
+    readOnlyTurn: () => false,
+    // SAFETY: routes.wake only calls store.bot(id) and reads bot.id.
+    store: { bot: (id: string) => ({ id }) } as Parameters<typeof createInternalRoutes>[0]["store"],
+    // SAFETY: routes.wake only checks whether connectorThread returns a truthy owner.
+    connectorThread: () => ({}) as ReturnType<Parameters<typeof createInternalRoutes>[0]["connectorThread"]>,
+    routines: h.manager,
+    resolveCommsCaller: (header: string | string[] | undefined) => {
+      const source = callers.resolve(header);
+      return source && { ...source, webhook: webhookTurn?.(source.threadId) || undefined };
+    },
+  };
+  // SAFETY: routes.wake only reads the dependencies populated above.
+  const routes = createInternalRoutes(deps as Parameters<typeof createInternalRoutes>[0]);
+  return async (botId: string, threadId: string, body: WakeBody) => {
+    // SAFETY: routes.wake only reads headers and data/end events from the request stream.
+    const req = new EventEmitter() as IncomingMessage;
+    req.headers = { authorization: `Bearer ${callers.token(botId, threadId)}` };
+    let out = "";
+    const response: Partial<ServerResponse> = {
+      writeHead() { return res; },
+      getHeader() { return undefined; },
+      setHeader() { return res; },
+      end(value?: string | (() => void)) { out = String(value ?? ""); return res; },
+    };
+    // SAFETY: routes.wake only writes JSON via writeHead/getHeader/setHeader/end.
+    const res = response as ServerResponse;
+    const pending = routes.wake(req, res);
+    req.emit("data", JSON.stringify(body));
+    req.emit("end");
+    await pending;
+    return JSON.parse(out);
+  };
+}
+
 describe("self-wake", () => {
-  it("keeps schedules, wake delivery and phone relay on in regular Wink", async () => {
-    vi.stubEnv("WINK_PREVIEW", undefined);
-    try {
-      expect(relayAvailable({})).toBe(true);
-      expect(relayAvailable({ WINK_PREVIEW: "1" })).toBe(false);
-      const h = harness();
-      const at = START + 5 * 60_000;
-      expect(wake(h, iso(at))).toMatchObject({ ok: true });
-      h.setNow(at);
-      await h.manager.tick();
-      expect(h.fired).toMatchObject([{ botId: "bot-1", threadId: "chat-7" }]);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("is refused in Wink Preview, which never rings a schedule", () => {
-    vi.stubEnv("WINK_PREVIEW", "1");
-    try {
-      const h = harness();
-      expect(wake(h, iso(START + 5 * 60_000))).toMatchObject({ ok: false, error: expect.stringContaining("Wink Preview") });
-      expect(h.manager.listRoutines()).toEqual([]);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   it("validates the time window, the offset and the note", () => {
     const h = harness();
     expect(wake(h, iso(START + 30_000))).toMatchObject({ ok: false });
@@ -130,6 +141,22 @@ describe("self-wake", () => {
     expect(h.fired).toHaveLength(1);
   });
 
+  it("never stops a woken bot that works for hours, nobody picked a time limit for it", async () => {
+    const h = harness();
+    expect(wake(h, iso(START + 5 * 60_000)).ok).toBe(true);
+    h.setNow(START + 5 * 60_000);
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.setNow(START + 4 * 60 * 60_000);
+    await h.manager.tick();
+    expect(h.manager.checkCancelled(run.id)).toBe(false);
+    const event = { eventId: "event", provider: "fake", threadId: "chat-7", turnId: "first", createdAt: iso(START) };
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.started" }, "bot-1");
+    expect(h.manager.listRuns()[0]?.status).toBe("running");
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.completed", ok: true }, "bot-1");
+    expect(h.manager.listRuns()[0]?.status).toBe("completed");
+  });
+
   it("offers a queued wake once after restart and stops offering it once seen", async () => {
     const h = harness();
     expect(wake(h, iso(START + 5 * 60_000)).ok).toBe(true);
@@ -170,25 +197,7 @@ describe("self-wake", () => {
 
   it("sets and cancels wakes only as the bot its token belongs to", async () => {
     const h = harness();
-    const callers = new CommsCallers();
-    const routes = createInternalRoutes({
-      readOnlyTurn: () => false,
-      store: { bot: (id: string) => ({ id }) },
-      connectorThread: () => ({}),
-      routines: h.manager,
-      resolveCommsCaller: (header: string | string[] | undefined) => callers.resolve(header),
-    } as unknown as Parameters<typeof createInternalRoutes>[0]);
-    const post = async (body: object) => {
-      const req = new EventEmitter() as IncomingMessage;
-      req.headers = { authorization: `Bearer ${callers.token("bot-a", "chat-a")}` };
-      let out = "";
-      const res = { writeHead() {}, getHeader() {}, setHeader() {}, end(value: string) { out = value; } } as unknown as ServerResponse;
-      const pending = routes.wake(req, res);
-      req.emit("data", JSON.stringify(body));
-      req.emit("end");
-      await pending;
-      return JSON.parse(out);
-    };
+    const post = (body: WakeBody) => wakeRoute(h)("bot-a", "chat-a", body);
     const set = await post({ fromBotId: "bot-b", fromThreadId: "chat-b", at: new Date(Date.now() + 5 * 60_000).toISOString(), note: "spoofed" });
     expect(h.manager.listRoutines().map((r) => [r.botId, r.sourceThreadId])).toEqual([["bot-a", "chat-a"]]);
     const other = setWake(h.manager, { botId: "bot-b", threadId: "chat-b", at: iso(START + 5 * 60_000), note: "b's own" }, START);
@@ -196,6 +205,18 @@ describe("self-wake", () => {
     expect((await post({ fromBotId: "bot-b", fromThreadId: "chat-b", cancel: other.id })).error).toBeTruthy();
     expect(h.manager.listRoutines()).toHaveLength(2);
     expect((await post({ cancel: set.id })).ok).toBe(true);
+  });
+
+  it("rings a wake set in a webhook run as that run's, also after a restart and past the 30-minute window", async () => {
+    const h = harness();
+    const post = wakeRoute(h, (threadId) => threadId === "hook-chat");
+    const at = new Date(Date.now() + 45 * 60_000).toISOString();
+    expect((await post("bot-a", "hook-chat", { at, note: "check the deploy" })).ok).toBe(true);
+    expect((await post("bot-b", "owner-chat", { at, note: "check the build" })).ok).toBe(true);
+    h.restart();
+    h.setNow(Date.now() + 46 * 60_000);
+    await h.manager.tick();
+    expect(h.fired.map(({ botId, webhook }) => [botId, webhook]).sort()).toEqual([["bot-a", true], ["bot-b", undefined]]);
   });
 
   it("caps pending wakes per bot", () => {

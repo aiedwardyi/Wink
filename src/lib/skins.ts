@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import monoHudCss from "@/skins/mono-hud.css?inline";
 import toolSkinsCss from "@/skins/tool-skins.css?inline";
-import type { MessageKey } from "./i18n-catalog";
+import { en, type MessageKey } from "./i18n-catalog";
 import { sendDesktopSkin } from "./desktop-skin";
 import { trackSetting } from "./usage-stats";
 
@@ -44,6 +44,7 @@ export const SKIN_IDS = [
   "terminal",
   "terminal-dracula",
   "terminal-ice",
+  "terminal-gray",
   "paper-tape",
   "logfile",
   "multiplexer",
@@ -90,6 +91,8 @@ export const SKIN_IDS = [
   "circuit",
   "glass-waves",
   "astra-dark",
+  "event-horizon",
+  "sky-palace",
 ] as const;
 export type SkinId = (typeof SKIN_IDS)[number];
 
@@ -136,6 +139,7 @@ export const SKINS: readonly Skin[] = [
   { id: "terminal", name: "Terminal" },
   { id: "terminal-dracula", name: "Terminal Dracula" },
   { id: "terminal-ice", name: "Terminal Ice" },
+  { id: "terminal-gray", name: "Terminal Gray" },
   { id: "paper-tape", name: "Paper Tape" },
   { id: "logfile", name: "Logfile" },
   { id: "multiplexer", name: "Multiplexer" },
@@ -151,7 +155,7 @@ export const SKINS: readonly Skin[] = [
   { id: "servo-gray", name: "Servo Gray" },
   { id: "notebook", name: "Notebook" },
   { id: "messenger", name: "Messenger" },
-  { id: "astra", name: "Astra" },
+  { id: "astra", name: "Astra", animated: true },
   { id: "community", name: "Community" },
   { id: "community-light", name: "Community Light" },
   { id: "code-review", name: "Code Review" },
@@ -181,7 +185,9 @@ export const SKINS: readonly Skin[] = [
   { id: "warp", name: "Warp", nameKey: "settings.skin.warp", animated: true },
   { id: "circuit", name: "Circuit", nameKey: "settings.skin.circuit", animated: true },
   { id: "glass-waves", name: "Glass Waves", nameKey: "settings.skin.glassWaves", animated: true },
-  { id: "astra-dark", name: "Astra Dark" },
+  { id: "astra-dark", name: "Astra Dark", animated: true },
+  { id: "event-horizon", name: "Event Horizon", nameKey: "settings.skin.eventHorizon", animated: true },
+  { id: "sky-palace", name: en["settings.skin.skyPalace"], nameKey: "settings.skin.skyPalace", animated: true },
 ];
 
 /** Must match electron/skin-overlay.cjs; skins.test.ts pins it. */
@@ -200,9 +206,11 @@ export const LIGHT_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>([
   "paper-tape",
   "dim-sand",
   "snow",
+  "sky-palace",
 ]);
 
-const TERMINAL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"]);
+const TERMINAL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"]);
+const READABLE_MESSAGE_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray"]);
 
 export const isTerminalSkin = (id: SkinId): boolean => TERMINAL_SKIN_IDS.has(id);
 
@@ -211,11 +219,13 @@ const TUI_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["tui", "tui-black", "
 export const isTerminalToolSkin = (id: SkinId): boolean => isTerminalSkin(id) || TUI_SKIN_IDS.has(id);
 
 const TOOL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["logfile", "multiplexer", "modal"]);
+export const usesModelGlyph = (id: SkinId): boolean => id === "terminal" || TOOL_SKIN_IDS.has(id);
+
 export const HUD_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["mono-hud", "servo-gray"]);
 const ARCADE_ART_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["precision-arcade", "precision-arcade-light", "messenger"]);
 export const isArcadeSkin = (id: SkinId): boolean => ARCADE_ART_SKIN_IDS.has(id);
 
-export const DEFAULT_SKIN: SkinId = "precision-arcade";
+export const DEFAULT_SKIN: SkinId = "astra-dark";
 
 // Fired after applySkin() so anything showing the current skin elsewhere
 // (SkinPicker's checkmark) can re-read dataset.skin instead of going stale.
@@ -246,7 +256,7 @@ function getStore(): Storage | undefined {
 }
 
 // Keep old IDs renderable for existing profiles, but never offer them for a new selection.
-const RETIRED_SKINS = new Set<SkinId>(["dim-sand", "wink-violet"]);
+const RETIRED_SKINS = new Set<SkinId>(["dim-sand", "wink-violet", "wink", "wink-cyber"]);
 export const OFFERED_SKINS = SKINS.filter((skin) => !RETIRED_SKINS.has(skin.id));
 
 export function nextSkin(current: SkinId): SkinId {
@@ -259,10 +269,10 @@ export function nextSkin(current: SkinId): SkinId {
   return order[(i + 1) % order.length].id;
 }
 
-// First launch follows the system. applySkin saves this even if the picker never opens.
+// First launch follows the system. index.html and electron/skin-overlay.cjs repeat this pick; skins.test.ts and app-shell.test.ts pin them. applySkin saves this even if the picker never opens.
 export function systemSkin(): SkinId {
   try {
-    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "precision-arcade-light" : DEFAULT_SKIN;
+    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "astra" : DEFAULT_SKIN;
   } catch {
     return DEFAULT_SKIN;
   }
@@ -296,9 +306,11 @@ export function readTriedSkins(): SkinId[] {
  * paint (main.tsx) and again on every change from the picker — a stamped
  * attribute rather than a class so it can never collide with Tailwind.
  */
-export function applySkin(id: SkinId, via?: "hotkey"): void {
-  trackSetting("skin", document.documentElement.dataset.skin, id, via, KEY);
-  document.documentElement.dataset.skin = id;
+export function stampSkin(id: SkinId): void {
+  const { dataset } = document.documentElement;
+  dataset.skin = id;
+  if (READABLE_MESSAGE_SKIN_IDS.has(id)) dataset.readableMessages = "";
+  else delete dataset.readableMessages;
   const kind = TOOL_SKIN_IDS.has(id) ? "tool" : HUD_SKIN_IDS.has(id) ? "mono-hud" : "";
   const extra = document.head.querySelector<HTMLElement>("style[data-skin-extra]");
   if (extra && extra.dataset.skinExtra !== kind) extra.remove();
@@ -308,6 +320,12 @@ export function applySkin(id: SkinId, via?: "hotkey"): void {
     style.textContent = kind === "tool" ? toolSkinsCss : monoHudCss;
     document.head.append(style);
   }
+}
+
+export function applySkin(id: SkinId, via?: "hotkey"): void {
+  const previous = document.documentElement.dataset.skin;
+  if (isSkinId(previous)) trackSetting("skin", previous, id, via, KEY);
+  stampSkin(id);
   // A phone paints its status bar from this tag, not from the page.
   const bar = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   const app = bar && getComputedStyle(document.documentElement).getPropertyValue("--color-app").trim();
@@ -335,7 +353,7 @@ function subscribeSkin(onChange: () => void) {
   return () => window.removeEventListener(SKIN_CHANGE_EVENT, onChange);
 }
 
-// SAFETY: applySkin() is the only writer of the attribute, and it writes a SkinId.
+// SAFETY: applySkin(readSkin()) validates the initial CSS hint before React mounts.
 const activeSkin = (): SkinId =>
   (typeof document !== "undefined" && (document.documentElement.dataset.skin as SkinId)) || readSkin();
 

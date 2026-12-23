@@ -24,7 +24,7 @@ const {
 } = require("./skin-overlay.cjs");
 
 const here = dirname(fileURLToPath(import.meta.url));
-const css = ["../src/styles.css", "../src/skins/fresh-dark.css"].map((file) => readFileSync(join(here, file), "utf8")).join("\n");
+const css = ["../src/styles.css", "../src/skins/fresh-dark.css", "../src/skins/tui.css"].map((file) => readFileSync(join(here, file), "utf8")).join("\n");
 const skinIds = readFileSync(join(here, "../src/lib/skins.ts"), "utf8");
 const { deviceLinkPage } = require("./device-window.cjs");
 
@@ -61,6 +61,13 @@ describe("skin overlay chrome", () => {
     for (const [skin, chrome] of Object.entries(SKIN_CHROME)) {
       expect(chrome.color.toLowerCase()).toBe(cssToken(skin, "--color-app"));
     }
+  });
+
+  it("restores light window controls for sky-palace", () => {
+    expect(isKnownSkin("sky-palace")).toBe(true);
+    expect(extractOmbSkin(Buffer.from("omb-skin\u0000\u0001sky-palace\u0000"))).toBe("sky-palace");
+    expect(skinThemeSource("sky-palace")).toBe("light");
+    expect(skinChrome("sky-palace")).toEqual({ color: "#edf6fc", symbolColor: "#0c2134" });
   });
 
   it("uses opaque symbol colours the overlay can accept", () => {
@@ -115,20 +122,20 @@ describe("skin overlay chrome", () => {
     expect(create).not.toContain("5_000");
   });
 
-  it("starts a first run on the matching Precision Arcade variant", () => {
-    expect(systemSkin(false)).toBe("precision-arcade-light");
-    expect(systemSkin(true)).toBe("precision-arcade");
-    expect(systemSkin(undefined)).toBe("precision-arcade");
+  it("starts a first run on the matching Astra variant", () => {
+    expect(systemSkin(false)).toBe("astra");
+    expect(systemSkin(true)).toBe("astra-dark");
+    expect(systemSkin(undefined)).toBe("astra-dark");
     expect(skinThemeSource(systemSkin(false))).toBe("light");
     expect(skinThemeSource(systemSkin(true))).toBe("dark");
-    expect(skinChrome(systemSkin(false)).color).toBe("#ffffff");
-    expect(skinChrome(systemSkin(true)).color).toBe("#121316");
+    expect(skinChrome(systemSkin(false)).color).toBe("#f8f9fb");
+    expect(skinChrome(systemSkin(true)).color).toBe("#0b0e19");
   });
 
   it("lets a saved skin win over the system setting at start", () => {
     const dir = scratch();
-    expect(savedOrSystemSkin(dir, false)).toBe("precision-arcade-light");
-    expect(savedOrSystemSkin(dir, true)).toBe("precision-arcade");
+    expect(savedOrSystemSkin(dir, false)).toBe("astra");
+    expect(savedOrSystemSkin(dir, true)).toBe("astra-dark");
     for (const id of ["ledger", "precision", "messenger", "precision-arcade", "precision-arcade-light"]) {
       writePersistedSkin(dir, id);
       expect(savedOrSystemSkin(dir, false)).toBe(id);
@@ -142,6 +149,7 @@ describe("skin overlay chrome", () => {
     expect(isKnownSkin("onyx")).toBe(true);
     expect(isKnownSkin("dracula")).toBe(true);
     expect(isKnownSkin("cobalt")).toBe(true);
+    expect(isKnownSkin("event-horizon")).toBe(true);
     expect(isKnownSkin("does-not-exist")).toBe(false);
     expect(isKnownSkin(undefined)).toBe(false);
     expect(isKnownSkin(42)).toBe(false);
@@ -206,14 +214,18 @@ describe("skin overlay chrome", () => {
   });
 
   it("locks caption chrome for the Terminal palettes", () => {
+    expect(SKIN_CHROME.terminal).toEqual({ color: "#0a0a0b", symbolColor: "#9195a0" });
     expect(SKIN_CHROME["terminal-dracula"]).toEqual({ color: "#282a36", symbolColor: "#a4abcc" });
     expect(SKIN_CHROME["terminal-ice"]).toEqual({ color: "#000000", symbolColor: "#8aa8b8" });
+    expect(SKIN_CHROME["terminal-gray"]).toEqual({ color: "#22272e", symbolColor: "#b0bdca" });
     expect(SKIN_CHROME["paper-tape"]).toEqual({ color: "#f3eddc", symbolColor: "#5a5446" });
-    for (const id of ["terminal-dracula", "terminal-ice", "paper-tape"]) {
+    for (const id of ["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape"]) {
       expect(extractOmbSkin(Buffer.from(`xxomb-skin\u0000\u0001${id}\u0000yy`))).toBe(id);
     }
+    expect(skinThemeSource("terminal")).toBe("dark");
     expect(skinThemeSource("terminal-dracula")).toBe("dark");
     expect(skinThemeSource("terminal-ice")).toBe("dark");
+    expect(skinThemeSource("terminal-gray")).toBe("dark");
     expect(skinThemeSource("paper-tape")).toBe("light");
   });
 
@@ -252,7 +264,7 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource("dracula")).toBe("dark");
     expect(skinThemeSource("cobalt")).toBe("dark");
     expect(skinThemeSource("neon-grid")).toBe("dark");
-    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves"]) expect(skinThemeSource(id)).toBe("dark");
+    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
     expect(skinThemeSource("gruvbox")).toBe("dark");
     expect(skinThemeSource("precision")).toBe("dark");
     expect(skinThemeSource("community")).toBe("dark");
@@ -328,8 +340,9 @@ describe("skin overlay chrome", () => {
       const look = nativePageLook("ledger", `'${family}', 'Segoe UI', sans-serif`);
       expect(look.style).toContain(`@font-face{font-family:'${family}';src:url(${url})`);
       const response = await handle({ url, method: "GET" });
+      expect(response.headers.get("content-type")).toBe(file.endsWith(".ttf") ? "font/ttf" : "font/woff2");
       expect(response.headers.get("access-control-allow-origin")).toBe("*");
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(readFileSync(join(fonts, file)));
+      expect(readFileSync(join(fonts, file)).equals(Buffer.from(await response.arrayBuffer()))).toBe(true);
     }
     expect(nativePageLook("ledger", "'Segoe UI', sans-serif").style).not.toContain("@font-face");
     expect((await handle({ url: `${NATIVE_FONT_SCHEME}://bundle/README.md`, method: "GET" })).status).toBe(404);

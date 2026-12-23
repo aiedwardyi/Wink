@@ -5,8 +5,11 @@ import { DATA_DIR } from "./config.ts";
 import { botRepliesByEngine, botRepliesPerDay, firstBotReplyAt } from "./message-db.ts";
 
 const WEEKS = 26;
+export type EarlierReplies = { engine: string; day: string; count: number };
 
 export interface ReplyActivity {
+  /** Includes device-only history. Keep this snapshot in memory only. */
+  localOnly?: true;
   /** Local day of counts[0], a Sunday; the last count is today. */
   start: string;
   counts: number[];
@@ -34,8 +37,9 @@ function workerPeak(): number {
 
 type LocalEngine = (threadId: string, botId: string | null) => string | null;
 
-function engineCounts(localEngine?: LocalEngine): ReplyActivity["engines"] {
+function engineCounts(earlier: readonly EarlierReplies[], localEngine?: LocalEngine): ReplyActivity["engines"] {
   const counts = new Map<string, number>();
+  for (const { engine, count } of earlier) counts.set(engine, (counts.get(engine) ?? 0) + count);
   for (const row of botRepliesByEngine()) {
     const engine = row.engine ?? localEngine?.(row.threadId, row.botId);
     if (typeof engine === "string" && engine.trim()) counts.set(engine, (counts.get(engine) ?? 0) + row.count);
@@ -44,18 +48,30 @@ function engineCounts(localEngine?: LocalEngine): ReplyActivity["engines"] {
 }
 
 /** Bot replies per local day over the last 26 weeks, oldest first, with totals since the first reply. */
-export function replyActivity(now = Date.now(), localEngine?: LocalEngine): ReplyActivity {
+export function replyActivity(now = Date.now(), localEngine?: LocalEngine, earlier: readonly EarlierReplies[] = []): ReplyActivity {
   const today = new Date(now);
   const grid = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay() - (WEEKS - 1) * 7);
   const firstAt = firstBotReplyAt();
-  const first = firstAt === null || firstAt >= grid.getTime() ? grid : new Date(firstAt);
+  if (firstAt === null && !earlier.length) {
+    return {
+      start: isoDay(grid), counts: Array<number>((WEEKS - 1) * 7 + today.getDay() + 1).fill(0),
+      since: null, busiest: null, total: 0, workers: workerPeak(), engines: [],
+    };
+  }
+  let first = firstAt === null || firstAt >= grid.getTime() ? grid : new Date(firstAt);
+  const days = new Map<string, number>();
+  for (const { day, count } of earlier) {
+    days.set(day, (days.get(day) ?? 0) + count);
+    if (day < isoDay(first)) first = new Date(day + "T00:00:00");
+  }
   const from = new Date(first.getFullYear(), first.getMonth(), first.getDate());
   const midnights = [from.getTime()];
   while (midnights.at(-1)! <= now) {
     midnights.push(new Date(from.getFullYear(), from.getMonth(), from.getDate() + midnights.length).getTime());
   }
-  const all = botRepliesPerDay(midnights);
+  const all = firstAt === null ? Array<number>(midnights.length - 1).fill(0) : botRepliesPerDay(midnights);
   const dayOf = (index: number) => isoDay(new Date(midnights[index]!));
+  if (days.size) all.forEach((count, i) => { all[i] = count + (days.get(dayOf(i)) ?? 0); });
   let busy = 0;
   all.forEach((count, day) => { if (count >= all[busy]!) busy = day; });
   const total = all.reduce((sum, count) => sum + count, 0);
@@ -67,6 +83,6 @@ export function replyActivity(now = Date.now(), localEngine?: LocalEngine): Repl
     busiest: total ? { day: dayOf(busy), count: all[busy]! } : null,
     total,
     workers: workerPeak(),
-    engines: total ? engineCounts(localEngine) : [],
+    engines: total ? engineCounts(earlier, localEngine) : [],
   };
 }

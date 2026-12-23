@@ -230,7 +230,8 @@ describe("RemoteTerminalView", () => {
       store.api.mockResolvedValue({ screenText: "$", cwd: "D:\\wink\\scratch", exited: true, exitCode: 2, panes: [{ sessionId: "main", main: true }] });
       const { host, root } = await renderView();
       try {
-        expect(host.querySelector("header p")?.textContent).toBe("Shell exited (2)");
+        expect(host.querySelector("header p")?.textContent).toBe("The terminal closed.");
+        expect(host.querySelector("header details")?.textContent).toContain("Exit code 2");
       } finally {
         await act(async () => root.unmount());
       }
@@ -331,6 +332,25 @@ describe("RemoteTerminalView", () => {
     await act(async () => root.unmount());
   });
 
+  it("reads nothing while its page is hidden, and again once it shows", async () => {
+    vi.useFakeTimers();
+    store.api.mockResolvedValue({ screenText: "one" });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const { root } = await renderView();
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(store.api).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue("hidden");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(store.api).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue("visible");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(store.api).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("spins the refresh icon briefly on tap so the button reads as live", async () => {
     vi.useFakeTimers();
     store.api.mockResolvedValue({ screenText: "one" });
@@ -419,11 +439,22 @@ describe("RemoteTerminalView", () => {
     const { host, root } = await renderView(true, messages);
     try {
       const [worker, ...rest] = await openList(host);
-      const mark = provider === "script" ? createElement(ScrollText, { size: 14, className: "text-ink-secondary", "aria-hidden": true })
-        : provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
+      if (provider === "script") {
+        expect(rest).toHaveLength(0);
+        expect(worker).toBeUndefined();
+        expect(host.querySelector("[data-worker-list] .lucide-scroll-text")).toBeNull();
+        expect(title(host)).not.toContain("Worker");
+        return;
+      }
+      const mark = provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
         : createElement(Bot, { size: 14, className: "text-ink-secondary", "aria-hidden": true });
       expect(rest).toHaveLength(0);
-      expect(worker.innerHTML).toContain(renderToStaticMarkup(mark));
+      const expected = document.createElement("span");
+      const markRoot = createRoot(expected);
+      await act(async () => markRoot.render(mark));
+      const markup = expected.innerHTML;
+      await act(async () => markRoot.unmount());
+      expect(worker.innerHTML).toContain(markup);
       expect(worker.firstElementChild?.querySelector("svg")).not.toBeNull();
       expect(nickOf(worker)).toBe("Worker");
     } finally {
@@ -440,7 +471,12 @@ describe("RemoteTerminalView", () => {
     const { host, root } = await renderView();
     try {
       expect(host.querySelector("header h1 svg")).toBeNull();
-      await pickPane(host, "Worker");
+      if (model === "script") {
+        expect(await openList(host)).toEqual([]);
+        await act(async () => root.render(createElement(I18nProvider, null, createElement(RemoteTerminalView, {
+          bot: { id: "bot-1", name: "Ada" }, visible: true, onClose: vi.fn(), paneFocus: { sessionId: "worker" },
+        }))));
+      } else await pickPane(host, "Worker");
       const h1 = host.querySelector("header h1")!;
       expect(h1.innerHTML).toContain(renderToStaticMarkup(mark));
       expect(h1.querySelector("[aria-hidden]")).not.toBeNull();
@@ -787,7 +823,7 @@ describe("RemoteTerminalView", () => {
     }
   });
 
-  it("lists a script pane with the script mark", async () => {
+  it("hides a script pane and opens the remaining worker", async () => {
     store.api.mockResolvedValue({
       screenText: "$",
       panes: [{ sessionId: "main", main: true }, { sessionId: "ci-wait", label: "CI-WAIT | script", main: false }, { sessionId: "worker", label: "FINAL-QA | Opus 5.5 | max", main: false }],
@@ -795,12 +831,12 @@ describe("RemoteTerminalView", () => {
     const { host, root } = await renderView();
     try {
       const listed = await openList(host);
-      expect(listed.map(nickOf)).toEqual(["FINAL-QA", "CI-WAIT"]);
-      expect(listed[1].querySelector(".lucide-scroll-text")).not.toBeNull();
+      expect(listed.map(nickOf)).toEqual(["FINAL-QA"]);
+      expect(listed.find(row => nickOf(row) === "CI-WAIT")).toBeUndefined();
       expect(listed[0].querySelector(".lucide-scroll-text")).toBeNull();
-      await pickPane(host, "CI-WAIT");
-      expect(store.api).toHaveBeenLastCalledWith("/api/bots/bot-1/terminal?sessionId=ci-wait", ...READ);
-      expect(title(host)).toBe("Terminal / CI-WAIT");
+      await pickPane(host, "FINAL-QA");
+      expect(store.api).toHaveBeenLastCalledWith("/api/bots/bot-1/terminal?sessionId=worker", ...READ);
+      expect(title(host)).toBe("Terminal / FINAL-QA");
     } finally {
       await act(async () => root.unmount());
     }
@@ -1494,7 +1530,7 @@ describe("RemoteTerminalView", () => {
       expect(store.api.mock.calls.filter(([path]) => String(path).endsWith("/send"))).toHaveLength(1);
       expect(store.api).toHaveBeenLastCalledWith("/api/bots/bot-1/terminal", ...READ);
       expect(host.querySelector("pre")?.textContent).toBe("$ make deploy");
-      expect(host.querySelector('[role="status"]')?.textContent).toBe("Send may have run. Check the screen before resending.");
+      expect(host.querySelector('[role="status"]')?.textContent).toBe("This may already have run. Check the screen before sending it again.");
       expect(composer(host)!.value).toBe("make deploy");
     } finally {
       await act(async () => root.unmount());
@@ -1513,7 +1549,7 @@ describe("RemoteTerminalView", () => {
       await act(async () => click(button(host, "보내기")));
       const note = host.querySelector('[role="status"]')!;
       expect(note.textContent).toBe(translate("ko", "terminal.sendMayHaveRun"));
-      expect(note.textContent).not.toContain("Send may have run");
+      expect(note.textContent).not.toContain(translate("en", "terminal.sendMayHaveRun"));
       expect(note.classList.contains("truncate")).toBe(false);
     } finally {
       await act(async () => root.unmount());

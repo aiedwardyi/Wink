@@ -5,6 +5,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures } from "./picture-sync.ts";
 import type { Message } from "./store.ts";
+import { withoutOtherPc } from "./usage-pc.ts";
 
 export const THREAD_SYNC_FORMAT = "orbit.thread-sync" as const;
 const THREAD_SYNC_VERSION = 1 as const;
@@ -223,6 +224,7 @@ function isDirty(host: ThreadSyncHost, threadId: string, local: LocalThread | nu
 
 // screen pixels are attachments in all but name; message JSON only
 function persisted(message: Message): Message {
+  message = withoutOtherPc(message);
   if (message.kind !== "screen" || !message.png) return message;
   const { png: _png, mime: _mime, ...rest } = message;
   return rest;
@@ -296,13 +298,30 @@ function readRows(host: { dataDir: string }, threadId: string): SyncedRows | nul
 
 /** Device that holds this row's files. Older rows fall back to the last editor. */
 export function messageWriter(dataDir: string, threadId: string, messageId: string): string | null {
-  if (!THREAD_ID.safeParse(threadId).success) return null;
-  const rows = readRows({ dataDir }, threadId);
+  return rowWriter(THREAD_ID.safeParse(threadId).success ? readRows({ dataDir }, threadId) : null, messageId);
+}
+
+function rowWriter(rows: SyncedRows | null, messageId: string) {
   const origin = rows?.origins?.[messageId];
   if (origin) return origin;
   const own = rows?.stamps[messageId];
   if (!own) return null;
   return own.slice(own.indexOf(":") + 1);
+}
+
+/** Older launches have no origin on the row. Read the legacy ledger at most once per page. */
+export function workerRows<T>(threadId: string, project: (row: Message) => T, deviceId: string, dataDir: string, writer?: (id: string) => string | null) {
+  let rows: SyncedRows | null | undefined;
+  return (message: Message) => {
+    if (message.kind !== "launch" && !(message.kind === "note" && message.workerSessionId)) return project(message);
+    let origin = message.origin;
+    if (!origin && THREAD_ID.safeParse(threadId).success) {
+      if (!writer && rows === undefined) rows = readRows({ dataDir }, threadId);
+      origin = (writer ? writer(message.id) : rowWriter(rows ?? null, message.id)) ?? undefined;
+    }
+    const shown = project(message);
+    return origin ? { ...shown, remoteWorker: origin !== deviceId } : shown;
+  };
 }
 
 function writeRows(host: ThreadSyncHost, threadId: string, rows: SyncedRows): void {

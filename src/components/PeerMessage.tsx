@@ -15,7 +15,7 @@ export function commLabel(message: Message, t: Translate): string {
   if (comm?.peer === "message") return t("chat.messageToBot", { name: comm.withName });
   if (comm?.peer === "reply") return t("chat.replyFromBot", { name: comm.withName });
   if (comm?.peer === "from") return t("chat.messageFromBot", { name: comm.withName });
-  return localizeServerLine(message.tool?.name ?? "", t);
+  return localizeServerLine(message.tool?.name ?? "", t, { peer: comm?.withName ?? message.from?.name });
 }
 
 /** The sent message or reply under its comm chip. `short` clips it at 3 lines. */

@@ -1,3 +1,4 @@
+import { pauseReading } from "@/lib/tts/reading";
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Pause, Play, Settings } from "lucide-react";
@@ -71,6 +72,7 @@ function usePreview(language: "en" | "ko", speed: number): { playing: LiveVoice 
     const was = playing;
     stop();
     if (was === name) return;
+    pauseReading();
     const audio = new Audio(`/voice-preview/${name}-${language}.mp3`);
     audio.volume = level;
     audio.playbackRate = pace;
@@ -112,8 +114,17 @@ function CallLanguage({ bot }: { bot: Bot }) {
   );
 }
 
+/** Whether OpenAI is the voice of this bot's calls, and whether it answers: the call on now as it was placed, else the next one. */
+function useOpenAIVoice(bot: Bot, room?: boolean) {
+  const { state } = useStore();
+  const active = useActiveCall();
+  const onCall = active?.botId === bot.id;
+  const offered = onCall ? active.openaiTrial === true : !room && state.config?.liveCall?.openaiTrial === true;
+  return { offered, onCall, answers: offered && (onCall || state.config?.liveCall?.answer !== "bot") };
+}
+
 /** Who answers calls, app-wide: the bot itself (its reply read out) or the Gemini voice. A call on now moves over once nothing is in flight. */
-function CallAnswerRow() {
+function CallAnswerRow({ openai }: { openai: boolean }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const latest = useRef(0);
@@ -133,7 +144,7 @@ function CallAnswerRow() {
   };
   return (
     <SegmentedRow<CallAnswer> label={t("callMenu.answer")} value={value}
-      options={(["bot", "gemini"] as const).map((id) => ({ id, label: t(`callMenu.answer.${id}`) }))} onChange={pick} />
+      options={(["bot", "gemini"] as const).map((id) => ({ id, label: t(id === "gemini" && openai ? "callMenu.answer.openai" : `callMenu.answer.${id}`) }))} onChange={pick} />
   );
 }
 
@@ -208,11 +219,12 @@ function VoiceGrid({ label, voices = LIVE_VOICES, embedded, value, onPick, playi
 }
 
 /** Compact call panel: volume, answered by, and featured voices one tap away; all voices and extra controls fold open on demand. */
-export function CallSettings({ bot, language = true, className }: { bot: Bot; language?: boolean; className?: string }) {
+export function CallSettings({ bot, room, language = true, className }: { bot: Bot; room?: boolean; language?: boolean; className?: string }) {
   const { t, locale } = useI18n();
   const prefs = useCallPrefs(bot);
   const volume = useCallVolume();
   const captions = useCallCaptions();
+  const openai = useOpenAIVoice(bot, room);
   const { playing, preview } = usePreview(prefs.language ?? (locale === "ko" ? "ko" : "en"), prefs.speed);
   const [voicesOpen, setVoicesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -223,11 +235,26 @@ export function CallSettings({ bot, language = true, className }: { bot: Bot; la
   const quickVoices = !voicesOpen && !FEATURED_VOICES.includes(prefs.voice)
     ? [...FEATURED_VOICES, prefs.voice]
     : FEATURED_VOICES;
+  const captionsRow = (
+    <div className="flex items-center justify-between gap-3">
+      <span className={LABEL}>{t("callMenu.captions")}</span>
+      <DetailsSwitch on={captions} label={t("callMenu.captions")} onToggle={() => setCallCaptions(!captions)} />
+    </div>
+  );
+  const volumeRow = <Slider label={t("callMenu.volume")} value={volume} range={CALL_VOLUME} text={`${Math.round(volume * 100)}%`} onChange={setCallVolume} />;
+  if (openai.answers) return (
+    <div data-call-settings="" tabIndex={-1} className={cn("flex flex-col gap-2.5 outline-none", className)}>
+      {/* An OpenAI call stays with the voice it began with. */}
+      {!openai.onCall && <CallAnswerRow openai />}
+      {volumeRow}
+      {captionsRow}
+    </div>
+  );
   return (
     // tabIndex keeps a press on the panel from focusing the message box under it
     <div data-call-settings="" tabIndex={-1} className={cn("flex flex-col gap-2.5 outline-none", className)}>
-      <CallAnswerRow />
-      <Slider label={t("callMenu.volume")} value={volume} range={CALL_VOLUME} text={`${Math.round(volume * 100)}%`} onChange={setCallVolume} />
+      <CallAnswerRow openai={openai.offered} />
+      {volumeRow}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className={LABEL}>{t("callMenu.voice")}</span>
@@ -258,10 +285,7 @@ export function CallSettings({ bot, language = true, className }: { bot: Bot; la
         </button>
         <Fold open={moreOpen} id={moreId}>
           <div className="flex flex-col gap-2.5 pt-2">
-            <div className="flex items-center justify-between gap-3">
-              <span className={LABEL}>{t("callMenu.captions")}</span>
-              <DetailsSwitch on={captions} label={t("callMenu.captions")} onToggle={() => setCallCaptions(!captions)} />
-            </div>
+            {captionsRow}
             <Slider label={t("callMenu.speed")} value={prefs.speed} range={CALL_SPEED} text={`${prefs.speed.toFixed(1)}x`}
               onChange={(speed) => prefs.set({ speed: Math.round(speed * 10) / 10 })} />
             {language && (
@@ -279,10 +303,10 @@ export function CallSettings({ bot, language = true, className }: { bot: Bot; la
 
 export const CALL_ICON = "flex size-8 shrink-0 items-center justify-center rounded-full max-md:size-10";
 
-export function CallGear({ bot, className }: { bot: Bot; className?: string }) {
+export function CallGear({ bot, room, className }: { bot: Bot; room?: boolean; className?: string }) {
   const { t } = useI18n();
   return (
-    <CallSettingsHold bot={bot} tap>
+    <CallSettingsHold bot={bot} room={room} tap>
       <button type="button" aria-label={t("callMenu.open")} title={t("callMenu.open")} className={cn(CALL_ICON, "text-ink-secondary hover:bg-control hover:text-ink", className)}>
         <Settings size={17} />
       </button>
@@ -291,7 +315,7 @@ export function CallGear({ bot, className }: { bot: Bot; className?: string }) {
 }
 
 /** Right-click or long-press on the wrapped Call button opens the panel above it; a plain click still calls, or with `tap` toggles it. */
-export function CallSettingsHold({ bot, children, tap }: { bot: Bot; children: ReactNode; tap?: boolean }) {
+export function CallSettingsHold({ bot, room, children, tap }: { bot: Bot; room?: boolean; children: ReactNode; tap?: boolean }) {
   const { t } = useI18n();
   const anchor = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -361,7 +385,7 @@ export function CallSettingsHold({ bot, children, tap }: { bot: Bot; children: R
             maxHeight: rect.top - 16,
           }}
           className={cn(MENU_CLASS, "origin-bottom-right overflow-y-auto p-3")}>
-          <CallSettings bot={bot} />
+          <CallSettings bot={bot} room={room} />
         </div>,
         document.body,
       )}

@@ -105,6 +105,34 @@ afterEach(() => {
   (window as unknown as { happyDOM: { setViewport(value: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1024, height: 800 });
 });
 
+describe("a chat tapped in the drawer", () => {
+  function Tapped({ id, scene }: { id: string; scene: boolean }) {
+    const stage = usePhoneSwipe(id, true, selected, undefined, order);
+    return createElement("div", { ref: stage, id: "stage" },
+      createElement("main", { "data-scene": scene ? "lagoon" : undefined },
+        scene && createElement("div", { "data-chat-scene": "" }),
+        createElement("header"),
+        createElement("p", { id: "message" }, id)));
+  }
+  const tap = (scene: boolean) => {
+    act(() => root.render(createElement(Tapped, { id: "a", scene })));
+    act(() => root.render(createElement(Tapped, { id: "b", scene })));
+  };
+
+  it("fades in over a painting that stays up, with the text column in place", () => {
+    tap(true);
+    const painting = host.querySelector("[data-chat-scene]")!;
+    expect(motions.filter(({ node }) => node.contains(painting)), "the painting fades with the page, so the bare page shows").toEqual([]);
+    expect(motions.map(({ node }) => node.tagName)).toEqual(["HEADER", "P"]);
+    for (const { frames: [from] } of motions) expect(from).toEqual({ transform: "translateX(0px)", opacity: 0 });
+  });
+
+  it("slides the whole page in on a theme without a scene", () => {
+    tap(false);
+    expect(motions.map(({ node, frames: [from] }) => [node.id, from.transform, from.opacity])).toEqual([["stage", "translateX(32px)", 0]]);
+  });
+});
+
 describe("phone swipe pager", () => {
   it("leaves the neighbor unmounted inside touch slop", () => {
     mount();

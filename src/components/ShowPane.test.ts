@@ -7,7 +7,7 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, onTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
@@ -73,6 +73,8 @@ const render = (props: Parameters<typeof ShowPane>[0]) => act(async () => root.r
 const until = async (done: () => boolean | undefined) => {
   for (let i = 0; i < 200 && !done(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
 };
+/** Answers the pane's next ask for a page; the end of the address before it goes by. */
+const answerPage = (response: Response) => vi.mocked(fetch).mockImplementation(async (url) => String(url).includes("wink-end") ? new Response(null, { status: 204 }) : response);
 const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
 
 it("puts the desktop pane toggle after Maximize in the pane header", async () => {
@@ -107,6 +109,13 @@ it("shows a text file as text", async () => {
   expect(host.querySelector(".show-frame-name")?.textContent).toBe("test.txt");
 });
 
+it("shows a text file saved by Korean Excel with the right letters", async () => {
+  vi.mocked(fetch).mockResolvedValue(new Response(new Uint8Array([0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xb1, 0xdd, 0xbe, 0xd7]), { status: 200 }));
+  await render({ item: item("C:\\w\\sales.csv", "text"), hidden: false });
+  await until(() => Boolean(host.querySelector(".show-stage[data-ready] pre")));
+  expect(host.querySelector(".show-stage[data-ready] pre")!.textContent).toBe("이름,금액");
+});
+
 it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a text file on explicit reopen, while tab selection keeps its view (%s)", async (url) => {
   const file = { ...item("plan.txt", "text"), src: url };
   const view = { item: file, source, hidden: false };
@@ -133,6 +142,116 @@ it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a 
   expect(host.querySelector("pre")?.textContent).toBe("second version");
   expect(read).toHaveBeenCalledTimes(2);
   expect(paneTabs("t1")).toHaveLength(2);
+});
+
+it("loads an open page again on a click on its link once its file changed, else keeps its place", async () => {
+  const file = item("C:\\w\\roadmap.html", "page");
+  const view = { item: file, source, hidden: false };
+  let grants = 0;
+  let mark = "1-10";
+  vi.mocked(fetch).mockImplementation(async path => path === src(file.path)
+    ? Object.defineProperty(new Response(null, { status: 206, headers: { "x-file-mark": mark } }), "url", { value: `/page/grant-${++grants}/` })
+    : Response.json([]));
+  await act(async () => showItem(file));
+  await render(view);
+  const frame = host.querySelector("iframe")!;
+  await act(async () => showItem(file));
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(frame);
+  mark = "2-12";
+  await act(async () => showMedia("t1"));
+  await render({ ...view, media: true });
+  await act(async () => tab("roadmap.html").click());
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(frame);
+  await act(async () => showItem(file));
+  await render(view);
+  const fresh = host.querySelector("iframe")!;
+  expect(fresh).not.toBe(frame);
+  expect(fresh.getAttribute("src")).toBe(`/page/grant-${grants}/`);
+  await act(async () => showItem(file));
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(fresh);
+  expect(paneTabs("t1")).toHaveLength(2);
+});
+
+const pageAnswer = (mark: string, url = "/page/grant/") => Object.defineProperty(new Response(null, { status: 206, headers: { "x-file-mark": mark } }), "url", { value: url });
+it.each<[string, Array<() => Response>]>([
+  ["it was gone", [() => new Response(null, { status: 404 }), () => new Response(null, { status: 404 })]],
+  ["it changed and could not be read", [() => pageAnswer("2-12"), () => { throw new TypeError("offline"); }]],
+])("loads a page again on a click on its link once its file is back as it was, after %s", async (_, answers) => {
+  const file = item("C:\\w\\roadmap.html", "page");
+  const next: Array<() => Response> = [];
+  vi.mocked(fetch).mockImplementation(async path => path === src(file.path) ? (next.shift() ?? (() => pageAnswer("1-10")))() : Response.json([]));
+  const click = async () => {
+    await act(async () => showItem(file));
+    await render({ item: file, source, hidden: false });
+    return [Boolean(host.querySelector("iframe")), Boolean(host.querySelector(".show-stage [role=status]"))];
+  };
+  expect(await click()).toEqual([true, false]);
+  next.push(...answers);
+  expect(await click()).toEqual([false, true]);
+  expect(await click()).toEqual([true, false]);
+});
+
+it("asks again for a group's shared page and a PDF that could not be shown, on the next click", async () => {
+  const offline = Promise.reject(new TypeError("offline"));
+  offline.catch(() => {});
+  const failed = () => Boolean(host.querySelector(".show-stage [role=status]"));
+  const click = async (file: ShowItem) => {
+    await act(async () => showItem(file));
+    await render({ item: file, source, hidden: false });
+  };
+  const page = { ...item("roadmap.html", "page"), src: "/api/rooms/r1/files/abcdefghijklmnopqrstuvwx/page" };
+  vi.mocked(fetch).mockImplementation(async path => path === page.src ? offline : Response.json([]));
+  await click(page);
+  expect(failed()).toBe(true);
+  vi.mocked(fetch).mockImplementation(async path => String(path).includes("wink-end") ? Response.json([]) : pageAnswer("1-10"));
+  await click(page);
+  expect([failed(), Boolean(host.querySelector("iframe"))]).toEqual([false, true]);
+
+  const offer = item("C:\\w\\offer.pdf", "pdf");
+  pdf.gate = offline;
+  await click(offer);
+  await until(failed);
+  expect(failed()).toBe(true);
+  pdf.gate = Promise.resolve();
+  await click(offer);
+  await until(() => pdf.pages.length === 1);
+  expect([failed(), pdf.pages]).toEqual([false, [1]]);
+});
+
+it("never asks again for a group's shared page, which never changes", async () => {
+  const file = { ...item("roadmap.html", "page"), src: "/api/rooms/r1/files/abcdefghijklmnopqrstuvwx/page" };
+  const read = vi.fn(() => Object.defineProperty(new Response(null, { status: 206 }), "url", { value: "/page/grant/" }));
+  vi.mocked(fetch).mockImplementation(async path => path === file.src ? read() : Response.json([]));
+  await act(async () => showItem(file));
+  await render({ item: file, source, hidden: false });
+  const frame = host.querySelector("iframe");
+  await act(async () => showItem(file));
+  await render({ item: file, source, hidden: false });
+  expect(host.querySelector("iframe")).toBe(frame);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("loads an open PDF again on a click on its link once its file changed, else keeps its page", async () => {
+  const file = item("C:\\w\\offer.pdf", "pdf");
+  const view = { item: file, source, hidden: false };
+  let mark = "1-10";
+  vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 206, headers: { "x-file-mark": mark } }));
+  await act(async () => showItem(file));
+  await render(view);
+  await until(() => Boolean(host.querySelector(".show-stage[data-ready]")));
+  await act(async () => button("Next page")!.click());
+  await until(() => pdf.pages.length === 2);
+  await act(async () => showItem(file));
+  await render(view);
+  expect(pdf.pages).toEqual([1, 2]);
+  mark = "2-12";
+  await act(async () => showItem(file));
+  await render(view);
+  await until(() => pdf.pages.length === 3);
+  expect(pdf.pages).toEqual([1, 2, 1]);
 });
 
 it("shows a failed text refresh and recovers on the next open", async () => {
@@ -275,6 +394,40 @@ it("loads the page grant resolved by the authenticated app, without giving its f
   expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
 });
 
+it("holds page frames to Wink's own addresses", () => {
+  expect(readFileSync("index.html", "utf8")).toContain(`<meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />`);
+});
+
+it("opens a link only for its own page, a tap and the word of Wink's script in it, and ends the page's address with the pane", async () => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206, headers: { "x-page-word": "made-up" } }), "url", { value: granted }));
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  const say = (source: unknown, isActive: boolean, word: unknown) => {
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive } }));
+    window.dispatchEvent(Object.assign(new Event("message"), { source, data: { winkLink: "https://example.com/?a=1", word } }));
+  };
+  const page = host.querySelector("iframe")!.contentWindow;
+  say(window, true, "made-up");
+  say(page, false, "made-up");
+  for (const word of [undefined, null, "", "guess"]) say(page, true, word);
+  expect(opened).not.toHaveBeenCalled();
+  say(page, true, "made-up");
+  expect(opened.mock.calls).toEqual([[`${granted}?wink-to=https%3A%2F%2Fexample.com%2F%3Fa%3D1`, "_blank", "noopener,noreferrer"]]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  expect(fetch).toHaveBeenLastCalledWith(`${granted}?wink-end=1`, { keepalive: true });
+});
+
+it("opens no link for a page that came without a word", async () => {
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206 }), "url", { value: "http://localhost:8799/api/threads/t1/linked-file/page/grant/" }));
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: true } }));
+  for (const word of [undefined, null, ""]) window.dispatchEvent(Object.assign(new Event("message"), { source: host.querySelector("iframe")!.contentWindow, data: { winkLink: "https://example.com/", word } }));
+  expect(opened).not.toHaveBeenCalled();
+});
+
 it("hands a page the active skin's colors in its frame URL, so the page kit matches the app", async () => {
   const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
   const response = new Response(null, { status: 206 });
@@ -304,7 +457,7 @@ it("renews the page grant on Reload", async () => {
   const response = (url: string) => Object.defineProperty(new Response(null, { status: 200 }), "url", { value: url });
   vi.mocked(fetch).mockResolvedValueOnce(response("/api/threads/t1/linked-file/page/first/"));
   await render({ item: item("C:\\w\\diffmap.html", "page"), hidden: false });
-  vi.mocked(fetch).mockResolvedValueOnce(response("/api/threads/t1/linked-file/page/renewed/"));
+  answerPage(response("/api/threads/t1/linked-file/page/renewed/"));
   await act(async () => button("Reload")!.click());
   expect(host.querySelector("iframe")?.getAttribute("src")).toBe("/api/threads/t1/linked-file/page/renewed/");
 });
@@ -489,7 +642,7 @@ it("opens the Code pane in Map's old slot", async () => {
   await until(() => host.querySelector(".code-pane") !== null);
   expect(host.querySelector(".code-pane")?.textContent).toBe("Loading changes");
   expect(selected()).toBe("Code");
-  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live");
+  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live?thread=t1");
 });
 
 it("renders the Code tab in Korean with the surrounding labels", async () => {
@@ -601,27 +754,50 @@ it("a kept site check stops drawing until its tab is open again", async () => {
   await until(() => frames.mock.calls.length > 2);
 });
 
-it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and the label reaches under it", () => {
+it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and no room, and the label fills the tab", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) \.show-pane-tab-close \{ pointer-events: none; \}/);
-  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
+  expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: absolute;[^}]*pointer-events: none;/);
+  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\] \{[^}]*flex: 1;/);
+});
+
+it("every button in the phone's tab row takes a tap 44px high, and the row does not cut that room off", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const px = (rule: RegExp) => Number(phone.match(rule)![1]);
+  const head = px(/\.show-pane-head \{[^}]*padding: (\d+)px/);
+  // The x is a small box in the tab's middle; its room fills the tab above and below it too.
+  const foot = px(/\.show-pane-tab-close::after \{[^}]*inset: -\d+px -\d+px -(\d+)px/);
+  for (const [height, above] of [
+    [px(/\.show-pane-tab \{[^}]*height: (\d+)px/), px(/\[role="tab"\]::after \{[^}]*inset: -(\d+)px 0 0/)],
+    [px(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*height: (\d+)px/) + 2 * foot, px(/\.show-pane-tab-close::after \{[^}]*inset: -(\d+)px/) - foot],
+    [px(/\.show-pane-head \.verify-watch-icon \{[^}]*height: (\d+)px/), px(/\.verify-watch-icon::after \{[^}]*inset: -(\d+)px 0 0/)],
+  ] as const) {
+    expect(height + above).toBeGreaterThanOrEqual(44);
+    expect(above).toBeLessThanOrEqual(head);
+    expect(px(/\.show-pane-tabs \{[^}]*padding: (\d+)px/)).toBeGreaterThanOrEqual(above);
+  }
 });
 
 it("phone tabs show full names on one line at a fixed height", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 40px;/);
-  expect(phone).not.toMatch(/\.show-pane-tab \{[^}]*max-width:/);
-  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: visible[^}]*text-overflow: clip/);
-  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*white-space: nowrap/);
+  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 36px;/);
+  // A name too long for the row scrolls inside its tab, so it is never cut to dots.
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: auto hidden[^}]*text-overflow: clip/);
+  expect(phone).not.toMatch(/white-space: normal/);
+  expect(readFileSync("src/components/ShowPane.css", "utf8")).toMatch(/^\.show-pane-tab \{[^}]*white-space: nowrap/m);
   expect(phone).not.toMatch(/\[role="tab"\][^{}]*> span \{[^}]*display:\s*none/);
   expect(phone).toMatch(/\[role="tab"\] > svg \{ display: none; \}/);
   expect(phone).toMatch(/\.show-pane-tab\[data-selected\] \{ --tab-close-visible: 1; \}/);
 });
 
-it("the open tab's x takes clicks across its whole box: the label moved toward it takes none", () => {
-  const moved = readFileSync("src/components/PaneTray.css", "utf8").match(/\.show-pane \.show-pane-tab > \[role="tab"\] > \* \{[^}]*\}/)![0];
-  expect(moved).toMatch(/translate:/);
-  expect(moved).toMatch(/pointer-events: none;/);
+it("the open tab's x takes taps from the word's end on: its room lies over the name's side room, never under the name", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const close = phone.match(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*\}/)![0];
+  const name = phone.match(/\[role="tab"\] > span \{[^}]*\}/)![0];
+  const layer = (rule: string) => Number(rule.match(/z-index: (\d+)/)![1]);
+  expect(close).toMatch(/position: relative/);
+  expect(layer(close)).toBeGreaterThanOrEqual(layer(name));
+  const reach = phone.match(/\.show-pane-tab-close::after \{[^}]*inset: -\d+px -(\d+)px/)![1];
+  expect(Number(close.match(/margin: 0 \d+px 0 -(\d+)px/)![1]) + Number(reach)).toBe(Number(name.match(/padding-right: (\d+)px/)![1]));
 });
 
 it("the pane head's buttons point and take focus like the chat header's", () => {
@@ -1563,6 +1739,19 @@ it("keeps the demo on yesterday and today when opened just after midnight", asyn
   }
 });
 
+it("keeps just one folder pane behind Media after opening Timeline on a phone", async () => {
+  phoneMotion();
+  await act(async () => { showTimeline("t1"); showFolders("t1"); });
+  const props = { source, botId: "b-tabs", hidden: false };
+  await render({ ...props, folders: true });
+  await until(() => !!document.querySelector(".folders-pane"));
+  const folder = document.querySelector(".folders-pane");
+  await act(async () => showMedia("t1"));
+  await render({ ...props, media: true });
+  expect(document.querySelectorAll(".folders-pane")).toHaveLength(1);
+  expect(folder?.hasAttribute("data-kept")).toBe(true);
+});
+
 it("starts loading a saved Timeline tab while another phone tab is open", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   const response = vi.fn(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
@@ -1694,7 +1883,7 @@ it("shows the native error under the filename when Open, Save original HTML, or 
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
 
     // Failed preview's fallback Open button also surfaces the native error
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    answerPage(new Response(null, { status: 404 }));
     await act(async () => button("Reload")!.click());
     await until(() => Boolean(host.querySelector("[data-show-fallback]")));
     expect(host.querySelector('[role="alert"]')).toBeNull();
@@ -1727,15 +1916,25 @@ const layTabs = (width: number, scrollWidth = 404) => {
   const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
   return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
 };
-it("a phone strip swipes without fading labels or showing an edge hint", async () => {
+it("a phone strip that swipes fades only the ends with more tabs behind them, and rounds the page's corner once the first tab leaves it", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
   Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
-  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  const at = (left: number) => act(async () => { row.scrollLeft = left; row.dispatchEvent(new Event("scroll")); });
+  const ends = () => [row.style.maskImage.includes("to right, transparent"), row.style.maskImage.endsWith(", transparent)"), row.hasAttribute("data-scrolled")];
+  await at(0);
+  expect(ends()).toEqual([false, true, false]);
+  await at(200);
+  expect(ends()).toEqual([true, true, true]);
+  await at(400);
+  expect(ends()).toEqual([true, false, true]);
+  Object.defineProperty(row, "scrollWidth", { value: 200, configurable: true });
+  await at(0);
   expect(row.style.maskImage).toBe("");
   expect(document.querySelector("[data-tab-edge]")).toBeNull();
+  expect(readFileSync("src/components/PaneTray.css", "utf8")).toMatch(/\.show-pane-tabs:not\(\[data-scrolled\]\) \.show-pane-tab\) > \.verify-watch-frame \{ border-top-left-radius: 0; \}/);
 });
 
 it("scrolls the whole selected phone tab into view, including its x", async () => {
@@ -1747,6 +1946,17 @@ it("scrolls the whole selected phone tab into view, including its x", async () =
   await lay.scrolled(186);
   await render({ timeline: true, source, botId: "b1", hidden: false });
   expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
+});
+
+it("keeps the selected phone tab clear of the soft edge where more tabs wait", async () => {
+  phoneMotion();
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(410, 500);
+  const scroll = vi.spyOn(lay.row, "scrollBy");
+  await lay.scrolled(0);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(scroll).toHaveBeenCalledWith({ left: 147, behavior: "instant" });
 });
 
 it.each([true, false])("keeps observing the same tab list when selection changes (phone: %s)", async (phone) => {
@@ -1773,28 +1983,23 @@ it("starts at the beginning of a selected phone tab wider than the strip", async
   expect(scroll).toHaveBeenCalledWith({ left: 116, behavior: "instant" });
 });
 
-it("keeps the selected phone tab's close button at the visible end of the scroll strip", () => {
+it("keeps the selected phone tab's close button on screen: the widest tab fits the row beside + and the pane's x", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: sticky;[^}]*inset-inline-end: -2px;/);
+  const spare = Number(phone.match(/\.show-pane-tab \{[^}]*max-width: calc\(100vw - (\d+)px\)/)![1]);
+  // 4px on the left, two 44px buttons, and a soft edge on each side.
+  expect(spare).toBeGreaterThanOrEqual(4 + 2 * 44 + 2 * 24);
+  expect(readFileSync("src/components/ShowPane.css", "utf8")).toMatch(/^\.show-pane-tab > \[role="tab"\] \{[^}]*min-width: 0/m);
 });
 
-it("keeps the selected phone tab's close button inside the tab border and matched to the tab face", () => {
+it("keeps the selected phone tab's close button inside the tab border, with the tab's own face behind it", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   const tray = readFileSync("src/components/PaneTray.css", "utf8");
-  const trayPhone = tray.split("@media (max-width: 767px)").slice(1).join("\n");
-  const baseClose = phone.match(/^\s*\.show-pane-tab-close \{([^}]*)\}/m)![1]!;
-  const stickyClose = phone.match(/\[data-selected\]\) > \.show-pane-tab-close \{([^}]*)\}/)![1]!;
-  const marginRight = Number((stickyClose.match(/margin-right:\s*([\d.]+)/) ?? baseClose.match(/margin-right:\s*([\d.]+)/))![1]);
-  const labelInset = Number(phone.match(/\.show-pane-tab \{[^}]*--tab-label-inset:\s*([\d.]+)px/)![1]);
-  const [, rightInset, borderWidth] = tray.match(/\.show-pane \.show-pane-tab::before \{[^}]*inset:\s*\S+\s+([\d.]+)px[^}]*border:\s*([\d.]+)px/)!;
-  const innerRight = Number(rightInset) + Number(borderWidth);
-  const normalLeft = Number(tray.match(/^\.show-pane \.show-pane-tab \{[^}]*--tray-tab-left:\s*([\d.]+)px/m)![1]);
-  const firstLeft = Number(trayPhone.match(/\.show-pane \.show-pane-tab\[data-selected\]:first-child \{[^}]*--tray-tab-left:\s*([\d.]+)px/)![1]);
-  for (const left of [normalLeft, firstLeft]) {
-    const shift = (left + 8 - labelInset) / 2;
-    expect(marginRight - shift).toBeGreaterThanOrEqual(innerRight);
-  }
-  expect(trayPhone).toMatch(/:where\(\.show-pane \.show-pane-tab\[data-selected\]\) > \.show-pane-tab-close \{[^}]*background:\s*var\(--tray-face\)/);
+  const close = phone.match(/\.show-pane-tab > \.show-pane-tab-close \{([^}]*)\}/)![1]!;
+  const [, inset, border] = tray.match(/\.show-pane \.show-pane-tab::before \{[^}]*inset:\s*(\d+);[^}]*border:\s*([\d.]+)px/)!;
+  // The 12px x sits in the middle of its box, clear of the border.
+  expect((Number(close.match(/width:\s*(\d+)px/)![1]) - 12) / 2).toBeGreaterThan(Number(inset) + Number(border));
+  expect(close).not.toMatch(/background/);
+  expect(tray).toMatch(/\.show-pane \.show-pane-tab\[data-selected\]::before \{[^}]*background: var\(--tray-face\)/);
 });
 
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {
@@ -1902,16 +2107,26 @@ it("holds a pressed rail tab still, since the open item's cut lines ride on it, 
 
 it.each<[string, boolean, boolean, WorkerSource]>([
   ["a group's chat", true, false, crew({ readRoster: readCrew })],
-  ["a bot-to-bot channel", false, false, crew()],
+  ["a bot-to-bot channel", false, false, crew({ jobs: undefined })],
   ["a 1:1 chat", false, false, { name: "Atlas", runs: [] }],
-  ["a group's chat on a phone", false, true, crew({ readRoster: readCrew })],
+  ["a group's chat on a phone", true, true, crew({ readRoster: readCrew })],
 ])("%s gets People: %s", async (_, shown, phone, team) => {
   vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
   await openTabs();
   await act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, { item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false }))));
   const people = document.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]");
   expect(Boolean(people)).toBe(shown);
-  if (people) expect([people.title, people.getAttribute("aria-selected"), people.parentElement!.previousElementSibling?.className]).toEqual(["People", "false", "pane-rail-rule"]);
+  const activity = document.querySelector<HTMLButtonElement>("[data-pane-activity] > [role=tab]");
+  expect(Boolean(activity)).toBe(Boolean(team.jobs));
+  if (people) {
+    expect([people.title, people.getAttribute("aria-selected")]).toEqual(["Members", "false"]);
+    expect(people.parentElement!.previousElementSibling).toBe(activity?.parentElement);
+    if (!phone) expect(activity?.parentElement?.previousElementSibling?.className).toBe("pane-rail-rule");
+  }
+  if (phone) {
+    expect(activity?.closest(".show-pane-tabs")).toBeTruthy();
+    if (people) expect(people.closest(".show-pane-tabs")).toBeTruthy();
+  }
 });
 
 // Tray colors as the browser resolves them: light-dark() by the skin's scheme, color-mix() in oklab, a gradient by its first stop.
@@ -2069,32 +2284,34 @@ it("opens the add menu above its button when below space runs out", async () => 
 
 const showWithCrew = (team: WorkerSource, props: Parameters<typeof ShowPane>[0]) => act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, props))));
 
-it("opens Workers from People with Alt+W instead of shutting the pane", async () => {
+it("opens Members from Activity with Alt+W, and shuts the pane from Members with Alt+W", async () => {
   seenRosters.length = 0;
   await openTabs();
   await showWithCrew(crew({ readRoster: readCrew }), { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-activity] > [role=tab]")!.click());
+  expect(host.querySelector("[data-people-list]")).toBeNull();
   await act(async () => togglePaneTool("workers", "t1", undefined));
   expect(onTab("t1")).toBe("workers");
   expect(host.querySelector("[data-side-panel]")).not.toBeNull();
-  expect(host.querySelector("[data-people-list]")).toBeNull();
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  expect(onTab("t1")).toBeNull();
 });
 
-it("does not bring People back after Alt+P then Alt+W", async () => {
+it("switches between Media and Members with Alt+P and Alt+W in a group", async () => {
   seenRosters.length = 0;
   await openTabs();
   const team = crew({ readRoster: readCrew });
   await showWithCrew(team, { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   await act(async () => togglePaneTool("media", "t1", undefined));
-  await showWithCrew(team, { media: true, source, botId: "b1", hidden: false });
+  await showWithCrew(team, { media: true, source, hidden: false });
   expect(host.querySelector("[data-people-list]")).toBeNull();
   await act(async () => togglePaneTool("workers", "t1", undefined));
-  await showWithCrew(team, { workers: true, source, botId: "b1", hidden: false });
+  await showWithCrew(team, { workers: true, source, hidden: false });
   expect(onTab("t1")).toBe("workers");
-  expect(host.querySelector("[data-people-list]")).toBeNull();
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  expect(host.querySelector("[data-worker-list]")).toBeNull();
 });
 
 it("lists archived members in People exactly like Group Details", async () => {
@@ -2110,6 +2327,20 @@ it("lists archived members in People exactly like Group Details", async () => {
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   const names = [...host.querySelectorAll("[data-member]")].map((row) => row.querySelector(".truncate.font-medium")?.textContent);
   expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
+});
+
+it("lists a bot in People with its model, without a line from its instructions", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const juno = { id: "b1", name: "Juno", color: "blue" as const, title: "You are Dana's private money coach", modelSelection: { instanceId: "claude", model: "opus" } };
+  const instances = [{ instanceId: "claude", displayName: "Claude", driverKind: "claude", models: { options: [{ id: "opus", label: "Claude Opus" }] } }];
+  const team = crew({ readRoster: () => buildPeopleRoster({ name: "Crew", directory: [juno], instances, t: fakeT, room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] } }) });
+  await showWithCrew(team, { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  const row = host.querySelector('[data-member="bot"]')!;
+  expect(row.querySelector(".truncate.font-medium")?.textContent).toBe("Juno");
+  expect(row.querySelector("[data-bot-model-line]")?.textContent).toContain("Opus");
+  expect(host.querySelector("[data-people-list]")!.textContent).not.toContain("money coach");
 });
 
 it("draws a teammate's bot in People with its own picture, and the new one once it arrives", async () => {
@@ -2135,19 +2366,38 @@ it("reads People only on open and refreshes its roster on reopen", async () => {
   const readFirst = vi.fn(readCrew);
   const readLatest = vi.fn(() => buildPeopleRoster({ name: "Crew", room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] }, directory: [], instances: [], t: fakeT }));
   const openPeople = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  await showWithCrew(crew({ readRoster: readFirst }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readFirst }), { media: true, source, hidden: false });
   expect(readFirst).not.toHaveBeenCalled();
   await openPeople();
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   expect(readFirst).toHaveBeenCalledTimes(1);
-  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
-  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { media: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { media: true, source, hidden: false });
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   expect(readLatest).not.toHaveBeenCalled();
   expect(seenRosters.length).toBeGreaterThan(1);
   expect(new Set(seenRosters).size).toBe(1);
-  await act(async () => togglePaneTool("workers", "t1", undefined));
+  await act(async () => togglePaneTool("media", "t1", undefined));
   await openPeople();
   expect(readLatest).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-member="bot"]')?.textContent).toContain("Juno");
+});
+
+it("keeps each file opened in a joined group as its own tab, and closing one goes back to the one before", async () => {
+  const threadId = "joined:r1";
+  const file = (path: string, kind: ShowItem["kind"]): ShowItem => ({ threadId, path, kind, src: "/api/joined/rooms/r1/files/" + path });
+  const Joined = () => {
+    const open = useShowItem();
+    return createElement(ShowPane, { item: open ?? undefined, tools: !open, source: { threadId, messages: [], joined: true }, hidden: false });
+  };
+  const tabs = () => [...host.querySelectorAll("[data-pane-tab]")].map((tab) => tab.textContent?.trim());
+  onTestFinished(() => { for (const tab of paneTabs(threadId)) closeTab(threadId, tabKey(tab), null); });
+  act(() => showItem(file("report.html", "page")));
+  await act(async () => root.render(createElement(Joined)));
+  await act(async () => showItem(file("data.csv", "text")));
+  expect(tabs()).toEqual(["report.html", "data.csv"]);
+  const open = [...host.querySelectorAll("[data-pane-tab]")].find((tab) => tab.textContent?.trim() === "data.csv")!;
+  await act(async () => open.querySelector<HTMLButtonElement>('button[aria-label*="Close"]')!.click());
+  expect(tabs()).toEqual(["report.html"]);
+  expect(host.querySelector(".show-frame-name")?.textContent).toBe("report.html");
 });

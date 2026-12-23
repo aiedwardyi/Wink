@@ -1,18 +1,18 @@
-// The host's people-only room: the shared transcript and a composer; Room details holds People and Bots.
+// The host's people-only room: the shared transcript and a composer; the side pane's People tab holds People and Bots.
 import { useCallback, useMemo, useRef } from "react";
 
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { cn } from "@/lib/cn";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
-import { takeNoteHome } from "@/lib/notes-home";
 import { useOlderMessages } from "@/lib/message-pages";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
+import { hostActivity } from "@/lib/activity-pages";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
-import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
-import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
+import { helperJobs, roomAway, type GroupJobsInput } from "@/lib/group-jobs";
+import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
 import { useStore } from "@/state/store";
 
 import { AppErrorBanner } from "./AppErrorBanner";
@@ -20,14 +20,15 @@ import { roomCallBot, useCallControls } from "./CallControls";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ReconnectingCue } from "./ReconnectingCue";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
+import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
-import type { ShownRun } from "./WorkerRows";
+import { buildPeopleRoster, type MentionPeer, type PeopleRosterIdentity, type ShownRun } from "./WorkerRows";
 
 const NO_RUNS: ShownRun[] = [];
+const NO_ONLINE: string[] = [];
 
 export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidden?: boolean }) {
   const { t } = useI18n();
@@ -47,48 +48,93 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
   const call = useCallControls(roomCallBot(state.bots), hidden, { id: group.hosted.roomId, kind: "host", name: group.name });
-  const jumpRef = useRef<((id: string) => void) | null>(null);
+  const jumpRef = useRef<((id: string | null) => void) | null>(null);
+  const room = group.room && "people" in group.room ? group.room : undefined;
+  const hostName = host ?? "";
+  const online = room ? room.online ?? NO_ONLINE : undefined;
   const offline = useOfflineJobs(group);
   const helpers = useHelperReceipts(group.helpers, group.threadId);
-  const readJobs = useCallback((): GroupJobsInput => {
-    const room = group.room && "people" in group.room ? group.room : undefined;
-    return {
-      lines: hostJobLines(group.messages, host ?? ""),
-      offline,
-      helpers,
-      bots: teamBots,
-      people: room?.people ?? [],
-      host: host ?? "",
-      me: { id: "host", host: true },
-      working: room?.working ?? [],
-      online: room ? room.online ?? [] : undefined,
-    };
-  }, [group, teamBots, host, offline, helpers]);
+  const helperRows = useMemo(() => {
+    if (!helpers?.length) return;
+    return helperJobs({ helpers, bots: teamBots, people: room?.people ?? [], host: hostName, me: { id: "host", host: true }, online });
+  }, [helpers, room?.people, teamBots, hostName, online]);
+  const readMembers = useCallback(() => ({
+    bots: teamBots,
+    people: room?.people ?? [],
+    host: hostName,
+    hostSeats: room?.hostSeats,
+    removed: room?.removed,
+    me: { id: "host", host: true },
+    working: room?.working ?? [],
+    online,
+  }), [teamBots, room, hostName, online]);
+  const away = useMemo(() => roomAway({ ...readMembers(), answers: group.defaultResponder, heard: group.messages.at(-1)?.at }, () => hostActivity(group.threadId, group.messages, hostName).lines), [readMembers, group.defaultResponder, group.threadId, group.messages, hostName]);
+  const readJobs = useCallback((): GroupJobsInput => ({
+    ...hostActivity(group.threadId, group.messages, hostName, group.hasMore, group.hosted.roomId),
+    ...readMembers(),
+    name: group.name,
+    plans: group.plans,
+    offline,
+    helpers,
+    answers: group.defaultResponder,
+  }), [group, hostName, readMembers, offline, helpers]);
   const picture = roomPictureUrl(base, group.picture);
-  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture } : undefined }), [group.name, readJobs, picture]);
+  const face = useMemo(() => (picture ? { picture } : undefined), [picture]);
+  const photoBase = roomPhotoBase(group.hosted.roomId);
+  const myPhoto = state.config?.profile?.avatarUrl;
+  const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: (room?.working ?? []).map((bot) => bot.id),
+    photos: { base: photoBase, mine: myPhoto },
+    name: group.name,
+    face,
+    teamBots,
+    people: room?.people,
+    host: hostName,
+    hostSeats: room?.hostSeats,
+    removed: room?.removed,
+    online,
+    directory: state.bots,
+    instances: state.instances,
+    t,
+  }), [room?.working, photoBase, myPhoto, group.name, face, teamBots, room?.people, hostName, room?.hostSeats, room?.removed, online, state.bots, state.instances, t]);
+  const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
+  const mentionRef = useRef<((peer: MentionPeer) => void) | null>(null);
+  const peopleTarget = useMemo(() => ({ kind: "host" as const, groupId: group.id }), [group.id]);
+  const onMention = useCallback((peer: MentionPeer) => { mentionRef.current?.(peer); }, []);
+  const workers = useMemo(() => ({
+    name: group.name,
+    runs: NO_RUNS,
+    jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) },
+    helpers: helperRows,
+    face,
+    readRoster,
+    rosterIdentity,
+    peopleTarget,
+    onMention: missing ? undefined : onMention,
+  }), [group.name, readJobs, helperRows, face, readRoster, rosterIdentity, peopleTarget, missing, onMention]);
+  const working = Boolean(group.busyBotId || group.botChain);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={Boolean(group.busyBotId || group.botChain)} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
         <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
         {!missing && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
-            <RoomAlertsBell chat={group.id} />
             <ShowPaneButton threadId={group.threadId} workers={workers} />
           </div>
         )}
       </div>
+      <PlayBar />
       <AppErrorBanner />
       <ReconnectingCue />
-      <TeamRoomTranscript key={base} jumpRef={jumpRef} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
-        takeHome={(message) => void takeNoteHome(dispatch, group.id, message.id)}
+      <TeamRoomTranscript threadId={group.threadId} key={base} jumpRef={jumpRef} working={working && !hidden} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
         reactionNames={names}
         onReact={(message, emoji) => dispatch({ type: "toggleReaction", threadId: group.threadId, messageId: message.id, emoji, message })}
         notice={{ entryId: noticeEntry, text: roomNoticeText(group), canUnpin: true, set: (entryId) => void setHostNotice(group.id, entryId).catch(() => {}) }}
         empty={missing ? undefined : { name: group.name, members: [state.config?.profile?.name ?? "", ...roomPeople(group).map((person) => person.name)].filter(Boolean), picture: roomPictureUrl(base, group.picture) }}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
-        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => sceneSend.current?.()} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} />}
+        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
       </div>
     </main>
   );

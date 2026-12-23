@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { DATA_DIR } from "./config.ts";
 import {
+  bindQueuedInterrupt,
   cancelQueuedRoomParticipations,
   cancelQueuedSends,
   cancelSteeredMessage,
@@ -24,6 +25,8 @@ import {
   continueQueuedDrainIfIdle,
   drainSteeredMessages,
   foldQueuedSends,
+  hasQueuedPrivateSends,
+  hasQueuedSends,
   initializeSteerQueue,
   isSendCancelled,
   markSendCancelled,
@@ -115,6 +118,79 @@ describe("steer-queue module", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
   });
 
+  it("keeps waiting messages through a start whose bot list does not load", () => {
+    const selection = () => ({ instanceId: "fake", model: "fake-model" });
+    const { id: botId, threadId } = new Store(selection).createBot();
+    const bots = join(DATA_DIR, "bots.json");
+    const file = join(DATA_DIR, "queued-sends.json");
+    const list = readFileSync(bots, "utf8");
+    const saved = [{ botId, threadId, items: [{ messageId: "waiting-1", seq: 1, text: "Book the room", prompt: "Book the room", waited: true }] }];
+    writeFileSync(file, JSON.stringify(saved));
+    writeFileSync(bots, list.slice(0, -20));
+    const start = () => {
+      _resetSteerQueue();
+      initializeSteerQueue(new Store(selection));
+      return waitingSends()[threadId]?.map(({ text }) => text);
+    };
+    expect(start()).toBeUndefined();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+    markSendCancelled("send_taken_back_00001");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([...saved, expect.objectContaining({ cancelled: ["send_taken_back_00001"] })]);
+
+    writeFileSync(bots, list);
+    expect(start()).toEqual(["Book the room"]);
+
+    writeFileSync(bots, "[]");
+    expect(start()).toBeUndefined();
+    expect(readFileSync(file, "utf8")).not.toContain("Book the room");
+  });
+
+  it("keeps the waiting line of a chat whose old file does not read, and sends every other bot's in the same round", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const blocked = store.createBot({}, { seedMessages: false });
+    const other = store.createBot({}, { seedMessages: false });
+    const old = join(DATA_DIR, `messages-${blocked.threadId}.json`);
+    const file = join(DATA_DIR, "queued-sends.json");
+    const whole = JSON.stringify([{ id: "first", role: "user", kind: "text", text: "Keep me", at: 1 }]);
+    writeFileSync(old, whole.slice(0, -5));
+    queueSteeredMessage(blocked.id, blocked.threadId, "my waiting line", { after: true });
+    queueSteeredMessage(other.id, other.threadId, "the other line", { after: true });
+    const run = vi.fn();
+    const texts = (threadId: string) => store.messagesFor(threadId).map((message) => message.text);
+    const saved = () => JSON.parse(readFileSync(file, "utf8")).flatMap((entry: { items: { text: string }[] }) => entry.items.map((item) => item.text));
+
+    for (let round = 0; round < 2; round++) expect(() => drainSteeredMessages(store, run)).not.toThrow();
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["the other line"]);
+    expect(texts(other.threadId)).toEqual(["the other line"]);
+    expect(waitingSends()[blocked.threadId]?.map(({ text }) => text)).toEqual(["my waiting line"]);
+    expect(saved()).toEqual(["my waiting line"]);
+    expect(readFileSync(old, "utf8")).toBe(whole.slice(0, -5));
+
+    writeFileSync(old, whole);
+    for (let round = 0; round < 2; round++) drainSteeredMessages(store, run);
+    expect(texts(blocked.threadId)).toEqual(["Keep me", "my waiting line"]);
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["the other line", "my waiting line"]);
+    expect(saved()).toEqual([]);
+  });
+
+  it("sends every other bot's line when one cannot be written, and tells the caller after the round", () => {
+    const bots = [fakeBot("bot-full", "thread-full", false), fakeBot("bot-room", "thread-room", false)];
+    const store = fakeStore(bots);
+    const append = store.appendMessage;
+    store.appendMessage = (threadId, message) => {
+      if (threadId === "thread-full") throw new Error("disk full");
+      return append(threadId, message);
+    };
+    for (const bot of bots) queueSteeredMessage(bot.id, bot.threadId, `line of ${bot.id}`, { after: true });
+    const run = vi.fn();
+    expect(() => drainSteeredMessages(store, run)).toThrow("disk full");
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["line of bot-room"]);
+    expect(_queuedCount("thread-full")).toBe(1);
+    store.appendMessage = append;
+    drainSteeredMessages(store, run);
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["line of bot-room", "line of bot-full"]);
+  });
+
   it.each([undefined, "send_1234567890123456"])("Stop cancels a drained busy retry with sendId %s", async (sendId) => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -139,6 +215,17 @@ describe("steer-queue module", () => {
     expect(start).toHaveBeenLastCalledWith("new message");
     cancelQueuedSends(bot.id);
     expect(isSendCancelled("send_abcdefghijklmnop")).toBe(false);
+  });
+
+  it("counts a room wait for the whole bot and only live private sends for its own chat", () => {
+    queueRoomParticipation("bot", "room", { groupId: "group" });
+    expect(hasQueuedSends("bot")).toBe(true);
+    expect(hasQueuedPrivateSends("bot")).toBe(false);
+    const queued = queueSteeredMessage("bot", "private", "next");
+    expect(hasQueuedPrivateSends("bot")).toBe(true);
+    cancelSteeredMessage("bot", queued.id);
+    expect(hasQueuedPrivateSends("bot")).toBe(false);
+    expect(hasQueuedSends("bot")).toBe(true);
   });
 
   it("lists each thread's waiting sends for a window that did not send them", () => {
@@ -194,6 +281,14 @@ describe("steer-queue module", () => {
     expect(store.messages[0]!.queued).toBeUndefined();
     expect(run).toHaveBeenCalledTimes(1);
     expect(_queuedCount("thread-a")).toBe(0);
+  });
+
+  it("allows Send now again after compaction only on the original turn", () => {
+    const { id } = queueSteeredMessage("bot", "thread", "next");
+    expect(bindQueuedInterrupt("bot", "thread", id, 4)).toBe(true);
+    expect(bindQueuedInterrupt("bot", "thread", id, 4)).toBe(true);
+    expect(bindQueuedInterrupt("bot", "thread", id, 5)).toBe(false);
+    expect(bindQueuedInterrupt("bot", "thread", id, 6)).toBe(false);
   });
 
   it("keeps a stable client receipt while a send waits to drain", () => {
@@ -710,6 +805,15 @@ describe("steer-queue module", () => {
     expect(_queuedCount(bot.threadId)).toBe(2);
   });
 
+  it("stops a promotion at a hold with no saved model", () => {
+    const bot = fakeBot("bot-held", "thread-held", false);
+    const store = fakeStore([bot]);
+    queueSteeredMessage(bot.id, bot.threadId, "held", { after: true });
+    queueSteeredMessage(bot.id, bot.threadId, "later", { selection: bot.modelSelection, promoted: true });
+    expect(foldQueuedSends(store, bot.id, bot.threadId, queueMark(), undefined, true)).toEqual([]);
+    expect(_queuedCount(bot.threadId)).toBe(2);
+  });
+
   it("a steering engine's turn takes a send whose sync hold has passed", () => {
     const bot = fakeBot("bot-fold-synced", "thread-fold-synced", false);
     const store = fakeStore([bot]);
@@ -802,6 +906,8 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
     chmodSync(FAKE_CLI, 0o755);
     chmodSync(FAKE_MSP_CLI, 0o755);
     home = createFixtureHome("omb-steer-test-");
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
     mkdirSync(join(home, ".orbit"), { recursive: true });
     mkdirSync(join(home, "gates"), { recursive: true });
     drainGate = join(home, "gates", "drain.gate");
@@ -894,6 +1000,10 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
     }
   }, 30_000);
 
+  afterEach(() => {
+    for (const file of [drainGate, stopGate, stopRpcDump]) rmSync(file, { force: true });
+  });
+
   afterAll(async () => {
     child?.kill("SIGTERM");
     await new Promise<void>((resolve) => {
@@ -984,7 +1094,81 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
   );
 
   it(
-    "hands the queue back on an interrupt instead of draining it",
+    "queues after-turn sends while busy and drains them as separate attended turns",
+    async () => {
+      const bot = await newBot("steer", "Steerable", "muse-spark-1.3");
+
+      // the first send starts a turn that stays open until the gate exists
+      const first = await api("POST", `/api/bots/${bot.id}/messages`, { text: "first task please" });
+      expect(first.status).toBe(202);
+      expect(first.body.queued).toBeUndefined();
+      expect((await botById(bot.id)).busy).toBe(true);
+
+      // sends while busy stay off the transcript so they cannot become the leaf
+      const second = await api("POST", `/api/bots/${bot.id}/messages`, { text: "steer two", deliver: "after" });
+      expect(second.status).toBe(202);
+      expect(second.body).toMatchObject({ ok: true, queued: true });
+      const third = await api("POST", `/api/bots/${bot.id}/messages`, { text: "steer three", deliver: "after" });
+      expect(third.body.queued).toBe(true);
+
+      let snapshot = await botById(bot.id);
+      expect(snapshot.busy).toBe(true);
+      expect(snapshot.messages.filter((m: any) => m.role === "user").map((m: any) => m.text)).toEqual([
+        "first task please",
+      ]);
+      expect(echoes(snapshot)).toHaveLength(0); // nothing has answered yet
+
+      // open the gate: turn 1 settles, then each queued send runs its own turn
+      writeFileSync(drainGate, "open");
+      await until(async () => {
+        snapshot = await botById(bot.id);
+        return !snapshot.busy && echoes(snapshot).length >= 3;
+      }, "the queued turns");
+
+      const replies = echoes(snapshot);
+      // two queued messages → two drained turns — not one joined prompt
+      expect(replies).toHaveLength(3);
+      expect(replies[0].text).toContain("first task please");
+      expect(replies[1].text).toContain("steer two");
+      expect(replies[1].text).not.toContain("steer three");
+      expect(replies[2].text).toContain("steer three");
+      expect(replies[2].text).not.toContain("steer two\nsteer three");
+      // ...and each is an ordinary attended turn: no webhook untrusted-data
+      // framing, no rewind replay wrapper
+      expect(replies[1].text).not.toContain("authenticated external webhook");
+      expect(replies[1].text).not.toContain("[The user rewound");
+      // drain appends each queued line just before its own turn
+      const userTexts = snapshot.messages.filter((m: any) => m.role === "user").map((m: any) => m.text);
+      expect(userTexts).toEqual(["first task please", "steer two", "steer three"]);
+      expect(snapshot.messages.some((m: any) => m.queued)).toBe(false);
+
+      // an idle send with an empty queue runs one normal turn — the drain
+      // adds nothing behind it
+      const followUp = await api("POST", `/api/bots/${bot.id}/messages`, { text: "plain follow-up" });
+      expect(followUp.body.queued).toBeUndefined();
+      await until(async () => {
+        snapshot = await botById(bot.id);
+        return !snapshot.busy && echoes(snapshot).length >= 4;
+      }, "the follow-up turn");
+      expect(echoes(snapshot)).toHaveLength(4);
+    },
+    60_000,
+  );
+
+  const checkStopped = async (bot: { id: string }) => {
+    // busy holds through the interrupt grace, so idle means the turn settled
+    await until(async () => !(await botById(bot.id)).busy, "the interrupted turn to settle");
+    // a drained turn would answer once the gate opens
+    writeFileSync(stopGate, "open");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const snapshot = await botById(bot.id);
+    expect(snapshot.busy).toBe(false);
+    expect(echoes(snapshot)).toHaveLength(0);
+    expect(snapshot.messages.some((m: any) => m.text === "after stop please")).toBe(false);
+  };
+
+  it(
+    "hands a plain send back on an interrupt instead of draining it",
     async () => {
       const bot = await newBot("steerStop", "Stoppable", "muse-spark-1.3");
 
@@ -1009,15 +1193,38 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         { threadId: queued.body.threadId, queueId: queued.body.queueId, text: "after stop please" },
       ]);
 
-      // busy holds through the interrupt grace, so idle means the turn settled
-      await until(async () => !(await botById(bot.id)).busy, "the interrupted turn to settle");
-      // a drained turn would answer once the gate opens
-      writeFileSync(stopGate, "open");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const snapshot = await botById(bot.id);
-      expect(snapshot.busy).toBe(false);
-      expect(echoes(snapshot)).toHaveLength(0);
-      expect(snapshot.messages.some((m: any) => m.text === "after stop please")).toBe(false);
+      await checkStopped(bot);
+    },
+    60_000,
+  );
+
+  it(
+    "hands the queue back on an interrupt instead of draining it",
+    async () => {
+      const bot = await newBot("steerStop", "Stoppable", "muse-spark-1.3");
+
+      const first = await api("POST", `/api/bots/${bot.id}/messages`, { text: "long job" });
+      expect(first.status).toBe(202);
+      expect((await botById(bot.id)).busy).toBe(true);
+
+      const queued = await api("POST", `/api/bots/${bot.id}/messages`, { text: "after stop please", deliver: "after" });
+      expect(queued.body.queued).toBe(true);
+
+      // wait for the prompt to be genuinely in flight before stopping it
+      await until(async () => {
+        try {
+          return readFileSync(stopRpcDump, "utf8").includes("turn/start");
+        } catch {
+          return false;
+        }
+      }, "the hung prompt");
+      const stopped = await api("POST", `/api/bots/${bot.id}/interrupt`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.body.returned).toEqual([
+        { threadId: queued.body.threadId, queueId: queued.body.queueId, text: "after stop please" },
+      ]);
+
+      await checkStopped(bot);
     },
     60_000,
   );
@@ -1074,6 +1281,16 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
     60_000,
   );
 
+  const roomWorking = async (id: string) => (await api("GET", "/api/bots")).body.groups.find((group: any) => group.id === id)?.working;
+  const holdOtherRoom = async (botId: string) => {
+    const room = (await api("POST", "/api/groups", {
+      name: "First room", memberIds: [botId], setup: { bulletin: "", defaultResponder: { kind: "member", botId } },
+    })).body.group;
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "first room" })).status).toBe(202);
+    await until(() => roomWorking(room.id), "the first room to start");
+    return room.id;
+  };
+
   it(
     "queues a busy room member and lets the free member answer now",
     async () => {
@@ -1087,9 +1304,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         })
       ).body.group;
 
-      const first = await api("POST", `/api/bots/${skye.id}/messages`, { text: "skye is busy elsewhere" });
-      expect(first.status).toBe(202);
-      expect((await botById(skye.id)).busy).toBe(true);
+      const other = await holdOtherRoom(skye.id);
 
       const sent = await api("POST", `/api/groups/${room.id}/messages`, { text: "안뇽" });
       expect(sent.status).toBe(202);
@@ -1113,7 +1328,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ),
       ).toHaveLength(0);
-      expect((await botById(skye.id)).busy).toBe(true);
+      expect(await roomWorking(other)).toBe(true);
 
       writeFileSync(roomBusyGate, "open");
       await until(async () => {
@@ -1122,8 +1337,9 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         const skyeReplies = current?.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ) ?? [];
-        const skyeBusy = snapshot.bots.find((candidate: any) => candidate.id === skye.id)?.busy;
-        return !skyeBusy && !current?.working && skyeReplies.length >= 1;
+        const skyeBusy = snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
+        const paused = current?.messages.some((message: any) => message.tool?.name === "Bot messaging paused. Send a message to reset it.");
+        return !skyeBusy && !current?.working && paused && skyeReplies.length >= 1;
       }, "Skye's queued room turn");
 
       const drained = snapshot.groups.find((candidate: any) => candidate.id === room.id);
@@ -1134,7 +1350,8 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ),
-      ).toHaveLength(1);
+        // the echo repeats the prompt's tags: 12 turns each until they stop
+      ).toHaveLength(12);
       expect(
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === nova.id,
@@ -1159,8 +1376,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       ).body.group;
 
       try {
-        expect((await api("POST", `/api/bots/${skye.id}/messages`, { text: "skye is busy elsewhere" })).status).toBe(202);
-        expect((await botById(skye.id)).busy).toBe(true);
+        const other = await holdOtherRoom(skye.id);
         expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "reply once" })).status).toBe(202);
 
         let snapshot: any;
@@ -1169,12 +1385,12 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           const current = snapshot.groups.find((candidate: any) => candidate.id === room.id);
           return Boolean(current?.messages.some(
             (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === nova.id,
-          )) && !current?.working && snapshot.bots.find((candidate: any) => candidate.id === skye.id)?.busy;
+          )) && !current?.working && snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
         }, "Nova's reply while Skye is queued");
 
         expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
         writeFileSync(roomBusyGate, "open");
-        await until(async () => !(await botById(skye.id)).busy, "Skye's direct turn");
+        await until(async () => !(await roomWorking(other)), "Skye's first room");
         await new Promise((resolve) => setTimeout(resolve, 250));
 
         snapshot = (await api("GET", "/api/bots")).body;

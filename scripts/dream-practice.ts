@@ -19,8 +19,8 @@ import { kindsSchema, Ledger, nightDate, type Usage } from "./dream-ledger.ts";
 export const KIT_PREFIX = "wink-dream-kit-";
 const SWEEP_MS = 14 * 86_400_000;
 const RETRIES = 2;
-const TURN_MODEL = { model: "claude-opus-5-5", effort: "high" };
-const GRADER_MODEL = "claude-sonnet-5-5";
+const TURN_MODEL = { model: "claude-opus-5-6", effort: "high" };
+const GRADER_MODEL = "claude-sonnet-5-6";
 const TURN_MS = 240_000;
 // the output a grade or item call may take, beside its prompt estimate, before it starts
 const ASK_CAP = 4_000;

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
-import { botDraftId, rememberQueuedDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -203,7 +203,88 @@ it("leaves a group card open when the single choice send is refused", async () =
   expect(store.state.groups[0]?.messages[0]?.card?.answered).toBeUndefined();
 });
 
+it("sends one POST on a double tap or two quick choices on a bot card, and reopens on refusal", async () => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  const pending: Array<(response: Response) => void> = [];
+  const post = vi.fn((_init?: RequestInit) => new Promise<Response>((resolve) => { pending.push(resolve); }));
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [ask] }], []);
+  try {
+    await act(async () => {
+      store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" });
+      store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "No" });
+    });
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ cardId: ask.id, answered: "Yes, swap", text: "Yes, swap" });
+    expect(store.state.bots[0]?.messages[0]?.card?.answered).toBe("Yes, swap");
+    await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "No" }));
+    expect(post).toHaveBeenCalledOnce();
+    await act(async () => pending.shift()!(Response.json({ error: "server failed" }, { status: 500 })));
+    await vi.waitFor(() => expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined());
+    await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "No" }));
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(post.mock.calls[1]![0]?.body))).toMatchObject({ cardId: ask.id, answered: "No", text: "No" });
+    await act(async () => pending.shift()!(Response.json({ ok: true, threadId: bot.threadId }, { status: 202 })));
+    await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(store.state.bots[0]?.messages[0]?.card?.answered).toBe("No");
+  } finally {
+    await act(async () => { while (pending.length) pending.shift()!(Response.json({ ok: true, threadId: bot.threadId }, { status: 202 })); });
+  }
+});
+
+it("ignores a repeat tap on an off-path bot card", async () => {
+  const root: Message = { id: "root", at: 1, role: "user", kind: "text", text: "hi" };
+  const ask: Message = { id: "ask", at: 2, parentId: "root", role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  const active: Message = { id: "active", at: 3, parentId: "root", role: "bot", kind: "text", text: "other branch" };
+  const post = vi.fn(async () => Response.json({ ok: true, threadId: bot.threadId }, { status: 202 }));
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [root, ask, active], activeLeafId: "active" }], []);
+  await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
+  await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "No" }));
+  expect(post).toHaveBeenCalledOnce();
+  expect(store.state.bots[0]?.messages.find((m) => m.id === ask.id)?.card?.answered).toBe("Yes, swap");
+});
+
+it("sends one answer on a double tap or two quick choices on a group card, and reopens on refusal", async () => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", from: { botId: bot.id, name: "Bot", color: "green" }, card: { title: "Q", subtitle: "Swap?", options: ["Yes", "No"], askUser: true, staysOpen: true } };
+  const pending: Array<(response: Response) => void> = [];
+  const post = vi.fn((_init?: RequestInit) => new Promise<Response>((resolve) => { pending.push(resolve); }));
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [bot], [{ ...group, messages: [ask] }]);
+  try {
+    await act(async () => {
+      store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "Yes" });
+      store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "No" });
+    });
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ cardId: ask.id, answered: "Yes", text: "Yes" });
+    await act(async () => store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "No" }));
+    expect(post).toHaveBeenCalledOnce();
+    await act(async () => pending.shift()!(Response.json({ error: "server failed" }, { status: 500 })));
+    await vi.waitFor(() => expect(store.state.acceptedSends[group.threadId]).toBeUndefined());
+    await act(async () => store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "No" }));
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(post.mock.calls[1]![0]?.body))).toMatchObject({ cardId: ask.id, answered: "No", text: "No" });
+    const saved: Message = { id: "u1", at: 2, role: "user", kind: "text", text: "No", answersCard: ask.id };
+    await act(async () => pending.shift()!(Response.json({ ok: true, threadId: group.threadId, idle: true, message: saved }, { status: 202 })));
+    await act(async () => store.dispatch({ type: "answerGroupCard", groupId: group.id, messageId: ask.id, answer: "Yes" }));
+    expect(post).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => { while (pending.length) pending.shift()!(Response.json({ ok: true, threadId: group.threadId, idle: true }, { status: 202 })); });
+  }
+});
+
 describe("send reject after the server accepted", () => {
+  it("returns a send stopped in another window with its quote", async () => {
+    const threadId = bot.threadId;
+    const draftId = botDraftId(bot.id, threadId);
+    const sendId = "stopped-elsewhere";
+    await mount(() => Response.json({ messages: [] }), async () => Response.json({ ok: true, cancelled: true, threadId }, { status: 202 }));
+    rememberQueuedDraft(sendId, { text: "follow up", attachments: [] });
+    await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId, sendId, text: "follow up", replyToId: "quote", keep: { draftId, text: "follow up" } }));
+    expect(storedDraft(draftId)).toBe("follow up");
+    expect(replyDraft(threadId)).toBe("quote");
+    expect(store.state.acceptedSends[threadId]).toBeUndefined();
+  });
+
   it("releases the held draft when the bot POST and recovery both fail", async () => {
     await mount(() => Response.json({ messages: [], hasMore: false }));
     const sendId = "failed-draft";
@@ -213,26 +294,6 @@ describe("send reject after the server accepted", () => {
     await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: draft.text, sendId, onError }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
     expect(takeQueuedDraft(sendId)).toBeUndefined();
-  });
-
-  it.each(["another window", "this window"])("puts a message back in its box when %s stopped it before it started", async (by) => {
-    let answer!: (response: Response) => void;
-    let unqueue: ((response: Response) => void) | undefined;
-    const fetch = await mount(() => Response.json({ messages: [], hasMore: false }), () => new Promise<Response>((resolve) => { answer = resolve; }),
-      [{ ...bot, busy: false, activity: "idle" }]);
-    const route = fetch.getMockImplementation()!;
-    // The server answers this one only after the message that waits behind it.
-    fetch.mockImplementation((url: string, init?: RequestInit) => init?.method === "DELETE" ? new Promise<Response>((resolve) => { unqueue = resolve; }) : route(url, init));
-    const draftId = botDraftId(bot.id, bot.threadId);
-    rememberQueuedDraft("held", { text: "hello", attachments: [] });
-    await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text: "hello", sendId: "held", keep: { draftId, text: "hello" } }));
-    if (by === "this window") await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
-    await act(async () => answer(Response.json({ ok: true, cancelled: true, unsent: true, threadId: bot.threadId })));
-    await vi.waitFor(() => expect(storedDraft(draftId)).toBe("hello"));
-    await act(async () => unqueue?.(Response.json({ cancelled: true })));
-    expect(storedDraft(draftId)).toBe("hello");
-    expect(store.state.acceptedSends[bot.threadId]).toBeUndefined();
-    expect(takeQueuedDraft("held")).toBeUndefined();
   });
 
   it("consumes a promoted receipt when accepted-send recovery finds its message", async () => {
@@ -790,7 +851,7 @@ describe("stop", () => {
   it("shows the error and the running turn when Stop fails", async () => {
     await mountStop(async () => Response.json({ error: "stop failed" }, { status: 500 }));
     await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
-    await vi.waitFor(() => expect(store.state.error).toBe("stop failed"));
+    await vi.waitFor(() => expect(store.state.error).toBe("Wink couldn't finish that. Try again."));
     expect(busyNow()).toBe(true);
   });
 });

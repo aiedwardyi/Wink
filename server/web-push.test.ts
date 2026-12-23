@@ -17,6 +17,7 @@ import {
   loadPushSubscriptions,
   pushPayload,
   pushServiceEndpoint,
+  pushSubscriptionSchema,
   removePhonePushSubscriptions,
   removePushSubscription,
   sendWebPush,
@@ -157,6 +158,8 @@ describe("subscription store", () => {
     expect(loadPushSubscriptions(dir).map((s) => [s.endpoint, s.phone])).toEqual([["https://fcm.googleapis.com/fcm/send/a", "phone-1"], ["https://fcm.googleapis.com/fcm/send/b", "phone-2"], ["https://fcm.googleapis.com/fcm/send/c", undefined]]);
     removePhonePushSubscriptions(dir, "phone-1");
     expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b", "https://fcm.googleapis.com/fcm/send/c"]);
+    removePhonePushSubscriptions(dir, "phone-3", true);
+    expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b"]);
   });
 
   it("ignores corrupt files and invalid entries", () => {
@@ -200,13 +203,38 @@ describe("subscription store", () => {
     expect(init.body).toBeInstanceOf(Uint8Array);
   });
 
-  it("skips a device that turned this room's alerts off", async () => {
-    addPushSubscription(dir, { ...sub("quiet"), off: ["group-1"] });
-    addPushSubscription(dir, sub("loud"));
+  it("mutes bot replies and rooms for one phone and restores its room choices", async () => {
+    const bot = { id: "bot-1", name: "Scout", threadId: "thread-1" };
+    const reply = pushPayload(pingForNotification(buildNotification("done", bot, bot.threadId, "all set")!, 60_000)!, { botId: bot.id, threadId: bot.threadId });
+    const phone = sub("a");
+    const other = sub("b");
+    const send = async (chat: string, group?: true) => {
+      const fetchImpl = vi.fn(async (_url: string | URL | Request) => new Response(null, { status: 201 }));
+      await sendWebPushToDevices(dir, { ...reply, chat, group }, "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
+      return fetchImpl.mock.calls.map(([url]) => url);
+    };
+    addPushSubscription(dir, phone, "phone-a");
+    addPushSubscription(dir, other, "phone-b");
+    expect(await send(bot.id)).toEqual([phone.endpoint, other.endpoint]);
+    const settings = { ...phone, on: ["group-2"] };
+    addPushSubscription(dir, pushSubscriptionSchema.parse({ ...settings, muted: true }), "phone-a");
+    expect(await send(bot.id)).toEqual([other.endpoint]);
+    expect(await send("group-2", true)).toEqual([]);
+    addPushSubscription(dir, pushSubscriptionSchema.parse({ ...settings, muted: false }), "phone-a");
+    expect(await send(bot.id)).toEqual([other.endpoint, phone.endpoint]);
+    expect(await send("group-1", true)).toEqual([]);
+    expect(await send("group-2", true)).toEqual([phone.endpoint]);
+  });
+
+  it("sends a group's alert only to a device that switched it on", async () => {
+    addPushSubscription(dir, sub("quiet"));
+    addPushSubscription(dir, { ...sub("loud"), on: ["group-1", "joined:r1"] });
+    const ping = { title: "Launch", message: "Mina: hi", icon: "" };
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(null, { status: 201 }));
-    await sendWebPushToDevices(dir, { ...payload, chat: "group-1" }, "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
-    await sendWebPushToDevices(dir, { ...payload, chat: "group-2" }, "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(["https://fcm.googleapis.com/fcm/send/loud", "https://fcm.googleapis.com/fcm/send/quiet", "https://fcm.googleapis.com/fcm/send/loud"]);
+    for (const chat of ["group-1", "group-2", "joined:r1", "joined:r2"])
+      await sendWebPushToDevices(dir, pushPayload(ping, { botId: "bot-1", threadId: "thread-g" }, chat), "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
+    await sendWebPushToDevices(dir, pushPayload(ping, { botId: "bot-1", threadId: "thread-1" }), "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
+    expect(fetchImpl.mock.calls.map(([url]) => url.toString().split("/").at(-1))).toEqual(["loud", "loud", "quiet", "loud"]);
   });
 
   it("sends a test to one device only", async () => {

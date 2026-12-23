@@ -9,6 +9,15 @@ interface Connection {
 
 type Load = () => Promise<unknown>;
 
+function currentConnection() {
+  const browser: Navigator & { connection?: Connection } = navigator;
+  return browser.connection;
+}
+
+export function warmDesktopSettings(load: Load) {
+  if (window.ogb || (window.pointDevice && !currentConnection()?.saveData)) void load().catch(() => {});
+}
+
 const EXTRAS: Load[] = [
   ...faceWarms,
   () => import("@/components/ChatMarkdown").then((m) => m.warmMarkdown()),
@@ -26,7 +35,7 @@ export function warmLoads(connection: Connection | undefined, phone: boolean, se
 
 /** One load per idle slot, so no warm-up stacks into a long task; returns a cancel. */
 export function warmViews(settings: Load[], views: Load[], extras = EXTRAS): () => void {
-  const loads = warmLoads((navigator as Navigator & { connection?: Connection }).connection, isPhone(), settings, [...views, ...extras]);
+  const loads = warmLoads(currentConnection(), isPhone(), settings, [...views, ...extras]);
   if (!loads.length) return () => {};
   let idle: number | undefined;
   let timer = 0;

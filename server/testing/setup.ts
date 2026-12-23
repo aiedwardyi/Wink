@@ -2,8 +2,7 @@
 // DATA_DIR (~/.openmausbot) never touches the real one. os.homedir()
 // reads HOME (POSIX) / USERPROFILE (Windows) at call time, and this file
 // runs before any test module imports server/config.ts.
-import { realpathSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach } from "vitest";
 
@@ -12,8 +11,7 @@ import { refusingKeyringTool, replaceKeyringTool } from "../drivers/os-keyring.t
 import { guardKeyringChildren } from "./keyring-child-guard.ts";
 import { scrubProfileEnv } from "./profile-env.ts";
 
-// Windows runners can spell TEMP with a short name. Draft storage requires the canonical path.
-const home = startTestRun(realpathSync.native(tmpdir()));
+const home = startTestRun();
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 // Worker threads on Windows keep the real profile in homedir(); refuse to run against it.

@@ -9,6 +9,8 @@ export const storageReportSchema = z.object({
   at: z.number().nullable(),
   total: z.number().nonnegative(),
   bots: z.array(z.object({ botId: z.string().nullable(), bytes: z.number().nonnegative(), folders: z.number().int().nonnegative() })),
+  // Free and total bytes on the drive holding leftover bot work; older desktops omit it.
+  drive: z.object({ free: z.number().nonnegative(), total: z.number().positive() }).nullable().optional(),
   cleaned: z.object({
     at: z.number(),
     freed: z.number().nonnegative(),

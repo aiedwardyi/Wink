@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { tagHint } from "../shared/chat-mentions.ts";
 import { closedAskNotes } from "./ask-user.ts";
 import { DATA_DIR } from "./config.ts";
 import * as context from "./context-compaction.ts";
@@ -24,6 +23,8 @@ import { asksNudge } from "./task-asks.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
+import { voiceTurn } from "./voice-answer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 function section(from: string, to: string): string {
@@ -46,6 +47,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
   ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
   ${delivery}
+  paneDeliveries.complete(threadId, started.turnId, true);
   return { started, recycled, resume };
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)();
@@ -105,30 +107,31 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       store, bot: sender, threadId, task, instanceId, model, instance,
       requestedModel: model, astra: false,
       text, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
-      compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
-      currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
-      clearUnattended: () => {}, resumePaneWakes: () => {},
+      finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
+      currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
+      clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
+      crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
-      opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
+      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
-      providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false,
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false, LIMIT_TRACK_DRIVERS: [],
       accounts: { snapshot: [] }, workerTurns: { capture, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       persona: "Verify the delegated work.", cwd: ".", projectFolderPrompt: () => "", projectNotesPrompt: () => "",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
       commsDepth: 0, MAX_COMMS_DEPTH: 1,
       taskStatePrompt: "", reactPrompt: "", showImagePrompt: "", detailedRepliesEnabled: () => false,
-      ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", accessRules: () => "", keepGoing: { rules: () => "" },
-      skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", tagged: [], tagHint,
+      ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", inAGroup: () => true, roomLocalBotId: undefined, accessRules: () => "", keepGoing: { rules: () => "" },
+      skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", pcGit: { hint: () => false }, joinedLessons: () => "", tagged: [],
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
-      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
-      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
+      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
+      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(),
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
     expect(capture).toHaveBeenCalledTimes(1);
-    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0], expect.any(Function));
-    expect(capture.mock.calls[0][4]()).toBe(store.bot(sender.id)?.autoApprove === true);
+    expect(capture).toHaveBeenCalledWith(sender.id, threadId, instance, sendTurn.mock.calls.at(-1)![0],
+      expect.any(Function), undefined);
     expect(capture.mock.invocationCallOrder[0]).toBeLessThan(sendTurn.mock.invocationCallOrder.at(-1)!);
     const cursor = sendTurn.mock.calls.at(-1)![0].resumeCursor ?? "new-provider-session";
     store.setResumeCursor(sender.id, instanceId, cursor, threadId);

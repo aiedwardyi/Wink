@@ -8,8 +8,8 @@ import type { TaskResumePacket } from "./task-state.ts";
 
 type Blocker = TaskResumePacket["blockers"][number];
 type Offer = { botId: string; key: string; postIds: string[] };
-export type ForumHold = { kind: "ask" | "call" | "recall" | "helped" | "missed"; botId: string; threadId: string; postIds: string[] };
-/** One line per hold or recall in the data folder, then its outcome: helped, or missed when the same blocker comes back. */
+export type ForumHold = { kind: "ask" | "call" | "helped" | "missed"; botId: string; threadId: string; postIds: string[] };
+/** One line per held call or ask in the data folder, then its outcome; recall outcomes live solely in forum-outcomes.ndjson. */
 export const FORUM_HOLDS_FILE = "forum-holds.ndjson";
 
 /** At most this many posts ride back to a held call (~200 tokens). */
@@ -25,13 +25,14 @@ const closable = (blocker: Blocker) => forumKind(blocker) || blocker.kind === "l
 const keyOf = (blocker: Blocker) => `${blocker.kind}\n${blocker.note}`;
 const callRef = (threadId: string) => `call:${threadId}:`;
 
-/** The project's solved fixes for a query; ask adds the word floor the ask hold and recall share. */
-export const solvedMatches = (board: Board, projectId: string, query: string, ask = false) => board.search({
+/** Solved fixes for a query; ask adds the word floor the ask hold and recall share, and errorQuery widens matching for concrete error logs. */
+export const solvedMatches = (board: Board, projectId: string, query: string, ask = false, errorQuery = false) => board.search({
   query,
   errorSig: errorSig(query),
   projectId,
   minShare: MIN_SHARE,
   ...(ask ? { sigRanksOnly: true, minHits: ASK_MIN_HITS } : {}),
+  ...(errorQuery ? { errorQuery: true } : {}),
   limit: Number.POSITIVE_INFINITY,
   withoutRoom: true,
 }).filter(solvedFix);
@@ -42,8 +43,10 @@ export interface BoardCallDeps {
   projectOf(threadId: string): string;
   /** True on a turn other people share (a group, a hosted or joined room): nothing private is offered, posted or captured there. */
   room(threadId: string): boolean;
-  /** Each hold and outcome, for the replay and SIM: ids only, never the question or blocker. */
+  /** Each actual held call/ask and held-call outcome, for replay: ids only, never the question or blocker. */
   held?(hold: ForumHold): void;
+  /** Fired when a blocker matching a prior recall offer comes back, so SIM records the recall miss. */
+  onRecallMissed?(miss: { botId: string; threadId: string; postIds: string[] }): void;
 }
 
 export function createBoardCalls(deps: BoardCallDeps) {
@@ -92,7 +95,8 @@ export function createBoardCalls(deps: BoardCallDeps) {
         const recalled = offered.findIndex((offer) => offer.botId === botId && !offer.key && matches.some((post) => offer.postIds.includes(post.id)));
         if (recalled >= 0) {
           const [miss] = offered.splice(recalled, 1);
-          deps.held?.({ kind: "missed", botId, threadId, postIds: miss!.postIds });
+          const matchedIds = miss!.postIds.filter((id) => matches.some((post) => post.id === id));
+          deps.onRecallMissed?.({ botId, threadId, postIds: matchedIds.length ? matchedIds : miss!.postIds });
           kept.push(blocker);
           continue;
         }
@@ -159,23 +163,29 @@ export function createBoardCalls(deps: BoardCallDeps) {
       // one note cannot say which of several calls it fixed
       return open.length === 1 ? [deps.board.solve(open[0]!.id, note)!] : [];
     },
-    /** A fix recall showed before a turn, scored like a held call. */
+    /** Remember a recall offer so a matching engine blocker is not held a second time; SIM owns recall scoring. */
     recalled(botId: string, threadId: string, postIds: string[]): void {
       if (deps.room(threadId)) return;
       offers.set(threadId, [...(offers.get(threadId) ?? []), { botId, key: "", postIds }]);
-      deps.held?.({ kind: "recall", botId, threadId, postIds });
     },
-    /** A turn that held a Board fix and ended without calling: the fix helped. */
-    turnEnded(threadId: string, ok: boolean): void {
+    /** Detach a finishing turn's held-call state in memory and return a thunk that performs its disk writes off the hot path. */
+    takeTurnEnd(threadId: string, ok: boolean): () => void {
       const offered = offers.get(threadId);
-      if (!offered) return;
+      if (!offered) return () => {};
       offers.delete(threadId);
-      if (!ok) return;
-      for (const offer of offered) {
-        // a recall came before any failure, so it earns no Helped on the post
-        if (offer.key) deps.board.helped(offer.postIds, offer.botId);
-        deps.held?.({ kind: "helped", botId: offer.botId, threadId, postIds: offer.postIds });
-      }
+      if (!ok) return () => {};
+      return () => {
+        for (const offer of offered) {
+          // Only actual held calls are scored here; recall outcomes are decided solely by SIM.
+          if (!offer.key) continue;
+          deps.board.helped(offer.postIds, offer.botId);
+          deps.held?.({ kind: "helped", botId: offer.botId, threadId, postIds: offer.postIds });
+        }
+      };
+    },
+    /** A turn that held a Board fix for a call and ended without calling: the held-call fix helped. */
+    turnEnded(threadId: string, ok: boolean): void {
+      this.takeTurnEnd(threadId, ok)();
     },
   };
 }

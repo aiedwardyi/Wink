@@ -8,7 +8,8 @@ export async function resolveWorkerLaunch(access, bridge, input, fetchImpl = fet
   const response = await fetchImpl(`${access.url}/api/internal/worker-launch`, {
     method: "POST", redirect: "error",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/json", "x-orbit-terminal-host": bridge.token },
-    body: JSON.stringify(input), signal: AbortSignal.timeout(10_000),
+    // A move reads the usage of each sign-in it tries, and waits for the moves before it. A wait outlasts an AI update (5 min, then 10 s to stop it).
+    body: JSON.stringify(input), signal: AbortSignal.timeout(input.move ? 180_000 : input.wait ? 330_000 : 10_000),
   });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || "Worker launch was refused");
@@ -21,7 +22,10 @@ export function managedWorkerCommand(worker, environment, platform, binDir) {
   if (worker.workerSettings && binDir) args.push("--settings", path.join(binDir, "claude-worker.json"));
   if (worker.session && binDir && platform === "win32") {
     if (worker.session.engine === "claude" && !worker.workerSettings) args = claudeSessionArgs(args, binDir);
-    if (worker.session.engine === "codex") args.push(...codexSessionArgs(binDir, platform));
+    if (worker.session.engine === "codex") {
+      const auto = args.some((arg, i) => arg === "approval_policy='never'" && args[i - 1] === "-c");
+      args.push(...codexSessionArgs(binDir, platform, !auto));
+    }
   }
   const quoted = args.map((arg) => {
     const parts = arg.split(/\u0000(ORBIT_(?:MSG_AUTH|MSG_TOKEN|WEB_AUTH))\u0000/g);
@@ -29,6 +33,12 @@ export function managedWorkerCommand(worker, environment, platform, binDir) {
     const values = parts.map((part, index) => index % 2 ? platform === "win32" ? `$env:${part}` : `"$${part}"` : quote(part));
     return platform === "win32" ? `(${values.join(" + ")})` : values.join("");
   });
+  // Windows PowerShell strips JSON quotes when passing a native argument.
+  const settings = args.indexOf("--settings") + 1;
+  if (platform === "win32" && worker.clearEnv?.includes("GEMINI_API_KEY") && settings) {
+    const legacy = quote(args[settings].replaceAll('"', '\\"'));
+    quoted[settings] = `$(if ($PSNativeCommandArgumentPassing -in 'Standard','Windows') { ${quoted[settings]} } else { ${legacy} })`;
+  }
   const command = `${platform === "win32" ? "& " : ""}${[quote(worker.executable), ...quoted].join(" ")}`;
   // The pane shell outlives the worker, so a launch-only secret leaves its environment on any exit.
   const clear = (worker.clearEnv ?? []).filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name));

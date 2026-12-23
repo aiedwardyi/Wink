@@ -13,6 +13,7 @@ import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.t
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
 import { doorEntry } from "./rooms/door-streams.ts";
 import { roomFile, saveRoomFile } from "./rooms/files.ts";
+import { taggedQuestion } from "./rooms/question-replies.ts";
 import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./rooms/my-room-bots.ts";
 import { hostSend, hostedSend, teamBotSend } from "./rooms/send.ts";
@@ -21,10 +22,13 @@ import { WINDOW_ENTRIES } from "./rooms/windows.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { stoppedReplies } from "./stopped-reply.ts";
 import { Store, mentionedBots, roomResponders, type Message } from "./store.ts";
+import { laterUserAnswer } from "../shared/chat-options.ts";
+import { ownLineDeps } from "./testing/own-lines.ts";
 
 // Load the same production declarations as group-turns.test.ts.
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name);
   const code = ts.transpileModule(node!.getText(index), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   return new Function(...Object.keys(deps), code + "\nreturn " + name)(...Object.values(deps));
@@ -53,7 +57,7 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   const nop = () => { };
   const startGroupTurn = load("startGroupTurn", {
     store, hostSend, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: () => null, noteTalked: nop,
-    mentionedBots, roomResponders, groupResponders, resumePaneWakes: nop, taskPacketForWrite: () => null,
+    mentionedBots, roomResponders, groupResponders, taggedQuestion, resumePaneWakes: nop, taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i" }), persistTaskPacket: nop,
     beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i" }), finishGroupTurnOperation: nop,
     groupQueues: queue, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
@@ -370,6 +374,23 @@ function paired() {
   };
 }
 
+it.each([false, true])("keeps the host's paste marks on the local row only (steering: %s)", async (steering) => {
+  const f = paired();
+  f.rule(0);
+  if (steering) {
+    f.store.patchBot(f.members[0]!.id, { busy: true });
+    f.store.patchGroup(f.group.id, { busyBotId: f.members[0]!.id });
+  }
+  const text = "review this paragraph";
+  const send = { sendId: "room-send-paste-0001", pasted: [[7, text.length]] };
+  expect(await f.post(text, send)).toBe(202);
+  expect(await f.post(text, send)).toBe(202);
+  expect(f.rows().filter((row) => row.sendId === send.sendId)).toMatchObject([{ text, ...send }]);
+  expect(f.latest().text).toBe(text);
+  expect(f.latest()).not.toHaveProperty("pasted");
+  if (steering) expect(f.steer.mock.calls[0]).toContain(text);
+});
+
 it.each([false, true])("routes a hosted choice to its asker (steering: %s)", async (steering) => {
   const f = paired();
   const asker = f.members[0]!;
@@ -416,15 +437,15 @@ it.each([false, true])("J1 a joined bot keeps a stopped fragment local (provider
   stream.observe({ type: "turn.completed", threadId: "job", turnId: "t", ok } as Parameters<typeof stream.observe>[0], () => "cancelled");
   expect(f.thread[0]?.stopped).toBe(true);
   await f.turns.settled("job", ok);
-  expect(f.posts).toEqual([]);
-  expect(f.latest().id).toBe(q.id);
+  expect(f.posts).toEqual(["Cancelled."]);
+  expect(f.latest()).toMatchObject({ text: "Cancelled.", author: { kind: "bot", id: f.remote.id } });
   const next = f.hostLine("@Unit2 draft another summary");
   f.turns.heard(f.roomId, next);
   await f.drain();
   expect(f.starts).toHaveLength(2);
   f.thread.push({ id: "complete", at: 2, role: "bot", kind: "text", text: "The full summary." });
   await f.turns.settled("job", true);
-  expect(f.posts).toEqual(["The full summary."]);
+  expect(f.posts).toEqual(["Cancelled.", "The full summary."]);
   expect(f.latest().replyToId).toBe(next.id);
 });
 
@@ -435,7 +456,7 @@ it("does not publish saved text from a failed joined bot turn", async () => {
   await f.drain();
   f.thread.push({ id: "partial", at: 1, role: "bot", kind: "text", text: "I started the summary." });
   await f.turns.settled("job", false);
-  expect(f.posts).toEqual([]);
+  expect(f.posts).toEqual(["Unit2 couldn't finish this."]);
   expect(f.turns.turn(f.roomId, f.remote.id)).toEqual({ error: "failed" });
 });
 it("C2 a plain reply to a joined bot starts it exactly once", async () => {
@@ -492,4 +513,95 @@ it("L1 clearing an unread flag does not materialize any cold group history", asy
   expect(fresh.group(group.id)?.unread).toBe(false);
   expect(threads.every((id) => !fresh.loaded(id))).toBe(true);
   expect(await patch({ bulletin: "New bulletin" })).toBe(409);
+});
+
+it.each([false, true])("sends a numbered choice to the bot that offered it, whatever its words tag (while another works: %s)", async (busy) => {
+  const f = fixture();
+  if (busy) f.store.patchGroup(f.group.id, { busyBotId: f.members[0]!.id });
+  f.steer.mockResolvedValue(false);
+  const offer = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(1), text: "Who draws it?\n\n1. Let @Unit3 draw\n2. I draw it" });
+  const pick = "Let @Unit3 draw";
+  expect(await f.post(pick, { replyToId: offer.id, answered: pick, mentionIds: [f.members[2]!.id] })).toBe(202);
+  expect(f.calls).toEqual(["Unit2"]);
+  const row = f.rows().findLast((message) => message.role === "user")!;
+  expect(row).toMatchObject({ text: pick, answersCard: offer.id });
+  expect(row.replyToId).toBeUndefined();
+  // typed as a reply it goes there too, and keeps its quote
+  expect(await f.post("I draw it", { replyToId: offer.id })).toBe(202);
+  expect(f.calls).toEqual(["Unit2", "Unit2"]);
+  expect(f.rows().findLast((message) => message.role === "user")!.replyToId).toBe(offer.id);
+});
+
+it("takes only the choices a message offers, and a bot that left no longer gets them", async () => {
+  const f = fixture();
+  const offer = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(1), text: "Which one?\n\n1. Round\n2. Square" });
+  expect(await f.post("Oval", { replyToId: offer.id, answered: "Oval" })).toBe(400);
+  expect(await f.post("Round", { replyToId: offer.id, answered: "Square" })).toBe(400);
+  expect(await f.post("Round", { answered: "Round" })).toBe(400);
+  expect(f.calls).toEqual([]);
+  f.store.patchBot(f.members[1]!.id, { hidden: true });
+  expect(await f.post("Round", { replyToId: offer.id, answered: "Round" })).toBe(202);
+  expect(f.calls).toEqual(["Unit1"]);
+});
+
+it.each([false, true])("sends a typed choice of the newest waiting list to the bot that offered it (while another works: %s)", async (busy) => {
+  const f = fixture();
+  const offer = (i: number, text: string) => f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(i), text });
+  offer(2, "Which one?\n\n1. Round\n2. Oval");
+  const list = offer(1, "Which one?\n\n1. Round\n2. Square");
+  if (busy) f.store.patchGroup(f.group.id, { busyBotId: f.members[0]!.id });
+  expect(await f.post("Round", { sendId: "typed-choice-0001" })).toBe(202);
+  expect([f.calls, f.steer.mock.calls.length]).toEqual([["Unit2"], 0]);
+  const row = f.rows().findLast((message) => message.role === "user")!;
+  expect(row).toMatchObject({ text: "Round", answersCard: list.id });
+  expect(row.replyToId).toBeUndefined();
+  expect(laterUserAnswer(f.rows(), list.id)).toBe("Round");
+  // sent again it is the same line, and the other list never reads as chosen
+  expect(await f.post("Round", { sendId: "typed-choice-0001" })).toBe(202);
+  expect(f.calls).toEqual(["Unit2"]);
+  expect(laterUserAnswer(f.rows(), f.rows()[0]!.id)).toBe("");
+});
+
+it("guesses between two lists with the same choice only for a sender that cannot say which one it saw", async () => {
+  const f = fixture();
+  const offer = (i: number, text: string) => f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(i), text });
+  offer(1, "Which picture?\n\n1. Round\n2. Square");
+  const newer = offer(2, "Which table?\n\n1. Round\n2. Oval");
+  expect(await f.post("Round", { sendId: "typed-choice-0001", sentAfterId: newer.id })).toBe(202);
+  expect(f.calls).toEqual(["Unit1"]);
+  const only = offer(2, "Which chair?\n\n1. Round\n2. Oval");
+  expect(await f.post("Round", { sendId: "typed-choice-0002", sentAfterId: only.id })).toBe(202);
+  expect(f.calls).toEqual(["Unit1", "Unit3"]);
+});
+
+it("shows a typed email address as the chosen one", async () => {
+  const f = fixture();
+  const list = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(1), text: "Which address?\n\n1. team@example.org\n2. desk@example.org" });
+  expect(await f.post("team@example.org")).toBe(202);
+  expect(f.calls).toEqual(["Unit2"]);
+  expect(laterUserAnswer(f.rows(), list.id)).toBe("team@example.org");
+});
+
+it("keeps a line that is no plain pick of a waiting list on its own way", async () => {
+  const f = fixture();
+  const list = () => f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(1), text: "Which one?\n\n1. Round\n2. @Unit3 decides" });
+  list();
+  expect(await f.post("Round", { mentionIds: [f.members[2]!.id] })).toBe(202);
+  list();
+  expect(await f.post("@Unit3 decides")).toBe(202);
+  list();
+  expect(await f.post("Neither")).toBe(202);
+  expect(await f.post("Round")).toBe(202);
+  expect(f.calls).toEqual(["Unit1", "Unit3", "Unit1", "Unit1"]);
+  expect(f.rows().filter((message) => message.answersCard)).toEqual([]);
+});
+
+it.each([[true, "Already done"], [false, "Already done"], [true, "I check it"], [false, "I check it"]])("lets a name win over a quoted list the talk has left, and a tap over its own tag (picked: %s, after %j)", async (picked, first) => {
+  const f = fixture();
+  const list = f.store.appendMessage(f.threadId, { role: "bot", kind: "text", from: f.from(1), text: "Who checks it?\n\n1. @Unit3 please check\n2. I check it" });
+  const words = "@Unit3 please check", mentionIds = picked ? [f.members[2]!.id] : undefined;
+  await f.post(first);
+  expect(await f.post(words, { replyToId: list.id, mentionIds })).toBe(202);
+  expect(await f.post(words, { replyToId: list.id, mentionIds, answered: words })).toBe(202);
+  expect(f.calls).toEqual([first === "I check it" ? "Unit2" : "Unit1", "Unit3", "Unit2"]);
 });

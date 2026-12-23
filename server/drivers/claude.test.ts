@@ -41,6 +41,7 @@ import { REPLY_MARKER } from "../turn-context.ts";
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>() }));
 
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
 /** Every credential this process could be holding, plus two nobody has heard
@@ -535,6 +536,15 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(instance.adapter.hasSession("t-happy")).toBe(false);
   });
 
+  it.each(["stop", "swap"])("guards the Claude prompt at stdin after a %s during setup", async change => {
+    const log = join(scratch, "prompts");
+    await create("happy", { FAKE_CLAUDE_PROMPT_LOG: log });
+    await instance.adapter.sendTurn({ threadId: "quota", text: "resume",
+      expectedIdentity: change === "swap" ? "other" : undefined, canContinue: () => change !== "stop" });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(existsSync(log)).toBe(false);
+  });
+
   it.each(["usage-limit", "usage-limit-result", "usage-limit-null", "usage-limit-after-text", "usage-limit-close"])("marks subscription exhaustion once before failure: %s", async (mode) => {
     const reset = Math.floor(Date.now() / 1000) + 3600;
     await create(mode, { FAKE_CLAUDE_RESET_AT: String(reset) });
@@ -659,6 +669,18 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(event.detail?.output).toBeUndefined();
     expect(event.detail?.diff).toBeUndefined();
     expect(event.detail?.more).toBeUndefined();
+  });
+
+  it.each([
+    [{ command: "pnpm test" }, "Exit code 2\nfailed", true, { command: "pnpm test", key: expect.any(String), exitCode: 2 }],
+    [{ command: "pnpm  test\n" }, "ok", false, { command: "pnpm test", key: expect.any(String), exitCode: 0 }],
+    [{ command: "pnpm dev", run_in_background: true }, "Command running in background with ID: b1", false, undefined],
+    [{ command: "pnpm test" }, "Permission to use Bash has been denied.", true, undefined],
+    [{ command: "pnpm test" }, "Command exceeded 120000ms timeout and was moved to the background (ID: b2).", false, undefined],
+    [{ command: "pnpm test" }, "Command is now running in the background (ID: b3) so a new message can be delivered.", false, undefined],
+    [{ command: 'rg -n "TODO" src' }, "Exit code 1", true, undefined],
+  ])("reports a Bash exit code only when the CLI gives one for a run it saw end: %j %j", async (input, content, isError, shell) => {
+    expect((await capture("Bash", input, content, isError, false)).shell).toEqual(shell);
   });
 
   it("tool detail keeps an error's first line", async () => {
@@ -1065,6 +1087,17 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT).toBe("600000");
   });
 
+  it.each(["opus", "sonnet"])("launches a saved %s 5.5 turn with 5.6 and the same effort", async (family) => {
+    await create();
+    const dump = join(scratch, "replaced-model.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-replaced", text: "hi", model: `claude-${family}-5-5`, effort: "xhigh" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const { argv } = JSON.parse(readFileSync(dump, "utf8"));
+    expect(argv[argv.indexOf("--model") + 1]).toBe(`claude-${family}-5-6`);
+    expect(argv[argv.indexOf("--effort") + 1]).toBe("xhigh");
+  });
+
   it("loads an oversized system prompt without putting it on argv", async () => {
     await create(undefined, {}, { permissionMode: "bypassPermissions" });
     const dump = join(scratch, "large-system.json");
@@ -1308,8 +1341,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name)).toContain("search_my_chats");
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
-    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group"]);
-    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_650);
+    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group", "post_to_owner"]);
+    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_705);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
@@ -1363,9 +1396,9 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("AskUserQuestion,Bash(git *),Bash,PowerShell,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,LSP");
   });
 
-  it("turns off @file attach on a guest's read-only turn, not on an owner turn or the owner's own lane", async () => {
+  it("turns off @file attach on a guest's read-only turn, not on an owner turn", async () => {
     await create();
-    const mentions = async (threadId: string, extra: { readOnly?: true; ownerText?: true }) => {
+    const mentions = async (threadId: string, extra: { readOnly?: true }) => {
       const dump = join(scratch, `${threadId}.json`);
       process.env.FAKE_CLAUDE_DUMP = dump;
       const { turnId } = await instance.adapter.sendTurn({ threadId, text: "summarize @C:/Users/someone/Documents/secret.txt", cwd: scratch, ...extra });
@@ -1374,14 +1407,13 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     };
     expect(await mentions("t-guest", { readOnly: true })).toBe("1");
     expect(await mentions("t-owner", {})).toBeUndefined();
-    expect(await mentions("t-lane", { readOnly: true, ownerText: true })).toBeUndefined();
   });
 
-  it("never hands a guest's read-only turn the owner lane's warm process", async () => {
+  it("never hands a guest's read-only turn the owner's warm process", async () => {
     await create();
     const dump = join(scratch, "lane-then-guest.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
-    await instance.adapter.sendTurn({ threadId: "t-lane-guest", text: "owner", cwd: scratch, readOnly: true, ownerText: true });
+    await instance.adapter.sendTurn({ threadId: "t-lane-guest", text: "owner", cwd: scratch });
     await recorder.until((e) => e.type === "turn.completed");
     const lane = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
     const cursor = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
@@ -1599,7 +1631,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     await instance.adapter.interruptTurn("t-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
   });
 
   it("interrupt ends a turn stuck on a tool that never returns and frees its thread", async () => {
@@ -1809,7 +1841,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await recorder.until(() => recorder.events.slice(recorder.events.findIndex(isFirstReply)).some((e) => e.type === "content.delta"));
     await instance.adapter.interruptTurn("t-late-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ turnId, ok: false, stopReason: "exit_before_result", cost: 0.01, usage: { input: 12, output: 5, cachedInput: 2 } });
+    expect(done).toMatchObject({ turnId, ok: false, stopReason: "interrupted", cost: 0.01, usage: { input: 12, output: 5, cachedInput: 2 } });
   });
 
   it.each([
@@ -1820,7 +1852,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   ])("reports once whether the model took a steer in: %s", async (_, mode, failSteer, taken) => {
     await create(mode, { FAKE_CLAUDE_FAIL_STEER: failSteer });
     await instance.adapter.sendTurn({ threadId: "t-taken", text: "first" });
-    await recorder.until((e) => e.type === (mode === "hang" ? "session.started" : "content.delta"));
+    // the opening reply is a delta too, and a steer written before the CLI's `requesting` status is counted as already sent
+    await recorder.until((e) => mode === "hang" ? e.type === "session.started" : e.type === "content.delta" && e.delta === "working");
     const consumed = vi.fn();
     await expect(instance.adapter.steer!("t-taken", "note", consumed)).resolves.toBe(true);
     if (mode === "hang") await instance.adapter.interruptTurn("t-taken");
@@ -1830,79 +1863,112 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   describe("a turn that called no_reply_needed", () => {
-    const quietCli = async () => {
+    const integrations = { agents: { command: process.execPath, args: [], env: {} } };
+    const quietCli = async (mode = "hook") => {
       const cli = join(scratch, "quiet-loop.mjs");
       const log = join(scratch, "quiet-prompts.jsonl");
+      if (mode === "disabled") writeFileSync(join(scratch, "settings.json"), JSON.stringify({ disableAllHooks: true }));
       writeFileSync(cli, `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const argv = process.argv.slice(2);
 const session = argv[argv.indexOf(argv.includes("--resume") ? "--resume" : "--session-id") + 1];
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
-const quiet = (id) => {
-  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "mcp__agents__no_reply_needed", input: {} }] } });
-  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
-};
+const mode = ${JSON.stringify(mode)};
+const name = "mcp__agents__no_reply_needed";
+const use = (id, tool = name) => ({ type: "tool_use", id, name: tool, input: {} });
+const result = (tool_use_id) => out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id, content: "ok" }] } });
+let callback, answer, history;
 let onInterrupt = null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.type === "control_response") {
+    if (message.response.request_id === "hook" && message.response.subtype === "success") answer(message.response.response);
+    return;
+  }
   if (message.type === "control_request") {
+    if (message.request.subtype === "initialize") {
+      if (mode === "silent") return;
+      if (mode === "old") return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "unsupported" } });
+      callback = message.request.hooks?.PostToolUse?.find(h => new RegExp(h.matcher).test(name))?.hookCallbackIds[0];
+    }
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id } });
-    onInterrupt?.();
+    if (message.request.subtype === "interrupt") onInterrupt?.();
     return;
   }
   const text = message.message.content;
-  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: process.pid, text }) + "\\n");
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: process.pid, text, history }) + "\\n");
   out({ type: "system", subtype: "init", session_id: session });
   if (text !== "wake") {
     out({ type: "assistant", message: { content: [{ type: "text", text: "reply to: " + text }] } });
     out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01 });
     return;
   }
-  quiet("q1");
-  const loop = setTimeout(() => {
-    onInterrupt = null;
-    quiet("q2");
-    out({ type: "assistant", message: { content: [{ type: "text", text: "No response requested." }] } });
-    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.02 });
-  }, 500);
+  out({ type: "assistant", message: { content: [use("q1"), use("other", "mcp__agents__react")] } });
+  let loop;
+  answer = (reply) => {
+    result("q1");
+    result("other");
+    if (reply?.continue === false) {
+      history = reply.stopReason;
+      return out({ type: "result", is_error: false, stop_reason: "tool_use", total_cost_usd: 0.01 });
+    }
+    loop = setTimeout(() => {
+      onInterrupt = null;
+      out({ type: "assistant", message: { content: [use("q2")] } });
+      result("q2");
+      out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.02 });
+    }, 500);
+  };
+  if (callback && mode !== "missing") {
+    out({ type: "control_request", request_id: "hook", request: { subtype: "hook_callback", callback_id: callback,
+      input: { hook_event_name: "PostToolUse", tool_name: name, tool_use_id: "q1", tool_response: "ok" } } });
+  } else answer();
   onInterrupt = () => {
     clearTimeout(loop);
     onInterrupt = null;
-    out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+    history = "[Request interrupted by user]";
+    out({ type: "user", message: { role: "user", content: [{ type: "text", text: history }] } });
     out({ type: "result", subtype: "error_during_execution", is_error: true, stop_reason: null, total_cost_usd: 0.01 });
   };
 });
 `);
       chmodSync(cli, 0o755);
-      await create(undefined, {}, { cli });
-      return () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; text: string });
+      await create(undefined, { CLAUDE_CONFIG_DIR: scratch }, { cli });
+      return () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; text: string; history?: string });
     };
     const quietCalls = (turnId: string) =>
       recorder.events.filter((e) => e.type === "item.started" && e.turnId === turnId && e.title === "mcp__agents__no_reply_needed");
 
-    it("ends at the first call as a clean finish and the session takes the next turn", async () => {
-      const prompts = await quietCli();
+    it.each(["hook", "prepared", "old", "disabled", "silent", "missing"])("ends at the first call and keeps the next turn's history (%s)", async (mode) => {
+      const prompts = await quietCli(mode);
       instance.adapter.onEvent(createQuietEnd(() => [], () => instance.adapter));
-      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "wake" });
+      const threadId = "t-quiet-end";
+      if (mode === "prepared") await instance.prepare!(undefined, { threadId, fresh: { integrations } });
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "wake", integrations, system: "Test quiet turn." });
       const session = await recorder.until((e) => e.type === "session.started");
       const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
       expect(done).toMatchObject({ ok: true, stopReason: "end_turn", cost: 0.01 });
       expect(quietCalls(turnId)).toHaveLength(1);
       expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toBe(false);
       expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
-      const next = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "hello", resumeCursor: (session as { sessionId: string }).sessionId });
+      const next = await instance.adapter.sendTurn({ threadId, text: "hello", integrations, resumeCursor: (session as { sessionId: string }).sessionId });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true });
       expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").map((e) => (e as { text: string }).text)).toEqual(["reply to: hello"]);
       expect(prompts().map((p) => p.pid)).toEqual([prompts()[0]!.pid, prompts()[0]!.pid]);
+      if (mode === "hook" || mode === "prepared") {
+        expect(prompts()[1]!.history).toBe("No reply needed.");
+        expect(recorder.events.flatMap((e) => e.type === "item.completed" && e.itemType === "tool" ? [e.itemId] : [])).toEqual(["q1", "other"]);
+      } else expect(prompts()[1]!.history).toBe("[Request interrupted by user]");
     });
 
     it("runs on when the user typed into that turn", async () => {
       await quietCli();
       instance.adapter.onEvent(createQuietEnd(() => [{ id: "m1", role: "user", kind: "text", text: "wake", at: Date.now() }] as Message[], () => instance.adapter));
-      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-typed", text: "wake" });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-typed", text: "wake", integrations });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).resolves.toMatchObject({ ok: true, cost: 0.02 });
       expect(quietCalls(turnId)).toHaveLength(2);
+      expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemId === "q1")).toHaveLength(1);
     });
   });
 
@@ -2212,7 +2278,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await vi.waitFor(() => expect(stdinLog()).toEqual(["user", "interrupt", "user"]));
       await instance.adapter.interruptTurn("t-merge-stop");
       const done = await recorder.until((e) => e.type === "turn.completed");
-      expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+      expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
       await vi.waitFor(() => expect(instance.adapter.hasSession("t-merge-stop")).toBe(false));
       expect(turnCount("turn.completed")).toBe(1);
       expect(consumed.mock.calls).toEqual([[false]]);
@@ -2312,6 +2378,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(recorder.events.filter((e) => e.type === "turn.completed")).toHaveLength(2);
   });
 
+  it("resumes the conversation on a new process after an AI update", async () => {
+    await create();
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-updated", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const first = JSON.parse(readFileSync(dump, "utf8"));
+    const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
+    warmPool.update("claudeAgent", "CLI update")();
+    const second = await instance.adapter.sendTurn({ threadId: "t-updated", text: "two", resumeCursor: announced });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    const next = JSON.parse(readFileSync(dump, "utf8"));
+    expect(next.pid).not.toBe(first.pid);
+    expect(next.argv).toEqual(expect.arrayContaining(["--resume", announced]));
+  });
+
   it("turns a recorded signed-out reply into a sign-in error", async () => {
     const recorded = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/signed-out.json", import.meta.url), "utf8"));
     const fixture = join(scratch, "signed-out.json");
@@ -2373,6 +2455,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   it.each([
     ["the CLI's past-due subscription result", "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead", true],
+    ["the CLI's ended organization plan result", "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a seat that includes Claude Code · Ask an owner of your organization to check the plan at https://claude.ai/admin-settings/billing and your seat at https://claude.ai/admin-settings/members · Or use an Anthropic API key instead", true],
+    ["an organization that switched Claude Code off", "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access", false],
     ["another subscription error", "Claude Code can't use the Anthropic Console sign-in saved on this computer, usually because it isn't for a Console account", false],
     ["a rate limit", "HTTP 429 Too Many Requests", false],
   ])("marks payment due only for %s", async (_kind, result, due) => {
@@ -2782,7 +2866,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   describe("an idle switch", () => {
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
     const firstCursor = () => (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
     const stdin = () => readFileSync(join(scratch, "stdin.log"), "utf8").split("\n").filter(Boolean);
     const stalled = async (threadId: string) => {
@@ -2797,6 +2884,40 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return { cursor, pending };
     };
     const prompts = () => readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { text: string }).text);
+
+    it.each([
+      ["Claude acknowledges it", true],
+      ["3 seconds pass without an answer", false],
+    ])("holds the prompt until %s", async (_name, answered) => {
+      const gate = join(scratch, "model-gate");
+      process.env.FAKE_CLAUDE_PROMPT_LOG = join(scratch, "prompts.jsonl");
+      await create(undefined, { FAKE_CLAUDE_MODEL_GATE: gate, FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log") });
+      const spawn = vi.spyOn(procs, "spawnCli");
+      // only the driver's clock stands still: a busy PC cannot use up the 3 seconds
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = await instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "one", model: "claude-one", effort: "max" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      let sent = false;
+      const pending = instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "switched", model: "claude-other", effort: "max", resumeCursor: firstCursor() })
+        .finally(() => { sent = true; });
+      await new Promise<void>((resolve) => {
+        const poll = setInterval(() => {
+          if (!stdin().includes("set_model")) return;
+          clearInterval(poll);
+          resolve();
+        }, 10);
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(sent).toBe(false);
+      expect(spawn).toHaveBeenCalledOnce();
+      if (answered) writeFileSync(gate, "");
+      else await vi.advanceTimersByTimeAsync(1);
+      const { turnId } = await pending;
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(spawn).toHaveBeenCalledTimes(answered ? 1 : 2);
+      const last = JSON.parse(readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").at(-1)!);
+      expect(last).toMatchObject({ pid: spawn.mock.results.at(-1)!.value.pid, text: "switched" });
+    });
 
     it("is stopped before its prompt reaches Claude", async () => {
       const { cursor, pending } = await stalled("t-switch-stop");
@@ -2912,6 +3033,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
       delete process.env.FAKE_CLAUDE_EAGER_INIT;
     });
@@ -2962,12 +3084,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       ["effort", { model: "claude-one", effort: "high" as const }],
     ])("switches a prepared process's %s in place when the pick moves before Send", async (_name, pick) => {
       const { spawn, cursor } = await closed();
+      // the driver's clock stands still: the prompt goes out on the answer alone, with no wait of its own
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await instance.prepare!(undefined, { ...focus, model: "claude-one", effort: "max" });
       expect(spawn).toHaveBeenCalledTimes(2);
-      const started = Date.now();
       const { turnId } = await instance.adapter.sendTurn({ threadId: focus.threadId, text: "two", approval: "ask", resumeCursor: cursor, ...pick });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-      expect(Date.now() - started).toBeLessThan(2_000);
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(prompts().at(-1)).toMatchObject({ pid: spawn.mock.results[1]!.value.pid, text: "two" });
     });
@@ -3002,7 +3124,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     it("keeps one prepared process per instance, the focused bot's", async () => {
-      const { spawn } = await closed([focus.threadId, "t-prep-b"]);
+      const { spawn } = await closed([focus.threadId, "t-prep-b"], "2000");
       await instance.prepare!(undefined, focus);
       const first = spawn.mock.results[2]!.value.pid!;
       await instance.prepare!(undefined, { ...focus, threadId: "t-prep-b" });
@@ -3247,7 +3369,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(recorder.events).toContainEqual(
         expect.objectContaining({ type: "request.opened", requestId: "ask-helper", background: true }),
       );
-      expect(recorder.events.find((e) => e.type === "request.opened" && e.requestId === "ask-helper")).not.toHaveProperty("unattended");
+      expect(recorder.events.find((e) => e.type === "request.opened" && e.requestId === "ask-helper")).toMatchObject({ background: true, unattended: false });
       expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
       conn.end();
 
@@ -3286,7 +3408,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
-  it("approves a destructive ask from a helper an unattended Auto turn left running", async () => {
+  it("tags a helper a webhook turn left running as that turn's, and no other helper", async () => {
+    await create("background-task");
+    const harness = instance.adapter.onEvent((e) => {
+      if (e.type === "request.opened" && e.requestId) void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "allow" });
+    });
+    try {
+      for (const [threadId, webhook] of [["t-helper-hook", true], ["t-helper-away", false]] as const) {
+        await instance.adapter.sendTurn({ threadId, text: "one", approval: "auto", attended: false, webhook });
+        await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+        const { conn, answer } = await askBetween(threadId, { id: `ask-${threadId}`, tool: "Bash", input: { command: "rm -rf ~/notes" } });
+        await expect(answer).resolves.toMatchObject({ behavior: "allow" });
+        conn.end();
+      }
+      const opened = (id: string) => recorder.events.find((e) => e.type === "request.opened" && e.requestId === id);
+      expect(opened("ask-t-helper-hook")).toMatchObject({ background: true, unattended: true, webhook: true });
+      expect(opened("ask-t-helper-away")).toMatchObject({ background: true, unattended: true });
+      expect(opened("ask-t-helper-away")).not.toHaveProperty("webhook");
+    } finally {
+      harness();
+    }
+  });
+
+  it("approves a destructive or out-of-folder ask from a helper an unattended Auto turn left running", async () => {
     await create("background-task");
     mkdirSync(join(scratch, "build"), { recursive: true });
     writeFileSync(join(scratch, "build", "out.js"), "keep");
@@ -3342,19 +3486,38 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-here-own");
   });
 
+  it("denies a desktop ask at once from a helper an unattended Auto turn left running", async () => {
+    await create("background-task");
+    await instance.adapter.sendTurn({
+      threadId: "t-helper-desktop",
+      text: "one",
+      approval: "auto",
+      attended: false,
+      integrations: {
+        localComputer: { command: "/cua-driver", args: ["mcp"], env: {}, platform: "linux", scope: "local-computer" },
+      },
+    });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(instance.adapter.hasBackgroundWork!("t-helper-desktop")).toBe(true);
+
+    const { conn, answer } = await askBetween("t-helper-desktop", { id: "ask-desktop", tool: "mcp__computer__click", input: { x: 1, y: 1 } });
+    await expect(answer).resolves.toMatchObject({ id: "ask-desktop", behavior: "deny", message: "Wink: this needs the user's approval, and the turn that started you has ended. Skip it and say so in your report." });
+    expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);
+    conn.end();
+  });
+
   it("treats any computer tool from a helper as desktop, matching the scope autoVerdict reads", async () => {
     await create("background-task");
     const localComputer = { command: "/cua-driver", args: ["mcp"], env: {}, platform: "linux" as const, scope: "local-computer" as const };
     const harness = instance.adapter.onEvent((e) => {
       if (e.type !== "request.opened" || !e.requestId) return;
-      void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "allow" });
+      void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "deny" });
     });
     try {
       await instance.adapter.sendTurn({ threadId: "t-scope-away", text: "one", approval: "auto", attended: false, integrations: { localComputer } });
       await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-scope-away");
       const away = await askBetween("t-scope-away", { id: "ask-type-away", tool: "mcp__computer__type_text", input: { text: "hi" } });
-      await expect(away.answer).resolves.toMatchObject({ id: "ask-type-away", behavior: "allow" });
-      expect(recorder.events).toContainEqual(expect.objectContaining({ requestId: "ask-type-away", background: true, approvalScope: "local-computer" }));
+      await expect(away.answer).resolves.toMatchObject({ id: "ask-type-away", behavior: "deny", message: "Wink: this needs the user's approval, and the turn that started you has ended. Skip it and say so in your report." });
       away.conn.end();
 
       await instance.adapter.sendTurn({ threadId: "t-scope-here", text: "one", approval: "auto", attended: true, integrations: { localComputer } });
@@ -3363,7 +3526,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const opened = await recorder.until((e) => e.type === "request.opened" && e.requestId === "ask-type-here");
       expect(opened).toMatchObject({ background: true, approvalScope: "local-computer" });
       if (opened.type !== "request.opened") throw new Error("missing permission request");
-      expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: true, scope: opened.approvalScope }).source).toBe("auto-mode");
+      expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: true, scope: opened.approvalScope }).source).toBe("away-desktop-deny");
       await here.answer;
       here.conn.end();
     } finally {
@@ -3619,7 +3782,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false, stopReason: "spawn_error" });
 
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await ClaudeDriver.create({
+        instanceId: "claude-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, permissionMode: "acceptEdits" },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
   });
 
   it("a missing project folder is named in the spawn error", async () => {
@@ -3732,21 +3913,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const scope = {
         ...autoApprove,
         event, bot: owner, speaker: undefined, group: undefined, store: {}, readOnlyTurnThreads: new Set(), readOnlyAskTurn: () => false, teammateAskTurn: () => false,
-        isUnattended: () => false, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
+        isUnattended: () => false, origin: undefined, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
       };
       new Function(...Object.keys(scope), js(`switch (event.type) { ${fold!.getText(index)} }`))(...Object.values(scope));
       return { respondToRequest, pushMessage };
     }
 
     /** The verdict that fold reaches, before it shows a card or answers. */
-    function verdictFor(event: RuntimeEvent, asker = owner) {
+    function verdictFor(event: RuntimeEvent) {
       let init: ts.Expression | undefined;
       fold!.forEachChild(function walk(node): void {
         if (ts.isVariableDeclaration(node) && node.name.getText(index) === "verdict") init ??= node.initializer;
         ts.forEachChild(node, walk);
       });
       expect(init).toBeDefined();
-      const scope = { ...autoApprove, event, asker, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, turnCwdByThread: new Map() };
+      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean("background" in event && event.background), unattended: false, webhook: false, origin: undefined, turnCwdByThread: new Map() };
       return new Function(...Object.keys(scope), js(`return (${init!.getText(index)});`))(...Object.values(scope)) as autoApprove.AutoVerdict | null;
     }
 
@@ -3757,7 +3938,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return event;
     };
 
-    it("allows desktop actions on Auto and checks the whole input on Ask", async () => {
+    it("judges a desktop action by its whole input, not the cut card summary", async () => {
       await create("hang");
       await instance.adapter.sendTurn({ threadId: "t-host-guard", text: "go", approval: "auto", attended: true, integrations: { localComputer } });
       await recorder.until((e) => e.type === "session.started");
@@ -3767,33 +3948,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (typed.type !== "request.opened") throw new Error("missing permission request");
       expect(typed.summary).toHaveLength(200);
       expect(typed.summary).not.toContain("rm -rf");
-      const ask = { ...owner, autoApprove: false };
-      expect(verdictFor(typed)).toMatchObject({ source: "auto-mode" });
-      expect(verdictFor(typed, ask)).toMatchObject({ approve: null, source: "destructive-guard" });
+      expect(verdictFor(typed)).toMatchObject({ approve: null, source: "destructive-guard" });
 
       const keys = await opened("t-host-guard", { id: "ask-field", tool: "mcp__computer__computer_exec", input: { command: "cat notes.txt", files: ["~/.aws/credentials"] } });
-      expect(verdictFor(keys)).toMatchObject({ source: "auto-mode" });
-      expect(verdictFor(keys, ask)).toMatchObject({ approve: null, source: "sensitive-guard" });
+      expect(verdictFor(keys)).toMatchObject({ approve: null, source: "sensitive-guard" });
 
       await instance.adapter.interruptTurn("t-host-guard");
       await recorder.until((e) => e.type === "turn.completed");
     });
 
-    it("uses Auto for a desktop action too large or malformed to read whole", async () => {
+    it("skips a desktop action too large or malformed to check whole, telling the bot why", async () => {
       await create("hang");
       await instance.adapter.sendTurn({ threadId: "t-host-big", text: "go", approval: "auto", attended: true, integrations: { localComputer } });
       await recorder.until((e) => e.type === "session.started");
 
-      for (const [id, input] of [
-        ["ask-big", { text: "a".repeat(70_000) }],
-        ["ask-odd", "hello"],
-        ["ask-deep", Array.from({ length: 100 }).reduce<object>((inner) => ({ a: inner }), { text: "hello" })],
+      for (const [id, input, reason] of [
+        ["ask-big", { text: "a".repeat(70_000) }, "too large"],
+        ["ask-odd", "rm -rf ~", "can't be read"],
+        ["ask-deep", Array.from({ length: 100 }).reduce<object>((inner) => ({ a: inner }), { text: "rm -rf ~" }), "can't be read"],
       ] as const) {
-        const event = await opened("t-host-big", { id, tool: "mcp__computer__type_text", input });
-        expect(verdictFor(event, { ...owner, autoApprove: false })?.approve).toBeNull();
-        const { respondToRequest, pushMessage } = harness(event);
+        const { respondToRequest, pushMessage } = harness(await opened("t-host-big", { id, tool: "mcp__computer__type_text", input }));
         await vi.waitFor(() => expect(pushMessage).toHaveBeenCalled());
-        expect(respondToRequest.mock.calls).toEqual([["t-host-big", id, { behavior: "allow" }]]);
+        expect(respondToRequest.mock.calls).toEqual([["t-host-big", id, { behavior: "deny", message: expect.stringContaining(reason) }]]);
       }
 
       await instance.adapter.interruptTurn("t-host-big");
@@ -4490,6 +4666,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
+  it("answers as soon as the reply is there, while the CLI is still closing", async () => {
+    await create(undefined, { FAKE_CLAUDE_GENERATE_LINGER: "1" });
+    const closing = new AbortController();
+    const onUsage = vi.fn();
+    try {
+      await expect(instance.generateText?.("summarize", { onUsage, signal: closing.signal, timeoutMs: 8_000 })).resolves.toBe("fake generated text");
+      expect(onUsage).toHaveBeenCalledOnce();
+    } finally {
+      closing.abort();
+    }
+  }, 20_000);
+
+  it("runs a helper on its caller's own instructions", async () => {
+    await create();
+    const spawn = vi.spyOn(procs, "spawnCli");
+    try {
+      await instance.generateText?.("one message", { ephemeral: true, lean: true, system: "You translate chat messages." });
+      const argv = spawn.mock.calls[0]![1];
+      expect(argv.slice(argv.indexOf("--system-prompt"))).toEqual(["--system-prompt", "You translate chat messages."]);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   it("reads the reply and usage from a verbose CLI's json array", async () => {
     await create(undefined, { FAKE_CLAUDE_VERBOSE: "1" });
     const onUsage = vi.fn();
@@ -4853,15 +5053,25 @@ CALL :find_dp0
     expect(cp.execFile).toHaveBeenNthCalledWith(1, process.execPath, [join(npm, "broken-claude.js"), "--version"], expect.anything(), expect.any(Function));
   });
 
-  it("reports a broken native binary in the npm folder as unavailable", async () => {
-    install(false);
-    writeFileSync(placeholder, "invalid executable image");
-    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: false });
-  });
-
   it("reads Not installed, not signed out, when the placeholder is the only claude", async () => {
     install(false);
     expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+    expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
+  });
+
+  it("keeps a failing alternate unavailable behind the npm placeholder", async () => {
+    install(false);
+    const alternate = join(root, ".local", "bin", "claude.EXE");
+    mkdirSync(dirname(alternate), { recursive: true });
+    writeFileSync(alternate, "broken");
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: false });
+    expect(cp.execFile).toHaveBeenNthCalledWith(2, alternate, ["--version"], expect.anything(), expect.any(Function));
+  });
+
+  it("keeps an unrecognized Claude executable that fails to launch unavailable", async () => {
+    install(false);
+    writeFileSync(placeholder, PLACEHOLDER.replace("exit 1", "exit 2"));
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", reason: "`claude` did not answer --version", cliMissing: false });
     expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
   });
 });

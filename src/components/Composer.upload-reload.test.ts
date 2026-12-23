@@ -5,14 +5,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { dropUpload, uploadJobs } from "@/lib/big-upload";
 import { fileAttachment, uploadAttachment } from "@/lib/composer-attachments";
-import { getDraftAttachments, setDraftAttachments } from "@/lib/drafts";
+import { getDraftAttachments, setDraftAttachments, unconfirmedSends } from "@/lib/drafts";
 import { onHoldReleased, reloadHeld } from "@/lib/reload-hold";
 import { StoreProvider, type Bot } from "@/state/store";
 
 import { Composer } from "./Composer";
 
 class FakeEventSource {
-  onmessage: (() => void) | null = null;
+  static last: FakeEventSource | null = null;
+  constructor() {
+    FakeEventSource.last = this;
+  }
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
 }
 
@@ -31,6 +37,7 @@ async function mountComposer(props: Parameters<typeof Composer>[0] = {}) {
   let answer!: () => void;
   const uploaded = new Promise<void>((resolve) => (answer = resolve));
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images: true } }] });
     if (!String(url).includes("/api/attachments")) return Response.json({ error: "not in this test" }, { status: 404 });
     await Promise.race([uploaded, new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))]);
     return Response.json({ path: "/tmp/shot.png", mime: "image/png", bytes: 3 });
@@ -53,6 +60,12 @@ async function mountComposer(props: Parameters<typeof Composer>[0] = {}) {
 
 const image = () => new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
 
+function dropImage() {
+  const event = new Event("drop", { cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [image()] } });
+  window.dispatchEvent(event);
+}
+
 const intakes: Array<[string, (host: HTMLElement) => void]> = [
   ["paste", (host) => {
     const event = new Event("paste", { bubbles: true, cancelable: true });
@@ -64,11 +77,7 @@ const intakes: Array<[string, (host: HTMLElement) => void]> = [
     Object.defineProperty(input, "files", { value: [image()], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }],
-  ["drop", () => {
-    const event = new Event("drop", { cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [image()] } });
-    window.dispatchEvent(event);
-  }],
+  ["drop", dropImage],
 ];
 
 describe("update reload during an upload", () => {
@@ -91,6 +100,21 @@ describe("update reload during an upload", () => {
 
 describe("picture still uploading", () => {
   const draft = () => getDraftAttachments(localStorage, "bot::");
+
+  it("focuses the composer on drop and leaves later keyboard navigation alone", async () => {
+    const { host, answer, uploads } = await mountComposer();
+    const row = host.appendChild(document.createElement("aside")).appendChild(document.createElement("button"));
+    row.focus();
+    await act(async () => {
+      dropImage();
+      expect(document.activeElement).toBe(host.querySelector("textarea"));
+      row.focus();
+    });
+    await vi.waitFor(() => expect(uploads()).toBe(1));
+    await act(async () => answer());
+    await vi.waitFor(() => expect(draft()).toEqual([expect.objectContaining({ path: "/tmp/shot.png" })]));
+    expect(document.activeElement).toBe(row);
+  });
 
   it.each(intakes)("%s shows its chip at once and Send waits for it", async (_name, intake) => {
     const { host, answer, uploads } = await mountComposer();
@@ -127,6 +151,31 @@ describe("picture still uploading", () => {
     expect(signals()[0]?.aborted).toBe(true);
     await act(async () => intakes[0]![1](host));
     await vi.waitFor(() => expect(uploads()).toBe(2));
+  });
+
+  it("goes along with its line when the PC is out of reach, and the line waits instead of the box", async () => {
+    const bot: Bot = { id: "b1", threadId: "t1", name: "Bot", title: "", description: "", notifications: false, color: "blue", unread: false, busy: false, messages: [], modelSelection: { instanceId: "inst", model: "m" } };
+    const { host, uploads } = await mountComposer({ bot });
+    const live = FakeEventSource.last!;
+    await act(async () => {
+      live.onopen!();
+      live.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+    });
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/instances")).toBe(true));
+    await act(async () => live.onerror!());
+    const box = host.querySelector("textarea")!;
+    await act(async () => intakes[1]![1](host));
+    await vi.waitFor(() => expect(uploads()).toBe(1));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "look at this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
+    expect(box.value).toBe("");
+    expect(getDraftAttachments(localStorage, "bot:b1:t1")).toEqual([]);
+    const [kept] = unconfirmedSends();
+    expect(kept!.send).toMatchObject({ text: "look at this", sending: { botId: "b1", waiting: true, attachments: [{ kind: "upload", name: "shot.png" }] } });
+    expect(host.textContent).not.toContain("Not sent");
   });
 
   it("lets go of a picture that finished while the chat was away", async () => {

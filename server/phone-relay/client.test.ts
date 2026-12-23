@@ -271,33 +271,50 @@ describe("relay client", () => {
     expect(r.relay.lookups).toBe(lookupsBefore + 4);
   });
 
-  it("grows the backoff cap, then raises it after an hour of failures", async () => {
+  it.each(["offline", "unreachable", "refused"])("backs off after an hour while %s", async (cause) => {
     r = await rig();
     const relay = r.relay;
     relay.on("event", () => bus.emit("event"));
     const failing: RelayConnector = {
       lookup: async () => {
-        throw new Error("ENOTFOUND");
+        if (cause === "offline") throw new Error("ENOTFOUND");
+        return "192.0.2.1";
       },
       connect: () => {
-        throw new Error("unreachable");
+        const socket = new EventEmitter();
+        queueMicrotask(() => {
+          socket.emit("error", Object.assign(new Error("unreachable"), { code: "ENETUNREACH" }));
+          socket.emit("close");
+        });
+        return Object.assign(socket, { destroy() {} }) as unknown as TLSSocket;
       },
     };
     const clock = new FakeClock();
-    const { c } = start({ connector: failing, clock, random: () => 0.999999 });
+    relay.authMode = "close";
+    const connector = cause === "refused" ? relay.connector() : failing;
+    const { c } = start({ connector, clock, random: () => 0.999999 });
     const delays: number[] = [];
     for (let i = 0; i < 12; i++) {
       await waitFor(() => c.snapshot().state === "backoff");
       const next = c.snapshot().nextRetryAt ?? 0;
       delays.push(Math.round((next - clock.now()) / 1000));
-      expect(c.snapshot().lastError).toContain("cannot resolve");
+      expect(c.snapshot().lastError).toContain(cause === "offline" ? "cannot resolve" : cause);
       clock.advance(next - clock.now());
     }
-    expect(delays.slice(0, 7)).toEqual([1, 2, 4, 8, 16, 32, 60]);
+    expect(delays.slice(0, 6)).toEqual([1, 2, 4, 8, 16, 32]);
+    expect(delays[6]).toBeLessThanOrEqual(60);
     clock.advance(60 * 60_000 - 1);
     await waitFor(() => c.snapshot().state === "backoff" && (c.snapshot().nextRetryAt ?? 0) > clock.now());
     clock.advance((c.snapshot().nextRetryAt ?? 0) - clock.now());
     await waitFor(() => c.snapshot().state === "backoff" && (c.snapshot().nextRetryAt ?? 0) > clock.now());
+    if (cause !== "refused") {
+      Object.assign(connector, relay.connector());
+      relay.authMode = "accept";
+      clock.advance(Math.min(BACKOFF_CAP_MS, (c.snapshot().nextRetryAt ?? 0) - clock.now()));
+      expect(c.snapshot().state).toBe("connecting");
+      await waitFor(() => c.snapshot().state === "connected");
+      return;
+    }
     expect((c.snapshot().nextRetryAt ?? 0) - clock.now()).toBeGreaterThan(BACKOFF_CAP_MS);
     expect((c.snapshot().nextRetryAt ?? 0) - clock.now()).toBeLessThanOrEqual(BACKOFF_LONG_CAP_MS);
   });

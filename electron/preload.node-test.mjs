@@ -41,12 +41,21 @@ test("updater pushes win over an older subscription snapshot and stop silences l
   assert.deepEqual(seen, ["available"]);
 });
 
-for (const name of ["open", "prestart", "cancelOpen", "write", "acknowledge", "resize", "readBot", "paneLabels", "sendBot", "openBot", "close", "appearance"]) {
+for (const name of ["open", "prestart", "cancelOpen", "write", "acknowledge", "watch", "resize", "readBot", "sendBot", "openBot", "close", "appearance"]) {
   test(`terminal ${name} strips the IPC wrapper`, async () => {
     const api = bridge(async (channel) => { throw new Error(`Error invoking remote method '${channel}': Error: No terminal shell is available`); });
     await assert.rejects(api.terminal[name]("id"), { message: "No terminal shell is available" });
   });
 }
+
+test("the app answers every terminal call the page can make, and a page that loads anew has none on screen", () => {
+  const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+  const main = read("./main.mjs");
+  const calls = [...read("./preload.cjs").matchAll(/invoke\("(terminal:[\w-]+)"/g)].map(([, channel]) => channel);
+  assert.ok(calls.includes("terminal:watch"));
+  for (const channel of calls) assert.ok(main.includes(`ipcMain.handle("${channel}"`), channel);
+  assert.ok(main.includes('win.webContents.on("did-navigate", () => terminalHost.unwatch());'));
+});
 
 test("desktop diagnostics strips the IPC wrapper", async () => {
   const api = bridge(async () => { throw new Error("Error invoking remote method 'desktop:export-diagnostics': Error: Access denied"); });

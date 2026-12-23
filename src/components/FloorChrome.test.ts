@@ -19,6 +19,7 @@ function componentSource(file: string): Source {
 
 const settingsModal = componentSource("SettingsModal.tsx");
 const settingsPanel = componentSource("SettingsPanel.tsx");
+const tabScroll = componentSource("TabScroll.tsx");
 
 const WINDOW_FLOOR = { width: 600, height: 480 };
 
@@ -95,8 +96,18 @@ describe("App settings at the window floor", () => {
   });
 
   it("scrolls only the content pane, so the header cannot scroll away", () => {
-    const contentColumn = settingsModal.text.slice(settingsModal.text.indexOf('id="app-settings-title"'));
-    expect(contentColumn.indexOf("overflow-y-auto")).toBeGreaterThan(contentColumn.indexOf("settings.close"));
+    const contentColumn = settingsModal.text.slice(settingsModal.text.indexOf("<div data-settings-page="));
+    const pane = contentColumn.indexOf("<TabScroll ");
+    const header = contentColumn.slice(0, pane);
+    expect(pane).toBeGreaterThan(0);
+    // The heading and close button come before the pane, in a column that does not scroll itself.
+    expect(header).toContain("settings.close");
+    expect(header).toContain("t(SECTION_KEY[section])");
+    expect(header).toContain('"flex min-h-0 min-w-0 flex-1 flex-col"');
+    expect(header).not.toMatch(/overflow-(?:y-)?(?:auto|scroll)/);
+    // The pane takes the rest of the column and scrolls, and Settings does not turn that off.
+    expect(classAttr(tabScroll, "overflow-y-auto").split(" ")).toEqual(expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto"]));
+    expect(contentColumn.slice(pane, contentColumn.indexOf("\n", pane))).not.toContain("overflow");
     expect(classAttr(settingsModal, "justify-between px-5 py-3")).toContain("shrink-0");
   });
 });

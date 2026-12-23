@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { z } from "zod";
 import { testHome } from "../testing/test-home.ts";
 
 import { DATA_DIR } from "../config.ts";
@@ -20,6 +21,7 @@ const door = `http://127.0.0.1:${doorPort}`;
 const hostHome = testHome();
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
 const cases: Array<{ driver: string; name: string; roomId: string; code: string; dump: string }> = [];
+let notesRoom = { roomId: "", code: "" };
 let child: ChildProcess;
 let stderr = "";
 
@@ -54,7 +56,7 @@ beforeAll(async () => {
     const dump = join(DATA_DIR, `${driver}-input.json`);
     instances[driver!] = {
       driver,
-      environment: { [dumpKey!]: dump },
+      environment: { [dumpKey!]: dump, FAKE_CLAUDE_HOLD_DIR: hostHome },
       config: { cli: `"${process.execPath}" "${join(root, "server", "testing", cli!)}"` },
     };
     const bot = store.createBot({ name, modelSelection: { instanceId: driver!, model: model! } }, { seedMessages: false });
@@ -63,6 +65,10 @@ beforeAll(async () => {
     const { invite, secret } = createInvite(room.id, "JJ", [name!]);
     cases.push({ driver: driver!, name: name!, roomId: room.id, code: `wkr1:abcdefghijklmnop.wink.test:${invite.id}.${secret}`, dump });
   }
+  const notes = createRoom("Notes");
+  const { invite, secret } = createInvite(notes.id, "JJ", ["Rando"]);
+  store.createGroup("Notes", [store.bots.find(bot => bot.name === "Rando")!.id], false, undefined, { completed: true }, { roomId: notes.id });
+  notesRoom = { roomId: notes.id, code: `wkr1:abcdefghijklmnop.wink.test:${invite.id}.${secret}` };
   for (const item of cases) store.createGroup(`Images ${item.name}`, store.bots.map((bot) => bot.id), false, undefined, { completed: true }, { roomId: item.roomId });
   store.flushSaves();
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances }));
@@ -139,5 +145,29 @@ it.each(["claudeAgent", "codex"])("delivers a remote room image to the %s turn",
     const path = /<attached-image path="([^"]+)"\s*\/>/.exec(text)?.[1];
     expect(path).toBeDefined();
     expect(readFileSync(path!)).toEqual(png);
+  }
+}, 60_000);
+
+it("refuses the host's files on a live teammate turn even with permission to work", async () => {
+  const { roomId, code } = notesRoom;
+  const joined = await remote<{ key: string; person: { id: string } }>("join", { code, name: "JJ", device: "pc-jj-0123456789abcdef" });
+  const works = await harnessFetch(`${base}/api/rooms/${roomId}/people/${joined.person.id}/works`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: true }) });
+  expect(works.status).toBe(200);
+  const guest = join(hostHome, "guest");
+  await remote(`rooms/${roomId}/send`, { text: "@Rando share the notes hold:guest" }, joined.key);
+  try {
+    await until(async () => existsSync(guest + ".argv"), "guest turn");
+    const { argv } = z.object({ argv: z.array(z.string()) }).parse(JSON.parse(readFileSync(guest + ".argv", "utf8")));
+    const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1]!, "utf8"));
+    const path = join(hostHome, "host.txt");
+    writeFileSync(path, "private");
+    const response = await fetch(`${base}/api/internal/post-to-group`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + config.mcpServers.agents.env.OMB_COMMS_TOKEN },
+      body: JSON.stringify({ group: "Notes", text: "Notes", files: [path] }),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "Only the owner can ask you to post to a group." });
+  } finally {
+    writeFileSync(guest, "");
   }
 }, 60_000);

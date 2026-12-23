@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
-import { showPane, showWorkers } from "@/lib/show-pane";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeShow, showPane, showWorkers } from "@/lib/show-pane";
 import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
-import * as workerRows from "./components/WorkerRows";
+import type * as workerRows from "./components/WorkerRows";
+import { buildPeopleRoster } from "./components/WorkerRows";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
 import { EventEmitter } from "node:events";
@@ -17,6 +18,7 @@ import { onDoorStreamsChanged, onlinePeople, openDoorStream, setTeamBotsWorking,
 import { GuestClient } from "../server/rooms/guest-client.ts";
 import { saveJoined } from "../server/rooms/joined.ts";
 import { resetOfflineJobsForTests } from "@/lib/use-offline-jobs";
+import type { JoinedEntry } from "@/lib/team-rooms";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
 const renderPeople = vi.hoisted(() => vi.fn());
@@ -148,6 +150,7 @@ const asked = (method: string, path: string) => calls.filter((call) => call.meth
 afterEach(async () => {
   vi.useRealTimers();
   if (root) await act(async () => root!.unmount());
+  closeShow();
   endSelectMode();
   host?.remove();
   root = null;
@@ -160,9 +163,9 @@ afterEach(async () => {
   resetOfflineJobsForTests();
 });
 
-import { peopleThread } from '@/lib/show-pane'
+import { groupTabThread as peopleThread } from '@/lib/show-pane'
 const minute=Date.UTC(2026,10,11,9,0)
-  async function joinedWorkers() {
+  async function joinedWorkers(locale: "en" | "ko" = "en") {
     const id = "joined-offline";
     const me = { id: "seat", name: "Member" };
     const bot = { id: "review", name: "Review", color: "blue" };
@@ -188,15 +191,17 @@ const minute=Date.UTC(2026,10,11,9,0)
     await frame({ kind: "entry", entry: ask });
     await frame({ kind: "entry", entry: answer });
     await status({ waiting: [bot.id] });
-    await boot({ route: call => {
+    await boot({ locale, route: call => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: client.rooms() });
-      if (call.path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id) });
+      const [path, query] = call.path.split("?");
+      if (path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id, undefined, Number(new URLSearchParams(query).get("from")) || undefined) });
     } });
     await act(async () => store.dispatch!({ type: "select", id: `joined:${id}` }));
     await found(() => $("[data-mid=answer]"));
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
+    await click($("main [data-show-pane-button]"));
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect($("[data-worker-list]")).toBeTruthy();
+    if (!$("[data-activity-list]") && $("[data-pane-activity] > [role=tab]")) await click($("[data-pane-activity] > [role=tab]"));
+    expect($("[data-activity-list]")).toBeTruthy();
     return { id, me, bot, state, client, frame, status, link, ask, answer, rejoin: (person = me) => { sync = follow(person); } };
   }
 
@@ -205,7 +210,16 @@ const hot = async (esc=false)=>{
  await act(async()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:esc?'Escape':'w',code:esc?'Escape':'KeyW',altKey:!esc,bubbles:true,cancelable:true}))})
  await act(async()=>{await vi.dynamicImportSettled()})
 }
-const rows = ()=>[...document.querySelectorAll<HTMLElement>('[data-worker-list] [data-group-job]')].map(el=>[el.dataset.groupJob,el.dataset.jobState,el.dataset.jobTarget??'-'])
+const rows = ()=>[
+  ...[...document.querySelectorAll<HTMLElement>('[data-activity-row]')].filter(el=>!['done','failed','cancelled'].includes(el.dataset.jobState??'')).map(el=>[el.dataset.activityRow,el.dataset.jobState,el.dataset.target??'-']),
+  ...[...document.querySelectorAll<HTMLElement>('[data-worker-list] [data-group-job], [data-people-list] [data-group-job]')].map(el=>[el.dataset.groupJob,el.dataset.jobState,el.dataset.jobTarget??'-']),
+]
+const activityTab = async ()=>{
+  if(!$('[data-side-panel]'))await click($('main [data-show-pane-button]'))
+  await act(async()=>{await vi.dynamicImportSettled()})
+  const tab=$('[data-pane-activity] > [role=tab]')
+  if(tab&&!$('[data-activity-list]'))await click(tab)
+}
 const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot] [data-worker-state]')].map(el=>el.textContent)
 const peopleTab = ()=>click($('[data-pane-people] > [role=tab]'))
 const trace=(tag:string, data:unknown)=>console.log("PROOF "+tag+" "+JSON.stringify(data))
@@ -243,7 +257,7 @@ const privateLaunchInGroup=async()=>{
  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
  await select(bot.id)
  await hot()
- const matches=()=>[...document.querySelectorAll('[data-worker-list] li')].filter(x=>x.textContent?.includes('REVIEW')).length
+ const matches=()=>[...document.querySelectorAll('[data-worker-list] li, [data-people-list] [data-member-worker]')].filter(x=>x.textContent?.includes('REVIEW')).length
  trace('session',{counts:asked('GET','/api/terminal/pane-counts').length,session:asked('GET',session).length,chat:matches(),working:!!$('[data-worker-list] [data-worker-state=working]')})
  expect(asked('GET',session).length).toBeGreaterThan(0)
  expect(matches()).toBe(1)
@@ -251,7 +265,7 @@ const privateLaunchInGroup=async()=>{
  await hot(true)
  await select('g1')
  await hot()
- expect($('[data-worker-list] h2')?.textContent).toContain(groupA.name)
+ expect($('[data-people-list]')).toBeTruthy()
  trace('privateOnly',{group:matches()})
  return matches
 }
@@ -267,8 +281,13 @@ it('controlled G3 live session and explicit receipt', async()=>{
   await delta({helpers})
   onlyOne()
   trace('host-'+tag,rows())
-  expect(matches()).toBe(1)
-  expect.soft(rows()[0][1],tag).toBe(tag==='explicit'?'working':'done')
+  if(tag==='explicit'){
+   expect(matches()).toBe(1)
+   expect.soft(rows()[0][1],tag).toBe('working')
+  }else{
+   expect(matches(),tag).toBe(0)
+   expect.soft(rows(),tag).toEqual([])
+  }
  }
 })
 it("does not reopen a helper after newer finishes push it out of recent history", async () => {
@@ -278,10 +297,9 @@ it("does not reopen a helper after newer finishes push it out of recent history"
   const done = { id: "old", botId: nova.id, pc: "Home", state: "done", at: 20 }
   await delta({ helpers: [done] })
   await delta({ helpers: Array.from({ length: 20 }, (_, i) => ({ ...done, id: "new" + i, at: 21 + i })) })
-  expect(rows()).toHaveLength(20)
-  expect(rows().some(row => row[0] === "helper:old")).toBe(false)
+  expect(rows()).toEqual([])
   await delta({ helpers: [{ ...done, state: "working", at: 10 }] })
-  expect(rows()).toEqual([["helper:old", "done", "-"]])
+  expect(rows()).toEqual([])
 })
 it('count scans by pane and after switching groups',async()=>{
  motion()
@@ -300,18 +318,14 @@ it('count scans by pane and after switching groups',async()=>{
  await read('closed',patch)
  await read('people-first',async()=>{await act(async()=>showPane(groupA.threadId));await act(async()=>{await vi.dynamicImportSettled()});await peopleTab()})
  expect(labels()).toContain('Needs someone')
- await read('workers',()=>hot())
+ await read('activity',activityTab)
  await read('cover',peopleTab)
  await read('covered-history',patch)
  await read('covered-status',()=>delta({working:true,busyBotId:nova.id}))
  await read('escape',()=>hot(true))
  await read('after-escape',patch)
  await hot()
- await click($('[data-pane-tab=workers] [data-tab-close]'))
- await read('tab-closed',patch)
- await hot(true)
- await hot()
- await peopleTab()
+ expect($('[data-people-list]')).toBeTruthy()
  await read('switch',()=>select('g2'))
  expect(rows()).toEqual([])
  await read('old-thread',patch)
@@ -326,27 +340,26 @@ it('dismiss from composer while People covers Workers',async()=>{
  const answer={id:'answer',role:'bot',kind:'text',text:'Confirm?',at:ask.at+1,from:source,turnLineId:ask.id,roomEntryId:'entry'}
  const q={id:'q',role:'bot',kind:'options',at:ask.at+2,from:source,card:{askUser:true,title:'Question',subtitle:'Confirm?',options:['Yes','No']}}
  await startHost([{...groupA,messages:[ask,answer,q]}])
- await hot()
- await peopleTab()
- trace('pre-dismiss',[labels(),rows(),document.querySelectorAll('[aria-label="Dismiss question"]').length])
+ await activityTab()
  expect(rows()[0][1]).toBe('waiting')
+ await peopleTab()
  await click(button('Dismiss question'))
- trace('post-dismiss',[labels(),rows(),store.groups[0].messages.at(-1)?.card?.dismissed])
- expect(rows()).toEqual([])
  expect(labels()).toEqual(['Idle'])
+ await activityTab()
+ expect(rows()).toEqual([])
  await hot(true)
- await hot()
+ await activityTab()
  expect(rows()).toEqual([])
 })
 const swipeClose=async()=>{
- const panel=$('[data-worker-list]')!
+ const panel=$('[data-side-panel] .show-workers:not([data-kept])')??$('[data-worker-list]')!
  expect(panel).toBeTruthy()
  for(const [kind,x] of [['touchstart',75],['touchmove',295],['touchend',0]] as const){
  const event=new Event(kind,{bubbles:true,cancelable:true})
  Object.defineProperty(event,'touches',{value:x?[{clientX:x,clientY:300}]:[]})
  await act(async()=>{panel.dispatchEvent(event)})
  }
- expect($('[data-worker-list]')).toBeNull()
+ expect($('[data-side-panel]')).toBeNull()
 }
 it('joined reconnect plus current and stale receipts',async()=>{
  motion()
@@ -364,8 +377,10 @@ it('joined reconnect plus current and stale receipts',async()=>{
  sample('lost')
  await link('live')
  sample('link')
- expect.soft(rows()[0]?.[1],'unconfirmed').toBe('unreachable')
  expect.soft(labels()[0],'premature Idle').not.toBe('Idle')
+ await activityTab()
+ expect.soft(rows()[0]?.[1],'unconfirmed').toBe('unreachable')
+ await peopleTab()
  await status({waiting:[bot.id]});await joinedFrame(id)
  sample('confirmed')
  expect(labels()).toEqual(['Needs someone'])
@@ -385,14 +400,15 @@ it('joined reconnect plus current and stale receipts',async()=>{
  sample('active-resume')
  for(const [tag,snapshot] of [['duplicate',[done,active,done]],['stale',[active]],['recovery',[done]]] as const){
  await patch([...snapshot]);sample(tag)
- expect.soft(rows(),tag).toEqual([['helper:run','done','-']])
+ expect.soft(rows(),tag).toEqual([])
  }
 })
 it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  motion(true)
  const {id,link,status,client,bot}=await joinedWorkers()
  onTestFinished(()=>client.stop())
- expect($('[data-pane-people]')).toBeNull()
+ expect($('[data-pane-people]')).toBeTruthy()
+ expect($('[data-pane-tab="workers"]')).toBeNull()
  await swipeClose()
  const history=vi.spyOn(groupJobs,'joinedJobLines')
  await link('offline')
@@ -400,13 +416,14 @@ it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  await click($('main [data-show-pane-button]'))
  onlyOne()
  trace('phone-lost',rows())
- expect(rows()).toEqual([['ask:review','unreachable','ask']])
- const jumped=vi.spyOn(HTMLElement.prototype,'scrollIntoView').mockImplementation(()=>{})
+ expect(rows()).toEqual([['answer','unreachable','answer']])
  const postCount=()=>calls.filter(c=>c.method!=='GET'&&c.path.includes('/api/joined/')).length
  const before=postCount()
- await click($('[data-job-target=ask]'))
- expect((jumped.mock.contexts as HTMLElement[]).map(el=>el.dataset.mid)).toContain('ask')
- expect($('[data-worker-list]')).toBeNull()
+ await click($('[data-target=answer]'))
+ const row=$('[data-mid=answer]')!
+ expect(row.parentElement!.hasAttribute('data-landing')).toBe(true)
+ expect(document.activeElement).toBe(row)
+ expect($('[data-side-panel]')).toBeNull()
  await type($('main textarea'),'held')
  await enter($('main textarea'))
  expect(postCount()).toBe(before)
@@ -415,8 +432,7 @@ it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  await link('offline')
  await click($('main [data-show-pane-button]'))
  const item=$('[data-job-state=unreachable]')!
- expect(item.tagName).toBe('DIV')
- expect(item.querySelector('a,button')).toBeNull()
+ expect(item.getAttribute('aria-disabled')).toBe('true')
  await click(item)
  expect(postCount()).toBe(before)
  await swipeClose()
@@ -433,7 +449,7 @@ it("shows a teammate's registered helper on a host with no local bots", async ()
 })
 it.each([true,false])('host phone disconnect behind closed pane local %s',async local=>{
  motion(true)
- await startHost([{...groupA,memberIds:local?[nova.id]:[],room:roomWith(true,true)}])
+ await startHost([{...groupA,threadId:'phone-host-'+local,memberIds:local?[nova.id]:[],room:roomWith(true,true)}])
  const history=vi.spyOn(groupJobs,'hostJobLines')
  await delta({room:roomWith(false,false)})
  expect(history).not.toHaveBeenCalled()
@@ -443,8 +459,8 @@ it.each([true,false])('host phone disconnect behind closed pane local %s',async 
  expect(rows()).toEqual([['live:peer','unreachable','-']])
  onlyOne()
  const before=calls.filter(c=>c.method!=='GET').length
- const item=$('[data-group-job]')!
- expect(item.tagName).toBe('DIV')
+ const item=$('[data-activity-row][data-job-state=unreachable]')!
+ expect(item.getAttribute('aria-disabled')).toBe('true')
  await click(item)
  expect(calls.filter(c=>c.method!=='GET').length).toBe(before)
  await swipeClose()
@@ -453,23 +469,23 @@ it.each([true,false])('host phone disconnect behind closed pane local %s',async 
  expect(history).not.toHaveBeenCalled()
  await click($('main [data-show-pane-button]'))
  expect(rows()).toEqual([])
- expect($('[data-worker-list]')).toBeTruthy()
+ expect($('[data-activity-list]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
 })
 it('switch among hosts with the same peer and stale frames',async()=>{
  motion()
  const first={...groupA,room:roomWith(true,true)}
  const next={...first,id:'g2',threadId:'t2',hosted:{roomId:'other'},name:'Second',room:roomWith(false,false)}
  await startHost([first,next])
- await hot()
- await peopleTab()
+ await activityTab()
  await delta({room:roomWith(false,false)})
- trace('host-lost',[rows(),labels()])
  expect(rows()).toEqual([['live:peer','unreachable','-']])
+ await peopleTab()
  expect(labels()[1]).toMatch(/reach/)
  await select('g2')
  await act(async()=>showWorkers(next.threadId))
+ await activityTab()
  expect(rows()).toEqual([])
- await peopleTab()
  await delta({room:roomWith(true,true),messages:historyOf(160)})
  expect(rows()).toEqual([])
  onlyOne()
@@ -478,13 +494,13 @@ it('switch among hosts with the same peer and stale frames',async()=>{
  await delta({id:'g2',room:roomWith(true,false)})
  expect(rows()).toEqual([])
  await delta({id:'g2',room:roomWith(true,true)})
- trace('host-replay-live',[rows(),labels()])
  await delta({id:'g2',room:roomWith(false,false)})
  expect(rows()).toEqual([['live:peer','unreachable','-']])
  await delta({id:'g2',threadId:'new-thread',room:roomWith(false,false)})
  await act(async()=>showWorkers('new-thread'))
- expect($('[data-worker-list] h2')?.textContent).toContain('Second')
- trace('new-thread',rows())
+ expect($('[data-people-list]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
+ await activityTab()
  expect(rows()).toEqual([])
 })
 it('ignore obsolete joined detail response and isolate room switch',async()=>{
@@ -500,7 +516,7 @@ it('ignore obsolete joined detail response and isolate room switch',async()=>{
  if(path==='/api/joined/rooms/ja')return block?slow:reply({room:current})
  if(path==='/api/joined/rooms/jb')return reply({room:b})
  }})
- await select('joined:ja');await hot()
+ await select('joined:ja');await activityTab()
  expect(rows()[0]?.[1]).toBe('working')
  const old=current
  block=true
@@ -519,8 +535,7 @@ it('ignore obsolete joined detail response and isolate room switch',async()=>{
  current={...old,link:'offline',online:[],working:[]};await joinedFrame('ja')
  trace('joined-after-late',rows())
  await select('joined:jb')
- await click($('main [data-show-pane-button][aria-pressed=false]')??$('[data-pane-tool=workers]')??$('[data-pane-tab=workers] [role=tab]'))
- expect($('[data-worker-list] h2')?.textContent).toContain('Other')
+ await activityTab()
  expect(rows()).toEqual([])
  onlyOne()
  trace('joined-switched',rows())
@@ -548,13 +563,12 @@ it.each([160,5000])('Media with and without retained Workers %i',async n=>{
  await media()
  await update('alone')
  await hot()
+ await activityTab()
  expect(rows()[0]?.[1]).toBe('waiting')
  await media()
- expect($('[data-worker-list][data-kept]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
  await update('retained')
  await update('status',false)
- await click($('[data-pane-tab=workers] [data-tab-close]'))
- await update('tab-closed')
  await hot(true)
  await update('dismissed')
 })
@@ -584,45 +598,41 @@ it('host active peer after previous reply with approval as latest line',async()=
  const next=line('now',{id:'host',kind:'host',name:'Host'},'New task')
  const messages=[ask,reply,next,{...approval,at:ask.at+3}]
  await startHost([{...groupA,messages,room:roomWith(true,true),busyBotId:nova.id,working:true}])
- await hot()
- await peopleTab()
- trace('tail-active',[labels(),rows(),store.groups[0].messages.map(m=>m.kind)])
+ await activityTab()
  expect(rows().some(r=>r[0]==='live:peer')).toBe(true)
  await delta({room:roomWith(false,false)})
- trace('tail-lost',[labels(),rows()])
  expect.soft(rows().find(r=>r[0]==='live:peer')?.[1],'older reply must not erase disconnected work').toBe('unreachable')
  await delta({room:roomWith(true,true),messages:[ask,reply,next]})
  await delta({room:roomWith(false,false)})
- trace('tail-text',[labels(),rows()])
  expect(rows().find(r=>r[0]==='live:peer')?.[1]).toBe('unreachable')
 })
 it("updates People on an append and an approval change without scanning unrelated rows", async () => {
   motion()
-  await startHost([groupA])
+  const group = { ...groupA, threadId: "people-append" }
+  await startHost([group])
   await delta({ messages: historyOf(5000) })
-  await act(async () => showPane(groupA.threadId))
+  await act(async () => showPane(group.threadId))
   await act(async () => { await vi.dynamicImportSettled() })
   await peopleTab()
   expect($("[data-worker-list]")).toBeNull()
   expect(labels()).toEqual(["Needs someone"])
   const checks = vi.spyOn(questions, "isOpenRequest")
-  await sendFrame({ kind: "message", threadId: groupA.threadId, message: line("new", { kind: "host", id: "host", name: "Host" }, "Check") })
+  await sendFrame({ kind: "message", threadId: group.threadId, message: line("new", { kind: "host", id: "host", name: "Host" }, "Check") })
   expect(labels()).toEqual(["Needs someone"])
   expect(checks.mock.calls.filter(([m]) => /^m\d+$/.test(m.id ?? "")).length).toBe(0)
-  await sendFrame({ kind: "message.patch", threadId: groupA.threadId, message: { ...approval, card: { ...approval.card, answered: "Allow" } } })
+  await sendFrame({ kind: "message.patch", threadId: group.threadId, message: { ...approval, card: { ...approval.card, answered: "Allow" } } })
   expect(labels()).toEqual(["Idle"])
-  await sendFrame({ kind: "message.patch", threadId: groupA.threadId, message: approval })
+  await sendFrame({ kind: "message.patch", threadId: group.threadId, message: approval })
   expect(labels()).toEqual(["Needs someone"])
 })
 it('pending host approval without active or queued job',async()=>{
  motion()
  await startHost([groupA])
  await delta({messages:historyOf(2)})
- await hot()
+ await activityTab()
+ expect(rows()).toEqual([['live:'+nova.id,'waiting','m0']])
  await peopleTab()
- trace('approval-only',[labels(),rows()])
  expect(labels()).toEqual(['Needs someone'])
- expect(rows()).toEqual([['live:'+nova.id,'waiting','-']])
  await delta({waitingBotIds:[nova.id,nova.id]})
  trace('approval-queue',[labels(),rows()])
  onlyOne()
@@ -646,16 +656,16 @@ it.each(['host','joined'])('transcript presence and repeated IDs on %s',async si
  }})
  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
  await select(side==='host'?'g1':'joined:r9')
- await hot();await peopleTab()
  for(const ids of [['peer'],['peer','peer'],['peer','other'],['other','peer','peer'],['other'],[]]){
  working=ids.map(id=>({id,since:minute}))
  if(side==='host')await delta({room:{...room,working}})
  else await joinedFrame('r9')
  const active=[...document.querySelectorAll('main .turn-presence .turn-mascot-in')].map(x=>x.textContent?.replace(/[0-9]+[hms]/g,''))
- trace('repeat-'+side,{ids,active,people:labels(),jobs:rows().length})
+ await activityTab()
  onlyOne()
- expect.soft(labels().filter(x=>x==='Working').length,'people').toBe(new Set(ids).size)
  expect.soft(rows().length,'jobs').toBe(new Set(ids).size)
+ await peopleTab()
+ expect.soft(labels().filter(x=>x==='Working').length,'people').toBe(new Set(ids).size)
  expect.soft(active.length,'transcript').toBe(new Set(ids).size)
  }
 })
@@ -673,7 +683,7 @@ it.each(['options','text','no-prior'])('real last stream close with %s tail cont
  const presence=()=>({...roomWith(true,true),online:onlinePeople('r1'),working:teamBotsWorking('r1')})
  const g={...groupA,room:presence(),messages,busyBotId:nova.id,working:true}
  await startHost([g])
- await hot();await peopleTab()
+ await activityTab()
  const before=rows()
  expect(before.find(r=>r[0]==='live:peer')?.[1]).toBe('working')
  stream.emit('close')
@@ -692,7 +702,7 @@ it("keeps the disconnected round when a late cancellation was the last presence 
   const reply = { id: "late", role: "bot", kind: "text", at: old.at + 2, text: "Cancelled.", author: { kind: "bot", id: "peer", name: "Remote", owner: owner.id }, replyToId: old.id, roomEntryId: "e-late", askEnd: "cancelled" };
   const room = { ...roomWith(true, true), working: [{ id: "peer", since: current.at }] };
   await startHost([{ ...groupA, messages: [old, current], room }]);
-  await hot();
+  await activityTab();
   await delta({ room, messages: [old, current, reply] });
   await delta({ room: roomWith(false, false) });
   expect(rows()).toEqual([["live:peer", "unreachable", "-"]]);
@@ -708,16 +718,16 @@ it('host peer row stays when the line it was lost at is summarized or deleted',a
  const next={...ask,id:'now',roomEntryId:'e-now',at:ask.at+2,text:'New task'}
  const note={id:'note',role:'bot',kind:'text',at:ask.at+3,text:'Looking at the files first.',from:source,turnLineId:next.id}
  await startHost([{...groupA,messages:[ask,previous,next,note],room:roomWith(true,true),busyBotId:nova.id,working:true}])
- await hot();await peopleTab()
+ await activityTab()
  await delta({room:roomWith(false,false)})
  expect(rows().find(r=>r[0]==='live:peer')?.[1]).toBe('unreachable')
  await delta({room:roomWith(false,false),busyBotId:null,working:false,messages:[ask,previous,next,{...note,summarized:true}]})
- trace('through-summarized',[labels(),rows()])
  expect.soft(rows().find(r=>r[0]==='live:peer')?.[1],'note summarized').toBe('unreachable')
  await delta({room:roomWith(false,false),messages:[ask,previous,next]})
- trace('through-deleted',[labels(),rows()])
  expect(rows().find(r=>r[0]==='live:peer')?.[1],'note deleted').toBe('unreachable')
+ await peopleTab()
  expect(labels()[1]).toMatch(/reach/)
+ await activityTab()
  await delta({room:roomWith(false,false),messages:[ask,previous,next,{...previous,id:'latest',at:ask.at+4,replyToId:'now',roomEntryId:'e-latest'}]})
  expect(rows().find(r=>r[0]==='live:peer')).toBeUndefined()
 })
@@ -728,27 +738,24 @@ it('host unreachable row counts its last update from when the bot was last heard
  const ask={...line('ask',{id:'host',kind:'host',name:'Host'},'Task'),at:started}
  const note={id:'prog',role:'bot',kind:'text',at:Date.now()-5*60_000-1000,text:'Halfway there',author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},roomEntryId:'e-prog',turnLineId:'ask'}
  await startHost([{...groupA,messages:[ask,note],room:room(true)}])
- await hot()
+ await activityTab()
  await delta({room:room(false)})
- const meta=()=>$('[data-group-job="live:peer"] [data-job-meta]')?.textContent
- trace('heard-lost',meta())
- expect(meta()).toBe('last update 5 min ago')
+ const meta=()=>$('[data-activity-row="live:peer"] .activity-time')?.textContent
+ expect(meta()).toBe('5 min')
  await delta({room:room(false),messages:[ask,note,{...line('later',{id:'host',kind:'host',name:'Host'},'Anyone?'),at:Date.now()}]})
- trace('heard-later-line',meta())
- expect(meta()).toBe('last update 5 min ago')
+ expect(meta()).toBe('5 min')
 })
 it('host remembered peer work survives a chat round trip',async()=>{
  motion()
  const first={...groupA,room:roomWith(true,true)}
  const next={...first,id:'g2',threadId:'t2',hosted:{roomId:'other'},name:'Second',room:roomWith(true,false)}
  await startHost([first,next])
- await hot();await peopleTab()
+ await activityTab()
  await delta({room:roomWith(false,false)})
  expect(rows()).toEqual([['live:peer','unreachable','-']])
  const back=async()=>{
   await select('g2');await select('g1')
-  await act(async()=>showWorkers(first.threadId))
-  await act(async()=>{await vi.dynamicImportSettled()})
+  await activityTab()
  }
  await back()
  trace('round-trip',rows())
@@ -769,7 +776,7 @@ it('joined remembered host work survives a chat round trip',async()=>{
  await select(nova.id)
  await select('joined:'+id)
  await found(()=>$('[data-mid=answer]'))
- if(!$('[data-worker-list]'))await hot()
+ await activityTab()
  trace('joined-round-trip',rows())
  expect(rows()).toEqual([['live:review','unreachable','-']])
 })
@@ -784,8 +791,10 @@ it("keeps a lone teammate unreachable while reconnecting until presence arrives"
   await peopleTab()
   await link("offline")
   await link("live")
-  expect(rows()).toEqual([["live:tb", "unreachable", "-"]])
   expect(labels()).toContain("Can't reach Peer's PC")
+  await activityTab()
+  expect(rows()).toEqual([["live:tb", "unreachable", "-"]])
+  await peopleTab()
   await status({ online: [me.id] })
   await joinedFrame(id)
   expect(labels()).toEqual(["Idle", "Can't reach Peer's PC"])
@@ -799,16 +808,120 @@ it('joined lost teammate bot keeps its last update while others keep talking',as
  onTestFinished(()=>client.stop())
  const now=Date.now()
  const other={id:'other',name:'Peer'}
- const meta=()=>$('[data-group-job="live:tb"] [data-job-meta]')?.textContent
+ const meta=()=>$('[data-activity-row="live:tb"] .activity-time')?.textContent
  await frame({kind:'state',state:{...state,version:2,people:[me,other],teamBots:[{id:'tb',owner:other.id,name:'Team',color:'blue'}]}})
  await frame({kind:'entry',entry:{seq:3,id:'e3',at:now-10*60_000-500,author:{kind:'host',id:'host',name:'Host'},text:'Team, please check'}})
  await status({working:[{id:'tb',since:now-40*60_000}],online:[me.id,other.id]});await joinedFrame(id)
  await status({online:[me.id]});await joinedFrame(id)
- trace('owner-lost',[rows(),meta()])
- expect(meta()).toBe('last update 10 min ago')
+ expect(meta()).toBe('10 min')
  await frame({kind:'entry',entry:{seq:4,id:'e4',at:now-1000,author:{kind:'host',id:'host',name:'Host'},text:'Anyone?'}});await joinedFrame(id)
- trace('host-talks-later',[rows(),meta()])
- expect(meta()).toBe('last update 10 min ago')
+ expect(meta()).toBe('10 min')
  await status({online:[me.id,other.id]});await joinedFrame(id)
  expect(rows()).toEqual([])
+})
+
+const offlineStrip=()=>[...document.querySelectorAll('main [data-room-bot-offline]')].map(el=>el.textContent)
+const atRow=(name:string)=>{
+ const row=[...document.querySelectorAll<HTMLElement>('main [role="option"]')].find(el=>el.textContent?.startsWith(name))
+ return row&&{word:row.lastElementChild!.textContent,dimmed:row.className.includes('opacity-60')}
+}
+/** The strip, the @ list and Members, read from the screen at the same moment. */
+const threePlaces=()=>({strip:offlineStrip(),at:atRow('Remote'),members:labels().at(-1)})
+const offWords={en:{strip:"Remote is offline. It answers when Peer's PC is back.",word:'Offline',agent:'Agent',members:"Can't reach Peer's PC",idle:'Idle'},ko:{strip:'Remote 봇은 오프라인이에요. Peer 님 PC가 연결되면 답해요.',word:'오프라인',agent:'봇',members:'Peer 님 PC 연결 안 됨',idle:'대기 중'}}
+async function sharedRoom(side:'bots'|'people'|'joined',locale:'en'|'ko'='en'){
+ motion()
+ const text='@Remote please check the cover'
+ if(side!=='joined'){
+  const groups=[{...groupA,memberIds:side==='bots'?[nova.id]:[],room:roomWith(true,false)}]
+  await boot({groups,locale,route:call=>call.path==='/api/bots?messages=200'?reply({bots:[nova],groups}):undefined})
+  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
+  await select('g1')
+  // the host leaves the list out when nobody is on
+  const roomNow=(on:boolean,busy=false)=>({...roomWith(on,busy),online:on?[owner.id]:undefined})
+  let room=roomNow(true)
+  const messages:Message[]=[]
+  return {
+   pc:(on:boolean,busy=false)=>delta({room:room=roomNow(on,busy),messages:[...messages]}),
+   ask:(id:string)=>{messages.push({...line(id,{kind:'host',id:'host',name:'Host'},text),at:Date.now()});return delta({room,messages:[...messages]})},
+   answer:(id:string,to:string)=>{messages.push({id,role:'bot',kind:'text',at:Date.now(),text:'Done.',author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},replyToId:to,roomEntryId:'e-'+id});return delta({room,messages:[...messages]})},
+  }
+ }
+ const {id,me,client,frame,state,status}=await joinedWorkers(locale)
+ onTestFinished(()=>client.stop())
+ await frame({kind:'state',state:{...state,version:2,people:[me,owner],teamBots:[{id:'peer',owner:owner.id,name:'Remote',color:'blue'}]}})
+ let seq=2
+ const pc=async(on:boolean,busy=false)=>{await status({online:on?[me.id,owner.id]:[me.id],working:busy?[{id:'peer',since:Date.now()}]:[]});await joinedFrame(id)}
+ await pc(true)
+ const entry=async(value:Pick<JoinedEntry,'id'|'author'|'text'|'turnRootId'>)=>{await frame({kind:'entry',entry:{seq:++seq,at:Date.now(),...value}});await joinedFrame(id)}
+ return {
+  pc,
+  ask:(key:string)=>entry({id:key,author:{kind:'host',id:'host',name:'Host'},text}),
+  answer:(key:string,to:string)=>entry({id:key,author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},text:'Done.',turnRootId:to}),
+ }
+}
+describe.each(['bots','people','joined'] as const)('a teammate bot whose PC is off, %s view',side=>{
+ const {strip,word,agent,members,idle}=offWords.en
+ const on={strip:[],at:{word:agent,dimmed:false},members:idle}
+ const openAll=async()=>{
+  if(!$('[data-side-panel]'))await click($('main [data-show-pane-button]'))
+  await act(async()=>{await vi.dynamicImportSettled()})
+  await peopleTab()
+  await type($<HTMLTextAreaElement>('main textarea'),'@')
+ }
+ it('says it for a line sent while the PC is off and clears when it is back',async()=>{
+  const room=await sharedRoom(side)
+  await openAll()
+  expect(threePlaces()).toEqual(on)
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[],at:{word,dimmed:true},members})
+  await room.ask('one')
+  await room.ask('two')
+  expect(threePlaces()).toEqual({strip:[strip],at:{word,dimmed:true},members})
+  await room.pc(true)
+  expect(threePlaces()).toEqual(on)
+  await room.pc(true,true)
+  expect(threePlaces()).toEqual({...on,members:'Working'})
+  await room.answer('done','one')
+  await room.pc(true)
+  expect(threePlaces()).toEqual(on)
+ })
+ it('says it when the PC goes off before the answer, and not after it',async()=>{
+  const room=await sharedRoom(side)
+  await openAll()
+  await room.ask('one')
+  expect(threePlaces()).toEqual(on)
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[strip],at:{word,dimmed:true},members})
+  await room.pc(true)
+  await room.answer('done','one')
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[],at:{word,dimmed:true},members})
+ })
+ it('still lets the offline bot be picked',async()=>{
+  const room=await sharedRoom(side)
+  await room.pc(false)
+  await type($<HTMLTextAreaElement>('main textarea'),'@Rem')
+  await click([...document.querySelectorAll('main [role="option"]')].find(el=>el.textContent?.startsWith('Remote')))
+  expect($<HTMLTextAreaElement>('main textarea')!.value).toBe('@Remote ')
+ })
+ it('says it in Korean',async()=>{
+  const room=await sharedRoom(side,'ko')
+  await openAll()
+  await room.pc(false)
+  await room.ask('one')
+  expect(threePlaces()).toEqual({strip:[offWords.ko.strip],at:{word:offWords.ko.word,dimmed:true},members:offWords.ko.members})
+ })
+})
+it('Members and the chat call the same bots offline for every kind of room',()=>{
+ const bots=[{id:'mine',name:'Mine'},{id:'peer',name:'Remote',owner:owner.id},{id:'other',name:'Other',owner:'seat'}]
+ const seen=new Set<string>()
+ for(const me of [{id:'host',host:true},{id:'seat'},{id:'p9'}])for(const live of [undefined,true,false])for(const online of [undefined,[],[owner.id],['seat'],[owner.id,'seat']])for(const here of [undefined,new Set(['peer'])]){
+  const room={bots,people:[owner,{id:'seat',name:'Seat'}],host:'Host',me,live,online,here,working:[]}
+  const roster=buildPeopleRoster({name:'Group',directory:[],instances:[],t:(key:string)=>key,room})
+  const members=roster.bots.filter(bot=>bot.unreachablePc!==undefined).map(bot=>bot.id).sort()
+  const chat=[...groupJobs.roomAway(room,()=>[])?.ids??[]].sort()
+  expect(chat).toEqual(members)
+  seen.add(chat.join())
+ }
+ expect(seen.size).toBeGreaterThan(3)
 })

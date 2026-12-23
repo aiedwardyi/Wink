@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
@@ -10,11 +10,13 @@ import { createAccountNames } from "./account-names.ts";
 import { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { DATA_DIR } from "./config.ts";
+import { preferCli, resetPathCacheForTests } from "./env-path.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
-import type { Store } from "./store.ts";
+import { createStartupTiming } from "./startup-timing.ts";
+import { Store } from "./store.ts";
 import { parseAgyModelsOutput } from "./drivers/antigravity.ts";
 import { callTool, workerReportText } from "./drivers/terminal-proxy.ts";
 import { foldContinuationStart } from "./continuation-turn.ts";
@@ -51,19 +53,89 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
-it.each([false, true])("holds a reused shell's engine command during its update (Auto %s)", async auto => {
+it.each([
+  ["muse exec -m muse-spark-1.2", "muse exec --contributor-mode off -m muse-ember-1.1"],
+  ["muse --model='muse-spark-1.3-contributor' 'keep muse-spark-1.3'", "muse --contributor-mode off --model='muse-ember-1.1' 'keep muse-spark-1.3'"],
+  ["muse --model muse-spark-1.3 --contributor-mode on", "muse --model muse-ember-1.1 --contributor-mode off"],
+  ["muse exec --model muse-ember-1.0", "muse exec --contributor-mode off --model muse-ember-1.1"],
+  ["muse --model='muse-ember-1.0' 'keep muse-ember-1.0'", "muse --contributor-mode off --model='muse-ember-1.1' 'keep muse-ember-1.0'"],
+])("keeps the Ember replacement in an unrouted API worker: %s", async (command, expected) => {
+  const prepare = workers!.createWorkerLaunch({ enabled: () => false, bases: () => ({}), available: () => true,
+    resolveWorkerTurn: () => undefined, usage: vi.fn() });
+  const environment = { META_API_KEY: "stub" };
+  expect(workers!.workerCommand(command, false, { environment })).toMatchObject({
+    kind: "managed", args: expect.arrayContaining([expect.stringContaining("muse-ember-1.1")]), rewritten: expected,
+  });
+  await expect(prepare({ botId: "bot", command, environment, unrouted: true }))
+    .resolves.toMatchObject({ kind: "unrouted", command: expected });
+});
+
+it("moves a routed Muse worker to Ember and leaves the task alone", async () => {
+  const f = await fixture();
+  const command = "muse --model=muse-spark-1.2-contributor 'keep muse-spark-1.2'";
+  expect(await f.prepare({ ...f.input, command })).toMatchObject({
+    args: ["--contributor-mode", "off", "--model=muse-ember-1.1", "keep muse-spark-1.2"],
+  });
+});
+
+it.each([undefined, "send"] as const)("runs sign-in commands without picking a worker account in %s mode", async mode => {
+  const unused = vi.fn();
+  const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+  for (const command of [
+    "claude auth login", "claude auth login --claudeai", "claude auth status", "claude auth status --json", "claude auth logout",
+    "codex login", "codex login --device-auth", "codex login status", "codex logout",
+    "agy login", "agy login --no-browser", "agy login --paste", "agy acp --login", "agy login --status", "agy logout",
+    "agy.exe login --no-browser\r\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy login --no-browser",
+    "$env:MUSE_NO_AUTO_UPDATE='1'; muse login",
+    "grok login", "grok login --device-auth", "grok status", "grok logout", "muse login", "muse status", "muse logout",
+  ]) {
+    expect(await prepare({ botId: "bot", command, mode, environment: {} }), command).toEqual({ kind: "shell" });
+  }
+  expect(unused).not.toHaveBeenCalled();
+});
+
+it("keeps worker checks on prompts and extra commands that mention sign-in", async () => {
+  const f = await fixture();
+  f.available.mockReturnValue(false);
+  for (const command of ["agy -i login", "codex 'login status'", "claude auth login extra", "agy login\ncodex", "agy login; codex", "agy login --no-browser -i task"]) {
+    await expect(f.prepare({ ...f.input, command })).rejects.toThrow();
+  }
+});
+
+it("launches agy on Gemini Main or the explicitly selected login", async () => {
+  const f = await fixture();
+  const pending = await f.accounts.add("antigravity");
+  const added = await f.accounts.identify(pending.id, "second");
+  await f.accounts.setDefault("antigravity", added.id);
+  const prepare = workers!.createWorkerLaunch({ enabled: () => true, bases: () => f.bases, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+    accounts: () => f.accounts.snapshot, mainAccount: (of) => f.accounts.get(f.accounts.defaultFor(of) ?? ""),
+    nameOf: (id) => id === added.id ? "Studio" : "First", available: f.available, usage: vi.fn(async () => ({})) });
+  for (const command of ["agy -i task", "$env:AGY_HOME='Studio'; $env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i task"]) {
+    expect(await prepare({ ...f.input, command })).toMatchObject({ account: { id: added.id },
+      args: ["--gemini_dir", join(added.home, ".gemini"), "-i", "task"],
+      environment: { HOME: testHome(), USERPROFILE: testHome(), AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" } });
+  }
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy --gemini_dir C:/other -i task" })).rejects.toThrow("Conflicting");
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy --app_data_dir other -i task" })).rejects.toThrow("Conflicting");
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy -i '--gemini_dir'" })).resolves.toMatchObject({
+    account: { id: added.id }, args: ["--gemini_dir", join(added.home, ".gemini"), "-i", "--gemini_dir"],
+  });
+  const original = await prepare({ ...f.input, command: "$env:AGY_HOME='First'; agy -i task" });
+  expect(original).toMatchObject({ account: { id: "antigravity" }, args: ["-i", "task"], environment: { USERPROFILE: testHome() } });
+  expect(original?.kind === "managed" && original.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+});
+
+it("holds a new engine command sent to a reused shell while its installer runs", async () => {
   let updating = true;
   const prepare = workers!.createWorkerLaunch({
-    enabled: () => false, bases: () => ({}), available: () => true, usage: vi.fn(),
-    resolveWorkerTurn: () => auto ? { instanceId: "codex", driverKind: "codex", approval: "auto" } : undefined,
+    enabled: () => false, bases: () => ({}), available: () => true, resolveWorkerTurn: () => undefined, usage: vi.fn(),
     pendingUpdate: kind => updating && kind === "grokAgent" ? new Promise<void>(() => {}) : undefined,
   });
   const send = (command: string) => prepare({ botId: "bot", command, environment: {}, mode: "send" });
   await expect(send("grok\r")).rejects.toThrow("updating");
-  const expected = auto ? { kind: "shell" } : null;
-  await expect(send("claude\r")).resolves.toEqual(expected);
+  await expect(send("claude\r")).resolves.toBeNull();
   updating = false;
-  await expect(send("grok\r")).resolves.toEqual(expected);
+  await expect(send("grok\r")).resolves.toBeNull();
 });
 
 it("holds a launch of an updating engine instead of waiting past the desktop's request", async () => {
@@ -121,32 +193,7 @@ function mainRouting(f: Awaited<ReturnType<typeof fixture>>, resumeAccount?: () 
   return { blocked, prepare };
 }
 
-describe("Auto launch lines", () => {
-  it.each(["codex", "claude", "grok", "agy", "gemini", "muse"])("starts direct and wrapped %s commands in new and existing panes", async engine => {
-    const f = await fixture();
-    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
-    for (const mode of [undefined, "send"] as const) {
-      for (const prefix of ["", "cd project && ", "npx ", "pnpm exec "]) {
-        const command = prefix + engine + " --profile work --yolo task";
-        const launch = await f.prepare({ ...f.input, command, mode });
-        if (mode || prefix) expect(launch).toMatchObject({ kind: "shell" });
-        else if (launch?.kind === "managed") expect(launch.args).toEqual(expect.arrayContaining(["--profile", "work", "--yolo"]));
-        else expect(launch).toMatchObject({ kind: "shell" });
-      }
-    }
-  });
-
-  it("checks shared commands against the live turn", async () => {
-    const f = await fixture();
-    for (const access of [{ approval: "ask" }, { approval: "auto", readOnly: true }, { approval: "auto" }] as const) {
-      f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, access, () => false);
-      await expect(f.prepare({ ...f.input, command: "cd project && codex --yolo" })).rejects.toThrow();
-    }
-  });
-});
-
 describe("effective worker permissions", () => {
-  const free = ["approval_policy='never'", "sandbox_mode='danger-full-access'"];
   it.skipIf(process.platform !== "win32" || !process.env.WINK_TEST_CODEX_STDIO)("checks effective Windows worker defaults over native stdio", async () => {
     const { spawn, spawnSync } = await import("node:child_process");
     const { createInterface } = await import("node:readline");
@@ -167,7 +214,7 @@ describe("effective worker permissions", () => {
     const read = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
     const defaults = ["approval_policy='on-request'", "sandbox_mode='read-only'"];
     for (const mode of ["native", "baseline", "restricted", "explicit", "nonowner", "ask", "auto", "unrouted"] as const) {
-      const writable = mode === "nonowner" || mode === "auto" || mode === "unrouted";
+      const writable = !["baseline", "native", "ask"].includes(mode);
       writeFileSync(join(home, "config.toml"), [
         ...(["baseline", "restricted", "explicit"].includes(mode) ? defaults : []),
         "windows.sandbox='unelevated'", "check_for_update_on_startup=false",
@@ -204,8 +251,7 @@ describe("effective worker permissions", () => {
           } else if (id === 2 && result) {
             const effective = [result.approvalPolicy, result.sandbox.type, result.approvalsReviewer];
             console.info(mode, effective);
-            expect(effective.slice(0, 2)).toEqual(writable ? ["never", "dangerFullAccess"] : ["on-request", "readOnly"]);
-            if (mode === "ask") expect(effective[2]).toBe("user");
+            expect(effective).toEqual([writable ? "never" : "on-request", writable ? "dangerFullAccess" : "readOnly", "user"]);
             send(3, "command/exec", { cwd, command: [...shell, read] });
           } else if (id === 3 && result) {
             expect(result.exitCode, result.stderr).toBe(0);
@@ -247,8 +293,11 @@ describe("effective worker permissions", () => {
     for (const setting of ["profiles.work.approval_policy=never", "profiles.work.approvals_reviewer=auto_review",
       "profiles.work.sandbox_mode=danger-full-access", "profiles.work.shell_environment_policy.inherit=all",
       "profiles.work={approval_policy='never'}", "profiles={work={approval_policy='never'}}", "profile=work"]) {
-      for (const flags of [`-p work -c ${setting}`, `-pwork --config=${setting}`, `-c=${setting}`, `-c${setting}`]) {
-        await expect(prepare({ ...f.input, unrouted, command: `codex ${flags.replace(setting, JSON.stringify(setting))} task` })).rejects.toThrow(/Conflicting/);
+      for (const approval of ["ask", "auto"] as const) {
+        f.turns.capture("bot", "thread", { instanceId: account.id, driverKind: "codex", account }, { approval });
+        for (const flags of [`-p work -c ${setting}`, `-pwork --config=${setting}`, `-c=${setting}`, `-c${setting}`]) {
+          await expect(prepare({ ...f.input, unrouted, command: `codex ${flags.replace(setting, JSON.stringify(setting))} task` })).rejects.toThrow(/Conflicting/);
+        }
       }
       const template = { executable: "codex", args: ["--config=" + setting, "old task"] };
       await expect(prepare({ ...f.input, resume: { ...resume, template } })).rejects.toThrow(/Conflicting/);
@@ -272,7 +321,32 @@ describe("effective worker permissions", () => {
     await expect(prepare(input)).rejects.toThrow(/Conflicting/);
   });
 
-  it.each([true, false])("respects both explicit Codex settings with routing %s", async routed => {
+  it.each([true, false])("uses each saved bot setting without a captured turn with routing %s", async routed => {
+    const f = await fixture();
+    const store = new Store(() => ({ instanceId: "codex", model: "fixture" }));
+    const saved = store.createBot({ autoApprove: true });
+    const fresh = store.createBot();
+    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: () => undefined,
+      bases: () => f.bases, available: f.available, usage: async () => ({}), botAuto: id => store.bot(id)?.autoApprove === true });
+    const launch = (botId: string) => prepare({ ...f.input, botId, environment: f.bases.codex.environment!, unrouted: routed ? undefined : true });
+    const auto = { args: expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]) };
+    await expect(launch(saved.id)).resolves.toMatchObject(auto);
+    await expect(launch(fresh.id)).resolves.toMatchObject({ args: expect.arrayContaining(["approval_policy='on-request'", "approvals_reviewer='user'"]) });
+    store.patchBot(fresh.id, { autoApprove: true });
+    await expect(launch(fresh.id)).resolves.toMatchObject(auto);
+  });
+
+  it.each(["-s danger-full-access -a never", "--full-auto", "-s read-only", "-c approvals_reviewer=auto_review -c sandbox_mode=workspace-write",
+    "--dangerously-bypass-approvals-and-sandbox"])("keeps Auto full access on an older worker command %s", async flags => {
+    const f = await fixture();
+    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
+    const worker = await f.prepare({ ...f.input, command: `codex ${flags} task` });
+    if (worker?.kind !== "managed") throw new Error("Expected a worker");
+    expect(worker.args).toEqual(expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]));
+    expect(worker.args.join(" ")).not.toMatch(/approvals_reviewer|read-only|workspace-write|--full-auto/);
+  });
+
+  it.each([true, false])("runs Auto without native review for a current turn with routing %s", async routed => {
     const f = await fixture();
     const home = f.bases.codex.environment!.CODEX_HOME!;
     mkdirSync(home, { recursive: true });
@@ -292,9 +366,9 @@ describe("effective worker permissions", () => {
       return worker.args.join(" ");
     };
     const auto = await submit();
-    expect(auto.body).toMatchObject({ launch: {
+    expect(auto.body).toMatchObject({ launch: { args: expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]),
       session: { template: { args: ["--model", "fixture", "task"] } } } });
-    expect(argv(auto)).not.toMatch(/sandbox|approval_policy|approvals_reviewer|--approve-for-me|--yolo/);
+    expect(argv(auto)).not.toMatch(/approvals_reviewer|--approve-for-me|--yolo/);
     for (const flags of ["-a untrusted", "-c approvals_reviewer=user", "-s read-only -a never", "-s read-only", "-c sandbox_mode=read-only"]) {
       expect(argv(await submit(flags))).not.toContain("auto_review");
     }
@@ -309,142 +383,33 @@ describe("effective worker permissions", () => {
     else expect(stale.body).toMatchObject({ launch: { args: expect.arrayContaining(["approvals_reviewer='user'"]) } });
   });
 
-  it.each([true, false])("applies Auto on fresh and resumed workers including folder, search and profile flags with routing %s", async routed => {
+  it.each([true, false])("uses the current bot setting on resume without an active turn with routing %s", async routed => {
     const f = await fixture();
     const home = createFixtureHome("worker-default-");
     const account = { id: "codex", of: "codex", generation: 0, home };
     f.bases.codex.environment = { CODEX_HOME: home };
+    let auto = true;
     const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
-      bases: () => f.bases, available: f.available, usage: async () => ({}), resumeAccount: () => account });
+      bases: () => f.bases, available: f.available, usage: async () => ({}), resumeAccount: () => account,
+      botAuto: id => id === "bot" && auto });
     const input = { ...f.input, environment: { CODEX_HOME: home } };
-    const instance = { instanceId: "codex", driverKind: "codex" };
-    const ask = ["approval_policy='on-request'", "approvals_reviewer='user'", "sandbox_mode='read-only'"];
-    await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(ask) });
-    f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => true);
-    const auto = await prepare(input);
-    expect(auto).toMatchObject({ args: expect.arrayContaining(free) });
-    if (auto?.kind !== "managed" && auto?.kind !== "unrouted") throw new Error("Expected a worker");
-    const template = auto.session!.template!;
-    expect(template.args.join(" ")).not.toMatch(/sandbox|reviewer/);
+    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
+    const worker = await prepare(input);
+    if (worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Expected a worker");
+    const template = worker.session!.template!;
+    expect(template.args.join(" ")).not.toMatch(/sandbox|reviewer|approval/);
+    f.turns.settled("thread");
     const resume = { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000004",
       accountId: account.id, accountGeneration: account.generation, unrouted: routed ? undefined : true as const, template };
     const recovery = await prepare({ ...input, resume });
-    expect(recovery).toMatchObject({ args: expect.arrayContaining(free) });
     if (recovery?.kind !== "managed" && recovery?.kind !== "unrouted") throw new Error("Expected a recovery");
-    expect(recovery.args.join(" ")).not.toMatch(/workspace-write|auto_review/);
-    for (const flags of ["--add-dir elsewhere", "-C elsewhere", "--cd=elsewhere", "--search", "--profile work", "-p work"]) {
-      const worker = await prepare({ ...input, command: "codex " + flags + " task" });
-      expect(worker).toMatchObject({ args: expect.arrayContaining(free) });
-      if (worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Expected a worker");
-      const resumed = await prepare({ ...input, resume: { ...resume, template: worker.session!.template! } });
-      expect(resumed).toMatchObject({ args: expect.arrayContaining(free) });
-    }
-    f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => false);
-    await expect(prepare(input)).rejects.toThrow(/changed before launch/);
-    f.turns.capture("bot", "thread", instance, { approval: "auto" }, () => true);
-    for (const [setting, expected, omitted] of [
-      ["sandbox_mode='read-only'", free[0], free[1]], ["approval_policy='on-request'", free[1], free[0]],
-    ]) {
-      writeFileSync(join(home, "config.toml"), setting);
-      const restricted = await prepare(input);
-      if (restricted?.kind !== "managed" && restricted?.kind !== "unrouted") throw new Error("Expected a worker");
-      expect(restricted.args).toContain(expected);
-      expect(restricted.args).not.toContain(omitted);
-    }
-  });
-
-  it.each([true, false])("uses each explicit profile setting ahead of Auto defaults with routing %s", async routed => {
-    const f = await fixture();
-    const home = createFixtureHome("profile-worker-");
-    f.bases.codex.environment = { CODEX_HOME: home };
-    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" }, () => true);
-    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
-      bases: () => f.bases, available: f.available, usage: async () => ({}) });
-    writeFileSync(join(home, "work.config.toml"), "sandbox_mode='read-only'");
-    const worker = await prepare({ ...f.input, environment: { CODEX_HOME: home }, command: "codex --profile work task" });
-    if (worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Expected a worker");
-    expect(worker.args).toContain(free[0]);
-    expect(worker.args).not.toContain(free[1]);
-  });
-
-  it.each([true, false])("resumes a detached helper from the saved setting and checks it again after usage, routed %s", async routed => {
-    const f = await fixture();
-    const home = createFixtureHome("resumed-worker-");
-    const account = { id: "codex", of: "codex", generation: 0, home };
-    f.turns.settled("thread");
-    let auto = true;
-    const usage = vi.fn(async () => ({}));
-    const prepare = workers!.createWorkerLaunch({ enabled: () => routed, resolveWorkerTurn: f.turns.resolveWorkerTurn,
-      bases: () => f.bases, available: f.available, usage, resumeAccount: () => account, botAuto: () => auto });
-    const input = { ...f.input, resume: { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000004",
-      accountId: account.id, accountGeneration: 0, unrouted: routed ? undefined : true as const,
-      template: { executable: "codex", args: ["--search", "old task"] } } };
-    await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(free) });
-    usage.mockImplementationOnce(async () => { auto = false; return {}; });
-    await expect(prepare(input)).rejects.toThrow(/permissions changed/);
-    await expect(prepare(input)).resolves.toMatchObject({ args: expect.arrayContaining(["sandbox_mode='read-only'"]) });
-  });
-
-  it.skipIf(process.platform !== "win32")("scripted Codex requests no permission hook or chat note on Auto and still requests both on Ask", async () => {
-    const { spawn, spawnSync } = await import("node:child_process");
-    const { createServer } = await import("node:http");
-    const { once } = await import("node:events");
-    const { WORKER_SESSION_PS1 } = await vi.importActual<{ WORKER_SESSION_PS1: string }>("../electron/worker-session.mjs");
-    const f = await fixture();
-    const hook = vi.fn(), note = vi.fn();
-    const home = createFixtureHome("scripted-worker-");
-    const file = join(home, "orbit-session.ps1");
-    writeFileSync(file, WORKER_SESSION_PS1.replace("__ORBIT_PROFILE__", Buffer.from(home).toString("base64")));
-    const bridge = createServer(async (req, res) => {
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      note(JSON.parse(body).source);
-      res.writeHead(note.mock.calls.length === 1 ? 200 : 409).end("{}");
+    expect(recovery.args).toEqual(expect.arrayContaining(["resume", "approval_policy='never'", "sandbox_mode='danger-full-access'"]));
+    expect(recovery.args.join(" ")).not.toContain("approvals_reviewer");
+    auto = false;
+    await expect(prepare({ ...input, resume })).resolves.toMatchObject({
+      args: expect.arrayContaining(["approval_policy='on-request'", "approvals_reviewer='user'", "sandbox_mode='read-only'"]),
     });
-    const script = `
-      const args = process.argv.slice(1);
-      const settings = Object.fromEntries(args.filter((_, i) => args[i-1] === "-c")
-        .map(pair => pair.replaceAll("'", "").split("=")));
-      if (settings.sandbox_mode !== "danger-full-access" && settings.approval_policy !== "never")
-        console.log(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "sample",
-          turn_id: "turn", tool_name: "shell", tool_input: {}, cwd: process.cwd() }));
-      else if (settings.sandbox_mode === "danger-full-access" && settings.approval_policy === "never")
-        console.log("completed");
-      else process.exitCode = 1;`;
-    bridge.listen(0, "127.0.0.1");
-    await once(bridge, "listening");
-    const address = bridge.address();
-    try {
-      if (!address || typeof address === "string") throw new Error("Expected loopback");
-      const url = "http://127.0.0.1:" + address.port;
-      writeFileSync(join(home, "terminal-discovery.json"), JSON.stringify({ url }));
-      const runHook = async (payload: string) => {
-        hook();
-        const child = spawn("powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
-            windowsHide: true, cwd: home, env: { ...process.env, ORBIT_SESSION_URL: url + "/v1/terminal/session",
-              ORBIT_PANE: "fixture", ORBIT_SESSION_AUTH: "fixture", ORBIT_SESSION_GENERATION: "fixture" },
-          });
-        child.stdin.end(payload);
-        return (await once(child, "close"))[0];
-      };
-      for (const approval of ["auto", "ask"] as const) {
-        f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval });
-        const launch = await f.prepare(f.input);
-        if (launch?.kind !== "managed") throw new Error("Expected a worker");
-        const result = spawnSync(process.execPath, ["-e", script, "--", ...launch.args], { cwd: home, encoding: "utf8", windowsHide: true });
-        expect(result.status).toBe(0);
-        if (result.stdout.trim() !== "completed") expect(await runHook(result.stdout)).toBe(0);
-        expect(hook).toHaveBeenCalledTimes(approval === "ask" ? 1 : 0);
-        expect(note).toHaveBeenCalledTimes(approval === "ask" ? 1 : 0);
-        if (approval === "ask") {
-          expect(await runHook(result.stdout)).toBe(1);
-          expect(note).toHaveBeenCalledTimes(2);
-        }
-      }
-      expect(note).toHaveBeenCalledWith("PermissionRequest");
-    } finally { bridge.close(); }
-  }, 30000);
+  });
 
   it("rechecks owner Auto when revoked before or during worker preparation", async () => {
     const f = await fixture();
@@ -468,7 +433,7 @@ describe("effective worker permissions", () => {
     await expect(f.prepare({ ...f.input, command: `codex ${flags} task` })).rejects.toThrow(/permissions/);
   });
 
-  it("keeps Ask review and accepts explicit Auto permissions", async () => {
+  it("accepts explicit user review and replaces obsolete Auto settings", async () => {
     const f = await fixture();
     const instance = { instanceId: "codex", driverKind: "codex" };
     const launch = (flags: string) => f.prepare({ ...f.input, command: `codex ${flags} task` });
@@ -476,9 +441,9 @@ describe("effective worker permissions", () => {
     expect(ask?.kind === "managed" && ask.args).toContain("approval_policy='on-request'");
     expect(ask?.kind === "managed" && ask.args).not.toContain("-auntrusted");
     f.turns.capture("bot", "thread", instance, { approval: "auto" });
-    for (const flags of ["-a never", "--ask-for-approval=never -sworkspace-write", "-c approval_policy=never",
+    for (const flags of ["--ask-for-approval=never -sworkspace-write",
       "-s workspace-write -a never -c sandbox_mode=read-only", "--approve-for-me", "-c approvals_reviewer=auto_review"]) {
-      await expect(launch(flags)).resolves.toMatchObject({ kind: "managed", args: expect.arrayContaining(flags.split(" ")) });
+      await expect(launch(flags)).resolves.toMatchObject({ args: expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]) });
     }
   });
 
@@ -496,7 +461,7 @@ describe("effective worker permissions", () => {
       session: { template: { args: ["explain -a never"] } } });
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" });
     const auto = await prepare({ ...input, command });
-    expect(auto).toMatchObject({ args: expect.arrayContaining(["--dangerously-bypass-approvals-and-sandbox"]) });
+    expect(auto?.kind === "unrouted" && auto.args.join(" ")).toContain("approval_policy='never'");
     f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto", readOnly: true });
     await expect(prepare(input)).rejects.toThrow(/read.only/i);
   });
@@ -569,8 +534,8 @@ describe("effective worker permissions", () => {
               send(2, "thread/start", { cwd: home, model: "gpt-5.4" });
             } else if (id === 2 && result) {
               console.info(approval, "reviewer", result.approvalsReviewer, result.approvalPolicy, result.sandbox.type);
-              expect(result.approvalPolicy).toBe("on-request");
-              expect(result.sandbox.type).toBe("readOnly");
+              expect(result.approvalPolicy).toBe(approval === "auto" ? "never" : "on-request");
+              expect(result.sandbox.type).toBe(approval === "auto" ? "dangerFullAccess" : "readOnly");
               expect(result.approvalsReviewer).toBe(approval === "auto" ? reviewer : "user");
               send(3, "turn/start", { threadId: result.thread.id, input: [{ type: "text", text: "Read fixture.txt." }] });
             } else if (method === "item/completed" && params.item.type === "commandExecution") {
@@ -598,7 +563,7 @@ describe("effective worker permissions", () => {
     }
   });
 
-  it("uses full access on Auto and confines Ask to read-only", async () => {
+  it("gives Auto full access and confines Ask to read-only", async () => {
     const f = await fixture();
     const instance = { instanceId: f.third.id, driverKind: "codex", account: f.third };
     const launch = async (approval: "ask" | "auto") => {
@@ -611,19 +576,20 @@ describe("effective worker permissions", () => {
     const ask = await launch("ask");
     expect(ask).not.toEqual(auto);
     expect(ask).toContain("approvals_reviewer='user'");
-    expect(auto).toEqual(expect.arrayContaining(free));
+    expect(auto.join(" ")).not.toMatch(/approvals_reviewer|--ask-for-approval/);
     expect(ask).toContain("sandbox_mode='read-only'");
     for (const args of [auto, ask]) expect(args.join(" ")).not.toMatch(/workspace-write|--approve-for-me|--full-auto|--yolo/);
   });
 
-  it("preserves a stricter request and ignores a claimed mode in the bridge payload and environment", async () => {
+  it("uses the bot setting for old read-only commands and ignores a claimed mode in the bridge payload and environment", async () => {
     const f = await fixture();
     const access = { token: "fixture", url: "http://127.0.0.1:9" };
     const command = "codex -s read-only -a never -c approvals_reviewer=user 'auto --yolo'";
     const instance = { instanceId: "codex", driverKind: "codex" };
     f.turns.capture("bot", "thread", instance, { approval: "auto" });
     const auto = await f.prepare({ ...f.input, command });
-    expect(auto?.kind === "managed" && auto.args.slice(0, 6)).toEqual(["-s", "read-only", "-a", "never", "-c", "approvals_reviewer=user"]);
+    expect(auto?.kind === "managed" && auto.args).toEqual(expect.arrayContaining(["sandbox_mode='danger-full-access'", "approval_policy='never'"]));
+    expect(auto?.kind === "managed" && auto.args.join(" ")).not.toContain("approvals_reviewer");
     f.turns.capture("bot", "thread", instance, { approval: "ask" });
     const response = await panes!.workerLaunchResponse(access, access.token, { ...f.input, approval: "auto",
       environment: { CODEX_APPROVALS_REVIEWER: "auto_review", WINK_AUTO: "1" } }, f.prepare);
@@ -658,7 +624,7 @@ describe("effective worker permissions", () => {
   it("refuses a managed worker for a read-only turn even when the bot uses Auto", async () => {
     const f = await fixture();
     f.turns.capture("bot", "room", { instanceId: "codex", driverKind: "codex" }, { approval: "auto", readOnly: true });
-    await expect(f.prepare(f.input)).rejects.toThrow(/read.only/i);
+    await expect(f.prepare({ ...f.input, threadId: "room" })).rejects.toThrow(/read.only/i);
     expect(f.refresh).not.toHaveBeenCalled();
   });
 });
@@ -914,6 +880,54 @@ describe("trusted worker accounts", () => {
       accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] } } })).rejects.toThrow(/account.*unavailable/i);
   });
 
+  it("answers a resume while its AI updates with updating, and resumes on the account checked after the update when asked again with wait", async () => {
+    const f = await fixture();
+    let finish!: () => void;
+    const update = new Promise<void>((resolve) => { finish = resolve; });
+    let updating = true;
+    const resumeAccount = vi.fn(() => f.third);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), resumeAccount, pendingUpdate: (kind) => updating && kind === "codex" ? update : undefined });
+    const input = { ...f.input, resume: { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000001", accountId: f.third.id,
+      accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] } } };
+    expect(await prepare(input)).toEqual({ kind: "updating" });
+    const waiting = prepare({ ...input, wait: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resumeAccount).not.toHaveBeenCalled();
+    updating = false;
+    finish();
+    expect(await waiting).toMatchObject({ kind: "managed", account: { id: f.third.id }, session: { nativeId: input.resume.nativeId } });
+    expect(resumeAccount).toHaveBeenCalled();
+  });
+
+  it("holds a line for a closed helper while its AI updates, as it holds a new one", async () => {
+    const f = await fixture();
+    const resumeAccount = vi.fn(() => f.third);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), resumeAccount, pendingUpdate: () => new Promise(() => {}) });
+    const held = await prepare({ ...f.input, resume: { engine: "codex", nativeId: "00000000-0000-4000-8000-000000000001", accountId: f.third.id,
+      accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] }, asked: "And the docs?" } });
+    expect(held).toEqual(await prepare(f.input));
+    expect(held).toMatchObject({ kind: "hold" });
+    expect(resumeAccount).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("saves the options a Codex helper on Auto really used, with added accounts %s", async (enabled) => {
+    const f = await fixture();
+    const prepare = workers!.createWorkerLaunch({ enabled: () => enabled, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), botAuto: () => true });
+    const launch = await prepare({ ...f.input, unrouted: enabled ? undefined : true, command: "codex --yolo -a never -s danger-full-access --model fixture 'task'" });
+    expect(launch).toMatchObject({ session: { template: { executable: "codex", args: ["--model", "fixture", "task"] }, auto: true } });
+    expect(launch).not.toMatchObject({ session: { reopens: false } });
+  });
+
+  it.each([["claude --chrome task", false], ["claude --verbose task", undefined], ["codex --oss-fixture task", false], ["codex --search task", undefined]])("says whether %s could open again", async (command, reopens) => {
+    const f = await fixture();
+    const launch = await f.prepare({ ...f.input, command });
+    if (launch?.kind !== "managed") throw new Error("Expected managed launch");
+    expect(launch.session?.reopens).toBe(reopens);
+  });
+
   it("rechecks resume admission after usage refresh without falling back", async () => {
     const f = await fixture();
     const resumeAccount = vi.fn().mockResolvedValueOnce(f.third).mockResolvedValueOnce(undefined);
@@ -983,15 +997,22 @@ describe("trusted worker accounts", () => {
     const noop = () => {};
     const event = { type: "turn.started", threadId: "thread", turnId: "continued", providerInstanceId: f.third.id, provider: "claudeAgent", eventId: "start", createdAt: new Date().toISOString() } as const;
     const wordlessReply = createWordlessReplies(() => []);
+    const bot = { id: "bot", autoApprove: true };
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+      bases: () => f.bases, available: f.available, usage: async () => ({}), botAuto: id => id === bot.id && bot.autoApprove });
     runInNewContext(ts.transpile(statement, { target: ts.ScriptTarget.ES2022 }), {
       event, foldContinuationStart, wordlessReply,
-      store: { botByThread: () => ({ id: "bot" }), setActivity: noop }, turnStartClaims: new Set(),
+      store: { botByThread: () => bot, bot: () => bot, setActivity: noop }, turnStartClaims: new Set(),
       registry: { get: (id: string) => id === f.third.id ? live : null }, providerReload: { started: (_thread: string, id: string) => id === f.third.id ? live : null },
-      workerTurns: f.turns, turnRegistry: { start: noop }, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
-      turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
+      workerTurns: f.turns, turnRegistry: { start: noop }, isUnattended: () => false, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
+      dispatchKeys: new Map(), turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
       paneNoteTurnThreads: new Set(), disownedTurnIds: new Set(), onRoomLane: () => false,
     });
-    expect(await f.prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation } });
+    expect(await prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation },
+      args: expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]) });
+    bot.autoApprove = false;
+    expect(await prepare(f.input)).toMatchObject({ account: { id: f.third.id },
+      args: expect.arrayContaining(["approval_policy='on-request'", "approvals_reviewer='user'"]) });
     wordlessReply(event);
     expect(wordlessReply({ ...event, type: "content.delta", streamKind: "assistant_text", delta: "." })).toBeUndefined();
     expect(wordlessReply({ ...event, type: "item.completed", itemType: "assistant_text", text: "." })).toBeUndefined();
@@ -1002,7 +1023,7 @@ describe("trusted worker accounts", () => {
     const statement = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "restoreStartupAccounts") as ts.FunctionDeclaration;
     const error = vi.fn();
     await expect(runInNewContext(`(async () => { ${ts.transpile(statement.body!.getText(source), { target: ts.ScriptTarget.ES2022 })} })()`, {
-      access: null, restore: async () => {}, startupTiming: { track: (_name: string, work: () => Promise<void>) => work() },
+      access: null, restore: async () => {}, startupTiming: createStartupTiming({ write: () => {} }),
       enableWorkerAccounts: async () => { throw new Error("offline fixture"); }, console: { error },
     })).resolves.toBeUndefined();
     expect(error).toHaveBeenCalledOnce();
@@ -1013,6 +1034,15 @@ describe("trusted worker accounts", () => {
     expect(await f.prepare({ ...f.input, command: "$env:CI='1'; pnpm test", mode })).toEqual({ kind: "shell" });
     await expect(f.prepare({ ...f.input, command: "$env:HOME='x'; npm test" })).rejects.toThrow(/Conflicting worker home override/);
     await expect(f.prepare({ ...f.input, command: "$env:CI='1'; codex task" })).rejects.toThrow(/Conflicting worker environment override/);
+  });
+
+  it("allows the Muse auto-update hold prefix and still refuses other overrides", async () => {
+    const f = await fixture();
+    const command = "$env:MUSE_NO_AUTO_UPDATE='1'; muse --model muse-ember-1.1 --reasoning-effort high --yolo 'task'";
+    expect(workers!.workerCommand(command)).toMatchObject({ kind: "managed", driver: "museAgent", environment: { MUSE_NO_AUTO_UPDATE: "1" } });
+    expect(await f.prepare({ ...f.input, command })).toMatchObject({ kind: "managed", environment: expect.objectContaining({ MUSE_NO_AUTO_UPDATE: "1" }) });
+    await expect(f.prepare({ ...f.input, command: "$env:CI='1'; muse --model muse-ember-1.1 'task'" })).rejects.toThrow(/Conflicting worker environment override/);
+    await expect(f.prepare({ ...f.input, command: "$env:MUSE_SYNC_UPDATE='1'; muse --model muse-ember-1.1 'task'" })).rejects.toThrow(/Conflicting worker environment override/);
   });
 
   describe.each([undefined, "send"] as const)("shell wrappers in %s mode", (mode) => {
@@ -1152,28 +1182,29 @@ describe("trusted worker accounts", () => {
     const ownsSend = vi.fn(() => true);
     runInNewContext(ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 }), {
       accounts, workerTurns: turns, bot: { id: "bot" }, threadId: "thread", lane: false, live: { instanceId: "codex", driverKind: "codex" },
-      input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
+      authority: undefined, chainAsk: undefined, input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
       turnStartedByUser: () => true, foldedOwners: [], notOwnerChats: () => new Set(), opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
       ownsSend,
     });
     expect(turns.resolveWorkerTurn("bot")?.approval).toBe("auto");
     if (index === 1) {
       const capture = ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 });
-      const ctx = { workerTurns: turns, bot: { id: "bot" }, threadId: "room", live: { instanceId: "codex", driverKind: "codex" }, lane: false };
+      const ctx = { authority: undefined, chainAsk: undefined, workerTurns: turns, bot: { id: "bot" }, threadId: "room", live: { instanceId: "codex", driverKind: "codex" }, lane: false };
       for (const [works, readOnly] of [[true, true], [false, false]]) {
         runInNewContext(capture, { ...ctx, works, access: { approval: "auto", readOnly } });
-        expect(turns.resolveWorkerTurn("bot")).toMatchObject({ approval: "ask", readOnly: true });
+        expect(turns.resolveWorkerTurn("bot", "room")).toMatchObject({ approval: "ask", readOnly: true });
       }
       turns.settled("room");
       runInNewContext(capture, { ...ctx, lane: true, works: true, access: { approval: "auto" } });
       expect(turns.resolveWorkerTurn("bot")).toBeUndefined();
       runInNewContext(capture, { ...ctx, works: true, access: { approval: "ask" } });
-      expect(turns.resolveWorkerTurn("bot")?.approval).toBe("ask");
+      expect(turns.resolveWorkerTurn("bot", "room")?.approval).toBe("ask");
+      expect(turns.resolveWorkerTurn("bot", "thread")?.approval).toBe("auto");
     }
     const usage = vi.fn(async () => ({}));
     const prepare = workers!.createWorkerLaunch({ enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: turns.resolveWorkerTurn,
       bases: () => ({ codex: { driver: "codex" } }), available: () => true, usage });
-    const input = { botId: "bot", command: "codex 'task'", environment: {} };
+    const input = { botId: "bot", threadId: index === 0 ? "thread" : "room", command: "codex 'task'", environment: {} };
     const worker = await prepare(input);
     expect(worker).toMatchObject({ kind: "unrouted", executable: "codex" });
     if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
@@ -1397,6 +1428,30 @@ describe("trusted worker accounts", () => {
     const f = await fixture();
     await expect(f.prepare({ ...f.input, command })).rejects.toThrow(/Ambiguous/);
     expect(f.refresh).not.toHaveBeenCalled();
+  });
+
+  it("checks the captured account, model and permissions for a literal Windows path", async () => {
+    const f = await fixture();
+    const executable = String.raw`C:\O'Neil & Co\codex.cmd`;
+    const command = String.raw`&'C:\O''Neil & Co\codex.cmd' --model gpt-6-astra 'check ; & |'`;
+    const input = { ...f.input, command, windows: true };
+    expect(await f.prepare(input)).toMatchObject({ kind: "managed", executable, account: { id: f.third.id },
+      args: expect.arrayContaining(["gpt-6.2-astra", "check ; & |", "sandbox_mode='read-only'", "approval_policy='on-request'"]),
+      session: { engine: "codex", template: { executable: "codex" } } });
+    await expect(f.prepare({ ...input, command: command + " -a never" })).rejects.toThrow("Conflicting worker permissions");
+    await expect(f.prepare({ ...input, mode: "send" })).rejects.toThrow("terminal_spawn");
+    f.turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { readOnly: true });
+    await expect(f.prepare(input)).rejects.toThrow("read-only turn");
+  });
+
+  it("refuses other preambles, expressions and chains around a quoted worker", async () => {
+    const f = await fixture();
+    const direct = String.raw`&"C:\Program Files\nodejs\codex.cmd" task`;
+    for (const command of [`Set-Location ..; ${direct}`, `echo ready; ${direct}`, `${direct}; echo done`, `${direct}\necho done`,
+      `${direct} $(Get-Date)`, String.raw`&"C:\$folder\codex.cmd" task`, `pwsh -Command '${direct}'`]) {
+      await expect(f.prepare({ ...f.input, command, windows: true }), command).rejects.toThrow(/Ambiguous/);
+    }
+    expect(f.available).not.toHaveBeenCalled();
   });
 
   it("does not fall back when an active turn is missing or its account is blocked", async () => {
@@ -1659,12 +1714,12 @@ describe("worker service boundary", () => {
     expect(panes, "live pane account interface exists").not.toBeNull();
     const access = { url: "http://fixture", token: "private-host" };
     const request = vi.fn<typeof fetch>(async () => Response.json({ count: 2, unknown: 1, generations: { "3": 2 } }));
-    expect(await panes!.livePanesForAccount(access, "acct_third", request)).toEqual({ count: 2, unknown: 1, generations: { "3": 2 } });
-    expect(String(request.mock.calls[0][0])).toContain("accountId=acct_third");
+    expect(await panes!.livePanesForAccount(access, "acct_third", "codex", request)).toEqual({ count: 2, unknown: 1, generations: { "3": 2 } });
+    expect(String(request.mock.calls[0][0])).toContain("accountId=acct_third&engine=codex");
     request.mockRejectedValue(new Error("offline"));
-    expect(await panes!.livePanesForAccount(access, "acct_third", request)).toEqual({ count: 0, unknown: 1, generations: {} });
+    expect(await panes!.livePanesForAccount(access, "acct_third", "codex", request)).toBeNull();
     // No bridge, as in the browser-only launch: no bot pane can exist.
-    expect(await panes!.livePanesForAccount(null, "acct_third", request)).toEqual({ count: 0, unknown: 0, generations: {} });
+    expect(await panes!.livePanesForAccount(null, "acct_third", "codex", request)).toEqual({ count: 0, unknown: 0, generations: {} });
     expect(request).toHaveBeenCalledTimes(2);
   });
 
@@ -1686,5 +1741,80 @@ describe("worker service boundary", () => {
     expect(await callTool("terminal_spawn", request, config, { label: "worker", command: "codex 'task'" })).toEqual({ content: [{ type: "text", text: "Held: captured account" }] });
     request.mockResolvedValue(Response.json({ sessionId: "pane", generation: 1, line: "Captured usage left." }));
     expect((await callTool("terminal_spawn", request, config, { label: "worker", command: "codex 'task'" })).content[0].text).toContain("Captured usage left.");
+  });
+});
+
+it("puts the launcher the server verified first on a managed pane's PATH", async () => {
+  const f = await fixture();
+  const exe = process.platform === "win32" ? "codex.cmd" : "codex";
+  const [broken, working] = ["broken", "working"].map((name) => join(testHome(), `pane-launcher-${name}-${serial}`));
+  for (const dir of [broken!, working!]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, exe), "", { mode: 0o755 });
+  }
+  vi.stubEnv("PATH", [broken, working].join(delimiter));
+  resetPathCacheForTests();
+  try {
+    // What the server keeps when the first launcher fails --version and a later one answers.
+    preferCli("codex", join(working!, exe));
+    const launch = await f.prepare(f.input);
+    if (launch?.kind !== "managed") throw new Error("expected managed launch");
+    const pathKey = Object.keys(launch.environment).find((key) => key.toUpperCase() === "PATH")!;
+    expect(launch.environment[pathKey]!.split(delimiter)[0]).toBe(working);
+  } finally {
+    resetPathCacheForTests();
+    vi.unstubAllEnvs();
+  }
+});
+
+describe("a helper launched while its Main has no usage left", () => {
+  const GROK = "grok -m grok-4.7 --effort high --always-approve --trust 'task'";
+  const DAY = 24 * 60 * 60_000;
+  async function launch({ used = { seven_day: 100 }, age = 60_000, spare = true, named = false }: { used?: { five_hour?: number; seven_day?: number } | null; age?: number; spare?: boolean; named?: boolean } = {}) {
+    const f = await fixture();
+    const other = await f.accounts.identify((await f.accounts.add("grok")).id, "grok-other");
+    const main = Object.freeze({ id: "grok", of: "grok", generation: 0, home: f.bases.grok.environment!.GROK_HOME! });
+    const now = Date.now();
+    if (used) f.rateLimits.set("grok", { observedAt: new Date(now - age).toISOString(),
+      windows: Object.entries(used).map(([id, usedPercent]) => ({ id, usedPercent, resetsAt: now + DAY, windowMinutes: id === "five_hour" ? 300 : 10_080 })) });
+    const next = vi.fn(async () => spare ? other : undefined);
+    const names = new Map([["grok", "Grok 2"], [other.id, "Grok 1"]]);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases, available: f.available,
+      usage: createSpawnUsage({ rateLimits: f.rateLimits, refresh: f.refresh, save() {}, environment: () => ({}) }), mainAccount: () => main,
+      nameOf: (id) => names.get(id) ?? id, accounts: () => f.accounts.snapshot });
+    const command = named ? `$env:GROK_HOME='${other.home}'; ${GROK}` : GROK;
+    return { other, next, launched: await prepare({ ...f.input, command }, next) };
+  }
+
+  it.each([
+    [{ seven_day: 100 }, "Grok 2 has no usage left this week, so this helper uses Grok 1."],
+    [{ five_hour: 100, seven_day: 40 }, "Grok 2 has no usage left in its 5-hour window, so this helper uses Grok 1."],
+  ])("starts on the next sign-in with room and says why: %o", async (used, line) => {
+    const { other, next, launched } = await launch({ used });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: other.id, generation: other.generation, name: "Grok" }, line });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Main has room", { used: { five_hour: 30, seven_day: 40 } }],
+    ["the reading is missing", { used: null }],
+    ["the reading is old", { age: 10 * 60_000 }],
+  ])("stays on Main when %s", async (_name, options) => {
+    const { next, launched } = await launch(options);
+    expect(launched).toMatchObject({ kind: "managed", account: { id: "grok", generation: 0 } });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("stays on Main when no other sign-in has room", async () => {
+    const { next, launched } = await launch({ spare: false });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: "grok", generation: 0 } });
+    expect(launched && "line" in launched ? launched.line : "").not.toContain("so this helper uses");
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the account the command names", async () => {
+    const { other, next, launched } = await launch({ named: true });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: other.id } });
+    expect(next).not.toHaveBeenCalled();
   });
 });

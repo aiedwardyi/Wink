@@ -3,6 +3,9 @@ import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { endCall, startCall } from "@/lib/call";
+import { speaker } from "@/lib/tts";
+import * as stats from "@/lib/usage-stats";
 import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
 import type { ConfigStatus } from "@/state/store-types";
 
@@ -75,6 +78,40 @@ afterEach(() => {
 });
 
 describe("ChatView call card", () => {
+  it("answers a spoken question without recording a question button press", async () => {
+    const seed = bot(165_000, [{
+      id: "ask", parentId: "u3", at: at(15, 6), role: "bot", kind: "options",
+      card: { title: "Question", subtitle: "Which day?", options: ["Monday", "Tuesday"], requestId: "req" },
+    }]);
+    const view = await mount(seed);
+    const previous = window.ogb;
+    const listeners = new Set<(line: { text: string; partial: boolean }) => void>();
+    vi.spyOn(speaker, "speak").mockResolvedValue();
+    Object.assign(window, { ogb: {
+      speechStart: async () => {}, speechStop: async () => {}, onSpeechEnd: () => () => {},
+      onSpeechTranscript(listen: (line: { text: string; partial: boolean }) => void) {
+        listeners.add(listen);
+        return () => listeners.delete(listen);
+      },
+    } });
+    try {
+      await act(async () => startCall(seed.id));
+      const press = vi.spyOn(stats, "trackButton");
+      vi.mocked(fetch).mockImplementation(async () => Response.json({}));
+      await act(async () => {
+        for (const listen of [...listeners]) listen({ text: "Tuesday", partial: false });
+      });
+      const replies = vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/bots/atlas/respond");
+      expect(replies).toHaveLength(1);
+      expect(JSON.parse(String(replies[0]![1]!.body))).toMatchObject({ behavior: "answer", requestId: "req" });
+      expect(press.mock.calls.map(([name]) => name)).not.toContain("question-answer");
+    } finally {
+      await act(async () => { endCall(); });
+      window.ogb = previous;
+      await view.unmount();
+    }
+  });
+
   it("puts an ended call after what was sent during it, at its end time", async () => {
     const view = await mount(bot(165_000));
     try {

@@ -58,8 +58,8 @@ const ALWAYS_APPROVAL = /^auto-approved (.+?) \(always allowed\): ([\s\S]*)$/;
 const AUTO_APPROVAL = /^auto-approved ([^:]+): ([\s\S]*)$/;
 const REVIEW_APPROVAL = /^review approved ([^:]+): ([\s\S]*)$/;
 const BUSY_RETRY = /^Gemini is busy\. Retrying in (\d+) (sec|min)\.$/;
-// A bot's search of its owner's 1:1: shown with work steps, never folded into a work run.
-const OWNER_SEARCH = /^Searched your 1:1: ([\s\S]+)$/;
+// A bot's search of its owner's chats: shown with work steps, never folded into a work run. Older rows say "1:1".
+const OWNER_SEARCH = /^Searched your (?:chats|1:1): ([\s\S]+)$/;
 const RETRY_LINE = /^retrying \u2014 attempt \d+\/\d+ in \d+s \u2014 /;
 
 function toolFromAllowKey(key: string): string {
@@ -92,15 +92,26 @@ interface ServerLine {
   re: RegExp;
   pick: (m: RegExpExecArray) => [MessageKey, Record<string, string | number>];
   /** fixed English the server must keep writing, in `file`; the drift guard scans for it */
-  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts";
+  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
   needles: string[];
+  /** the words take {bot}, {name} and {engine} from the row */
+  names?: true;
+  /** the stored English goes in Details */
+  raw?: true;
+}
+
+/** Who a stored line is about, when the row knows. */
+export interface LineNames {
+  bot?: string;
+  peer?: string;
+  engine?: string;
 }
 
 /** Bot handoff lines the server stores in English. Free text (`why`, `reason`) goes last so t() never rescans it. */
 export const SERVER_LINES: ServerLine[] = [
   { re: /^Message to @(.+)$/, pick: (m) => ["chat.messageToBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message to @"] },
   { re: /^Message from @(.+)$/, pick: (m) => ["chat.messageFromBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message from @"] },
-  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your 1:1: "] },
+  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your chats: "] },
   { re: /^Reply from @(.+)$/, pick: (m) => ["chat.replyFromBot", { name: m[1] }], file: "peer-reply-publication.ts", needles: ["Reply from @"] },
   {
     re: /^Queued for @(.+?), sends when this reply ends(?:: ([\s\S]*))?$/,
@@ -175,6 +186,12 @@ export const SERVER_LINES: ServerLine[] = [
     needles: ["Agentic Mode paused: two tries made no progress"],
   },
   {
+    re: /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/,
+    pick: (m) => ["chat.keepGoingWaiting", { need: m[1] }],
+    file: "index.ts",
+    needles: ["Agentic Mode needs your help before it can keep going: "],
+  },
+  {
     re: BUSY_RETRY,
     pick: (m) => [m[2] === "sec" ? "chat.busyRetrySeconds" : "chat.busyRetryMinutes", { count: m[1] }],
     file: "drivers/retry.ts",
@@ -212,6 +229,32 @@ export const SERVER_LINES: ServerLine[] = [
     needles: [" was replaced by "],
   },
   {
+    re: /^Same call repeated \d+× \u2014 [\s\S]* \u2014 it may be stuck$/,
+    pick: () => ["limitNotice.repeating", {}],
+    file: "index.ts",
+    needles: ["Same call repeated ", " \u2014 it may be stuck"],
+    names: true,
+    raw: true,
+  },
+  {
+    re: /^\(couldn't start that bot: (?:the bot is (?:already working|still stopping its last turn)|a turn is already running on this thread)[\s\S]*\)$/,
+    pick: () => ["limitNotice.askBusy", {}],
+    file: "ask-bot.ts",
+    needles: ["(couldn't start that bot: "],
+    names: true,
+  },
+  { re: /^\(timed out waiting for the bot to reply\)$/, pick: () => ["limitNotice.askTimedOut", {}], file: "ask-bot.ts", needles: ["(timed out waiting for the bot to reply)"], names: true },
+  // stored rows only: the server no longer skips steps on its own while you are away
+  { re: /^Skipped while you were away: [\s\S]*$/, pick: () => ["limitNotice.awaySkipped", {}], file: "index.ts", needles: [], names: true, raw: true },
+  {
+    re: /^retrying \u2014 attempt (\d+)\/(\d+) in (\d+)s \u2014 [\s\S]*$/,
+    pick: (m) => ["limitNotice.retrying", { attempt: m[1], max: m[2], seconds: m[3] }],
+    file: "drivers/retry.ts",
+    needles: ["retrying \u2014 attempt "],
+    names: true,
+    raw: true,
+  },
+  {
     re: /^This model doesn't run on a Gemini API key, so this bot moved to Gemini 4 Hydrogen \(Medium\)$/,
     pick: () => ["chat.geminiKeyModelMoved", {}],
     file: "gemini-key-mode.ts",
@@ -225,7 +268,7 @@ export function isCommsNotice(name: string): boolean {
 }
 
 /** Translate stored notices; raw failures belong in Details. */
-export function localizeServerLine(name: string, t: Translate): string {
+export function localizeServerLine(name: string, t: Translate, names: LineNames = {}): string {
   if (name === CODEX_ASTRA_FALLBACK) return t("chat.codexAstraFallback");
   if (name === CODEX_ASTRA_UPDATE) return t("chat.codexAstraUpdate");
   const timelineKey = (["chat.timeline.taskStarted", "chat.timeline.userInput", "chat.timeline.screenObserved", "chat.timeline.responseRecorded"] as const).find((key) => en[key] === name);
@@ -235,10 +278,17 @@ export function localizeServerLine(name: string, t: Translate): string {
     const m = line.re.exec(name);
     if (m) {
       const [key, vars] = line.pick(m);
-      return t(key, vars);
+      if (!line.names) return t(key, vars);
+      const bot = t("limitNotice.thisBot");
+      return t(key, { bot: names.bot || bot, name: names.peer ? `@${names.peer}` : bot, engine: names.engine || t("limitNotice.thisAi"), ...vars });
     }
   }
   return name;
+}
+
+/** The stored English behind a calm line, for its Details. */
+export function serverLineRaw(name: string): string | undefined {
+  return SERVER_LINES.some((line) => line.raw && line.re.test(name)) ? name : undefined;
 }
 
 /** The busy-provider wait line, as the live stage label shows it. */

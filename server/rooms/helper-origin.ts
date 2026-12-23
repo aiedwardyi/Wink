@@ -8,11 +8,7 @@ function db() {
 }
 
 export function rememberHelperOrigin(run: string, bot: string, thread: string) {
-  const store = db();
-  const inserted = store.prepare("INSERT INTO helper_origins(run,bot,thread) VALUES(?,?,?) ON CONFLICT(run) DO NOTHING").run(run, bot, thread);
-  if (!inserted.changes && !store.prepare("SELECT 1 FROM helper_origins WHERE run=? AND bot=? AND thread=?").get(run, bot, thread)) {
-    throw new Error("Conflicting helper origin");
-  }
+  db().prepare("INSERT INTO helper_origins(run,bot,thread) VALUES(?,?,?)").run(run, bot, thread);
 }
 
 export function helperOrigin(run: string, bot: string, pane: string) {

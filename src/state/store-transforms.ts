@@ -1,10 +1,10 @@
 import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
 import { isShownMessage } from "@/lib/shown-message";
-import { updateOpenRequests } from "@/lib/open-question";
+import { canAnswerBotCard, canAnswerCard, updateOpenRequests, type CardAnswerGate } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { routineChatOnScreen, unseenWakeChat } from "@/lib/routine-ring";
-import type { AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
+import type { Action, AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
 
 /** What the UI shows as chosen: a mid-reply pick wins over the running model. */
 export const shownModelSelection = (bot: Pick<Bot, "modelSelection" | "pendingModelSelection">): ModelSelection =>
@@ -25,21 +25,6 @@ export function terminalAttentionForBot(attention: TerminalAttentionMap, botId: 
 
 export function terminalAttentionCount(attention: TerminalAttentionMap): number {
   return Object.keys(attention).length;
-}
-
-function walkVisible(messages: Message[], leafId: string, hasMore: boolean): Message[] {
-  const byId = new Map(messages.map((m) => [m.id, m]));
-  // a paged leaf lives on an older page; the loaded rows may be another branch
-  if (!byId.has(leafId)) return hasMore ? [] : messages;
-  const path: Message[] = [];
-  const seen = new Set<string>();
-  let cur = byId.get(leafId);
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    path.push(cur);
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
-  }
-  return path.reverse();
 }
 
 function messageIsAncestor(messages: readonly Message[], childId: string, ancestorId: string): boolean {
@@ -294,4 +279,57 @@ function cachedTail(messages: Message[]): Message[] {
   return messages.slice(-CACHED_TAIL_MESSAGES).map((m) => (m.png ? { ...m, png: undefined } : m));
 }
 
-export { walkVisible, messageIsAncestor, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail };
+function answeringBot(state: AppState, action: Extract<Action, { type: "answerCard" }>) {
+  const bot = state.bots.find((candidate) => candidate.id === action.botId);
+  if (!bot || (action.view && action.view.threadId !== bot.threadId) || state.preSwitchMessageIds[bot.id]?.has(action.messageId)) return;
+  if (canAnswerBotCard(bot, action.messageId, action.view?.messages)) return bot;
+}
+
+function applyAnswerCard(state: AppState, action: Extract<Action, { type: "answerCard" }>): AppState {
+  const bot = answeringBot(state, action);
+  if (!bot) return state;
+  const loaded = bot.messages.find((message) => message.id === action.messageId);
+  const asked = loaded ?? action.view?.messages.find((message) => message.id === action.messageId);
+  const card = asked?.card;
+  const patch: Partial<OptionCardData> = { answered: action.answer };
+  // talking past the first-run quiz hides it; live asks stay until
+  // resolved, and an ask_user question reads as answered, not dismissed
+  if (!card?.requestId && !card?.askUser) patch.dismissed = true;
+  const next = loaded || !asked?.card
+    ? patchCard(state, action.botId, action.messageId, patch)
+    : holdOlderPatch(state, bot, { ...asked, card: { ...asked.card, ...patch } });
+  return withMascotMotion(next, action.botId, "working");
+}
+
+function applyReopenCard(state: AppState, action: Extract<Action, { type: "reopenCard" }>): AppState {
+  const bot = state.bots.find((candidate) => candidate.id === action.botId && candidate.threadId === action.threadId);
+  const row = bot?.messages.find((m) => m.id === action.messageId);
+  const next = row?.card?.answered === action.answer ? patchCard(state, action.botId, action.messageId, { answered: undefined }) : state;
+  const older = state.olderPatches[action.threadId]?.[action.messageId];
+  if (older?.card?.answered !== action.answer) return next;
+  const thread = { ...state.olderPatches[action.threadId] };
+  delete thread[action.messageId];
+  return { ...next, olderPatches: { ...next.olderPatches, [action.threadId]: thread } };
+}
+
+function claimCardAnswer(
+  state: AppState,
+  action: Action,
+  gate: CardAnswerGate,
+): boolean {
+  if (action.type === "answerCard") {
+    const bot = answeringBot(state, action);
+    return !!bot && gate.claim(bot.threadId, action.messageId, bot);
+  }
+  if (action.type === "answerGroupCard") {
+    const room = state.groups.find((group) => group.id === action.groupId);
+    const messages = action.view?.messages ?? room?.messages;
+    const asked = messages?.find((message) => message.id === action.messageId);
+    if (!room || (action.view && action.view.threadId !== room.threadId) || !asked || !canAnswerCard(messages!, asked.id) || !canAnswerCard(room.messages, asked.id)) return false;
+    if (state.acceptedSends[room.threadId]?.some((send) => send.posting && send.answersCard === asked.id)) return false;
+    return gate.claim(room.threadId, asked.id);
+  }
+  return true;
+}
+
+export { messageIsAncestor, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer };

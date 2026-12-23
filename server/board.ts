@@ -2,7 +2,8 @@
 // One file per post; an id comes from the event that wrote it, so a repeat is the same post.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { constants } from "node:os";
+import { basename, dirname, join } from "node:path";
 
 import { z } from "zod";
 
@@ -18,6 +19,11 @@ const DELETED = "deleted.json";
 /** A post written on a team room turn starts its source_ref with this: people outside this PC shaped it. */
 export const ROOM_REF = "room:";
 export const fromRoom = (post: Pick<BoardPost, "source_ref">) => post.source_ref.startsWith(ROOM_REF);
+/** Automatic fix posts stay in a local collection excluded from both directions of folder sync. */
+const AUTO_REF = "auto:";
+const isAutoPost = (post: Pick<BoardPost, "source_ref">) => post.source_ref.startsWith(AUTO_REF);
+const LOCAL_BOARD_DIR = "board-local";
+const IMPORTS_FILE = "imports.json";
 /** The Forum's reply box; any other post by the user is a chat answer saved before chat stayed out of the Board. */
 export const REPLY_REF = "reply:";
 /** The only replies the user can delete. */
@@ -31,6 +37,9 @@ export const BOARD_REF_MAX = LIMITS.ref;
 
 const idSchema = z.string().regex(/^p[0-9a-f]{24}$/);
 const tombstoneSchema = z.object({ id: idSchema, parent_id: idSchema.nullable() });
+const importOriginSchema = z.object({ folderPc: z.string().max(LIMITS.id), postPc: z.string().max(LIMITS.id) });
+const importsMapSchema = z.record(idSchema, importOriginSchema);
+type ImportOrigin = z.infer<typeof importOriginSchema>;
 /** The author as it looked when it posted, so another PC can show a bot it does not have. */
 const authorSchema = z.object({ name: z.string().max(LIMITS.id), model: z.string().max(LIMITS.id), color: z.string().max(32), mascot_style: z.string().max(64) });
 const postSchema = z.object({
@@ -61,26 +70,63 @@ const clean = (text: string, max: number) => redactSecretsInText(text.trim()).sl
 /** Hashes the ref as stored, so a long ref still names its post. */
 export const boardPostId = (sourceRef: string) => `p${createHash("sha256").update(sourceRef.slice(0, LIMITS.ref)).digest("hex").slice(0, 24)}`;
 
-/** Paths, numbers and ids drop out, so the same failure on another folder or day signs the same. */
+/** Content digest excluding updated_at so crediting Helped keeps outcome ranking intact. */
+export function boardPostContentRevision(post: Pick<BoardPost, "id" | "parent_id" | "kind" | "status" | "title" | "body" | "fix" | "error_sig">): string {
+  return createHash("sha256")
+    .update(JSON.stringify([post.id, post.parent_id, post.kind, post.status, post.title, post.body, post.fix, post.error_sig]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** Paths, arbitrary numbers and ids drop out while meaningful error codes stay, so HTTP 401 and HTTP 503 stay distinct. */
 export function errorSig(text: string): string {
-  const shape = text.toLowerCase()
+  const sample = text.length > 2_000 ? text.slice(0, 2_000) : text;
+  const shape = sample.toLowerCase()
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/(?:[a-z]:)?[\\/][^\s"'`]+/g, " ")
+    .replace(/\b(?:http|status)\s*[:/]?\s*([45]\d{2})\b/g, " http_$1 ")
+    .replace(/\bwinerror\s+([1-9]\d*)\b/g, " winerror_$1 ")
+    .replace(/\b(ts|cs)(\d{4,5})\b/g, " $1_$2 ")
+    .replace(/\bexit(?:ed)?\s+(?:with\s+)?(?:code\s+|status\s+)?([1-9]\d*)\b/g, " exit_$1 ")
     .replace(/\b[0-9a-f]{6,}\b/g, " ")
-    .replace(/\d+/g, " ")
-    .replace(/[^\p{L}\s]+/gu, " ")
+    .replace(/\b\d+(?:ms|s|m|h|z)?\b/g, " ")
+    .replace(/[^\p{L}\p{N}_\s]+/gu, " ")
     .split(/\s+/).filter(Boolean).slice(0, 16).join(" ");
   return shape ? createHash("sha256").update(shape).digest("hex").slice(0, 16) : "";
 }
 
 const STOP = new Set("the and for are but not you your with this that from have has had was were will can could would should into onto about when then than there their they them our out off its it's isn't can't don't didn't won't been being which what who how why all any some just also only very more most need needs".split(" "));
 
+/** An error code or a version; a single digit is in too many posts to tell them apart. */
+const NUMBER = /^\d{2,}$/;
+
 function boardWords(text: string): string[] {
-  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length >= 3 && !STOP.has(word) && !/^\d+$/.test(word));
+  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => (word.length >= 3 || NUMBER.test(word)) && !STOP.has(word));
   return [...new Set(words)];
 }
 
-const postWords = (post: BoardPost) => new Set(boardWords(`${post.title} ${post.body} ${post.fix}`));
+function statusCodes(text: string): string[] {
+  const codes: string[] = [];
+  const status = /\b(?:(?:http(?:\/\d(?:\.\d)?\s)?|status(?: code)?)[\s:=/]*([1-5]\d{2})|(?:winerror|windows error|os error|createprocess error)[\s:=]*(\d+))\b/gi;
+  for (const match of text.matchAll(status)) {
+    codes.push(match[1] ? "http:" + match[1] : "os:" + match[2]);
+  }
+  return codes;
+}
+
+const postWords = (post: BoardPost) => {
+  const text = [post.title, post.body, post.fix].join("\n");
+  return new Set([...boardWords(text), ...statusCodes(text)]);
+};
+
+const GENERIC_PROJECT_IDS = new Set(["user", "users", "appdata", "desktop", "documents", "downloads", "home", "recent", "tmp", "temp"]);
+const UUID_PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Read-time normalization: generic OS folder basenames and raw bot UUIDs do not silo fixes. */
+export function normalizeProjectId(projectId: string | undefined | null): string {
+  const id = (projectId ?? "").trim().toLowerCase();
+  return !id || GENERIC_PROJECT_IDS.has(id) || UUID_PROJECT_ID.test(id) ? "" : id;
+}
 
 export function projectIdOf(folder: string | undefined | null): string {
   return folder ? basename(folder.replace(/[\\/]+$/, "")).toLowerCase() : "";
@@ -159,7 +205,7 @@ export interface BoardSearch {
   projectId?: string;
   errorSig?: string;
   solvedOnly?: boolean;
-  /** Share of the query's words a post must hold; a matching error_sig passes unless sigRanksOnly. */
+  /** Share of the query's words a post must hold, numbers aside; a matching error_sig passes unless sigRanksOnly. */
   minShare?: number;
   sigRanksOnly?: boolean;
   /** Fewest of the query's words a post must hold. */
@@ -168,28 +214,53 @@ export interface BoardSearch {
   withoutRoom?: boolean;
   /** Only posts written on this room thread's turns. */
   roomThread?: string;
+  /** Concrete error text can match by diagnostic code or distinctive words in a long log. */
+  errorQuery?: boolean;
+}
+
+function readImports(path: string): Map<string, ImportOrigin> {
+  try {
+    const parsed = importsMapSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
+    return parsed.success ? new Map(Object.entries(parsed.data)) : new Map();
+  } catch {
+    return new Map();
+  }
 }
 
 export interface BoardOptions {
   dir: string;
+  /** Optional local-only directory for automatic posts and sync provenance (defaults to sibling board-local/). */
+  localDir?: string;
   pcId: () => string;
   now?: () => number;
   changed?: () => void;
   author?: (botId: string) => BoardAuthor | undefined;
+  /** Net outcome score (helped - missed) for ranking private searches. */
+  outcomeScore?: (post: BoardPost) => number;
 }
 
 export function createBoard(options: BoardOptions) {
   const now = options.now ?? Date.now;
+  const localDir = options.localDir ?? join(dirname(options.dir), LOCAL_BOARD_DIR);
+  const importsPath = join(localDir, IMPORTS_FILE);
   let cache: Map<string, BoardPost> | null = null;
+  let importsCache: Map<string, ImportOrigin> | null = null;
+  const imported = (): Map<string, ImportOrigin> => (importsCache ??= readImports(importsPath));
+  const saveImports = (next: Map<string, ImportOrigin>) => {
+    importsCache = next;
+    mkdirSync(localDir, { recursive: true });
+    writeFileAtomic(importsPath, `${JSON.stringify(Object.fromEntries([...next.entries()].sort(([a], [b]) => a.localeCompare(b))), null, 2)}\n`);
+  };
   const posts = (): Map<string, BoardPost> => {
     if (cache) return cache;
-    cache = new Map(readPosts(options.dir).map((post) => [post.id, post]));
+    cache = new Map([...readPosts(options.dir), ...readPosts(localDir)].map((post) => [post.id, post]));
     // a tombstone beside its post is a delete a restart cut short, so it finishes before anything reads the board
     for (const id of gone().keys()) forget(id);
     prune(cache);
     return cache;
   };
   let view: Map<string, BoardPost> | null = null;
+  let readableValues: BoardPost[] | null = null;
   let deleted: Map<string, Tombstone> | null = null;
   const gone = () => (deleted ??= readDeleted(options.dir));
 
@@ -216,11 +287,20 @@ export function createBoard(options: BoardOptions) {
     writeFileAtomic(join(options.dir, DELETED), deletedJson(next));
     deleted = next;
     view = null;
+    readableValues = null;
   };
   const forget = (id: string): boolean => {
-    if (!posts().has(id)) return false;
-    rmSync(join(options.dir, `${id}.json`), { force: true });
+    const held = posts().get(id);
+    if (!held) return false;
+    if (isAutoPost(held)) rmSync(join(localDir, `${id}.json`), { force: true });
+    else rmSync(join(options.dir, `${id}.json`), { force: true });
+    if (imported().has(id)) {
+      const next = new Map(imported());
+      next.delete(id);
+      saveImports(next);
+    }
     view = null;
+    readableValues = null;
     wordSets.delete(id);
     posts().delete(id);
     return true;
@@ -268,8 +348,10 @@ export function createBoard(options: BoardOptions) {
 
   const write = (post: BoardPost) => {
     view = null;
-    mkdirSync(options.dir, { recursive: true });
-    writeFileAtomic(join(options.dir, `${post.id}.json`), `${JSON.stringify(post, null, 2)}\n`);
+    readableValues = null;
+    const targetDir = isAutoPost(post) ? localDir : options.dir;
+    mkdirSync(targetDir, { recursive: true });
+    writeFileAtomic(join(targetDir, `${post.id}.json`), `${JSON.stringify(post, null, 2)}\n`);
     posts().set(post.id, post);
   };
 
@@ -340,9 +422,9 @@ export function createBoard(options: BoardOptions) {
       if (author) next.author = author;
       if (gone().has(id)) return next;
       write(next);
-      // a room's fix stays a note; it never solves a post a call would be held on
+      // a room's fix stays a note, and a bot's private fix never solves a room post
       const parent = next.kind === "fix" && next.parent_id && !fromRoom(next) ? posts().get(next.parent_id) : undefined;
-      if (parent) solved(parent, next.fix || next.body, at);
+      if (parent && (!fromRoom(parent) || copiedChat(next))) solved(parent, next.fix || next.body, at);
       options.changed?.();
       return next;
     },
@@ -373,13 +455,33 @@ export function createBoard(options: BoardOptions) {
       for (const id of ids) {
         const held = posts().get(id);
         if (!held || held.helped_bot_ids.includes(botId)) continue;
-        write({ ...held, helped_bot_ids: [...held.helped_bot_ids, botId].sort(), updated_at: now(), pc_id: options.pcId() });
+        // Preserve held.pc_id so marking an imported post helped never disguises its origin as local.
+        write({ ...held, helped_bot_ids: [...held.helped_bot_ids, botId].sort(), updated_at: now() });
         changed = true;
       }
       if (changed) options.changed?.();
     },
+    prepareRecall(): void {
+      posts();
+      imported();
+    },
+    /** Local posts (including existing ones and local-only auto posts) are trusted; imported posts require an explicit trusted origin. */
+    isTrustedForRecall(post: BoardPost, isTrustedOrigin?: (pcId: string) => boolean): boolean {
+      if (isAutoPost(post)) return true;
+      const mine = options.pcId();
+      const imp = imported().get(post.id);
+      if (imp) {
+        return Boolean(
+          isTrustedOrigin?.(imp.folderPc) &&
+          (!imp.postPc || imp.postPc === mine || isTrustedOrigin?.(imp.postPc)),
+        );
+      }
+      if (post.pc_id && post.pc_id !== mine) return Boolean(isTrustedOrigin?.(post.pc_id));
+      return true;
+    },
     search(input: BoardSearch): BoardPost[] {
-      return searchBoard(board.list(), input, wordsOf);
+      const list = (readableValues ??= [...readable().values()]);
+      return searchBoard(list, input, wordsOf, input.roomThread === undefined ? options.outcomeScore : undefined);
     },
     /**
      * Drive sync. Each PC writes only its own folder, so two PCs posting at once never
@@ -402,20 +504,35 @@ export function createBoard(options: BoardOptions) {
       let pulled = 0;
       let pushed = 0;
       const tombstones = new Map(gone());
-      const candidates = new Map(posts());
+      const candidates = new Map([...posts()].filter(([, post]) => !isAutoPost(post)));
+      const nextImports = new Map(imported());
+      let importsChanged = false;
       for (const pc of pcs) {
         const dir = join(root, pc);
         for (const [id, parent] of readDeleted(dir)) if (!tombstones.has(id) || stronger(tombstones.get(id), parent)) tombstones.set(id, parent);
         for (const post of readPosts(dir)) {
+          if (isAutoPost(post)) continue;
           const incoming = mapPost(post, ids.in);
           const held = candidates.get(post.id);
-          candidates.set(post.id, held ? mergeBoardPosts(held, incoming) : incoming);
+          const merged = held ? mergeBoardPosts(held, incoming) : incoming;
+          candidates.set(post.id, merged);
+          const hadLocalOrigin = Boolean(held && !nextImports.has(post.id) && (!held.pc_id || held.pc_id === mine));
+          const contentChanged = !held || boardPostContentRevision(merged) !== boardPostContentRevision(held);
+          if (!hadLocalOrigin || contentChanged) {
+            const origin = { folderPc: pc, postPc: incoming.pc_id };
+            const prev = nextImports.get(post.id);
+            if (!prev || prev.folderPc !== origin.folderPc || prev.postPc !== origin.postPc) {
+              nextImports.set(post.id, origin);
+              importsChanged = true;
+            }
+          }
         }
       }
       // one write for every pulled tombstone, so a restart finishes the whole pull or none of it
       keep([...tombstones, ...placed(candidates, tombstones)]);
       for (const id of tombstones.keys()) {
         if (forget(id)) pulled++;
+        if (nextImports.delete(id)) importsChanged = true;
         candidates.delete(id);
       }
       pulled += prune(candidates);
@@ -425,6 +542,7 @@ export function createBoard(options: BoardOptions) {
         write(post);
         pulled++;
       }
+      if (importsChanged) saveImports(nextImports);
       const ownDir = join(root, mine);
       if (gone().size) {
         const list = deletedJson(gone());
@@ -443,6 +561,7 @@ export function createBoard(options: BoardOptions) {
       }
       const published = new Map(readPosts(ownDir).map((post) => [post.id, post]));
       for (const post of posts().values()) {
+        if (isAutoPost(post)) continue;
         const out = mapPost(post, ids.out);
         const held = published.get(post.id);
         if (held && same(held, out)) continue;
@@ -459,20 +578,125 @@ export function createBoard(options: BoardOptions) {
 
 export type Board = ReturnType<typeof createBoard>;
 
-export function searchBoard(posts: readonly BoardPost[], input: BoardSearch, wordsOf = postWords): BoardPost[] {
-  const words = boardWords(input.query);
+/** What the asking bot's own project adds: it settles two equal matches and never hides a better one from another project. */
+const OWN_PROJECT = 0.2;
+/** Outcome scores break close ties without pushing a stronger text match out of the top results. */
+const OUTCOME_STEP = 0.01;
+const OUTCOME_MAX_BOOST = 0.03;
+const ERROR_FLEX_HITS = 4;
+const ERROR_FLEX_MATCH = 0.35;
+const SEARCH_QUERY_MAX_CHARS = 4_000;
+const SEARCH_QUERY_MAX_WORDS = 64;
+const SYSTEM_ERRORS = new Set(Object.keys(constants.errno).map((name) => name.toLowerCase()));
+const PRIORITY_WORD =
+  /^(?:err_[a-z0-9_]+|sqlite_[a-z0-9_]+|(?:ts|cs)\d{4,5}|server_error|edge_error|connection_reset|rate_limited|service_unavailable|overloaded|invalid_request|unknown_model|tool_error|command_failed|exit_code_[1-9]\d*|rpc_error|spawn_error|terminal_exit)$/;
+const GENERIC_FAILURE = /^command failed:|\b(?:command[ _]failed|terminal_exit|exit(?:ed)?[ _](?:with )?(?:(?:code|status)[ _])?-?\d+)[.!\s]*$/i;
+const BROAD_ERROR = /^(?:err_module_not_found|modulenotfounderror|typeerror|keyerror|syntaxerror|valueerror|assertionerror|referenceerror|parsererror|runtimeerror|oserror)$/;
+const ERROR_NOISE = new Set("error err failed command code file path name find cannot found between test module package named winerror tool_error bash npm pnpm run install build python node".split(" "));
+const isCode = (word: string) => SYSTEM_ERRORS.has(word) || (PRIORITY_WORD.test(word) && word !== "tool_error" && !GENERIC_FAILURE.test(word));
+
+function boundedQuery(query: string): string {
+  if (query.length <= SEARCH_QUERY_MAX_CHARS) return query;
+  const half = SEARCH_QUERY_MAX_CHARS / 2;
+  return query.slice(0, half) + " " + query.slice(-half);
+}
+
+function queryWords(query: string, errorQuery = false): string[] {
+  const words = boardWords(query);
+  if (words.length <= SEARCH_QUERY_MAX_WORDS) return words;
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  const take = (word: string) => {
+    if (seen.has(word) || picked.length >= SEARCH_QUERY_MAX_WORDS) return;
+    seen.add(word);
+    picked.push(word);
+  };
+  for (const word of words) {
+    if (PRIORITY_WORD.test(word) || NUMBER.test(word) || word.endsWith("error") || (errorQuery && SYSTEM_ERRORS.has(word))) take(word);
+  }
+  const rest = words.filter((word) => !seen.has(word));
+  const half = Math.ceil((SEARCH_QUERY_MAX_WORDS - picked.length) / 2);
+  for (const word of rest.slice(0, half)) take(word);
+  for (const word of rest.slice(-half)) take(word);
+  return picked;
+}
+
+export function searchBoard(
+  posts: readonly BoardPost[],
+  input: BoardSearch,
+  wordsOf = postWords,
+  outcomeScore?: (post: BoardPost) => number,
+): BoardPost[] {
   const minShare = input.minShare ?? 0;
-  const scored = posts.flatMap((post) => {
-    if ((input.solvedOnly && (post.status !== "solved" || !post.fix)) || (input.withoutRoom && fromRoom(post))) return [];
-    if (input.roomThread !== undefined && !post.source_ref.startsWith(`${ROOM_REF}${input.roomThread}:`)) return [];
+  const minHits = input.minHits ?? 1;
+  const query = boundedQuery(input.query);
+  const asked = queryWords(query, input.errorQuery);
+  const code = input.errorQuery && (statusCodes(query)[0] ?? asked.find(isCode));
+  const diagnostic = input.errorQuery && (code || asked.find((word) => word !== "tool_error" && /^(?:[a-z_]+(?:error|exception)|stopiteration)$/.test(word)));
+  if (input.errorQuery && !diagnostic) {
+    const failure = query.replace(/(?:^|:\s*)tool_error(?::[\w-]+)?\s*$/i, "").trim();
+    if (!failure || GENERIC_FAILURE.test(failure)) return [];
+  }
+  const missing = input.errorQuery && /\b(?:no module named|cannot find package)\s+['"]?(\w{3,})\b/i.exec(query)?.[1]?.toLowerCase();
+  // a time or a date in a held question would sink the share of a true match
+  const counted = minShare ? asked.filter((word) => !NUMBER.test(word)) : asked;
+  const wantedProject = normalizeProjectId(input.projectId);
+  const useOutcome = outcomeScore && input.roomThread === undefined ? outcomeScore : undefined;
+  const seen: Array<{ post: BoardPost; held: Set<string> }> = [];
+  for (const post of posts) {
+    if ((input.solvedOnly && (post.status !== "solved" || !post.fix)) || (input.withoutRoom && fromRoom(post))) continue;
+    if (input.roomThread !== undefined && !post.source_ref.startsWith(`${ROOM_REF}${input.roomThread}:`)) continue;
+    seen.push({ post, held: wordsOf(post) });
+  }
+  // a word few posts have says more than one they all have, and a word none has says nothing
+  const frequency: number[] = [];
+  const weights: number[] = [];
+  let total = 0;
+  for (let at = 0; at < asked.length; at++) {
+    const word = asked[at]!;
+    let holding = 0;
+    for (let i = 0; i < seen.length; i++) if (seen[i]!.held.has(word)) holding++;
+    const clue = input.errorQuery && holding <= Math.max(1, seen.length / 8) && !NUMBER.test(word) && !ERROR_NOISE.has(word);
+    frequency.push(clue ? holding : 0);
+    const weight = holding ? Math.log(1 + seen.length / (1 + holding)) : 0;
+    weights.push(weight);
+    total += weight;
+  }
+  if (!total) total = 1;
+  const specific = diagnostic && !BROAD_ERROR.test(diagnostic) && seen.filter(({ held }) => held.has(diagnostic)).length === 1;
+  const scored: Array<{ post: BoardPost; score: number; net: number }> = [];
+  for (let i = 0; i < seen.length; i++) {
+    const { post, held } = seen[i]!;
+    if ((code && !held.has(code)) || (missing && !held.has(missing))) continue;
     const sig = Boolean(input.errorSig && post.error_sig === input.errorSig);
-    const held = wordsOf(post);
-    const hits = words.filter((word) => held.has(word)).length;
-    const share = words.length ? hits / words.length : 0;
-    if ((!sig || input.sigRanksOnly) && (hits < (input.minHits ?? 1) || share < minShare)) return [];
-    return [{ post, score: (sig ? 1 : 0) + share, local: Boolean(input.projectId && post.project_id === input.projectId) }];
-  });
-  scored.sort((a, b) => Number(b.local) - Number(a.local) || b.score - a.score || b.post.updated_at - a.post.updated_at);
+    let hits = 0;
+    for (let j = 0; j < counted.length; j++) if (held.has(counted[j]!)) hits++;
+    const share = counted.length ? hits / counted.length : 0;
+    let matchWeight = 0;
+    let shared = 0;
+    let distinctive = false;
+    let context = false;
+    for (let at = 0; at < asked.length; at++) {
+      const word = asked[at]!;
+      if (!held.has(word)) continue;
+      matchWeight += weights[at]!;
+      if (!frequency[at]) continue;
+      shared++;
+      if (frequency[at] === 1) distinctive = true;
+      if (word !== diagnostic) context = true;
+    }
+    const match = matchWeight / total;
+    const basePass = hits >= minHits && share >= minShare;
+    const sigPass = sig && (!input.sigRanksOnly || (input.errorQuery === true && hits >= Math.min(2, counted.length)));
+    const flexPass = shared >= 2 && match >= ERROR_FLEX_MATCH && (distinctive || hits >= ERROR_FLEX_HITS);
+    const codePass = diagnostic && held.has(diagnostic) && (specific || context);
+    if (!basePass && !sigPass && !flexPass && !codePass) continue;
+    const own = Boolean(wantedProject && normalizeProjectId(post.project_id) === wantedProject);
+    const net = useOutcome ? useOutcome(post) : 0;
+    const boost = net ? Math.max(-OUTCOME_MAX_BOOST, Math.min(OUTCOME_MAX_BOOST, net * OUTCOME_STEP)) : 0;
+    scored.push({ post, score: (sig ? 1 : 0) + match + (own ? OWN_PROJECT : 0) + boost, net });
+  }
+  scored.sort((a, b) => b.score - a.score || b.net - a.net || b.post.updated_at - a.post.updated_at);
   return scored.slice(0, input.limit ?? SEARCH_SHOWN).map((entry) => entry.post);
 }
 

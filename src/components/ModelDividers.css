@@ -1,0 +1,34 @@
+/* Use the adjacent row padding so a switch does not shrink the phone history window. */
+[data-mid]:has(+ [data-mid] > [data-model-change]:first-child) > [data-orbit-message] {
+  border-bottom-color: transparent;
+  padding-bottom: 0;
+}
+
+[data-model-change] + [data-orbit-message] {
+  padding-top: 0;
+}
+
+[data-model-change] + [data-usage-wait] {
+  margin-top: -6px;
+}
+
+/* Softly tapered flanking rules keep the handoff divider above primary. */
+[data-usage-wait-rule] {
+  --rule-ink: color-mix(in srgb, var(--color-hairline) 72%, transparent);
+  background: linear-gradient(90deg, transparent 0%, var(--rule-ink) 55%, var(--rule-ink) 100%);
+}
+
+[data-usage-wait-rule="right"] {
+  background: linear-gradient(90deg, var(--rule-ink) 0%, var(--rule-ink) 45%, transparent 100%);
+}
+
+/* Logo colors (see NOTICE), with darker tints on light surfaces. */
+[data-handoff-provider] {
+  --provider: var(--color-ink);
+  color: light-dark(color-mix(in srgb, var(--provider) 75%, black), var(--provider));
+}
+[data-handoff-provider="codex"] { color: light-dark(black, white); }
+[data-handoff-provider="claudeAgent"] { --provider: #d97757; }
+[data-handoff-provider="museAgent"] { --provider: #0081fb; }
+[data-handoff-provider="antigravityAgent"],
+[data-handoff-provider="geminiAgent"] { --provider: #5b87bf; }

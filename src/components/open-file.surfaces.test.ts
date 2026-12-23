@@ -148,7 +148,7 @@ describe("files only the PC holds, on the phone", () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("offline"))));
     await render(chat("See [the report](C:\\w\\report.docx) now."));
     await tap(host.querySelector("button"));
-    expect(host.textContent).toContain("PC가 오프라인 상태입니다");
+    expect(host.textContent).toContain("PC가 오프라인 상태예요");
   });
 
   it("says the PC is offline for a link with no extension, not that its folder can't be listed", async () => {

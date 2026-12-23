@@ -130,7 +130,7 @@ describe("reorderBots", () => {
 
       store.answerOrder(0, respond(400, { error: "botIds must list every bot exactly once" }));
       await vi.waitFor(() => expect(store.refetchCount()).toBe(1));
-      expect(store.error()).toBe("botIds must list every bot exactly once");
+      expect(store.error()).toBe("Wink couldn't finish that. Try again.");
       store.answerRefetch(0);
       await vi.waitFor(() => expect(store.order()).toEqual(["a", "b", "c"]));
     } finally {
@@ -287,7 +287,7 @@ describe("group patches", () => {
       await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "renamed" } });
       await act(async () => FakeEventSource.current!.send({ kind: "group.deleted", groupId: "g1" }));
       store.answerPatch(0, respond(404, { error: "no such room" }));
-      await vi.waitFor(() => expect(store.current().state.error).toBe("no such room"));
+      await vi.waitFor(() => expect(store.current().state.error).toBe("That group isn't here anymore."));
 
       const { groups } = store.current().state;
       expect.soft(groups).toEqual([]);
@@ -311,6 +311,21 @@ describe("group patches", () => {
       await store.unmount();
     }
   });
+  it("removes a bot by sending only the removal, so a bot another PC added stays", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "groupPatched", group: { id: "g1", memberIds: ["w", "y"] } });
+      await store.dispatch({ type: "removeGroupBot", groupId: "g1", botId: "y" });
+      expect(store.current().state.groups[0]!.memberIds).toEqual(["w"]);
+      const sent = vi.mocked(fetch).mock.calls.filter(([path, init]) => path === "/api/groups/g1" && init?.method === "PATCH").map(([, init]) => JSON.parse(String(init!.body)));
+      expect(sent).toEqual([{ removeMemberId: "y" }]);
+      store.answerPatch(0, new Response(JSON.stringify({ group: { id: "g1", memberIds: ["w", "x"] } }), { status: 200 }));
+      await vi.waitFor(() => expect(store.current().state.groups[0]!.memberIds).toEqual(["w", "x"]));
+    } finally {
+      await store.unmount();
+    }
+  });
+
 it("shows instructions Saved when a later setting answers last", async () => {
     const store = await mountGroupPatchStore();
     try {

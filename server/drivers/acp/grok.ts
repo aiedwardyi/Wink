@@ -18,6 +18,7 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 import { createCliText, type CliTextRun } from "../cli-text.ts";
+import { originalCatalogCall } from "../tool-catalog.ts";
 import { currentModel } from "../../../shared/replaced-models.ts";
 
 export const STATIC_GROK_MODELS: ModelCatalog = {
@@ -33,7 +34,7 @@ const grokAccountSchema = z.record(z.string(), z.object({
   key: z.string().optional(), refresh_token: z.string().optional(), email: z.unknown().optional(), first_name: z.unknown().optional(), last_name: z.unknown().optional(),
 }));
 
-function grokHome(env: Record<string, string | undefined>): string {
+export function grokHome(env: Record<string, string | undefined>): string {
   if (env.GROK_HOME) return env.GROK_HOME;
   return join(env.HOME || env.USERPROFILE || homedir(), ".grok");
 }
@@ -57,6 +58,15 @@ export function grokAccount(env: Record<string, string | undefined>): string | u
       .map((entry) => accountLabel(entry.email, [entry.first_name, entry.last_name].filter((part) => typeof part === "string").join(" "))));
     return labels.size === 1 ? [...labels][0] : undefined;
   });
+}
+
+export function grokSubscription(env: Record<string, string | undefined>) {
+  try {
+    const entries = grokAccountSchema.parse(JSON.parse(readFileSync(join(grokHome(env), "auth.json"), "utf8")));
+    const emails = new Set(Object.values(entries).filter(entry => entry.key?.trim() || entry.refresh_token?.trim())
+      .map(entry => accountLabel(entry.email)));
+    if (emails.size === 1) return [...emails][0];
+  } catch { return; }
 }
 
 function unquote(raw: string): string {
@@ -714,6 +724,8 @@ export const grokSupport: AcpSupport = {
   // billing from the subscription to pay-as-you-go.
   transformEnv: (env) => {
     delete env.XAI_API_KEY;
+    // Grok defaults follow_up_behavior to "queue", holding concurrent prompts until end_turn.
+    env.GROK_FOLLOW_UP_BEHAVIOR = "steer";
   },
 
   // Bind the grok.com subscription login. No API-key fallback by design —
@@ -734,6 +746,21 @@ export const grokSupport: AcpSupport = {
   // Auto-compaction arrives as `_x.ai/session/update` (session records,
   // grok 1.0.46); the agent-mode docs also name `x.ai/session_notification`.
   compacted: (msg) => GROK_COMPACTION_UPDATES.has(msg.params?.update?.sessionUpdate),
+  toolTitle: (title, rawInput) => {
+    if (title !== "use_tool" || !rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+    const { tool_name, tool_input } = rawInput as Record<string, unknown>;
+    if (typeof tool_name !== "string" || !tool_name.startsWith("agents__") || !tool_name.slice("agents__".length).trim()) return undefined;
+    return originalCatalogCall(tool_name, tool_input, "agents").name;
+  },
+  // Grok retries a zero-text, zero-tool completion as empty_response up to 15 times with backoff;
+  // after no_reply_needed, that marks a silent finish rather than a transient failure.
+  emptyResponseRetry: (msg) => {
+    const update = msg.params?.update;
+    return (msg.method === "_x.ai/session_notification" || msg.method === "_x.ai/session/update")
+      && update?.sessionUpdate === "retry_state"
+      && update.type === "retrying"
+      && update.error_type === "empty_response";
+  },
   promptReport: (result, modelState, selectedModel) => {
     const input = result?._meta?.inputTokens;
     if (!Number.isSafeInteger(input) || input < 0) return undefined;

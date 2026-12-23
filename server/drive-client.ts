@@ -40,7 +40,7 @@ export interface DriveClient {
   listChanges(pageToken: string): Promise<DriveChangePage>;
   createFile(rootId: string, name: string, appProperties: Record<string, string>, bytes: Uint8Array): Promise<DriveFile>;
   updateMedia(id: string, bytes: Uint8Array): Promise<DriveFile>;
-  downloadFile(id: string, size?: string): Promise<Buffer>;
+  downloadFile(id: string, size?: string, maxBytes?: number): Promise<Buffer>;
 }
 
 export class DriveClientError extends Error {
@@ -245,12 +245,26 @@ export function createDriveClient(options: Options): DriveClient {
       url.searchParams.set("uploadType", "media");
       return metadata(url, { method: "PATCH", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(bytes) }, transferTimeout(bytes.byteLength));
     },
-    async downloadFile(id, size = "0") {
+    async downloadFile(id, size = "0", maxBytes) {
       const url = new URL(`${FILES_URL}/${encodeURIComponent(id)}`);
       url.searchParams.set("alt", "media");
       const response = await request(url, undefined, transferTimeout(size));
       try {
-        return Buffer.from(await response.arrayBuffer());
+        if (maxBytes === undefined) return Buffer.from(await response.arrayBuffer());
+        if (!response.body) return Buffer.alloc(0);
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let length = 0;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return Buffer.concat(chunks, length);
+          length += value.byteLength;
+          if (length > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error("Oversized Drive media");
+          }
+          chunks.push(value);
+        }
       } catch {
         throw new DriveClientError(0);
       }

@@ -3,19 +3,21 @@
 // composer keep the native menu. Same dismiss contract as the sidebar menus.
 // On phones a hold opens it, and Select text hands one message back to the
 // phone's own selection.
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
-import { ChatBranches } from "@/lib/chat-branches";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Copy, GitFork, MessageSquareReply, NotebookPen, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
+import { playReading, type Reading } from "@/lib/tts/reading";
+import { ArrowUp, Check, Copy, Play, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { isBottomFollowScroll } from "@/lib/bottom-follow";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
+import { selectedText } from "@/lib/selected-text";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { ReactionIcon } from "./ReactionIcon";
-import { copySelection, pointToDoc, showSelectHandles } from "./select-handles";
+import { showSelectHandles } from "./select-handles";
 
 declare global {
   interface WindowEventMap {
@@ -26,6 +28,8 @@ declare global {
 /** Quick row on the bot menu, in Grok's order. */
 export const QUICK_REACTIONS = ["👍", "👎", "❤️", "😂", "😮", "🔥"] as const;
 
+/** Gutter the menu keeps off every window edge. */
+const EDGE = 8;
 export const HOLD_MS = 500;
 export const HOLD_SLOP = 10;
 
@@ -41,7 +45,7 @@ export function isTouchPrimary(win: Window = window): boolean {
 
 /** Links, images and editable fields keep today's native menu. */
 export function keepsNativeMenu(target: Element): boolean {
-  return target.closest("[data-testid=\"composer-editor\"], a[href], [data-file-link], img, input, textarea, select, [contenteditable=\"true\"]") !== null;
+  return target.closest("a[href], [data-file-link], img, input, textarea, select, [contenteditable=\"true\"]") !== null;
 }
 
 function holdsNative(target: Element): boolean {
@@ -74,29 +78,22 @@ function nearestWord(node: Text, offset: number): Word | null {
   return best;
 }
 
-function isDocElement(target: EventTarget | null, doc: Document = document): target is Element {
-  const ctor = doc.defaultView?.Element ?? Element;
-  return target instanceof ctor;
-}
-
 /** The word at a viewport point inside the message content, or null when none can be found there. */
 function wordAt(content: Element, x: number, y: number): Word | null {
-  const doc = content.ownerDocument;
-  const win = doc.defaultView ?? window;
   const box = content.getBoundingClientRect();
   if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
-  const caret = doc.caretRangeFromPoint?.(x, y);
+  const caret = document.caretRangeFromPoint?.(x, y);
   if (!caret || !content.contains(caret.startContainer)) return null;
   const { startContainer: node, startOffset: offset } = caret;
-  if (node instanceof win.Text) {
+  if (node instanceof Text) {
     const word = nearestWord(node, offset);
     if (word) return word;
   }
   // a caret between blocks or on wordless text: the next word after it, else the last one before
-  const walker = doc.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   let before: Word | null = null;
   for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    if (!(text instanceof win.Text)) continue;
+    if (!(text instanceof Text)) continue;
     const after = caret.comparePoint(text, 0) > 0;
     const word = nearestWord(text, after ? 0 : text.length);
     if (word && after) return word;
@@ -108,21 +105,19 @@ function wordAt(content: Element, x: number, y: number): Word | null {
 /** Selects the held word, or the whole message, with drag handles and Copy, and lets the phone's own selection work there until a touch lands elsewhere. */
 export function startSelectMode(row: HTMLElement, held: { x: number; y: number }, copyLabel: string): void {
   endSelectMode();
-  const doc = row.ownerDocument;
-  const win = doc.defaultView ?? window;
   // the row is unselectable until now, and caret hit-testing skips unselectable text
   row.setAttribute("data-select-mode", "");
-  const content = row.querySelector("[data-orbit-message-content], [data-team-room-content], [data-peer-text], [data-user-message-body], [data-assistant-citation-source], [data-user-message-bubble]") ?? row;
+  const content = row.querySelector("[data-orbit-message-content], [data-team-room-content], [data-peer-text]") ?? row;
   const box = row.getBoundingClientRect();
   const word = wordAt(content, box.left + held.x, box.top + held.y);
-  const sel = win.getSelection();
+  const sel = window.getSelection();
   if (word) sel?.setBaseAndExtent(word.node, word.start, word.node, word.end);
   else sel?.selectAllChildren(content);
   const handles = showSelectHandles(row, content, copyLabel, () => end());
   let firstTouch = true;
   const onDown = (e: Event) => {
     if (handles.owns(e.target)) return;
-    if (!(e.target instanceof win.Node && row.contains(e.target))) end();
+    if (!(e.target instanceof Node && row.contains(e.target))) end();
     else if (e.type === "touchstart" && firstTouch) {
       // script selections have no native handles, so the first hold starts fresh
       handles.remove();
@@ -133,29 +128,20 @@ export function startSelectMode(row: HTMLElement, held: { x: number; y: number }
   const end = () => {
     handles.remove();
     row.removeAttribute("data-select-mode");
-    const sel = win.getSelection();
+    const sel = window.getSelection();
     if (sel?.anchorNode && row.contains(sel.anchorNode)) sel.removeAllRanges();
     document.removeEventListener("touchstart", onDown, true);
     document.removeEventListener("mousedown", onDown, true);
-    if (doc !== document) {
-      doc.removeEventListener("touchstart", onDown, true);
-      doc.removeEventListener("mousedown", onDown, true);
-    }
     selecting = null;
     if (!window.ogb) window.dispatchEvent(new CustomEvent("orbit:back-layer", { detail: { key: "select-text" } }));
   };
   document.addEventListener("touchstart", onDown, true);
   document.addEventListener("mousedown", onDown, true);
-  if (doc !== document) {
-    doc.addEventListener("touchstart", onDown, true);
-    doc.addEventListener("mousedown", onDown, true);
-  }
   selecting = end;
   if (!window.ogb) window.dispatchEvent(new CustomEvent("orbit:back-layer", { detail: { key: "select-text", close: end } }));
 }
 
 interface Press {
-  doc: Document;
   x: number;
   y: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -164,57 +150,53 @@ let press: Press | null = null;
 
 function cancelPress(): void {
   if (press?.timer) clearTimeout(press.timer);
-  press?.doc.removeEventListener("scroll", pressScrolled, true);
   press = null;
+  document.removeEventListener("scroll", pressScrolled, true);
 }
 
 function pressScrolled(event: Event): void {
   if (press?.timer && !isBottomFollowScroll(event)) cancelPress();
 }
 
-/** Shared between React rows and the chat page's delegated touch events. */
-export function messageHold(open: (x: number, y: number, opener: HTMLElement) => void) {
+/** Row props that open the menu after a still, one-finger hold on touch-first devices. links: a hold on a link counts too. */
+export function holdToOpen(open: ((x: number, y: number, opener: HTMLElement) => void) | null, links = false) {
+  if (!open) return {};
+  const native = (target: Element) => !links && holdsNative(target);
   return {
-    start(e: TouchEvent | React.TouchEvent, opener: HTMLElement) {
+    "data-hold-menu": "",
+    onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
       cancelPress();
-      const doc = opener.ownerDocument;
-      if (!isTouchPrimary() || e.touches?.length !== 1 || !isDocElement(e.target, doc) || holdsNative(e.target)) return;
-      const { clientX: x, clientY: y } = e.touches[0]!;
+      const touch = e.touches[0];
+      if (!touch || e.touches.length > 1 || !isTouchPrimary() || !(e.target instanceof Element) || native(e.target)) return;
+      const { clientX: x, clientY: y } = touch;
+      const opener = e.currentTarget;
       press = {
-        doc, x, y,
+        x,
+        y,
         timer: setTimeout(() => {
           if (press) press.timer = null;
-          doc.removeEventListener("scroll", pressScrolled, true);
+          // scrolling can no longer cancel; press stays for the lift guard
+          document.removeEventListener("scroll", pressScrolled, true);
           endSelectMode();
-          if (opener.isConnected) open(x, y, opener);
+          open(x, y, opener);
         }, HOLD_MS),
       };
-      doc.addEventListener("scroll", pressScrolled, true);
+      document.addEventListener("scroll", pressScrolled, true);
     },
-    onTouchMove: (e: React.TouchEvent | TouchEvent) => {
+    onTouchMove: (e: React.TouchEvent<HTMLElement>) => {
       const touch = e.touches[0];
       if (!press?.timer) return;
       if (!touch || e.touches.length > 1 || Math.hypot(touch.clientX - press.x, touch.clientY - press.y) > HOLD_SLOP) cancelPress();
     },
-    onTouchEnd: (e: React.TouchEvent | TouchEvent) => {
+    onTouchEnd: (e: React.TouchEvent<HTMLElement>) => {
       // the menu opened under the finger, so the lift must not press it
       if (press && !press.timer && e.cancelable) e.preventDefault();
       cancelPress();
     },
     onTouchCancel: cancelPress,
-    onContextMenuCapture: (e: React.MouseEvent | MouseEvent) => {
-      if (press && isDocElement(e.target, press.doc) && !holdsNative(e.target)) e.preventDefault();
+    onContextMenuCapture: (e: React.MouseEvent<HTMLElement>) => {
+      if (press && e.target instanceof Element && !native(e.target)) e.preventDefault();
     },
-  };
-}
-
-export function holdToOpen(open: ((x: number, y: number, opener: HTMLElement) => void) | null) {
-  if (!open) return {};
-  const { start, ...handlers } = messageHold(open);
-  return {
-    ...handlers,
-    "data-hold-menu": "",
-    onTouchStart: (e: React.TouchEvent<HTMLElement>) => start(e, e.currentTarget),
   };
 }
 
@@ -230,7 +212,7 @@ export function messageMenuProps(target: MessageMenuTarget | null, onMessageMenu
       e.preventDefault();
       e.stopPropagation();
       onMessageMenu(kind === "selection"
-        ? { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, text: window.getSelection()?.toString() ?? "" }
+        ? { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() }
         : { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, target });
     },
     onKeyDown: (e) => {
@@ -284,7 +266,7 @@ export function contextClickKind(
   // transcript still favors Copy.
   const placeCaret = doc.caretRangeFromPoint?.bind(doc);
   if (!placeCaret) {
-    const transcript = target.closest("[data-orbit-transcript], .messages-timeline-scroll");
+    const transcript = target.closest("[data-orbit-transcript]");
     return transcript && sel.anchorNode && transcript.contains(sel.anchorNode) ? "selection" : "message";
   }
   const caret = placeCaret(x, y);
@@ -295,10 +277,10 @@ export interface MessageMenuTarget {
   threadId: string;
   message: Message;
   copyText: string;
+  reading?: Reading;
   user: boolean;
   pinned: boolean;
   canPin: boolean;
-  canFork?: boolean;
   /** Pin reads as the team room's notice. */
   notice?: boolean;
   queued?: { sendNow?: () => void; cancel: () => void };
@@ -313,12 +295,11 @@ interface MenuBox {
   left: number;
 }
 
-export function clampPoint(x: number, y: number, width: number, height: number): MenuBox {
-  const EDGE = 8;
-  const zoom = document.body.currentCSSZoom || 1;
+function clampPoint(x: number, y: number, width: number, height: number, align: "left" | "right" = "left"): MenuBox {
+  const left = align === "right" ? x - width : x;
   return {
-    top: Math.max(EDGE, Math.min(y, window.innerHeight / zoom - height - EDGE)),
-    left: Math.max(EDGE, Math.min(x, window.innerWidth / zoom - width - EDGE)),
+    top: Math.max(EDGE, Math.min(y, window.innerHeight - height - EDGE)),
+    left: Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE)),
   };
 }
 
@@ -328,80 +309,47 @@ function useMenuPlacement(
   x: number,
   y: number,
   expanded = false,
+  align: "left" | "right" = "left",
 ): MenuBox {
-  const [box, setBox] = useState(() => clampPoint(x, y, 0, 0));
+  const [box, setBox] = useState(() => clampPoint(x, y, 0, 0, align));
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    setBox(clampPoint(x, y, el.offsetWidth, el.offsetHeight));
-  }, [ref, x, y, expanded]);
+    setBox(clampPoint(x, y, el.offsetWidth, el.offsetHeight, align));
+  }, [ref, x, y, expanded, align]);
   return box;
-}
-
-function focusOpener(opener: HTMLElement): void {
-  const doc = opener.ownerDocument;
-  const win = doc.defaultView;
-  if (doc !== document && win) {
-    win.focus();
-    if (!opener.isConnected) {
-      doc.querySelector<HTMLElement>('[data-testid="composer-editor"], .messages-timeline-scroll')?.focus({ preventScroll: true });
-      return;
-    }
-  }
-  opener.focus({ preventScroll: true });
-}
-
-function heldInOpener(opener: HTMLElement, x: number, y: number) {
-  const box = opener.getBoundingClientRect();
-  const point = opener.ownerDocument === document ? { x, y } : pointToDoc(x, y, opener.ownerDocument);
-  return { x: point.x - box.left, y: point.y - box.top };
 }
 
 function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTMLElement, onClose: () => void, closing: boolean): void {
   useLayoutEffect(() => {
     if (closing) return;
-    const doc = opener.ownerDocument;
     const onDown = (e: Event) => {
       if (e.target instanceof Element && ref.current?.contains(e.target)) return;
       onClose();
-      if (doc !== document && ref.current?.contains(document.activeElement)) focusOpener(opener);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       onClose();
-      focusOpener(opener);
+      opener.focus();
     };
     const onBlur = () => onClose();
     // a scroll moves the message without moving the pointer, so the menu
     // would point at the wrong row
-    const transcript = doc === document ? opener.closest("[data-orbit-transcript]") : doc;
+    const transcript = opener.closest("[data-orbit-transcript]");
     const onScroll = (event: Event) => {
-      if (isBottomFollowScroll(event)) return;
-      const inMenu = Boolean(document.activeElement && ref.current?.contains(document.activeElement));
-      onClose();
-      if (inMenu) focusOpener(opener);
+      if (!isBottomFollowScroll(event)) onClose();
     };
-    window.addEventListener("mousedown", onDown, true);
-    window.addEventListener("touchstart", onDown, true);
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("touchstart", onDown);
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
-    transcript?.addEventListener("scroll", onScroll, doc !== document);
-    if (doc !== document) {
-      doc.addEventListener("mousedown", onDown, true);
-      doc.addEventListener("touchstart", onDown, true);
-      doc.addEventListener("keydown", onKey, true);
-    }
+    transcript?.addEventListener("scroll", onScroll);
     return () => {
-      window.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("touchstart", onDown, true);
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("touchstart", onDown);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onBlur);
-      transcript?.removeEventListener("scroll", onScroll, doc !== document);
-      if (doc !== document) {
-        doc.removeEventListener("mousedown", onDown, true);
-        doc.removeEventListener("touchstart", onDown, true);
-        doc.removeEventListener("keydown", onKey, true);
-      }
+      transcript?.removeEventListener("scroll", onScroll);
     };
   }, [ref, opener, onClose, closing]);
 }
@@ -409,12 +357,9 @@ function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTM
 /** Close, then put focus back on the opener unless the action already moved it. */
 function closeMenu(opener: HTMLElement, menu: HTMLElement | null, onClose: () => void): void {
   const active = document.activeElement;
-  const movedHost = active instanceof HTMLElement && active !== document.body && !menu?.contains(active);
-  const frameDoc = opener.ownerDocument;
-  const frameActive = frameDoc !== document ? frameDoc.activeElement : null;
-  const movedFrame = frameDoc !== document && frameActive !== null && frameActive !== frameDoc.body && frameActive !== opener;
+  const moved = active instanceof HTMLElement && active !== document.body && !menu?.contains(active);
   onClose();
-  if (!movedHost && !movedFrame) focusOpener(opener);
+  if (!moved) opener.focus({ preventScroll: true });
 }
 
 /** Arrow keys walk the menu's buttons; Enter clicks the focused one. */
@@ -453,8 +398,6 @@ export function MessageMenu({
   opener,
   target,
   onReply,
-  onCopy,
-  onTakeHome,
   onPin,
   onReact,
   onDelete,
@@ -467,9 +410,6 @@ export function MessageMenu({
   opener: HTMLElement;
   target: MessageMenuTarget;
   onReply?: (message: Message) => void;
-  onCopy?: () => void;
-  /** Group menus: copy the line into the owner's own bot's notes for that group. */
-  onTakeHome?: (message: Message) => void;
   onPin?: (message: Message) => void;
   onReact?: (emoji: string) => void;
   onDelete?: () => void;
@@ -479,12 +419,14 @@ export function MessageMenu({
 }) {
   const { t } = useI18n();
   const { message, copyText, user, pinned, canPin } = target;
-  const branches = useContext(ChatBranches);
   const [expanded, setExpanded] = useState(false);
   useBackLayer(expanded && !closing, () => setExpanded(false));
   const [touch] = useState(isTouchPrimary);
   // kept against the row, since the transcript can scroll before Select text
-  const [held] = useState(() => heldInOpener(opener, x, y));
+  const [held] = useState(() => {
+    const box = opener.getBoundingClientRect();
+    return { x: x - box.left, y: y - box.top };
+  });
   const ref = useRef<HTMLDivElement>(null);
   const box = useMenuPlacement(ref, x, y, expanded);
   useMenuDismiss(ref, opener, onClose, closing);
@@ -542,8 +484,7 @@ export function MessageMenu({
       role="menuitem"
       data-menu-copy
       onClick={() => {
-        if (onCopy) onCopy();
-        else void navigator.clipboard?.writeText(copyText);
+        void navigator.clipboard?.writeText(copyText);
         closeMenu(opener, ref.current, onClose);
       }}
       className={cn(ROW_CLASS, touch && "min-h-10")}
@@ -674,32 +615,17 @@ export function MessageMenu({
           {t("chat.reply")}
         </button>
       )}
-      {branches && target.canFork !== false && message.role === "bot" && message.kind === "text" && !message.from && !message.stopped && !message.placeholder && (
-        <button type="button" role="menuitem" className={cn(ROW_CLASS, touch && "min-h-10")}
-          onClick={() => {
-            closeMenu(opener, ref.current, onClose);
-            branches.fork(message.id);
-          }}>
-          <GitFork size={16} className="text-ink-secondary" />
-          {t("chat.forkHere")}
-        </button>
-      )}
-      {onTakeHome && message.kind === "text" && Boolean(message.text?.trim()) && (
-        <button
-          type="button"
-          role="menuitem"
-          data-menu-take-home
-          onClick={() => {
-            onTakeHome(message);
-            closeMenu(opener, ref.current, onClose);
-          }}
-          className={cn(ROW_CLASS, touch && "min-h-10")}
-        >
-          <NotebookPen size={16} className="text-ink-secondary" />
-          {t("chat.takeNotesHome")}
-        </button>
-      )}
       {copyItem}
+      {touch && target.reading && (
+        <button type="button" role="menuitem" className={cn(ROW_CLASS, "min-h-10")}
+          onClick={() => {
+            if (target.reading) playReading(target.reading);
+            closeMenu(opener, ref.current, onClose);
+          }}>
+          <Play size={16} className="text-ink-secondary" />
+          {t("reading.play")}
+        </button>
+      )}
       {onDelete && (
         <button
           type="button"
@@ -777,7 +703,7 @@ export function SelectionMenu({
         role="menuitem"
         data-menu-copy
         onClick={() => {
-          void copySelection(text, opener.ownerDocument);
+          void navigator.clipboard?.writeText(text);
           closeMenu(opener, ref.current, onClose);
         }}
         className={ROW_CLASS}
@@ -786,6 +712,98 @@ export function SelectionMenu({
         {t("chat.copy")}
         <span className="ml-auto text-[12px] text-ink-secondary">{copyShortcutHint()}</span>
       </button>
+    </div>,
+    document.body,
+  );
+}
+
+export interface ContextActionItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  checked?: boolean;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+/** Shared context / overflow menu reusing MessageMenu's surface, placement, keyboard and dismiss rules. */
+export function ContextActionMenu({
+  x,
+  y,
+  opener,
+  anchor,
+  align = "left",
+  label,
+  items,
+  onClose,
+  closing = false,
+}: {
+  x: number;
+  y: number;
+  opener: HTMLElement;
+  anchor: string;
+  align?: "left" | "right";
+  label?: string;
+  items: readonly ContextActionItem[];
+  onClose: () => void;
+  closing?: boolean;
+}) {
+  const [touch] = useState(isTouchPrimary);
+  useBackLayer(!closing, onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  const box = useMenuPlacement(ref, x, y, false, align);
+  useListMenuDismiss("[data-context-action-menu]", anchor, closing, onClose);
+
+  useLayoutEffect(() => {
+    if (!closing) ref.current?.querySelector("button")?.focus();
+  }, [closing]);
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={label}
+      data-context-action-menu={!closing || undefined}
+      data-closing={closing || undefined}
+      inert={closing}
+      style={{ top: box.top, left: box.left }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+          opener.focus({ preventScroll: true });
+          return;
+        }
+        menuKeyDown(ref, e);
+      }}
+      className={cn(MENU_CLASS, "z-[60] min-w-[168px]")}
+    >
+      {items.map((item) => {
+        const checkable = item.checked !== undefined;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role={checkable ? "menuitemcheckbox" : "menuitem"}
+            aria-checked={checkable ? item.checked : undefined}
+            data-menu-action={item.id}
+            onClick={() => {
+              item.onSelect();
+              closeMenu(opener, ref.current, onClose);
+            }}
+            className={cn(ROW_CLASS, item.danger && "text-danger", touch && "min-h-10")}
+          >
+            {item.icon}
+            <span className="flex-1 whitespace-nowrap">{item.label}</span>
+            {checkable && (
+              <span data-menu-check aria-hidden className="ml-2 flex size-4 shrink-0 items-center justify-center">
+                {item.checked && <Check size={15} className="text-accent-text" />}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>,
     document.body,
   );

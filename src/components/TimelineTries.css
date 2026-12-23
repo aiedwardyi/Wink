@@ -1,0 +1,119 @@
+/* The Timeline's Tries lane (look B): set only while the bot has tries, so a bot without any keeps TimelinePane.css alone. */
+
+/* All | This project, inside the search bar */
+.timeline-scope { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; padding: 2px; border-radius: 6px; background: var(--color-inset); }
+.timeline-scope button { height: 22px; padding: 0 7px; border-radius: 5px; color: var(--color-ink-secondary); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.timeline-scope button[aria-pressed="true"] { background: light-dark(var(--color-app), var(--color-card)); color: var(--color-ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .16); }
+
+/* the picks keep their ink and folds, drawn compact so they fit beside the tries */
+.timeline-pane[data-tries] .timeline-sheet { padding: 14px 14px 32px; }
+/* Center within the lane even when the sheet is narrower than the longest pick. */
+.timeline-pane[data-tries] :is(.timeline-detail, .timeline-left, .timeline-label, .timeline-options, .timeline-notes, .timeline-chips, .timeline-replaced) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.timeline-pane[data-tries] .timeline-old { max-width: calc(100% - 40px); }
+.timeline-pane[data-tries] .timeline-detail { flex-direction: column; align-items: center; gap: 8px; margin-bottom: 18px; }
+.timeline-pane[data-tries] .timeline-options { gap: 18px; margin-top: 32px; }
+.timeline-pane[data-tries] .timeline-option { min-width: 0; width: 70px; }
+.timeline-pane[data-tries] .timeline-option[data-won] { width: 88px; }
+.timeline-pane[data-tries] .timeline-option > .timeline-pic[data-text] { min-height: 40px; padding: 6px; font-size: 11.5px; }
+.timeline-pane[data-tries] .timeline-options[data-quoted] [data-won]:only-child > .timeline-pic[data-text] > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.timeline-pane[data-tries] .timeline-label { padding: 5px 10px; background: light-dark(var(--color-app), var(--color-card)); font-size: 12px; }
+.timeline-pane[data-tries] .timeline-notes { width: auto; margin-top: 6px; }
+.timeline-pane[data-tries] .timeline-note { padding: 6px 9px; border: 1px solid color-mix(in srgb, var(--color-hairline) 70%, transparent); background: light-dark(var(--color-app), var(--color-card)); }
+.timeline-pane[data-tries] .timeline-said q { font-size: 11.5px; line-height: 1.35; }
+.timeline-pane[data-tries] .timeline-chips { position: static; align-items: center; margin-top: 4px; translate: none; }
+.timeline-pane[data-tries] .timeline-replaced { padding: 2px 7px; font-size: 10.5px; }
+
+/* days: the name, then a rule across both lanes */
+.timeline-b-day { margin-bottom: 12px; }
+.timeline-b-day > .timeline-day { position: relative; z-index: 3; display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 8px; padding: 1px 0; }
+.timeline-b-day > .timeline-day::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--color-hairline) 60%, transparent); }
+
+/* desktop: Picks | Tries side by side; one grid for the whole sheet, so a wide pick widens its lane on every day alike */
+/* Leave room for Tries even when a wide pick enters the window at the largest fitted scale. */
+.timeline-pane[data-tries]:not([data-phone]) .timeline-sheet { display: grid; max-width: calc((100% - 4px) / 0.86); grid-template-columns: minmax(196px, max-content) 1px 284px; column-gap: 11px; align-content: start; }
+.timeline-pane[data-tries]:not([data-phone]) :is(.timeline-lane-head, .timeline-b-day, .timeline-lanes) { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.timeline-pane[data-tries]:not([data-phone]) .timeline-b-day > .timeline-day { grid-column: 1 / -1; }
+.timeline-lane-head { align-items: center; margin-bottom: 10px; padding-bottom: 7px; border-bottom: 1px solid color-mix(in srgb, var(--color-hairline) 80%, transparent); }
+.timeline-lane-title { display: flex; align-items: center; gap: 7px; color: var(--color-ink-secondary); font-size: 11.5px; font-weight: 600; letter-spacing: .01em; }
+.timeline-lane-title b { color: var(--color-ink); font-weight: 600; }
+.timeline-lane-count { padding: 1px 6px; border-radius: 999px; background: var(--color-raised); color: var(--color-ink-secondary); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.timeline-lane-rule { align-self: stretch; background: color-mix(in srgb, var(--color-hairline) 75%, transparent); }
+.timeline-lanes { align-items: start; }
+.timeline-lane-picks { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.timeline-lane-tries { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+.timeline-pane[data-tries]:not([data-phone]) .timeline-canvas { container: timeline / inline-size; }
+@container timeline (width < 370px) {
+  .timeline-lane-head { padding-top: 20px; }
+}
+@container timeline (width < 461px) {
+  .timeline-pane[data-tries]:not([data-phone]) .timeline-sheet { width: calc((100% - 4px) / 0.86); grid-template-columns: 196px 1px minmax(0, 1fr); }
+}
+/* Below 520px at the fitted zoom, three options have less than their usual 264px. */
+@container timeline (width < 520px) {
+  .timeline-options:has(> :nth-child(3):last-child):has([data-text]) {
+    .timeline-option:has(> .timeline-caption) { flex-shrink: 2; }
+    .timeline-pic[data-text] { padding: 3px 2px; }
+  }
+}
+
+/* one problem's card */
+.try-card { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--color-hairline) 88%, transparent); border-radius: 9px; background: light-dark(var(--color-app), var(--color-card)); box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .22)); text-align: left; }
+.try-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.try-card-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-ink); font-size: 12px; font-weight: 600; line-height: 1.25; }
+.try-card-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.try-card-title > svg, .timeline-try-kind { flex-shrink: 0; color: var(--color-ink-secondary); }
+/* a plan step is a sentence, not a command: two lines of it, and one of what it got */
+.try-card[data-kind="step"] .try-card-title > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+.try-card[data-kind="step"] .try-card-exp-got strong { overflow: hidden; text-overflow: ellipsis; }
+.try-card-side { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; }
+
+/* HIT / MISS / NO READING */
+.try-chip { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; line-height: 1.45; white-space: nowrap; }
+.try-chip::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.try-chip[data-verdict="HIT"] { border: 1px solid color-mix(in srgb, var(--color-success) 38%, transparent); background: color-mix(in srgb, var(--color-success) 15%, transparent); color: var(--color-success); }
+.try-chip[data-verdict="MISS"] { border: 1px solid color-mix(in srgb, var(--color-danger) 36%, transparent); background: color-mix(in srgb, var(--color-danger) 14%, transparent); color: var(--color-danger); }
+.try-chip[data-verdict="NO-READING"] { border: 1px dashed color-mix(in srgb, var(--color-warning) 45%, transparent); background: color-mix(in srgb, var(--color-warning) 13%, transparent); color: var(--color-warning); }
+.try-chip[data-verdict="NO-READING"]::before { border: 1.5px solid currentColor; background: transparent; }
+
+/* expected -> got */
+.try-card-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.try-card-exp-got { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-ink-secondary); white-space: nowrap; }
+.try-card-exp-got strong { color: var(--color-ink); font-weight: 600; }
+:is(.try-card-exp-got strong, .try-step-got)[data-verdict="HIT"] { color: var(--color-success); font-weight: 600; }
+.try-card-exp-got strong[data-verdict="MISS"] { color: var(--color-danger); }
+.try-card-exp-got strong[data-verdict="NO-READING"] { color: var(--color-warning); }
+
+/* every try of one problem, #1 first; a counted reading gets a small bar */
+.try-steps { display: flex; flex-direction: column; gap: 3px; margin-top: 1px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--color-hairline) 60%, transparent); }
+.try-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) 28px auto auto; align-items: center; gap: 4px; padding: 2px 3px; border-radius: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.try-step[data-latest] { background: color-mix(in srgb, var(--color-success) 7%, transparent); }
+.try-step-num { color: var(--color-ink-secondary); font-size: 10px; font-weight: 600; }
+.try-step-file { overflow: hidden; color: var(--color-ink-secondary); font-family: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.try-step-bar { height: 5px; overflow: hidden; border-radius: 99px; background: var(--color-inset); }
+.try-step-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--color-danger); opacity: .85; }
+.try-step-bar > i[data-verdict="HIT"] { background: var(--color-success); opacity: .32; }
+.try-step-got { color: var(--color-ink); font-weight: 500; white-space: nowrap; }
+.try-step .try-chip { padding: 0 5px; font-size: 9px; }
+
+.try-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--color-ink-secondary); font-size: 10.5px; line-height: 1.25; }
+.try-card-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container timeline (width < 461px) {
+  .try-card-foot > span:first-child { white-space: normal; overflow-wrap: anywhere; }
+}
+.try-card-foot code { color: var(--color-ink); font-family: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; font-size: 10px; opacity: .8; }
+.try-card-link { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; color: var(--color-ink-secondary); font-size: 10.5px; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { a.try-card-link:hover { color: var(--color-ink); } }
+.try-proj-tag { padding: 0 5px; border: 1px solid color-mix(in srgb, var(--color-hairline) 75%, transparent); border-radius: 4px; background: var(--color-inset); color: var(--color-ink-secondary); font-size: 10px; font-weight: 500; }
+
+/* phone: the lane tabs under the search bar, and each day's picks then tries, stacked */
+.timeline-b-tabs { position: absolute; top: 46px; right: 8px; left: 8px; z-index: 3; margin: 0; border: 1px solid color-mix(in srgb, var(--color-hairline) 70%, transparent); }
+.timeline-pane[data-tries][data-phone] > .show-media-empty:not(:only-child) { padding-top: 92px; }
+.timeline-pane[data-tries][data-phone] .timeline-hint[data-end="oldest"] { top: 82px; }
+.timeline-pane[data-tries][data-phone] .timeline-sheet { width: 100%; padding: 10px 12px 36px; }
+.timeline-pane[data-tries][data-phone] .timeline-lanes { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.timeline-pane[data-tries][data-phone] .timeline-lane-tries { width: 100%; padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--color-accent) 42%, var(--color-hairline)); }
+.timeline-pane[data-tries][data-phone] .timeline-detail { margin-bottom: 14px; }
+.timeline-pane[data-tries][data-phone] .timeline-options { gap: 16px; margin-top: 26px; }
+.timeline-pane[data-tries][data-phone] .timeline-option > .timeline-pic[data-text] { min-height: 34px; padding: 5px 6px; }
+.timeline-sublane-tag { margin-bottom: -2px; color: var(--color-ink-secondary); font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }

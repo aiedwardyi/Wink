@@ -5,7 +5,6 @@ import { usePresence } from "@/lib/use-presence";
 import { api, useStore } from "@/state/store";
 import { newerRelease } from "../../shared/release-order";
 import { useChatPreview } from "@/lib/chat-preview";
-import type { SceneId } from "./ChatScene";
 import { LazyView } from "./LazyView";
 
 const WhatsNewCard = lazyView(() => import("./WhatsNewCard"));
@@ -34,28 +33,15 @@ let recheck: ReturnType<typeof setTimeout> | undefined;
 // An offline PC never lists Drive, so "not listed yet" holds the notes only this long.
 const UNLISTED_MS = 60_000;
 let unlisted = 0;
-// The picked animated theme whose one-time row is up, behind any release card, shown or held. It is recorded once it
-// showed and its scene played, or on its X; `taught` is what this PC already recorded, unknown until the server answers.
-let theme: SceneId | null = null;
-let themePlayed = false;
-let themeSaved = false;
-let taught: string[] | undefined;
-const themeRow = () => (theme && taught && !held && !taught.includes(theme) ? theme : null);
 const slots = new Map<symbol, { hidden: boolean; last?: string; thread?: string }>();
 const owner = () => [...slots].find(([, slot]) => !slot.hidden)?.[0];
 const listeners = new Set<() => void>();
-const saveTheme = () => {
-  if (!theme || themeSaved) return;
-  themeSaved = true;
-  void api("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ theme }) }).catch(() => {});
-};
 const notify = () => {
   const at = owner();
-  if ((release || themeRow()) && anchor === undefined && at) {
+  if (release && anchor === undefined && at) {
     anchor = slots.get(at)!.last ?? null;
-    if (release && anchor) void api("/api/whats-new/anchor", { method: "POST", body: JSON.stringify({ release, id: anchor }) }).catch(() => {});
+    if (anchor) void api("/api/whats-new/anchor", { method: "POST", body: JSON.stringify({ release, id: anchor }) }).catch(() => {});
   }
-  if (!release && themeRow() && at && themePlayed) saveTheme();
   listeners.forEach((listener) => listener());
   settle();
 };
@@ -88,23 +74,6 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener);
 };
 
-/** A pick offers its theme's row; null takes it back. */
-export function offerThemeRow(next: SceneId | null) {
-  if (next === theme) return;
-  if (!release && themeRow()) anchor = undefined;
-  if (theme && themeSaved) taught?.push(theme);
-  theme = next;
-  themePlayed = themeSaved = false;
-  notify();
-}
-
-/** The scene ran in a visible chat. */
-export function scenePlayed(scene: SceneId) {
-  if (scene !== theme || themePlayed) return;
-  themePlayed = true;
-  notify();
-}
-
 export const useWhatsNewAnchor = () => useSyncExternalStore(subscribe, () => anchor, () => undefined);
 
 export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolean; last?: string; thread?: string }) {
@@ -124,17 +93,13 @@ export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolea
     notify();
   }, [me, hidden, last, thread, preview]);
   const mine = useSyncExternalStore(subscribe, () => (owner() === me ? release : null), () => null);
-  const mineRow = useSyncExternalStore(subscribe, () => (owner() === me && !release ? themeRow() : null), () => null);
   const shown = usePresence(mine);
-  const row = usePresence(mineRow);
   useEffect(() => {
     if (preview || !state.hydrated) return;
     const timer = setTimeout(() => {
-      let themes: string[] | undefined;
       // The notes stay out of the startup bundle: they load only when an update may have some to show.
       const ask = (asked ??= api("/api/whats-new")
-        .then(async (body: { release?: string | null; seen?: string | null; anchor?: { release: string; id: string }; themes?: string[] }) => {
-          themes = Array.isArray(body.themes) ? body.themes : [];
+        .then(async (body: { release?: string | null; seen?: string | null; anchor?: { release: string; id: string } }) => {
           const acked = pendingAck();
           const behind = acked !== null && (!body.seen || newerRelease(acked, body.seen));
           if (behind) acknowledge(acked);
@@ -151,8 +116,6 @@ export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolea
           if (next.anchor === undefined) held = next.release;
           else release = next.release;
         }
-        // in the same step as the answer's notes, so a row picked early cannot show or be recorded ahead of them
-        taught ??= themes;
         notify();
       });
     }, ASK_AFTER_MS);
@@ -165,24 +128,10 @@ export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolea
     anchor = undefined;
     notify();
   }, []);
-  const closeRow = useCallback(() => {
-    saveTheme();
-    if (theme) taught?.push(theme);
-    theme = null;
-    anchor = undefined;
-    notify();
-  }, []);
-  if (shown.mounted && shown.value && (mine || !release)) {
-    return (
-      <LazyView>
-        <WhatsNewCard release={shown.value} closing={shown.closing} onClose={close} />
-      </LazyView>
-    );
-  }
-  if (!row.mounted || !row.value || release || (!mineRow && themeRow())) return null;
+  if (!shown.mounted || !shown.value || (!mine && release)) return null;
   return (
     <LazyView>
-      <WhatsNewCard theme={row.value} closing={row.closing} onClose={closeRow} />
+      <WhatsNewCard release={shown.value} closing={shown.closing} onClose={close} />
     </LazyView>
   );
 }
