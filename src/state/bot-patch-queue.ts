@@ -24,7 +24,6 @@ export type BotUpdatePatch = Partial<
     | "pinned"
     | "hidden"
     | "section"
-    | "rank"
     | "pinnedMessageId"
     | "chiefOfStaff"
     | "approvePeerComms"
@@ -83,28 +82,12 @@ export interface BotPatchQueue {
 
 const hasFields = (patch: BotUpdatePatch): boolean => Object.keys(patch).length > 0;
 
-/** A drag has no server-normalized profile fields to fold back. */
-export const isRankMove = (patch: { rank?: string }): boolean =>
-  !!patch.rank && Object.keys(patch).every((field) => field === "rank" || field === "section");
-
 /** What may fold back into renderer bot state: everything except the consent
  * flag, which is wire-only. One strip point covers both overlay paths. */
 const stateOverlay = (patch: BotUpdatePatch): BotUpdatePatch => {
   const { acknowledgeLocalAuto: _ack, ...fields } = patch;
   return fields;
 };
-
-/** The server's record of one bot, read again after a failed save. It asks for no messages, so it drops the empty page: that would replace the open chat. */
-export async function readBot(
-  read: (path: string, init: { signal: AbortSignal }) => Promise<{ bots: BotAnnouncement[] }>,
-  botId: string,
-  signal: AbortSignal,
-): Promise<BotAnnouncement | null> {
-  const found = (await read("/api/bots?messages=0", { signal })).bots.find((candidate) => candidate.id === botId);
-  if (!found) return null;
-  const { messages: _messages, hasMore: _hasMore, ...bot } = found;
-  return bot;
-}
 
 /**
  * A per-bot mutation lane: edits debounce together, requests never overtake
@@ -136,8 +119,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       const bot = await options.send(entry.botId, patch, controller.signal);
       if (disposed || entry.cancelled) return;
       entry.fallback = bot;
-      // A drag reply can predate a newer live row.
-      if (!isRankMove(patch)) options.onAuthoritative(bot, stateOverlay(entry.pending));
+      options.onAuthoritative(bot, stateOverlay(entry.pending));
       setDescriptionSaveStatus(entry.botId, patch, "saved", entry.pending);
     } catch (caught) {
       if (!disposed && !entry.cancelled) {
@@ -195,7 +177,6 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         idleWaiters: [],
       };
       entries.set(botId, entry);
-      if (patch.section !== undefined && !patch.rank) delete entry.pending.rank;
       entry.pending = { ...entry.pending, ...patch };
       if (onError) entry.pendingErrors.push(onError);
       schedule(entry);
@@ -217,9 +198,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
 
     overlayFor(botId) {
       const entry = entries.get(botId);
-      if (!entry) return {};
-      // Once sent, live ranks win. Keep any later debounced drop on top.
-      return stateOverlay(isRankMove(entry.inFlight) ? entry.pending : { ...entry.inFlight, ...entry.pending });
+      return entry ? stateOverlay({ ...entry.inFlight, ...entry.pending }) : {};
     },
 
     cancel(botId) {

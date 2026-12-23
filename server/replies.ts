@@ -5,6 +5,7 @@ import {
   reactedRows,
   type ReactionMessage,
 } from "../shared/reactions.ts";
+import { answerPrefix, isAskUserCard, webhookWork } from "../shared/open-question.ts";
 import type { Message } from "./store.ts";
 import { mutableWorkerPath } from "./thread-cache.ts";
 
@@ -40,31 +41,8 @@ type Line = { role?: string; author?: { kind: string; owner?: string }; from?: u
 /** Room words from anyone but the host: a teammate, or a teammate's own bot. */
 const typedByGuest = (author?: { kind: string; owner?: string }) => author?.kind === "person" || (author?.kind === "bot" && author.owner !== undefined);
 
-/** Words the host typed: never a teammate's, a bot's, a bot's mail or a summary. */
-export const typedByHost = (line: Line) => (line.author ? line.author.kind === "host" : line.role === "user" && !line.from && !line.comm && !line.guest);
-
-/** Keep a proposal with the response to it. Quoting the exchange does not mark it as accepted. */
-export function planExchanges<T extends { role: string; text?: string }>(lines: T[]): Set<T> {
-  const keep = new Set<T>();
-  let proposal = false;
-  let lastReply: T | undefined;
-  for (const line of lines) {
-    const text = line.text ?? "";
-    const plan = /\b(?:plan|decisions?|open asks?)\b|^[ \t]*1[.)] .+\r?\n[ \t]*2[.)] /im.test(text);
-    if (line.role === "user") {
-      const accepted = /^(?:agreed|approved|let['’]s do (?:it|that)|go (?:ahead|with)|yes[, ]+do (?:it|that))\b/i.test(text.trimStart());
-      if (accepted && lastReply && !proposal) keep.add(lastReply);
-      if (proposal || plan || accepted) keep.add(line);
-      proposal = false;
-      lastReply = undefined;
-    } else {
-      if (plan) keep.add(line);
-      proposal ||= plan;
-      lastReply = line;
-    }
-  }
-  return keep;
-}
+/** Words the host typed: never a teammate's, a bot's, a bot's mail, a summary or an outside event's. */
+export const typedByHost = (line: Line) => !webhookWork(line) && (line.author ? line.author.kind === "host" : line.role === "user" && !line.from && !line.comm && !line.guest);
 
 // Claude attaches the file an "@" starting a word names, and grok 1.0.92 the one after an "@" at the start, after a space,
 // a zero-width space or any of : , - / = \, with no ask; a zero-width space right after every "@" names no file in either
@@ -172,9 +150,26 @@ function reactionIdsAlreadyInTranscript(
   return ids;
 }
 
+// A held answer can become an older-card answer between the tap and the write.
+export function linkedAnswerText(messages: readonly Message[], end: number, cardId: string, text: string): string {
+  let newer = false;
+  for (let i = end - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (!isAskUserCard(row)) continue;
+    if (row.id === cardId) {
+      if (!newer) return text;
+      const prefix = answerPrefix(row);
+      return text.startsWith(prefix) ? text : prefix + text;
+    }
+    newer = true;
+  }
+  return text;
+}
+
 type UserTurnOpts = {
   replyTo?: Message;
-  messages: readonly ReactionMessage[];
+  messages: readonly Message[];
+  userMessage?: Message | null;
   userName?: string;
   replayedTranscript?: readonly { text: string }[];
   delivered?: readonly string[];
@@ -205,6 +200,10 @@ function readReactionOpts(opts: UserTurnOpts) {
  */
 export function composeUserTurnPrompt(text: string, opts: UserTurnOpts): string {
   const userName = opts.userName ?? "User";
+  const { messages, userMessage = messages.at(-1) } = opts;
+  if (userMessage?.answersCard && userMessage.text === text) {
+    text = linkedAnswerText(messages, messages.length, userMessage.answersCard, text);
+  }
   return promptWithReactions(
     promptWithReply(text, opts.replyTo, userName),
     opts.messages,

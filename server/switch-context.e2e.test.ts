@@ -295,7 +295,7 @@ describe("provider switch replay", () => {
     }
     const calls = log<{ calls: CodexCall[] }>(codexDump)?.calls ?? [];
     const index = calls.findLastIndex(({ method, params }) => method === "turn/start" && params.input?.[0]?.text?.includes(marker) &&
-      !params.input?.[0]?.text?.includes("Create a provider-neutral durable summary"));
+      !params.input?.[0]?.text?.endsWith("\n</new_history>"));
     if (index < 0) return;
     const { params } = calls[index]!;
     const previous = calls.slice(0, index).findLast((call) => ["thread/inject_items", "turn/start"].includes(call.method) && call.params.threadId === params.threadId);

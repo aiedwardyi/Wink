@@ -26,11 +26,17 @@ export function roomRetry<T extends { id: string; name: string; hidden?: boolean
   if (last.tool?.setup && !options?.allowSetup) return null;
   if (!last.from?.botId) return null;
 
-  const lastUser = [...messages].reverse().find((m) => m.role === "user" && m.kind === "text" && Boolean(m.text?.trim()));
-  if (!lastUser?.text) return null;
+  const linked = last.turnLineId ? messages.findLast((row) => row.id === last.turnLineId) : undefined;
+  // Older handoffs can point at a completed human turn instead of the newer post.
+  const request = linked?.role === "bot" ? linked : messages.findLast((row) =>
+    row.kind === "text" && row.text?.trim() && (!row.turnLineId || (row.turnEnd && row.askEnd !== "failed") || row.role === "user"));
+  if (request?.kind !== "text" || !request.text?.trim()) return null;
+  const post = request.role === "bot";
+  if (post && (!request.from || request.from.botId === last.from.botId || request.turnEnd || request.turnLineId)) return null;
+  if (!post && last.turnLineId && last.turnLineId !== request.id) return null;
 
-  let responders = roomRespondersForComposer(lastUser.text, members, group);
-  if (!responders.length && group.dm) {
+  let responders = roomRespondersForComposer(request.text, members, post ? { defaultResponder: { kind: "mentions" } } : group);
+  if (!responders.length && group.dm && !post) {
     const availableMembers = members.filter((member) => !member.hidden);
     const lastSpeakerId = [...messages]
       .reverse()
@@ -42,8 +48,8 @@ export function roomRetry<T extends { id: string; name: string; hidden?: boolean
 
   return {
     messageId: last.id,
-    text: lastUser.text,
-    replyToId: lastUser.replyToId,
+    text: request.text,
+    replyToId: request.replyToId,
     threadId,
   };
 }

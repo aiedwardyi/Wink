@@ -77,6 +77,34 @@ describe("board posts", () => {
     expect(board.search({ query: "npm fails somewhere else entirely", solvedOnly: true, minShare: 0.6 })).toEqual([]);
   });
 
+  it("shows the best match first, whichever project it comes from", () => {
+    const { board } = home("pc-a");
+    const answer = board.post({ author_bot_id: "scout", kind: "fix", project_id: "site", title: "rsync exits 23 on a locked sprocket file", body: "rsync exits 23, partial transfer, sprocket file locked", fix: "Close the editor first.", source_ref: "a" });
+    for (let i = 0; i < 6; i++) board.post({ author_bot_id: "mender", kind: "fix", project_id: "wink", title: `Windows file note ${i}`, body: "a file on Windows", fix: "Save it again.", source_ref: `b${i}` });
+    expect(board.search({ query: "rsync partial transfer, file locked", projectId: "wink" })[0]!.id).toBe(answer.id);
+  });
+
+  it("a rare word counts for more than one every post has", () => {
+    const { board } = home("pc-a");
+    const answer = board.post({ author_bot_id: "scout", kind: "fix", title: "Windows paging", body: "paging limit", fix: "Raise the limit.", source_ref: "a" });
+    for (let i = 0; i < 6; i++) board.post({ author_bot_id: "scout", kind: "fix", title: `Windows error in a file ${i}`, body: "an error in a file", fix: "Save it again.", source_ref: `b${i}` });
+    expect(board.search({ query: "error file paging" })[0]!.id).toBe(answer.id);
+  });
+
+  it("finds a post by its error number", () => {
+    const { board } = home("pc-a");
+    const answer = board.post({ author_bot_id: "scout", kind: "fix", title: "WinError 145 after a passing test", body: "WinError 145 on cleanup", fix: "Close the handle.", source_ref: "a" });
+    const other = board.post({ author_bot_id: "scout", kind: "fix", title: "WinError 32 on rename", body: "WinError 32 on rename", fix: "Wait for the writer.", source_ref: "b" });
+    expect(board.search({ query: "WinError 145" }).map((post) => post.id)).toEqual([answer.id, other.id]);
+    expect(board.search({ query: "145" }).map((post) => post.id)).toEqual([answer.id]);
+  });
+
+  it("a time or a date never sinks the share a held question needs", () => {
+    const { board } = home("pc-a");
+    const post = board.post({ author_bot_id: "scout", kind: "fix", title: "relay socket refused", body: "relay socket refused", fix: "Restart the relay.", source_ref: "a" });
+    expect(board.search({ query: "relay socket refused at 16:45 on 2026-12-14", minShare: 0.6 }).map((each) => each.id)).toEqual([post.id]);
+  });
+
   it("merges two copies: newer edit leads, solved stays solved, helped bots add up", () => {
     const base = { id: "p" + "0".repeat(24), parent_id: null, author_bot_id: "a", project_id: "", kind: "stuck", title: "t", body: "b", error_sig: "", status: "open", fix: "", source_ref: "s", helped_bot_ids: ["b1"], created_at: 5, updated_at: 10, pc_id: "pc-a" } satisfies BoardPost;
     const solved = { ...base, status: "solved" as const, fix: "do x", helped_bot_ids: [], updated_at: 20, pc_id: "pc-b" };

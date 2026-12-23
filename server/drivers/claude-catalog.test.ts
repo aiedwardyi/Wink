@@ -14,7 +14,7 @@ afterEach(() => {
 describe("readClaudeModelCatalog", () => {
   it("offers Fable 5.2 first with a 1M window", () => {
     expect(STATIC_CLAUDE_MODELS.options[0]).toEqual({ id: "claude-fable-5-2", label: "Claude Fable 5.2", contextWindow: 1_000_000 });
-    expect(STATIC_CLAUDE_MODELS.default).toBe("claude-sonnet-5-5");
+    expect(STATIC_CLAUDE_MODELS.default).toBe("claude-sonnet-5-6");
   });
 
   it("returns the official catalog, including Fable 5.1, when settings are missing", () => {
@@ -48,13 +48,13 @@ describe("readClaudeModelCatalog", () => {
       join(dir, "settings.json"),
       JSON.stringify({
         model: "claude-sonnet-5",
-        availableModels: [{ id: "my-local-opus", name: "Local Opus" }],
+        availableModels: ["claude-opus-5-5", "claude-sonnet-5-5", { id: "my-local-opus", name: "Local Opus" }],
         env: { ANTHROPIC_MODEL: "hosted-qwen" },
       }),
     );
 
     expect(readClaudeModelCatalog({ HOME: home })).toEqual({
-      default: "claude-sonnet-5-5",
+      default: "claude-sonnet-5-6",
       options: [
         ...STATIC_CLAUDE_MODELS.options,
         { id: "my-local-opus", label: "Local Opus", custom: true },

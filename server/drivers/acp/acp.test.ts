@@ -16,12 +16,13 @@ import { PassThrough, Writable } from "node:stream";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../../config.ts";
-import type { PrepareTurn, ProviderDriver, ProviderInstance, SendTurnInput } from "../../contracts.ts";
+import type { PrepareTurn, ProviderDriver, ProviderInstance, RuntimeEvent, SendTurnInput } from "../../contracts.ts";
 import { applyPicks, currentPicks, picksBlock, type PickChange } from "../../picks.ts";
 import { createQuietEnd } from "../../quiet-end.ts";
+import { createQuietTurns } from "../../quiet-turn.ts";
 import type { Message } from "../../store.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
-import { createAcpDriver, probeCliVersion, skipSubscriptionAuthForLocalInject, wslSessionPaths, type AcpSupport } from "./core.ts";
+import { acpChildEnv, createAcpDriver, probeCliVersion, skipSubscriptionAuthForLocalInject, wslSessionPaths, type AcpSupport } from "./core.ts";
 import { toWslPath } from "../../env-path.ts";
 import { GrokAgentDriver, grokSupport } from "./grok.ts";
 import { MuseAgentDriver } from "./muse.ts";
@@ -37,6 +38,7 @@ const temps = createTempDirs();
 afterAll(() => temps.remove());
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
 
 const acceleratedWarmPool = (ttlMs: number) => {
   let now = 0;
@@ -632,6 +634,26 @@ describe("Grok warm leases (recorded transport)", () => {
     ]);
   });
 
+  it("an AI update under a starting turn lets it finish on the old process without a sign-in change", async () => {
+    held.add("0:initialize");
+    held.add("1:initialize");
+    await start();
+    const preparing = instance.prepare!(shape());
+    await drain();
+    const sending = instance.adapter.sendTurn({ ...shape(), text: "OK" });
+    await drain();
+    const release = pool.update("grokAgent", "CLI update");
+    peers[1].pending.get("initialize")!();
+    await drain();
+    await Promise.all([preparing, sending]);
+    release();
+    expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+    expect(prompts()).toHaveLength(1);
+    expect(pool.stats().idle).toBe(0);
+    expect(peers.every((peer) => peer.child.killed)).toBe(true);
+  });
+
   it.each([
     { change: "a token refresh", user: "one", moved: false },
     { change: "another account", user: "two", moved: true },
@@ -758,6 +780,17 @@ describe("Grok warm leases (recorded transport)", () => {
     expect(prompts()).toHaveLength(2);
   });
 
+  it("keeps a pipe error after Stop out of the turn", async () => {
+    held.add("0:session/prompt");
+    await start();
+    await send();
+    await instance.adapter.interruptTurn(shape().threadId);
+    peers[0].child.stdin.emit("error", new Error("write EPIPE"));
+    await drain();
+    expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
+  });
+
   it("Stop during billing readiness cannot run the canceled prompt", async () => {
     held.add("0:_x.ai/billing");
     await start();
@@ -767,7 +800,7 @@ describe("Grok warm leases (recorded transport)", () => {
     await drain();
     expect(pool.stats().reserved).toBe(0);
     expect(peers[0].child.killed).toBe(true);
-    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", stopReason: "cancelled" });
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
     peers[0].pending.get("_x.ai/billing")!();
     await drain();
     expect(prompts()).toHaveLength(1);
@@ -994,6 +1027,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     delete process.env.FAKE_ACP_LATE_TEXT;
     delete process.env.FAKE_ACP_BILLING_DELAY_MS;
     delete process.env.FAKE_ACP_BILLING_END;
+    delete process.env.FAKE_ACP_RETRY_METHOD;
     delete process.env.FAKE_ACP_BILLING_PERCENT;
     await removeTempDir(scratch);
   });
@@ -1218,7 +1252,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta" || e.type === "turn.started");
     await instance.adapter.interruptTurn("t-cancel");
     const done1 = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t1.turnId, 15_000);
-    expect(["cancelled", "exit_before_result"]).toContain((done1 as any).stopReason);
+    expect(done1).toMatchObject({ ok: false, stopReason: "interrupted" });
     process.env.FAKE_ACP_MODE = "happy";
     const t2 = await instance.adapter.sendTurn({ threadId: "t-cancel", text: "after" });
     const done2 = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t2.turnId);
@@ -1234,7 +1268,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     await waitForRpc((m) => m.includes("_x.ai/billing"));
     await instance.adapter.interruptTurn("t-bill-cancel");
     const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t1.turnId);
-    expect(done).toMatchObject({ stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(rpcMethods().filter((m) => m === "session/prompt")).toHaveLength(1);
   });
 
@@ -1606,6 +1640,7 @@ describe("ACP turns (fake CLI)", () => {
     delete process.env.FAKE_ACP_PERMISSION_KINDS;
     delete process.env.FAKE_ACP_BILLING_PERCENT;
     delete process.env.FAKE_ACP_BILLING_END;
+    delete process.env.FAKE_ACP_RETRY_METHOD;
     for (const name of FOREIGN_CREDENTIALS) delete process.env[name];
     recorder?.stop();
     await instance?.dispose();
@@ -2167,6 +2202,7 @@ describe("ACP turns (fake CLI)", () => {
     const err = recorder.events.find((e) => e.type === "runtime.error")!;
     expect(err).toMatchObject({ usageLimit: { resetsAt: null } });
     expect(err.setup).toBeUndefined();
+    expect(err.planSpent).toBeUndefined();
   });
 
   /** The harder half: the rejection says only "Internal error". The account's
@@ -2180,7 +2216,7 @@ describe("ACP turns (fake CLI)", () => {
     await instance.adapter.sendTurn({ threadId: "t-usage-silent", text: "go" });
     await recorder.until((e) => e.type === "turn.completed");
     const err = recorder.events.find((e) => e.type === "runtime.error")!;
-    expect(err).toMatchObject({ usageLimit: { resetsAt: Date.parse(end) } });
+    expect(err).toMatchObject({ usageLimit: { resetsAt: Date.parse(end) }, planSpent: true });
   });
 
   /** The billing probe is awaited, so the child can die inside it. Whoever
@@ -2354,22 +2390,22 @@ describe("ACP turns (fake CLI)", () => {
     expect(done).toMatchObject({ ok: true });
   });
 
-  it("interrupt settles a hung turn as cancelled", async () => {
+  it("Stop settles a hung turn as interrupted", async () => {
     await create(GrokAgentDriver, "hang");
     await instance.adapter.sendTurn({ threadId: "t-int", text: "go" });
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ type: "turn.completed" });
+    expect(done).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
   });
 
-  it("settles a Stop before the session exists as cancelled with no error chip", async () => {
+  it("settles a Stop before the session exists as interrupted with no error chip", async () => {
     await create(GrokAgentDriver, "initialize-hang");
     await instance.adapter.sendTurn({ threadId: "t-stop-startup", text: "go" });
     await recorder.until((e) => e.type === "turn.started");
     await instance.adapter.interruptTurn("t-stop-startup");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toHaveLength(0);
   });
 
@@ -2407,7 +2443,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-stop-category");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toHaveLength(0);
   });
 
@@ -2426,6 +2462,84 @@ describe("ACP turns (fake CLI)", () => {
       const next = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "hello" });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true, stopReason: null });
     }
+  });
+
+  it("unwraps Grok use_tool only for agents tools and resolves catalog tools inside it", async () => {
+    await create(GrokAgentDriver, "use-tool-unwrap");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-use-tool", text: "go" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    const titles = recorder.events
+      .filter((e): e is Extract<RuntimeEvent, { type: "item.started" }> => e.type === "item.started" && e.itemType === "tool")
+      .map((e) => e.title);
+    expect(titles).toEqual([
+      "agents__no_reply_needed",
+      "agents__update_task_state",
+      "agents__generate_image",
+      "agents__call_wink_tool",
+      "use_tool",
+      "use_tool",
+    ]);
+  });
+
+  it("ends a woken Grok turn cleanly when no_reply_needed is wrapped in use_tool and mutes stray text", async () => {
+    await create(GrokAgentDriver, "quiet-use-tool");
+    const quietTurnText = createQuietTurns(() => []);
+    const quietEnd = createQuietEnd(() => [], () => instance.adapter);
+    const visible: RuntimeEvent[] = [];
+    instance.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-use-tool", text: "wake" });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(done).toMatchObject({ ok: true, stopReason: null });
+    expect(recorder.events.filter((e) => e.type === "item.started" && e.title === "agents__no_reply_needed")).toHaveLength(1);
+    expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+    expect(visible.filter((e) => e.type === "content.delta" || (e.type === "item.completed" && e.itemType === "assistant_text"))).toEqual([]);
+    const next = await instance.adapter.sendTurn({ threadId: "t-quiet-use-tool", text: "hello" });
+    await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true, stopReason: null });
+  });
+
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"] as const)(
+    "settles a user-typed Grok turn quietly when empty_response retries follow no_reply_needed (%s)",
+    async (method) => {
+      process.env.FAKE_ACP_RETRY_METHOD = method;
+      await create(GrokAgentDriver, "quiet-empty-retry");
+      const typed = [{ id: "m1", role: "user", kind: "text", text: "run silently", at: Number.MAX_SAFE_INTEGER }] as unknown as Message[];
+      instance.adapter.onEvent(createQuietEnd(() => typed, () => instance.adapter));
+      const { turnId } = await instance.adapter.sendTurn({ threadId: `t-empty-${method}`, text: "quiet" });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(done).toMatchObject({ ok: true, stopReason: null });
+      expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+      expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["no quiet tool called", "plain"],
+    ["a later tool ran after no_reply_needed", "quiet then-tool"],
+    ["assistant text followed no_reply_needed", "quiet then-text"],
+    ["the retry is not empty_response", "quiet rate-limit"],
+  ] as const)("does not cancel Grok retry_state as a quiet end when %s", async (_label, prompt) => {
+    await create(GrokAgentDriver, "quiet-empty-retry");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: `t-retry-keep-${prompt}`, text: prompt });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(done).toMatchObject({ ok: true, stopReason: null });
+    expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("recovered") }),
+    );
+  });
+
+  it("sets GROK_FOLLOW_UP_BEHAVIOR=steer in Grok child env", async () => {
+    const env = acpChildEnv(grokSupport, { cli: "grok", fullAuto: false }, { PATH: "/bin", GROK_FOLLOW_UP_BEHAVIOR: "queue" });
+    expect(env.GROK_FOLLOW_UP_BEHAVIOR).toBe("steer");
+    await create(GrokAgentDriver);
+    const dump = join(scratch, "grok-env.json");
+    process.env.FAKE_ACP_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-grok-env", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).env.GROK_FOLLOW_UP_BEHAVIOR).toBe("steer");
   });
 
   it("an exit before result becomes runtime.error + failed turn", async () => {
@@ -2605,7 +2719,7 @@ describe("ACP turns (fake CLI)", () => {
       expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
       await instance.adapter.interruptTurn("t-billing-order");
     }
-    expect(await recorder.until((e) => e.type === "turn.completed", 2_000)).toMatchObject({ ok: true });
+    expect(await recorder.until((e) => e.type === "turn.completed", 2_000)).toMatchObject(mode === "billing-hang" ? { ok: false, stopReason: "interrupted" } : { ok: true });
     const methods: string[] = JSON.parse(readFileSync(dump, "utf8"));
     expect(methods.indexOf("_x.ai/billing")).toBeGreaterThan(methods.indexOf("session/prompt.result"));
     expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
@@ -2660,7 +2774,7 @@ describe("ACP turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(without, "utf8")).argv).not.toContain("--reasoning-effort");
   });
 
-  it("declares Max for Muse and keeps serve argv flag-free", async () => {
+  it("declares Max for Muse and disables implicit Contributor", async () => {
     process.env.META_API_KEY = "meta-key";
     await create(MuseAgentDriver);
     expect(instance.adapter.capabilities.effortLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
@@ -2671,14 +2785,14 @@ describe("ACP turns (fake CLI)", () => {
       process.env.FAKE_ACP_DUMP = dump;
       await instance.adapter.sendTurn({ threadId: "t-muse-max", text: "hi", model, effort: "max" });
       await recorder.until((e) => e.type === "turn.completed");
-      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(["serve"]);
+      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(["serve", "--contributor-mode", "off"]);
     }
     const keptDump = join(scratch, "muse-xhigh.json");
     await create(MuseAgentDriver);
     process.env.FAKE_ACP_DUMP = keptDump;
     await instance.adapter.sendTurn({ threadId: "t-muse-xhigh", text: "hi", model: "muse-spark-1.3", effort: "xhigh" });
     await recorder.until((e) => e.type === "turn.completed");
-    expect(JSON.parse(readFileSync(keptDump, "utf8")).argv).toEqual(["serve"]);
+    expect(JSON.parse(readFileSync(keptDump, "utf8")).argv).toEqual(["serve", "--contributor-mode", "off"]);
   });
 
   it("puts Grok -m after agent so ACP stdio binds the local slug", async () => {
@@ -3291,8 +3405,27 @@ describe("ACP snapshot", () => {
       config: { cli: "definitely-not-a-real-grok-binary", fullAuto: false },
     });
     const snap = await instance.snapshot();
-    expect(snap.state).toBe("unavailable");
+    expect(snap).toMatchObject({ state: "unavailable", cliMissing: true });
     await instance.dispose();
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await GrokAgentDriver.create({
+      instanceId: "grok-slow",
+      displayName: undefined,
+      environment: { SLOW_VERSION_DELAY_MS: "20000" },
+      enabled: true,
+      config: { cli: SLOW_CLI, fullAuto: false },
+    });
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
   });
 
   it("grok reports the account of its own GROK_HOME, only while signed in", async () => {

@@ -196,6 +196,7 @@ export class GoogleAccount {
   private inflight: Promise<string> | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly idTokenListeners = new Set<() => void>();
+  private readonly stateListeners = new Set<() => void>();
 
   constructor(client: GoogleClient | null, session: GoogleSession | null, options: Options = {}) {
     this.client = client;
@@ -221,6 +222,12 @@ export class GoogleAccount {
   onSession(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** A refresh changed what Google allows for the same session: it refused the account, or allows it again. */
+  onState(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
   }
 
   /** The newest ID token from sign-in or a refresh, or null. */
@@ -302,9 +309,11 @@ export class GoogleAccount {
         this.latestIdToken = idToken.data;
         for (const listener of this.idTokenListeners) listener();
       }
-      if (this.problem) this.log("[google] token refresh recovered");
+      const recovered = this.problem !== null;
+      if (recovered) this.log("[google] token refresh recovered");
       this.problem = null;
       this.failures = 0;
+      if (recovered) for (const listener of this.stateListeners) listener();
       return body.access_token;
     }
     const code = typeof body.error === "string" ? body.error : `HTTP ${response.status}`;
@@ -320,8 +329,10 @@ export class GoogleAccount {
       this.retryAt = this.now() + BACKOFF_MS[Math.min(this.failures, BACKOFF_MS.length - 1)]!;
       this.failures++;
     }
-    if (this.problem !== state) this.log(`[google] token refresh failed (${reason}): ${state}`);
+    const changed = this.problem !== state;
+    if (changed) this.log(`[google] token refresh failed (${reason}): ${state}`);
     this.problem = state;
+    if (changed) for (const listener of this.stateListeners) listener();
     throw new GoogleAccountError(state);
   }
 }

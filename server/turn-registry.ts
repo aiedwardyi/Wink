@@ -1,7 +1,11 @@
+import type { PeerForumContext } from "./rooms/guards.ts";
+
 export interface LiveTurn {
   botId: string;
   threadId: string;
   owner: "user" | "peer" | "room";
+  /** Set by the chat that dispatched this turn. Missing means nobody is known to be watching. */
+  attended?: boolean;
   depth: number;
   rootId: string | null;
   nowWatch: unknown[];
@@ -10,6 +14,17 @@ export interface LiveTurn {
   helperHint?: boolean;
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
+  turnLineId?: string;
+  /** Answers another bot, and traces back to a guest, a webhook or a read-only ask. */
+  limited?: boolean;
+  /** Traces back to a webhook, so files its lines link stay on this PC. */
+  unshared?: boolean;
+  /** Only this PC's owner is behind it: their own words, alarm or routine, or a helper such a turn started. */
+  asOwner?: boolean;
+  /** `over` settles once the turn and the tags in its last words are done: a tag it posts on the way waits for that. */
+  roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk; over?: Promise<void>; tagged?: ReadonlySet<string> };
+  /** Forum privacy scope carried onto this peer turn; ends with the turn. */
+  peerForum?: PeerForumContext;
 }
 
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
@@ -19,9 +34,9 @@ export class TurnRegistry {
   private readonly threads = new Map<string, string>();
   private readonly starting = new Map<string, Omit<LiveTurn, "nowWatch">>();
 
-  prepare(turn: TurnStart) {
+  prepare(turn: TurnStart, slot = turn.threadId) {
     const pending = { ...turn, rootId: turn.rootId ?? null };
-    this.starting.set(turn.threadId, pending);
+    this.starting.set(slot, pending);
     return pending;
   }
 
@@ -29,7 +44,7 @@ export class TurnRegistry {
     const turn = this.starting.get(threadId);
     if (turn) {
       this.starting.delete(threadId);
-      this.start(turnId, turn);
+      this.start(turnId, turn, threadId);
     }
   }
 
@@ -38,21 +53,36 @@ export class TurnRegistry {
     this.starting.delete(threadId);
   }
 
-  start(turnId: string, turn: TurnStart): void {
-    const previous = this.threads.get(turn.threadId);
+  start(turnId: string, turn: TurnStart, slot = turn.threadId): void {
+    const previous = this.threads.get(slot);
     if (previous && previous !== turnId) this.turns.delete(previous);
     this.turns.set(turnId, { ...turn, rootId: turn.rootId ?? null, nowWatch: [] });
-    this.threads.set(turn.threadId, turnId);
+    this.threads.set(slot, turnId);
+  }
+
+  /** Stop only covers senders already running in that moment. */
+  liveAtStop() {
+    return new WeakSet(this.turns.values());
   }
 
   get(turnId: string): LiveTurn | undefined {
     return this.turns.get(turnId);
   }
 
-  current(threadId: string): { turnId: string } & LiveTurn | undefined {
+  pending(threadId: string, botId?: string): Omit<LiveTurn, "nowWatch"> | undefined {
+    const turn = this.starting.get(threadId);
+    if (turn && (!botId || turn.botId === botId)) return turn;
+  }
+
+  current(threadId: string, botId?: string): { turnId: string } & LiveTurn | undefined {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
-    return turnId && turn ? { turnId, ...turn } : undefined;
+    if (turnId && turn && (!botId || turn.botId === botId)) return { turnId, ...turn };
+    if (botId) {
+      for (const [id, member] of this.turns) {
+        if (member.threadId === threadId && member.botId === botId) return { turnId: id, ...member };
+      }
+    }
   }
 
   adoptRoot(threadId: string, rootId: string): void {
@@ -63,9 +93,22 @@ export class TurnRegistry {
     if (turn) turn.rootId = rootId;
   }
 
+  /** Something that isn't the owner's joined the running turn. */
+  dropOwner(slot: string): void {
+    const turn = this.turns.get(this.threads.get(slot) ?? "");
+    if (turn) turn.asOwner = undefined;
+  }
+
+  attend(botId: string, slot: string): void {
+    const starting = this.starting.get(slot);
+    if (starting?.botId === botId) starting.attended = true;
+    const id = this.threads.get(slot);
+    const live = id && this.turns.get(id);
+    if (live && live.botId === botId) live.attended = true;
+  }
+
   settle(turnId: string): void {
-    const turn = this.turns.get(turnId);
-    if (turn && this.threads.get(turn.threadId) === turnId) this.threads.delete(turn.threadId);
+    for (const [slot, id] of this.threads) if (id === turnId) this.threads.delete(slot);
     this.turns.delete(turnId);
   }
 }

@@ -25,7 +25,7 @@ it.each(["network", "gateway", "limit"])("uses plain words when autosave hits %s
     ? vi.fn().mockRejectedValue(new TypeError("Load failed"))
     : vi.fn().mockResolvedValue(new Response(failure === "gateway" ? "Bad Gateway" : JSON.stringify({ error: "memory is capped at 256KB - move longer notes into memory/<topic>.md files" }), { status: failure === "gateway" ? 502 : 400 })));
   await drafts.flushMemory("error");
-  expect(failed).toHaveBeenCalledWith(failure === "limit" ? "Memory is full. Move some notes into separate memory files." : "Can't reach Wink. Check your connection.", false);
+  expect(failed).toHaveBeenCalledWith(failure === "limit" ? "This bot's memory is full, so new notes won't fit. You can move some notes into a separate memory file." : "Can't reach Wink. Check your connection.", false);
   expect(drafts.memoryDraft("error")).toBe("new");
 });
 

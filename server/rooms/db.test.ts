@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { Store, type GroupRecord } from "../store.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, RoomError, roomPeople, setPersonWorks, type RoomAuthor } from "./db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, RoomError, roomPeople, setPersonPortrait, setPersonWorks, type RoomAuthor } from "./db.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
@@ -142,6 +142,24 @@ describe("room log writer", () => {
     expect(setPersonWorks(roomId, mina.id, true)).toBe(true);
     expect(roomPeople(roomId)[1]).toMatchObject({ name: "Mina", works: true });
     expect(setPersonWorks(roomId, "gone", true)).toBe(false);
+  });
+
+  it("adds portrait_v on reopen when people already has portrait", () => {
+    const roomId = group.hosted.roomId;
+    const sora = addPerson(roomId, "Sora", []);
+    closeRoomsDb();
+    const raw = new DatabaseSync(join(DATA_DIR, "rooms.db"));
+    try {
+      raw.exec("ALTER TABLE people DROP COLUMN portrait_v");
+      const columns = raw.prepare("PRAGMA table_info(people)").all().map((column) => String(column.name));
+      expect(columns).toContain("portrait");
+      expect(columns).not.toContain("portrait_v");
+    } finally {
+      raw.close();
+    }
+    expect(roomPeople(roomId)).toMatchObject([{ id: sora.id, name: "Sora", works: false }]);
+    expect(setPersonPortrait(roomId, sora.id, "data:image/webp;base64,test", "v1")).toBe(true);
+    expect(roomPeople(roomId)).toMatchObject([{ id: sora.id, name: "Sora", photo: "v1" }]);
   });
 
   it("has one insert into the log and no update or delete path", () => {

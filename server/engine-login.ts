@@ -6,6 +6,7 @@ import { shouldGuardTestData } from "../companion/src/test-profile.ts";
 import { augmentedPath, findCliCandidates, resolveCliSpawn } from "./env-path.ts";
 import { cliVersion, killCliTree } from "./procs.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
+import { assertSafeAntigravityHome } from "./drivers/antigravity-home.ts";
 
 export interface LoginCapture {
   url?: string;
@@ -67,7 +68,7 @@ export function replaceBrowserOpener(opener: BrowserOpener | undefined): void {
 const browserOpener: BrowserOpener = (url) => (replacedOpener ?? (shouldGuardTestData() ? () => {} : openSystemBrowser))(url);
 
 const VERSION_PROBE_MS = 10_000;
-const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|Then paste the authorization code\b.*:)\s*$/;
+const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|(?:Then paste|Paste) the authorization code\b.*:)\s*$/;
 
 type LoginState = "pending" | "complete" | "failed" | "cancelled";
 export type SignInMode = "browser" | "code";
@@ -161,10 +162,10 @@ export class EngineLogin {
     return true;
   }
 
-  /** Whether a sign-in start from `owner` in `mode` joins this engine's waiting sign-in instead of replacing it. */
+  /** Whether a sign-in start from `owner` in `mode` joins this engine's waiting sign-in instead of replacing it. One whose code was accepted is only being checked: any start joins it. */
   joins(engine: string, owner: string, mode: SignInMode): boolean {
     const job = this.jobs.get(engine);
-    return job?.state === "pending" && job.owner === owner && job.mode === mode;
+    return job?.state === "pending" && job.mode !== "sign-out" && (Boolean(job.verification) || (job.owner === owner && job.mode === mode));
   }
 
   /** The newest sign-in wins: a waiting one is joined only by its own session in its own mode; any other start ends it. A sign-out is never replaced. */
@@ -210,6 +211,7 @@ export class EngineLogin {
           if (job.state !== "pending") return { ...job.capture };
         }
         const resolved = resolveCliSpawn(cli, args);
+        if (scope === "antigravityAgent" && options.account) assertSafeAntigravityHome(options.account.home);
         const launch = accountLaunch(options.account, scope, resolved.args, { PATH: augmentedPath(), ...env });
         const child = spawn(resolved.command, launch.args, {
           stdio: "pipe", windowsHide: true,
@@ -222,9 +224,14 @@ export class EngineLogin {
         this.read(child.stderr, job, authHosts);
         let spawnError: string | undefined;
         child.once("error", (error) => { spawnError = launchErrorCode(error); job!.finish("failed"); });
+        // A process the CLI leaves behind can hold its pipes long after it ended: a success counts from its exit.
+        let succeeded = false;
+        const success = () => { if (!succeeded) { succeeded = true; job!.finish("complete"); } };
+        child.once("exit", (code) => { if (code === 0) success(); });
         child.once("close", (code, signal) => {
           if (options.logExit && (spawnError || signal || code !== 0)) logCliExit(spawnError ?? signal ?? String(code), job!.capture.error);
-          job!.finish(code === 0 ? "complete" : "failed");
+          if (code === 0) success();
+          else job!.finish("failed");
         });
       } catch (error) {
         if (options.logExit) logCliExit(launchErrorCode(error));
@@ -278,6 +285,8 @@ export class EngineLogin {
           job.verification = new AbortController();
           job.capture = {};
           clearTimeout(timer);
+          // Its code was accepted and its CLI has ended: another account's sign-in may start, and takes nothing from this one.
+          if (this.scopes.get(scope) === job) this.scopes.delete(scope);
           closed();
           for (const notify of job.changed) notify();
           return;

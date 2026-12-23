@@ -2,6 +2,7 @@
 // event, so the persistence guard dropping a stopped turn's late text does
 // not stop it reaching a collector; each collector applies the same rule.
 import type { RuntimeEvent } from "./contracts.ts";
+import { isWakeCard } from "../shared/routine-run.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import type { Message, RowMark } from "./store.ts";
 
@@ -105,24 +106,32 @@ export function turnSummaries(hide?: (threadId: string, ids: string[], restated?
   };
 }
 
-export function turnAddedMessage(messages: readonly Message[], start: number): boolean {
+/** Rows that bring their own mark, or that somebody else wrote while the turn ran. */
+function notTheTurns(message: Message, botId?: string): boolean {
+  return Boolean(message.posted || message.routineRun || message.roomEcho || message.takenHome || message.comm?.mailKey || message.comm?.peer === "from"
+    || (botId && message.from && message.from.botId !== botId));
+}
+
+/** Whether a turn left the person something to see. Failed steps and unshown screen frames show only with Work Steps on. */
+export function turnAddedMessage(messages: readonly Message[], start: number, workSteps = false, botId?: string): boolean {
   return messages.slice(start).some((message) => {
-    if (message.role !== "bot" || message.summarized || message.kind === "compaction" || message.quick) return false;
-    if (message.kind === "launch") return false;
+    if (message.role !== "bot" || message.summarized || message.kind === "compaction" || message.quick || isWakeCard(message)) return false;
+    if (message.kind === "launch" || notTheTurns(message, botId)) return false;
     if (message.kind === "note" && (message.workerSessionId || message.workerPermission || message.text?.startsWith("[pane "))) return false;
     if (message.kind === "activity") {
-      return Boolean(message.comm || message.tool?.ok === false || message.tool?.name.startsWith("error:"));
+      return Boolean(message.comm || (workSteps && message.tool?.ok === false) || message.tool?.name.startsWith("error:"));
     }
     if (message.kind === "text") return Boolean(message.text?.trim());
-    if (message.kind === "options") return Boolean(message.card);
-    if (message.kind === "connector") return Boolean(message.connector);
-    if (message.kind === "secret") return Boolean(message.secret);
-    if (message.kind === "screen") return Boolean(message.image || message.png || message.hasImage || message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")));
+    // a card the person has answered is nothing new
+    if (message.kind === "options") return Boolean(message.card && !message.card.answered && !message.card.dismissed);
+    if (message.kind === "connector") return Boolean(message.connector && message.connector.status !== "connected" && !message.connector.dismissed && !message.connector.resumed);
+    if (message.kind === "secret") return Boolean(message.secret && !message.secret.provided && !message.secret.dismissed && !message.secret.resumed && !message.secret.retired);
+    if (message.kind === "screen") return (message.shown || workSteps) && Boolean(message.image || message.png || message.hasImage || message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")));
     return true;
   });
 }
 
-export function turnUnread() {
+export function turnUnread(workSteps: () => boolean = () => false) {
   const turns = new Map<string, { turnId?: string; start: RowMark }>();
   return {
     start(threadId: string, turnId: string | undefined, start: RowMark) {
@@ -130,11 +139,11 @@ export function turnUnread() {
       if (turn && turn.turnId === turnId) return;
       turns.set(threadId, { turnId, start });
     },
-    settle(threadId: string, turnId: string | undefined, since: (start: RowMark) => readonly Message[]): boolean {
+    settle(threadId: string, turnId: string | undefined, since: (start: RowMark) => readonly Message[], botId?: string): boolean {
       const turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return false;
       turns.delete(threadId);
-      return turnAddedMessage(since(turn.start), 0);
+      return turnAddedMessage(since(turn.start), 0, workSteps(), botId);
     },
     forget(threadId: string) {
       turns.delete(threadId);

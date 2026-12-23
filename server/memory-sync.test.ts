@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DREAMED_FILE, DREAMED_HEAD, dreamedEntry, markUndone } from "./dream-archive.ts";
-import { ensureMemorySyncDevice, markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
-import { MEMORY_SEED } from "./workspace.ts";
+import { ensureMemorySyncDevice, isSyncedFile, markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
+import { listMemoryTopics, MEMORY_SEED, memoryHealth, memorySystemPrompt, readMemoryTopic, workspaceDir } from "./workspace.ts";
 import { applyPicks, currentPicks, parseTimeline } from "./picks.ts";
+import { syncBotMemory as syncBotMemory345 } from "./testing/memory-sync-1.0.345.ts";
 
 const roots: string[] = [];
 
@@ -84,6 +85,107 @@ function settle(...all: PC[]) {
 }
 
 describe("memory sync", () => {
+  it("leaves two untouched workspaces byte for byte unchanged", () => {
+    const all = pcs();
+    const originals = {
+      "MEMORY.md": "\ufeff# Memory\r\npnpm\r\nwork ready\r\n",
+      "memory/MEMORY.conflict-1234abcd.md": "<!-- memory sync: a copy of MEMORY.md set aside when two PCs changed it at once -->\npnpm\n",
+      "memory/프로젝트/진행.md": "배포\n\n",
+      "memory/Q&A.txt": "no final newline",
+      "memory/empty.MD": "",
+    };
+    for (const pc of all) {
+      for (const [file, body] of Object.entries(originals)) edit(pc, body, file);
+      sync(pc);
+    }
+    settle(...all);
+    for (const pc of all) {
+      const files = readdirSync(pc.workspace, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+      expect(files).toHaveLength(Object.keys(originals).length);
+      for (const [file, body] of Object.entries(originals)) expect(readFileSync(join(pc.workspace, file))).toEqual(Buffer.from(body));
+    }
+  });
+
+  it("applies a losing deletion before dropping the covered copy", () => {
+    const [h, w] = pcs();
+    seed("pnpm\nincorrect deployment\n", h, w);
+    edit(h, "pnpm\n");
+    sync(h);
+    edit(w, "pnpm\nincorrect deployment\nwork ready\n");
+    markTalked(w.ledger, "bot-1", 9_000);
+    sync(w);
+    receive(h, w);
+    sync(w);
+    receive(w, h);
+    sync(h);
+    for (const pc of [h, w]) {
+      expect(read(pc)).toBe("pnpm\nwork ready\n");
+      expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it("carries cuts through a three-PC tie and keeps the other edits for review", () => {
+    const [a, b, c] = pcs(3);
+    seed("pnpm\nincorrect deployment\n", a, b, c);
+    edit(a, "pnpm\nreview this\n");
+    edit(b, "pnpm\nincorrect deployment\nwork ready\n");
+    edit(c, "pnpm\nincorrect deployment\nthird edit\n");
+    markTalked(b.ledger, "bot-1", 9_000);
+    markTalked(c.ledger, "bot-1", 1_000);
+    for (const pc of [a, b, c]) sync(pc);
+    receive(a, c);
+    sync(c);
+    receive(c, b);
+    sync(b);
+    settle(a, b, c);
+    for (const pc of [a, b, c]) {
+      expect(read(pc)).toBe("pnpm\nwork ready\n");
+      expect(parked(pc).join("")).toContain("review this");
+    }
+  });
+
+  it("keeps rewritten lines and CRLF while applying only cuts since the last shared text", () => {
+    const [a, b] = pcs();
+    seed("old\r\nremove\r\nagain\r\nchange\r\nsame\r\nsame\r\n", a, b);
+    edit(a, "remove\r\nagain\r\nchange\r\nsame\r\nsame\r\n");
+    sync(a);
+    receive(a, b);
+    sync(b);
+    edit(a, "same\r\n");
+    sync(a);
+    edit(b, "remove\r\nchanged\r\nsame\r\nsame\r\n");
+    sync(b);
+    edit(b, "old\r\nremove\r\nagain\r\nchanged\r\nsame\r\nsame\r\n");
+    markTalked(b.ledger, "bot-1", 9_000);
+    sync(b);
+    receive(b, a);
+    sync(a);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe("old\r\nagain\r\nchanged\r\nsame\r\n");
+  });
+
+  it.each([true, false])("keeps a changed side file and reports the other PC's deletion (delete ranked first %s)", (first) => {
+    const [a, b] = pcs();
+    const id = first ? "delete-first" : "edit-first";
+    a.workspace = workspaceDir(id);
+    const file = "memory/topic.md";
+    edit(a, "draft\n", file);
+    sync(a);
+    receive(a, b);
+    sync(b);
+    edit(a, null, file);
+    edit(b, "ready\n", file);
+    markTalked((first ? a : b).ledger, "bot-1", 9_000);
+    sync(a);
+    sync(b);
+    settle(a, b);
+    for (const pc of [a, b]) {
+      expect(read(pc, file)).toBe("ready\n");
+      expect(parked(pc)).toEqual(["ready\n"]);
+    }
+    expect(memorySystemPrompt(id)).toContain("the other PC had deleted it");
+  });
+
   it("keeps background jobs on the owner if its ledger is copied to another PC", () => {
     const [owner, mirror] = pcs();
     seed(MEMORY_SEED, owner);
@@ -767,6 +869,116 @@ describe("memory sync", () => {
     }
   });
 
+  it("uses one topic rule for sync, the Memory list, reading and health", () => {
+    const [a, b] = pcs();
+    const id = "wide-topics";
+    b.workspace = workspaceDir(id);
+    const names = ["Q&A.md", "notes (old).md", "john's prefs.md", "README.MD", "todo.txt", "가/나/다/라/마/바/사/아/일정, +#!.TxT", ".draft.md", "📌.md", `${"n".repeat(225)}.md`];
+    for (const name of names) edit(a, name, `memory/${name}`);
+    sync(a);
+    receive(a, b);
+    sync(b);
+    expect(listMemoryTopics(id).map((topic) => topic.name).sort()).toEqual([...names].sort());
+    expect(memoryHealth(id).orphans.sort()).toEqual([...names].sort());
+    for (const name of names) {
+      expect(isSyncedFile(`memory/${name}`)).toBe(true);
+      expect(readMemoryTopic(id, name)).toBe(name);
+    }
+    edit(b, names.map((name) => `Read memory/${name} before work`).join("\n"));
+    expect(memoryHealth(id)).toMatchObject({ orphans: [], untriggered: [] });
+  });
+
+  it("keeps topic discovery and extension checks in one place", () => {
+    for (const [module, start, end] of [
+      ["memory-sync", "function memoryFiles(", "function readRaw("],
+      ["workspace", "function listMemoryTopics(", "export const MEMORY_LINE_MAX_BYTES"],
+      ["workspace", "function memoryHealth(", "function readMemoryTopic("],
+      ["memory-lookup", "function sideFiles(", "function withinBudget("],
+    ]) {
+      const source = readFileSync(new URL(`./${module}.ts`, import.meta.url), "utf8");
+      const body = source.slice(source.indexOf(start), source.indexOf(end));
+      expect(body, start).toContain("memoryTopicNames(");
+      expect(body, start).not.toMatch(/readdir|TOPIC_NAME|TOPIC_FOLDER|\.(?:md|txt)\b|\.endsWith\(/i);
+    }
+  });
+
+  it("rejects unsafe components at every depth", () => {
+    for (const name of ["CON.md", "com1.old.txt", "lpt².md", "aux /x.md", "NUL/x.md", "a./x.md", "b /c.md", "a//b.md", "a/../b.md", "a/./b.md", "a/b/c/d/e/f/g/h/i/x.md", "a.dat", ...[...':*?"<>|\\\u0000\u001f\u007f'].map((c) => `a${c}b.md`)]) {
+      expect(isSyncedFile(`memory/${name}`), name).toBe(false);
+    }
+  });
+
+  it("does not follow linked files or folders when publishing, reading or pulling", () => {
+    const [a, b] = pcs();
+    const id = "linked-topics";
+    a.workspace = workspaceDir(id);
+    const dir = join(a.workspace, "memory");
+    mkdirSync(dir, { recursive: true });
+    const target = join(a.folder, "private.md");
+    writeFileSync(target, "private");
+    linkSync(target, join(dir, "linked.md"));
+    symlinkSync(a.folder, join(dir, "outside"), "junction");
+    try {
+      sync(a);
+      expect(capture(a)).not.toContain("private");
+      expect(listMemoryTopics(id)).toEqual([]);
+      expect(readMemoryTopic(id, "outside/private.md")).toBeNull();
+      edit(b, "incoming", "memory/outside/incoming.md");
+      sync(b);
+      receive(b, a);
+      sync(a);
+      expect(existsSync(join(a.folder, "incoming.md"))).toBe(false);
+    } finally {
+      unlinkSync(join(dir, "outside"));
+    }
+  });
+
+  it("keeps new names outside both file lists read by older PCs", () => {
+    const [a] = pcs(1);
+    for (const name of ["plain.md", "한글.md", "a/b.md", "Q&A.txt"]) edit(a, name, `memory/${name}`);
+    sync(a);
+    const snapshot = JSON.parse(capture(a));
+    expect(Object.keys(snapshot.files)).toEqual(["memory/plain.md"]);
+    expect(Object.keys(snapshot.wide).sort()).toEqual(["memory/a/b.md", "memory/한글.md"]);
+    expect(snapshot.extra?.["memory/Q&A.txt"]?.text).toBe("Q&A.txt");
+  });
+
+  // Point MEMORY_344 at server/memory-sync.ts from an exported 1.0.344 tree.
+  it.runIf(process.env.MEMORY_344)("exchanges old names both ways with 1.0.344 while new PCs keep the rest", async () => {
+    const old: typeof import("./memory-sync.ts") = await import(/* @vite-ignore */ process.env.MEMORY_344!);
+    const [a, b, c] = pcs(3);
+    const syncOld = () => old.syncBotMemory(b.folder, "bot-1", b.workspace, b.ledger, { host: b.host });
+    const names = ["MEMORY.md", "memory/plain.md", "memory/한글.md", "memory/a/b.md"];
+    const extra = "memory/Q&A.txt";
+    for (const file of [...names, extra]) edit(a, "new", file);
+    sync(a);
+    for (const section of ["files", "wide"]) {
+      const snapshot = JSON.parse(capture(a));
+      snapshot[section][extra] = { vv: { [a.ledger.device!]: 1 }, at: 1, text: "new" };
+      receive(a, b, JSON.stringify(snapshot));
+      syncOld();
+      expect(read(b)).toBeNull();
+    }
+    receive(a, b);
+    syncOld();
+    for (const file of names) {
+      expect(read(b, file)).toBe("new");
+      edit(b, "old", file);
+    }
+    expect(read(b, extra)).toBeNull();
+    syncOld();
+    expect(capture(b)).not.toContain(extra);
+    receive(b, a);
+    sync(a);
+    receive(a, c);
+    receive(b, c);
+    sync(c);
+    for (const pc of [a, c]) {
+      for (const file of names) expect(read(pc, file)).toBe("old");
+      expect(read(pc, extra)).toBe("new");
+    }
+  });
+
   it("syncs side files named in any language and in subfolders, where older builds still read the rest", () => {
     const [a, b] = pcs();
     edit(a, "# Memory\n- see memory/프로젝트.md\n");
@@ -998,5 +1210,206 @@ describe("memory sync", () => {
     mkdirSync(join(a.workspace, "memory/deploy.md"));
     expect(sync(a)["memory/deploy.md"]).toBe("skipped");
     expect(JSON.parse(capture(a)).files["memory/deploy.md"]).toEqual(before);
+  });
+
+  it("advances its own version without marking a legacy owner when applying a losing tie cut", () => {
+    const [a, b] = pcs();
+    seed("pnpm\nincorrect deployment\n", a, b);
+    edit(a, "pnpm\n");
+    sync(a);
+    edit(b, "pnpm\nincorrect deployment\nwork ready\n");
+    markTalked(b.ledger, "bot-1", 9_000);
+    sync(b);
+    const beforeA = JSON.parse(capture(a)).files["MEMORY.md"].vv[a.ledger.device!];
+    const beforeB = JSON.parse(capture(b)).files["MEMORY.md"].vv[a.ledger.device!] ?? 0;
+    receive(b, a);
+    sync(a);
+    const published = JSON.parse(capture(a)).files["MEMORY.md"];
+    expect(published.text).toBe("pnpm\nwork ready\n");
+    expect(published.vv[a.ledger.device!]).toBeGreaterThan(Math.max(beforeA, beforeB));
+    expect(published.by).toBeUndefined();
+  });
+
+  it.runIf(process.env.MEMORY_344).each([false, true])("converges a one-line concurrent cut with 1.0.344 without a spurious conflict copy (older wins %s)", async (olderWins) => {
+    const old: typeof import("./memory-sync.ts") = await import(/* @vite-ignore */ process.env.MEMORY_344!);
+    const [older, newer] = pcs();
+    const syncOld = (pc: PC) => old.syncBotMemory(pc.folder, "bot-1", pc.workspace, pc.ledger, { host: pc.host });
+    edit(older, "pnpm\nincorrect deployment\n");
+    syncOld(older);
+    receive(older, newer);
+    sync(newer);
+    if (olderWins) {
+      edit(older, "pnpm\nincorrect deployment\nwork ready\n");
+      old.markTalked(older.ledger, "bot-1", 9_000);
+      edit(newer, "pnpm\n");
+    } else {
+      edit(older, "pnpm\n");
+      edit(newer, "pnpm\nincorrect deployment\nwork ready\n");
+      markTalked(newer.ledger, "bot-1", 9_000);
+    }
+    syncOld(older);
+    sync(newer);
+    for (let round = 0; round < 3; round++) {
+      const snapOld = capture(older);
+      const snapNew = capture(newer);
+      receive(older, newer, snapOld);
+      receive(newer, older, snapNew);
+      syncOld(older);
+      sync(newer);
+    }
+    for (const pc of [older, newer]) {
+      expect(read(pc)).toBe("pnpm\nwork ready\n");
+      expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it.runIf(process.env.MEMORY_344).each([false, true])("converges large concurrent cuts with 1.0.344 in two rounds without cascading copies (older wins %s)", async (olderWins) => {
+    const old: typeof import("./memory-sync.ts") = await import(/* @vite-ignore */ process.env.MEMORY_344!);
+    const [older, newer] = pcs();
+    const syncOld = (pc: PC) => old.syncBotMemory(pc.folder, "bot-1", pc.workspace, pc.ledger, { host: pc.host });
+    const keep = ["# Memory", "- keep 1", "- keep 2"];
+    const cutOld = Array.from({ length: 250 }, (_, i) => `- old cut ${i + 1}`);
+    const cutNew = Array.from({ length: 200 }, (_, i) => `- new cut ${i + 1}`);
+    const base = `${[...keep, ...cutOld, ...cutNew].join("\n")}\n`;
+    const want = `${keep.join("\n")}\n`;
+    edit(older, base);
+    syncOld(older);
+    receive(older, newer);
+    sync(newer);
+    edit(older, `${[...keep, ...cutNew].join("\n")}\n`);
+    edit(newer, `${[...keep, ...cutOld].join("\n")}\n`);
+    old.markTalked(older.ledger, "bot-1", olderWins ? 9_000 : 1_000);
+    markTalked(newer.ledger, "bot-1", olderWins ? 1_000 : 9_000);
+    syncOld(older);
+    sync(newer);
+    const exchange = () => {
+      const snapOld = capture(older);
+      const snapNew = capture(newer);
+      receive(older, newer, snapOld);
+      receive(newer, older, snapNew);
+      syncOld(older);
+      sync(newer);
+    };
+    // Initial tie round plus two follow-up rounds at most.
+    for (let round = 0; round < 3; round++) exchange();
+    for (const pc of [older, newer]) {
+      expect(read(pc)).toBe(want);
+      const names = existsSync(join(pc.workspace, "memory")) ? readdirSync(join(pc.workspace, "memory")) : [];
+      expect(names.filter((name) => /\.conflict-.*\.conflict-/.test(name))).toEqual([]);
+    }
+    const snapBefore = [read(older), read(newer)];
+    exchange();
+    expect([read(older), read(newer)]).toEqual(snapBefore);
+  });
+
+  it("converges three same-version PCs through simultaneous small and large concurrent cuts", () => {
+    for (const large of [false, true]) {
+      for (const devices of [["111111111111", "222222222222", "333333333333"], ["222222222222", "333333333333", "111111111111"]] as const) {
+        const [a, b, c] = pcs(3);
+        [a, b, c].forEach((pc, i) => {
+          pc.ledger.device = devices[i];
+          pc.ledger.host = pc.host;
+        });
+        const keep = ["# Memory", "- keep 1", "- keep 2"];
+        const cutA = Array.from({ length: large ? 250 : 1 }, (_, i) => `- a cut ${i + 1}`);
+        const cutB = Array.from({ length: large ? 200 : 1 }, (_, i) => `- b cut ${i + 1}`);
+        const base = `${[...keep, ...cutA, ...cutB].join("\n")}\n`;
+        seed(base, a, b, c);
+        edit(a, `${[...keep, ...cutB].join("\n")}\n`);
+        edit(b, `${[...keep, ...cutA].join("\n")}\n`);
+        edit(c, `${[...keep, ...cutA, ...cutB, "- third note"].join("\n")}\n`);
+        markTalked(b.ledger, "bot-1", 9_000);
+        markTalked(c.ledger, "bot-1", 1_000);
+        for (const pc of [a, b, c]) sync(pc);
+        for (let round = 0; round < 4; round++) {
+          const snaps = [capture(a), capture(b), capture(c)];
+          for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if (i !== j) receive([a, b, c][i], [a, b, c][j], snaps[i]);
+          for (const pc of [a, b, c]) sync(pc);
+        }
+        const label = `${large} ${devices.join(",")}`;
+        expect(read(a), label).toBe(read(b));
+        expect(read(c), label).toBe(read(b));
+        const list = (pc: PC) => (existsSync(join(pc.workspace, "memory")) ? readdirSync(join(pc.workspace, "memory")).sort() : []);
+        expect(list(a), label).toEqual(list(b));
+        expect(list(c), label).toEqual(list(b));
+        expect(list(b).filter((name) => /\.conflict-.*\.conflict-/.test(name)), label).toEqual([]);
+      }
+    }
+  });
+
+  it("skips a remote topic name too long for this PC without aborting the rest of the bot pass", () => {
+    const [a, b] = pcs();
+    edit(a, "before\n", "MEMORY.md");
+    edit(a, "after\n", "memory/z-after.md");
+    sync(a);
+    const overlong = `memory/${"a".repeat(300)}.md`;
+    const snapshot = JSON.parse(capture(a));
+    snapshot.extra = { [overlong]: { vv: { [a.ledger.device!]: 10 }, at: 100, text: "too long\n" } };
+    receive(a, b, JSON.stringify(snapshot));
+    const results = sync(b);
+    expect(results[overlong]).toBe("skipped");
+    expect(results["MEMORY.md"]).toBe("pulled");
+    expect(results["memory/z-after.md"]).toBe("pulled");
+    expect(read(b, "MEMORY.md")).toBe("before\n");
+    expect(read(b, "memory/z-after.md")).toBe("after\n");
+    expect(capture(b)).not.toContain(overlong);
+    const leftovers = existsSync(join(b.workspace, "memory")) ? readdirSync(join(b.workspace, "memory")).filter((name) => name.endsWith(".tmp")) : [];
+    expect(leftovers).toEqual([]);
+  });
+});
+
+describe("memory sync with a 1.0.345 PC", () => {
+  const T = 1_800_000_000_000;
+  const syncAt = (pc: PC, now: number, old = false) =>
+    (old ? syncBotMemory345 : syncBotMemory)(pc.folder, "bot-1", pc.workspace, pc.ledger as never, { legacy: pc.legacy, host: pc.host, now });
+  const swap = (a: PC, b: PC) => {
+    receive(a, b);
+    receive(b, a);
+  };
+
+  // which PC edits, and whether the deleting PC is the later one, so the older build's tie-break picks either side
+  it.each([
+    ["the new PC deletes, the older PC edits, the delete is later", "new", true],
+    ["the new PC deletes, the older PC edits, the edit is later", "new", false],
+    ["the older PC deletes, the new PC edits, the delete is later", "old", true],
+    ["the older PC deletes, the new PC edits, the edit is later", "old", false],
+  ] as const)("settles a note %s", (_, deleter, deleteLater) => {
+    const [a, b] = pcs();
+    const file = "memory/project-x.md";
+    edit(a, "# Project X\n- first\n", file, T);
+    syncAt(a, T);
+    syncAt(b, T, true);
+    swap(a, b);
+    syncAt(a, T + 1_000);
+    syncAt(b, T + 1_000, true);
+    swap(a, b);
+    syncAt(a, T + 2_000);
+    syncAt(b, T + 2_000, true);
+    expect(read(b, file)).toBe("# Project X\n- first\n");
+    const [del, ed] = deleter === "new" ? [a, b] : [b, a];
+    const [delAt, edAt] = deleteLater ? [T + 20_000, T + 10_000] : [T + 10_000, T + 20_000];
+    edit(del, null, file);
+    edit(ed, "# Project X\n- first\n- second\n", file, edAt);
+    syncAt(del, delAt, del === b);
+    syncAt(ed, edAt, ed === b);
+    for (let round = 0; round < 4; round++) {
+      swap(a, b);
+      syncAt(a, T + 30_000 + round * 1_000);
+      syncAt(b, T + 30_000 + round * 1_000, true);
+    }
+    expect(read(a, file)).toBe(read(b, file));
+  });
+
+  it("still takes an older PC's notes when one of its topics has a name this PC cannot hold", () => {
+    const [mac, pc] = pcs();
+    edit(mac, "# Plans\n- ship it\n", "memory/plans.md", T);
+    syncAt(mac, T, true);
+    // a Mac on 1.0.345 can hold and publish memory/aux.md; this PC cannot write it, but should not lose the rest
+    const snapshot = JSON.parse(capture(mac));
+    for (const name of ["memory/aux.md", "memory/Con.notes.md"]) snapshot.files[name] = { ...snapshot.files["memory/plans.md"], text: "# Aux\n" };
+    receive(mac, pc, JSON.stringify(snapshot));
+    syncAt(pc, T + 1_000);
+    expect(read(pc, "memory/plans.md")).toBe("# Plans\n- ship it\n");
+    expect(existsSync(join(pc.workspace, "memory", "aux.md"))).toBe(false);
   });
 });

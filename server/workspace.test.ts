@@ -2,7 +2,7 @@
 // MEMORY.md loads under a hard budget, and an empty file gets only a starter
 // block in the first-turn prompt.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, linkSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as atomic from "./atomic.ts";
@@ -161,6 +161,30 @@ describe("workspace", () => {
     });
   });
 
+  it.each([
+    ["different lines", "first\nroom", "private\nroom"],
+    ["the same line", "room\nsecond", "room\nsecond"],
+    ["whole file", "room rewrite", "room rewrite"],
+  ])("two chats save within one second on %s", (kind, stale, fresh) => {
+    writeMemoryFile(BOT, "first\nsecond");
+    const path = join(workspaceDir(BOT), "MEMORY.md");
+    const one = readMemoryFile(BOT);
+    const room = readMemoryFile(BOT);
+    const start = performance.now();
+    const first = one.text.replace("first", "private");
+    writeFileSync(path, first);
+    expect(saveMemoryFile(BOT, stale, room.revision)).toMatchObject({ conflict: true, text: first });
+    const current = readFileSync(path, "utf8");
+    const edit = kind === "different lines" ? current.replace("second", "room") : kind === "the same line" ? current.replace("private", "room") : stale;
+    writeFileSync(path, edit);
+    expect(readMemoryFile(BOT).text).toBe(fresh);
+    writeFileSync(path, first);
+    writeFileSync(path, stale);
+    expect(readMemoryFile(BOT).text).toBe(stale);
+    expect(readMemoryFile(BOT).text).not.toContain("private");
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("writeMemoryFile replaces the file instead of truncating it in place", () => {
     const dir = ensureWorkspace(BOT);
     const file = join(dir, "MEMORY.md");
@@ -290,22 +314,21 @@ describe("workspace", () => {
     });
   });
 
-  it("accepts plain single-segment topic names and nothing else", () => {
-    for (const good of ["deploys.md", "a.md", "my notes.md", "v1.2-rc.md", "under_score.md"]) {
+  it("accepts safe topic paths after URL decoding", () => {
+    for (const good of ["deploys.md", "a.md", "my notes.md", "v1.2-rc.md", "under_score.md", "notes.MD", ".hidden.md", "..md", "a/b.md", ".md", "notes.txt", `${"a".repeat(300)}.md`]) {
       expect(isMemoryTopicName(good), good).toBe(true);
     }
     for (const bad of [
       "",
       "no-extension",
-      "notes.MD",
-      ".hidden.md",
-      "..md",
+      "notes.md.",
+      "aux.md",
+      "./x.md",
       "../x.md",
-      "..%2F..%2Fsecret.md",
-      "a/b.md",
+      decodeURIComponent("..%2F..%2Fsecret.md"),
+      "/a/b.md",
       "a\\b.md",
-      ".md",
-      `${"a".repeat(300)}.md`,
+      "notes.log",
     ]) {
       expect(isMemoryTopicName(bad), JSON.stringify(bad)).toBe(false);
     }
@@ -316,10 +339,13 @@ describe("workspace", () => {
     writeFileSync(join(dir, "memory", "deploys.md"), "12345678");
     writeFileSync(join(dir, "memory", "auth.md"), "x");
     writeFileSync(join(dir, "memory", ".draft.md"), "hidden");
-    writeFileSync(join(dir, "memory", "notes.txt"), "wrong extension");
+    writeFileSync(join(dir, "memory", "notes.txt"), "notes");
+    writeFileSync(join(dir, "memory", "notes.log"), "wrong extension");
     expect(listMemoryTopics(BOT)).toEqual([
+      { name: ".draft.md", bytes: 6 },
       { name: "auth.md", bytes: 1 },
       { name: "deploys.md", bytes: 8 },
+      { name: "notes.txt", bytes: 5 },
     ]);
     // a bot with no workspace has no topics, not an error
     expect(listMemoryTopics("never-ran")).toEqual([]);
@@ -447,6 +473,18 @@ describe("workspace", () => {
       if (notice) expect(prompt).toContain(notice);
       else expect(prompt).not.toContain("[MEMORY.md is");
     }
+  });
+
+  it.each(["프로젝트", "projects/launch-plan"])("shows and opens set-aside copies for %s in the notice and Memory list", (stem) => {
+    const dir = ensureWorkspace(BOT);
+    const name = `${stem}.conflict-e059d14f.md`;
+    const path = join(dir, "memory", name);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "other notes");
+    expect(memorySystemPrompt(BOT)).toContain(`memory/${name}`);
+    expect(listMemoryTopics(BOT)).toEqual([{ name, bytes: 11 }]);
+    expect(readMemoryTopic(BOT, name)).toBe("other notes");
+    expect(memoryHealth(BOT).orphans).toEqual([]);
   });
 
   it("points the bot at copies memory sync set aside, above its notes", () => {

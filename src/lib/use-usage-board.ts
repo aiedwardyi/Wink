@@ -21,7 +21,7 @@ export function useUsageBoard() {
   const preview = useChatPreview();
   const { state, refreshInstances } = useStore();
   useLayoutEffect(() => { if (!preview) usageBoardInstances(state.instances); }, [state.instances, preview]);
-  const key = panesKey(state.terminalPanes);
+  const key = state.terminalThreads ? JSON.stringify(state.terminalThreads) : panesKey(state.terminalPanes);
   const panes = useRef(key);
   useEffect(() => {
     if (preview) return;

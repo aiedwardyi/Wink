@@ -239,7 +239,8 @@ describe("paragraph reply reveal", () => {
   });
 
   it("keeps block boundaries under reduced motion without animating", async () => {
-    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+    const media = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation(query => Object.defineProperty(media(query), "matches", { value: true }));
     const host = await mount();
     await emit(started);
     await delta("Complete.\n\nUnfinished");

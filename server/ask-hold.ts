@@ -31,6 +31,9 @@ export class AskHold {
     this.held.push(entry);
   }
 
+  /** A card is waiting for this thread's turn to end. */
+  waiting = (threadId: string) => this.held.some((h) => h.threadId === threadId);
+
   cancel(botId: string, threadId: string, question: string, forumOnly = false): boolean {
     const due = this.held.filter((h) => h.botId === botId && h.threadId === threadId && h.question === question && (h.forum || !forumOnly));
     this.held = this.held.filter((h) => !due.includes(h));

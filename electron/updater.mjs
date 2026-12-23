@@ -1,5 +1,6 @@
-// In-app auto-updater (electron-updater). Downloads are user-driven; macOS
-// stages the downloaded ZIP immediately and the explicit restart applies it.
+// In-app auto-updater (electron-updater). A found release downloads in the
+// background; macOS stages the downloaded ZIP immediately and the explicit
+// restart applies it.
 // One state object is broadcast on every transition.
 //
 // Only runs in the packaged, signed+notarized app (mac auto-update requires
@@ -7,9 +8,9 @@
 // electron-updater is vendored (electron/vendor/electron-updater.cjs) because
 // the packaged app ships no node_modules.
 import { app, dialog, ipcMain } from "electron";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 import { callQuitAndInstall } from "./app-quit.mjs";
 import { channelPath, createChannelUpdater, isDevBuild, readUpdateChannel, registerChannelIpc, writeUpdateChannel } from "./update-channel.mjs";
@@ -49,6 +50,8 @@ export function isUpdateInstallPending() {
 
 export function applyPendingUpdateInstall() {
   if (!autoUpdater) throw new Error("updater unavailable");
+  // macOS reports an install it cannot finish after quitAndInstall has returned.
+  if (process.platform === "darwin") autoUpdater.once("error", () => app.quit());
   return callQuitAndInstall(autoUpdater);
 }
 
@@ -163,8 +166,7 @@ function syncJumpList() {
 
 function scheduleChecks() {
   clearInterval(checkTimer);
-  // Dev builds land after every green merge; stable releases a few times a day.
-  checkTimer = setInterval(() => void updaterCoordinator?.check(), (channel === "dev" ? 10 : 60) * 60 * 1000);
+  checkTimer = setInterval(() => void updaterCoordinator?.check(), 10 * 60 * 1000);
   checkTimer.unref?.();
 }
 
@@ -179,6 +181,36 @@ function probeFeed(choice) {
   return probe.checkForUpdates().then((result) => result?.updateInfo?.version);
 }
 
+// A disk image and the hidden copy macOS runs a freshly downloaded app from are both read-only.
+function runsFromReadOnlyVolume() {
+  try {
+    accessSync(dirname(process.execPath), constants.W_OK);
+  } catch (error) {
+    return error.code === "EROFS";
+  }
+  return false;
+}
+
+// electron-updater's own download ends once macOS has the ZIP, before macOS accepts or refuses the update.
+async function downloadForMac(updater, download) {
+  const native = updater.nativeUpdater;
+  let accept;
+  let refuse;
+  const prepared = new Promise((resolve, reject) => {
+    accept = resolve;
+    refuse = reject;
+  });
+  native.on("update-downloaded", accept);
+  native.on("error", refuse);
+  try {
+    const [files] = await Promise.all([download(), prepared]);
+    return files;
+  } finally {
+    native.removeListener("update-downloaded", accept);
+    native.removeListener("error", refuse);
+  }
+}
+
 export function startUpdater(mainWindow, text, stoppedWorkers) {
   win = mainWindow;
   nativeText = text;
@@ -189,6 +221,11 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
     setState({ status: "idle" });
     return;
   }
+  if (process.platform === "darwin" && runsFromReadOnlyVolume()) {
+    const refuse = async () => setState({ status: "error", message: "Cannot update while running on a read-only volume" });
+    updaterCoordinator = { check: refuse, download: refuse, install: refuse };
+    return;
+  }
   try {
     ({ autoUpdater } = require("./vendor/electron-updater.cjs"));
   } catch {
@@ -197,7 +234,7 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
     setState({ status: "error", message: "updater unavailable" });
     return;
   }
-  autoUpdater.autoDownload = false; // button-driven download
+  autoUpdater.autoDownload = false; // the coordinator downloads, in the background
   // Squirrel.Mac has a second, native staging pass after the ZIP download.
   // Start it immediately so "Restart to update" never has to begin that slow
   // pass and wait indefinitely. Windows keeps the explicit installer click.
@@ -212,7 +249,12 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
     channel: () => channel,
     probe: probeFeed,
   });
+  if (process.platform === "darwin") {
+    const { downloadUpdate } = updater;
+    updater.downloadUpdate = () => downloadForMac(autoUpdater, downloadUpdate);
+  }
   updaterCoordinator = createUpdaterCoordinator(updater, setState, {
+    background: true,
     onFailure: () => errorReport({ process: "main", code: "UPDATE_FAILED", site: ERROR_SITES.updaterFailure }),
     quitForInstall: () => {
       pendingUpdateInstall = true;

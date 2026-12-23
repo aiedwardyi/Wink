@@ -1,5 +1,16 @@
 // Anonymous usage stats, desktop shell side: where they go, and the crashes only this process sees.
 
+/** Only this enum crosses to the screen. Never forward a command line. */
+export function statsLaunchSource(args, app) {
+  if (args.includes("--updated")) return "update-restart";
+  if (args.includes("--autostart")) return "autostart";
+  try {
+    if (app.getLoginItemSettings?.().wasOpenedAtLogin) return "autostart";
+  } catch {}
+  if (args.includes("--background") || args.includes("--hidden")) return "background";
+  return "user";
+}
+
 /** Empty in forks, dev and test builds: nothing is captured or sent. */
 export function statsUrl(readBaked) {
   try {

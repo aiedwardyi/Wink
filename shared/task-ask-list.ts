@@ -1,14 +1,9 @@
-interface AskIdentity { matchKey?: string; /** the full words of an ask Wink filed itself */ key?: string }
-
 /** Two copies are the same ask unless both carry full-words identities that differ: asks of one update can share a
  * creation time and a clipped display, and a row without an identity (older, or never clipped) matches on those alone. */
-export const sameTaskAsk = (a: AskIdentity, b: AskIdentity) => {
-  const [left, right] = [a.matchKey ?? a.key, b.matchKey ?? b.key];
-  return !left || !right || left === right;
-};
+export const sameTaskAsk = (a: { matchKey?: string }, b: { matchKey?: string }) => !a.matchKey || !b.matchKey || a.matchKey === b.matchKey;
 
 /** A copied ask keeps the newest record's status, including closed status. */
-export function latestTaskAsks<T extends AskIdentity & { at: number }>(
+export function latestTaskAsks<T extends { at: number; matchKey?: string }>(
   records: readonly { updatedAt?: number; asks?: readonly T[] }[],
   text: (ask: T) => string,
 ): T[] {

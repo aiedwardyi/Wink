@@ -13,7 +13,7 @@ import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 
-type Body = Record<string, string | boolean>;
+interface Body { folder?: string; enabled?: boolean; name?: string; hidden?: boolean }
 interface PC {
   home: string; dataDir: string; base: string; child: ChildProcess;
   api(method: string, path: string, body?: Body): Promise<any>;
@@ -85,7 +85,7 @@ async function create(pc: PC, name: string, hidden = false): Promise<string> {
   return bot.id;
 }
 
-const listed = z.object({ bots: z.array(z.object({ id: z.string(), name: z.string(), rank: z.string().optional(), hidden: z.boolean().optional() })) });
+const listed = z.object({ bots: z.array(z.object({ id: z.string(), name: z.string(), hidden: z.boolean().optional() })) });
 const list = async (pc: PC) => listed.parse(await pc.api("GET", "/api/bots?messages=0")).bots;
 const bots = async (pc: PC) => (await list(pc)).map((bot) => ({ name: bot.name, archived: bot.hidden === true })).sort((a, b) => a.name.localeCompare(b.name));
 const idOf = async (pc: PC, name: string) => (await list(pc)).find((bot) => bot.name === name)!.id;
@@ -111,59 +111,6 @@ afterEach(async () => {
   for (const home of homes.values()) removeTestData(home);
   homes.clear();
   await removeTempDir(root);
-});
-
-it("syncs a bot move across two hosts with different local ids", { timeout: 120_000 }, async () => {
-  const a = await boot("a");
-  const first = await create(a, "One");
-  const second = await create(a, "Two");
-  await a.api("POST", "/api/sidebar/seed", { ["bot:" + first]: "V000000S", ["bot:" + second]: "V000001S" });
-  await sync(a);
-  const b = await boot("b");
-  const ranks = async (pc: PC) => Object.fromEntries((await list(pc)).map(({ name, rank }) => [name, rank]));
-  await settle(() => ranks(b), { One: "V000000S", Two: "V000001S" });
-  const id = await idOf(b, "Two");
-  expect(id).not.toBe(second);
-  await b.api("PATCH", "/api/bots/" + id, { rank: "F" });
-  await settle(() => ranks(a), { One: "V000000S", Two: "F" });
-  expect(await ranks(b)).toEqual(await ranks(a));
-});
-
-it("keeps a section reorder when importing its last member's departure before publishing", { timeout: 120_000 }, async () => {
-  const a = await boot("a");
-  await create(a, "One");
-  const id = await create(a, "Two");
-  await a.api("PATCH", "/api/bots/" + id, { section: "Work" });
-  await a.api("POST", "/api/sidebar/seed", { unassigned: "V000000S", "section:Work": "V000001S" });
-  await sync(a);
-  const b = await boot("b");
-  const snapshot = (pc: PC) => pc.api("GET", "/api/bots?messages=0");
-  const member = async (pc: PC) => (await snapshot(pc)).bots.find((bot: { name: string }) => bot.name === "Two");
-  await settle(async () => [(await member(b))?.section, (await snapshot(b)).sectionRanks["section:Work"]], ["Work", "V000001S"]);
-  const operations = () => readSyncOperations(folder).operations;
-  const globalId = operations().find((op) => op.entity === "bot" && op.changes?.name === "Two")!.entityId;
-  const path = "/api/bots/" + await idOf(b, "Two");
-  await b.api("PATCH", path, { section: "" });
-  await sync(b);
-  await expect.poll(() => operations().some((op) => op.entityId === globalId && op.changes?.sectionId === null)).toBe(true);
-  expect(await a.api("PATCH", "/api/bots/sections", { id: "section:Work", rank: "F" })).toEqual({ ok: true });
-  await settle(async () => (await member(a)).section ?? "", "");
-  for (const pc of [a, b]) {
-    const empty = await snapshot(pc);
-    expect(empty.createdSections).toEqual([]);
-    expect(empty.bots).not.toContainEqual(expect.objectContaining({ section: "Work" }));
-  }
-
-  await b.api("PATCH", path, { section: "Work" });
-  await sync(b);
-  await settle(async () => (await member(a)).section, "Work");
-  for (const pc of [a, b]) {
-    const restored = await snapshot(pc);
-    expect(restored.bots).toContainEqual(expect.objectContaining({ name: "Two", section: "Work" }));
-    expect(restored.sectionRanks["section:Work"]).toBe("F");
-  }
-  const work = operations().filter((op) => op.entity === "section" && op.entityId !== "unassigned");
-  expect(new Set(work.map((op) => op.entityId)).size).toBe(1);
 });
 
 describe("archived bots between two PCs", { timeout: 240_000 }, () => {

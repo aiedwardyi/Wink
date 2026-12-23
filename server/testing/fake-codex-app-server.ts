@@ -9,9 +9,11 @@
 //                     | bench-quiet (no tool items — latency floor)
 //                     | accepted (wait for Stop before showing work)
 //                     | usage-calls (two model calls: `last` per call, `total` the thread)
+//                     | steer (works until a turn/steer) | steer-reject | steer-quiet (shows no work before the steer)
 //                     | approval-pair (two approvals in one stdout chunk, then exits)
 //   FAKE_CODEX_ELICIT  "server/tool" the mcp-elicitation asks about (default agents/list_bots);
 //                     a tool behind a mounted Wink catalog is asked as agents/call_wink_tool
+//   FAKE_CODEX_ASKS   JSON array of {method, params, item?}: the turn's approval requests, each after its item starts
 //   FAKE_CODEX_DUMP   path to write {argv, env, calls, decision} as JSON
 //   FAKE_CODEX_USAGE  JSON array of tokenUsage payloads, one
 //                     thread/tokenUsage/updated per model call of the turn
@@ -24,19 +26,27 @@
 //   FAKE_CODEX_QUESTION_FILE  JSON fixture with a trigger and requestUserInput questions.
 //   FAKE_CODEX_COMMENTARY  steer modes: JSON array of {text, phase?} agentMessage items
 //                     the turn completes before it waits for the steer
+//   FAKE_CODEX_STEERS  steer modes: JSON array, one step list per turn/steer, from accept | reject | read:<n> (names
+//                     the nth steer as read) | work | done | fail | exit (default accept, read, work, done)
+//   FAKE_CODEX_READS  steer modes: id (default, reads echo the client's id) | text (no id) | none (older: names nothing)
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
 //   FAKE_CODEX_CONFIG  JSON config that config/read answers
+//   FAKE_CODEX_MODELS_AFTER  path: model/list answers once this file exists
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
-import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, watch, writeFileSync, writeSync } from "node:fs";
 import { taggedReply } from "./tagged-reply.ts";
 import { join } from "node:path";
 
+if (process.env.FAKE_CODEX_PROFILES && process.env.CODEX_HOME) {
+  try { Object.assign(process.env, JSON.parse(readFileSync(join(process.env.CODEX_HOME, "fixture.json"), "utf8"))); } catch {}
+}
 const mode = process.env.FAKE_CODEX_MODE ?? "happy";
 const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
 const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
 let selectedModel: string | undefined;
+let thread: { sandbox?: string; developerInstructions?: string } | undefined;
 
 if (process.argv[2] === "--version") {
   process.stdout.write(`codex-cli ${version}\n`);
@@ -69,6 +79,7 @@ if (process.env.FAKE_CODEX_EARLY_EXITS && process.env.FAKE_CODEX_STATE) {
 }
 const calls: Array<{ method: string; params: unknown }> = [];
 let decision: unknown = null;
+let openAsks = 0;
 
 const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
 const notify = (method: string, params: unknown) => out({ jsonrpc: "2.0", method, params });
@@ -132,6 +143,14 @@ const finishTurn = (text = "done from fake codex") => {
   notify("turn/completed", { turn: { status: "completed" } });
 };
 
+const steers: Array<{ text: string; id?: string }> = [];
+const nameRead = ({ text, id }: { text: string; id?: string }) => {
+  const reads = process.env.FAKE_CODEX_READS ?? "id";
+  if (reads === "none") return;
+  const item = { type: "userMessage", id: "u1", clientId: (reads === "id" && id) || null, content: [{ type: "text", text }] };
+  for (const method of ["item/started", "item/completed"]) notify(method, { threadId: "codex-thread-1", turnId: "native-turn-1", item });
+};
+
 let buf = "";
 process.stdin.on("data", (chunk) => {
   buf += chunk;
@@ -154,8 +173,14 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
 
+    if (msg.id >= 200 && msg.result !== undefined) {
+      if (--openAsks === 0) finishTurn();
+      continue;
+    }
+
     if (msg.method) calls.push({ method: msg.method, params: msg.params ?? null });
 
+    if (msg.method === "thread/start" || msg.method === "thread/resume") thread = msg.params;
     switch (msg.method) {
       case "initialize":
         out({ jsonrpc: "2.0", id: msg.id, result: { ok: true, userAgent: `codex/${version}` } });
@@ -169,6 +194,7 @@ process.stdin.on("data", (chunk) => {
         out({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
         break;
       case "model/list":
+        while (process.env.FAKE_CODEX_MODELS_AFTER && !existsSync(process.env.FAKE_CODEX_MODELS_AFTER)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         if (process.env.FAKE_CODEX_MODEL_PAGES) {
           const pages: Array<{ nextCursor: string | null }> = JSON.parse(process.env.FAKE_CODEX_MODEL_PAGES);
           const page = msg.params?.cursor ? pages.findIndex((_, i) => pages[i - 1]?.nextCursor === msg.params.cursor) : 0;
@@ -211,11 +237,11 @@ process.stdin.on("data", (chunk) => {
         if (process.env.CODEX_HOME) {
           try { apiKey = JSON.parse(readFileSync(join(process.env.CODEX_HOME, "auth.json"), "utf8")).auth_mode === "apikey"; } catch {}
         }
-        out({ jsonrpc: "2.0", id: msg.id, result: { account: mode === "logged-out" ? null : apiKey ? { type: "apiKey" } : { type: "chatgpt", email: "fixture@example.test", planType: "pro" } } });
+        out({ jsonrpc: "2.0", id: msg.id, result: { account: mode === "logged-out" ? null : apiKey ? { type: "apiKey" } : { type: "chatgpt", email: process.env.FAKE_CODEX_EMAIL ?? "fixture@example.test", planType: "pro" } } });
         break;
       }
       case "thread/resume":
-        if (mode === "resume") {
+        if (mode === "resume" || mode === "steer-resume") {
           selectedModel = msg.params?.model;
           out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId } } });
           if (process.env.FAKE_CODEX_USAGE_REPLAY) {
@@ -229,10 +255,21 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -1, message: "no such thread" } });
         }
         break;
-      case "thread/start":
+      case "thread/start": {
         selectedModel = msg.params?.model;
-        out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection ? selectedModel : "fake-codex-model" } });
+        const ready = () => out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: astraRejection || process.env.FAKE_CODEX_PROFILES ? selectedModel : "fake-codex-model" } });
+        const gate = process.env.FAKE_CODEX_THREAD_GATE;
+        if (!gate) ready();
+        else {
+          const watcher = watch(gate, () => {
+            if (!existsSync(join(gate, "release"))) return;
+            watcher.close();
+            ready();
+          });
+          writeFileSync(join(gate, "ready"), "");
+        }
         break;
+      }
       case "config/read":
         out({ jsonrpc: "2.0", id: msg.id, result: { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}") } });
         break;
@@ -244,14 +281,28 @@ process.stdin.on("data", (chunk) => {
           ? { jsonrpc: "2.0", id: msg.id, error: { code: Number(process.env.FAKE_CODEX_NO_INJECT) < 0 ? Number(process.env.FAKE_CODEX_NO_INJECT) : -32601, message: "injection failed" } }
           : { jsonrpc: "2.0", id: msg.id, result: {} });
         break;
+      case "turn/interrupt":
+        dump();
+        if (mode !== "steer-no-completion") notify("turn/completed", { turn: { id: "native-turn-1", status: "interrupted" } });
+        out({ jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
       case "turn/steer": {
         if (mode === "steer-reject" || msg.params.expectedTurnId !== "native-turn-1") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "turn mismatch" } });
           break;
         }
-        out({ jsonrpc: "2.0", id: msg.id, result: { turnId: "native-turn-1" } });
-        notify("item/agentMessage/delta", { delta: msg.params.input[0].text });
-        setTimeout(finishTurn, 30);
+        const text = msg.params.input[0].text;
+        const nth = steers.push({ text, id: msg.params.clientUserMessageId }) - 1;
+        const steps: string[] = JSON.parse(process.env.FAKE_CODEX_STEERS ?? "[]")[nth] ?? ["accept", `read:${nth}`, "work", "done"];
+        for (const step of steps) {
+          if (step === "accept") out({ jsonrpc: "2.0", id: msg.id, result: { turnId: "native-turn-1" } });
+          else if (step === "reject") out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "no active turn to steer" } });
+          else if (step === "work") notify("item/agentMessage/delta", { delta: text });
+          else if (step === "done") setTimeout(finishTurn, 30);
+          else if (step === "fail") setTimeout(() => notify("turn/completed", { turn: { status: "failed", error: { message: "stream closed" } } }), 30);
+          else if (step === "exit") setTimeout(() => process.exit(1), 30);
+          else nameRead(steers[Number(step.slice("read:".length))]!);
+        }
         break;
       }
       case "turn/start": {
@@ -272,6 +323,15 @@ process.stdin.on("data", (chunk) => {
         if (plan) {
           const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
           writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
+          // an ended ChatGPT plan falls back to a free one, which has no Codex
+          if (rateLimits.planType === "free") {
+            const error = { codexErrorInfo: "usageLimitExceeded", message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus." };
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "ended" } } });
+            notify("turn/started", { turn: { id: "ended" } });
+            notify("error", { error, willRetry: false });
+            notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
           const spent = [rateLimits.primary, rateLimits.secondary].find(window => window?.usedPercent >= 100);
           if (spent) {
             out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "limited" } } });
@@ -336,7 +396,7 @@ process.stdin.on("data", (chunk) => {
         }
         const prompt = msg.params.input?.[0]?.text ?? "";
         const summaryFile = process.env.FAKE_CODEX_SUMMARY_FILE;
-        if (summaryFile && prompt.startsWith("Create a provider-neutral durable summary")) {
+        if (summaryFile && prompt.endsWith("\n</new_history>")) {
           const { body, quotes }: { body: string; quotes: string[] } = JSON.parse(readFileSync(summaryFile, "utf8"));
           // Background summaries must not overwrite the chat turn's dump.
           const batch = String(process.pid).padStart(8, "0");
@@ -354,7 +414,18 @@ process.stdin.on("data", (chunk) => {
             break;
           }
         }
+        if (mode === "steer-resume" && calls.some(call => call.method === "thread/resume")) {
+          notify("item/completed", { item: { type: "agentMessage", text: "reply to " + prompt } });
+          notify("turn/completed", { turn: { status: "completed" } });
+          break;
+        }
         if (mode.startsWith("steer")) {
+          nameRead({ text: prompt });
+          if (mode === "steer-compacting") notify("item/started", { turnId: "native-turn-1", item: { type: "contextCompaction", id: "compact" } });
+          if (mode === "steer-quiet") {
+            notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
+            break;
+          }
           notify("item/agentMessage/delta", { delta: "working" });
           for (const [i, message] of JSON.parse(process.env.FAKE_CODEX_COMMENTARY ?? "[]").entries()) notify("item/completed", { item: { id: `c${i + 1}`, type: "agentMessage", ...message } });
           break;
@@ -373,7 +444,7 @@ process.stdin.on("data", (chunk) => {
         if (mode === "mcp-elicitation") {
           const [serverName, named] = (process.env.FAKE_CODEX_ELICIT ?? "agents/list_bots").split("/");
           // with the catalog mounted the model reaches these only through the gateway (tool-catalog.ts OPTIONAL)
-          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "link_room_fix", "post_to_group", "board_search", "board_post", "wake_me", "web_read"];
+          const hidden = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "link_room_fix", "post_to_group", "post_to_owner", "board_search", "board_post", "wake_me", "web_read"];
           const tool = serverName === "agents" && process.env.WINK_MCP_AGENTS_OMB_WINK_TOOL_CATALOG === "1" && hidden.includes(named) ? "call_wink_tool" : named;
           out({
             jsonrpc: "2.0",
@@ -387,16 +458,21 @@ process.stdin.on("data", (chunk) => {
               requestedSchema: { type: "object", properties: {} },
             },
           });
+        } else if (process.env.FAKE_CODEX_ASKS) {
+          for (const { item, method, params } of JSON.parse(process.env.FAKE_CODEX_ASKS)) {
+            if (item) notify("item/started", { item });
+            out({ jsonrpc: "2.0", id: 200 + openAsks++, method, params });
+          }
         } else if (mode === "approval-pair") {
           const ask = (id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "execCommandApproval", params: { command: "rm -rf scratch" } });
           writeSync(1, `${ask(100)}\n${ask(101)}\n`);
           process.exit(0);
-        } else if (mode === "approval" || mode === "windows-command") {
+        } else if (mode === "approval" || mode === "windows-command" || (process.env.FAKE_CODEX_APPROVAL && JSON.stringify(msg.params.input).includes(process.env.FAKE_CODEX_APPROVAL))) {
           const approvalCommand = mode === "windows-command" ? command : "rm -rf scratch";
           out({ jsonrpc: "2.0", id: 100, method: "execCommandApproval", params: { command: approvalCommand } });
           // turn continues from the approval response handler above
         } else {
-          const reply = taggedReply(msg.params.input);
+          const reply = taggedReply(msg.params.input, thread);
           // Leave the command open until the test has switched and queued sends.
           const gate = process.env.FAKE_CODEX_TOOL_GATE;
           if (gate && existsSync(gate)) {

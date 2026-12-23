@@ -1,3 +1,62 @@
+# Model Index refresh, 2026-12-22 15:41 UTC
+
+- [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa): the same 67 rows, 65 with a new Elo (about 3 points up on average, 8.9 at most). No model was added or dropped.
+- Muse Ember 1.1 now has High and XHigh rows on [Intelligence Index 5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index), [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1) and [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0). Its Low and Medium efforts now show the High score, not the Max score.
+- Rams Index, Legal Research Bench, CyberBench and list prices: no change.
+- `node scripts/model-index/refresh.mjs --aa-public` ran against all live sources.
+
+# Claude Opus 5.6 and Claude Sonnet 5.6, 2026-12-22
+
+Mapped `claude-opus-5-6` and `claude-sonnet-5-6`. Each model has 22 new rows across six of eight charts. Removed Opus 5.5 and Sonnet 5.5 from current and archived snapshots.
+
+- [Intelligence Index 5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index), [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1), [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0) and [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa) each publish scores and run costs at Low, Medium, High, XHigh and Max. The picker has exact Intelligence and Coding measurements at every effort.
+- [Vals Legal Research Bench v2](https://www.vals.ai/benchmarks/legal_research) (2026-12-21) lists Opus at 58.654% ($4.063411 per test) and Sonnet at 51.923% ($1.444369).
+- [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) lists $4 / $0.20 / $20 for Opus and $2 / $0.10 / $10 for Sonnet per million input / cached input / output tokens.
+- [Rams Index 0.6.4](https://www.rams.ai/index/data/models-v0.6.4.json) and [CyberBench 1.1](https://www.vals.ai/benchmarks/cyber) have no rows for either model.
+
+# Gemini Helium and Model Index refresh, 2026-12-19
+
+Read 2026-12-18 UTC. Added Gemini Helium (`gemini-helium`) and refreshed the 17 picker models against the latest published edition of each chart. Coverage moved from 104 of 128 to 108 of 136 model and chart combinations. Five models have results on all eight charts: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6 Luna and Grok 4.7. All 268 scored picker rows have a run cost for the same benchmark and effort.
+
+| Chart and edition | Picker models | Picker rows | Rows with run cost | Picker values added / changed / removed | All mapped values added / changed / removed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Intelligence Index](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index) 5.0.2 -> 5.1 | 15 -> 14 | 61 -> 59 | 61 -> 59 | 8 / 110 / 12 | 8 / 110 / 45 |
+| [Terminal-Bench](https://artificialanalysis.ai/evaluations/terminalbench-4-1) 4.1 | 15 -> 16 | 62 -> 66 | 62 -> 66 | 8 / 5 / 0 | 8 / 5 / 0 |
+| [FrontierCode](https://artificialanalysis.ai/evaluations/frontiercode-2-0) 2.0 | 15 -> 16 | 61 -> 65 | 61 -> 65 | 8 / 1 / 0 | 8 / 1 / 0 |
+| [Rams Index](https://www.rams.ai/index) 0.6.3 -> 0.6.4 | 12 -> 13 | 12 -> 13 | 12 -> 13 | 4 / 33 / 0 | 4 / 47 / 0 |
+| [CyberBench](https://www.vals.ai/benchmarks/cyber) 1.1 | 7 -> 7 | 8 -> 8 | 8 -> 8 | 0 / 0 / 0 | 0 / 0 / 0 |
+| [GDPval-AA](https://artificialanalysis.ai/evaluations/gdpval-aa) 2.1 | 11 -> 11 | 42 -> 42 | 42 -> 42 | 0 / 20 / 0 | 0 / 40 / 0 |
+| [Legal Research Bench](https://www.vals.ai/benchmarks/legal_research) v2 (2026-12-10 -> 2026-12-17) | 13 -> 15 | 13 -> 15 | 13 -> 15 | 4 / 0 / 0 | 4 / 0 / 0 |
+| List prices | 16 -> 16 | 16 -> 16 | - | 3 / 0 / 3 | 3 / 0 / 6 |
+| **Total** | **104 -> 108** | **275 -> 284** | **259 -> 268** | **35 / 169 / 15** | **35 / 203 / 51** |
+
+Gemini Helium appears on 5 of 8 charts (4 of 7 score charts plus List prices):
+- Intelligence Index v5.1: Low 25.11 ($0.21 per task), Medium 39.92 ($0.91), High 49.81 ($2.28), XHigh 54.76 ($3.80).
+- Terminal-Bench 4.1: Low 9.60% ($0.24), Medium 39.39% ($1.30), High 58.08% ($2.44), XHigh 61.62% ($3.85).
+- FrontierCode 2.0: Low 9.56% ($0.24), Medium 23.77% ($1.32), High 37.06% ($2.90), XHigh 40.16% ($3.32).
+- Vals Legal Research Bench v2 (board 2026-12-17): 62.019% at $1.29 per test.
+- [Google list prices](https://ai.google.dev/gemini-api/docs/pricing): $1.50 / $0.075 / $7.50 per million input / cached input / output tokens ($1.1025 blended).
+
+Other chart moves on 2026-12-18 UTC:
+- Intelligence Index moved from 5.0.2 to 5.1, updating scores and costs across all 55 retained picker rows (including GPT-6.3 Astra: Low 38.6 / $0.41, Medium 53.7 / $1.20, High 57.6 / $2.39, XHigh 58.9 / $3.37, Max 61.5 / $8.06). AA v5.1 omits Claude Fable 5.1, Muse Spark 1.3 and six comparison models outside the picker (Gemini 4 Argon, Gemini 3.8 Flash, GPT-5.6 Terra, GPT-6 Astra, GPT-6.1 Sol, Grok 4.6).
+- Terminal-Bench 4.1 updated Claude Opus 5.5 run costs across all five efforts; FrontierCode 2.0 updated Opus 5.5 Max cost; GDPval-AA 2.1 refreshed Elos for 18 picker rows (38 mapped rows) and GPT-6.1 Terra medium/xhigh costs.
+- [Rams Index 0.6.4](https://www.rams.ai/index/data/models-v0.6.4.json) (board 2026-12-12) added GPT-6.3 Astra (79.3 at $0.432 per page, 95% CI 71.7-84.3) and refreshed scores and intervals across 16 existing models.
+- [Legal Research Bench v2](https://www.vals.ai/benchmarks/legal_research) (board 2026-12-17) added Gemini Helium and Muse Ember 1.1 (50.0% at $0.042 per test).
+- List prices added Gemini Helium. Google no longer lists Gemini 4 Argon on its pricing page, and Meta removed Contributor mode (`muse-spark-1.3-contributor`) from Model API pay-as-you-go pricing.
+
+## Source gaps by chart
+
+- [Intelligence Index 5.1](https://artificialanalysis.ai/api/evaluations/artificial-analysis-intelligence-index/models) omits Claude Fable 5.1, Muse Spark 1.3 and Muse Spark 1.3 Contributor. [Terminal-Bench 4.1](https://artificialanalysis.ai/api/evaluations/terminalbench-4-1/models) and [FrontierCode 2.0](https://artificialanalysis.ai/api/evaluations/frontiercode-2-0/models) omit Muse Spark 1.3 Contributor. Grok 4.7 has Low, High and XHigh; Muse Ember 1.1 has Max; Muse Spark 1.3 has Max on FrontierCode and XHigh/Max on Terminal-Bench.
+- [Rams Index 0.6.4](https://www.rams.ai/index/data/models-v0.6.4.json) omits Gemini Helium, Muse Spark 1.3, Muse Spark 1.3 Contributor and Muse Ember 1.1.
+- [CyberBench 1.1](https://www.vals.ai/benchmarks/cyber) (board 2026-12-03) omits Claude Fable 5.2, GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, Muse Spark 1.3 Contributor, Muse Ember 1.1 and Gemini 4 Carbon, Neon, Helium and Hydrogen.
+- [GDPval-AA 2.1](https://artificialanalysis.ai/api/evaluations/gdpval-aa/models) omits GPT-6.3 Astra, Muse Spark 1.3 Contributor, Muse Ember 1.1, Gemini 4 Neon, Gemini Helium and Gemini 4 Hydrogen.
+- [Legal Research v2](https://www.vals.ai/benchmarks/legal_research) omits Claude Fable 5.1 and Muse Spark 1.3 Contributor.
+- List prices omit Muse Spark 1.3 Contributor (Meta removed Contributor mode from Model API pay-as-you-go pricing; it remains available only through a Muse Code subscription).
+
+## Costs and verification
+
+`node scripts/model-index/refresh.mjs --aa-public` and `node scripts/model-index/fetch-list-prices.mjs` ran against all live sources on 2026-12-18 UTC. Google switched its Markdoc pricing tables to escaped HTML `<table>` markup and Meta removed the Contributor mode column from its Model API pricing tables; `scripts/model-index/fetch-list-prices.mjs` reads both formats.
+
 # Model Index refresh, 2026-12-12
 
 Read 2026-12-12 UTC. Compared the 16 picker models at `362563e5` with the latest published edition of each chart. Coverage rose from 94 to 104 of 128 model and chart combinations. Five models have results on all eight charts, down from six. They are Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, GPT-6 Luna and Grok 4.7. All 259 scored picker rows have a run cost for the same benchmark and effort.

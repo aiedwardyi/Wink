@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { conversationPreview, roomConversationPreview, transcriptIdleAfterOnboarding } from "./conversation-preview";
+import { localLinks } from "./chat-media";
 import { t, translate, type Translate } from "@/lib/i18n";
 import { initialState, previewMessages, reducer, visibleMessages, type Bot, type Group, type Message, type OptionCardData } from "@/state/store";
 
@@ -186,6 +187,42 @@ describe("sidebar preview hides tool names when Show tool calls is off", () => {
     expect(roomConversationPreview({ working: true, messages: [] })).toBe("A bot is working…");
   });
 
+  it("shows bold words without their marks", () => {
+    const line = (text: string): Message => ({ id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } });
+    expect(roomConversationPreview({ busyBotId: null, messages: [line("**Train**\nIt is faster.")] })).toBe("Atlas: Train\nIt is faster.");
+    expect(conversationPreview(bot([line("__Done__: **two** of **three**")]))).toBe("Done: two of three");
+    for (const text of ["a * b ** c", "my__own__name", "2 ** 3", "*one*", "____"]) expect(conversationPreview(bot([line(text)]))).toBe(text);
+  });
+
+  it.each([
+    ["See [the plan](C:/Users/ada/My work/plan (2).pdf) and ![chart](<C:/Users/ada/a b.png>).", "See the plan and chart."],
+    ["[a](x.md), [b](https://example.com/a_(b))", "a, b"],
+    ["list[0](x", "list[0](x"],
+  ])("shows a link as its words, not the folder it names", (text, shown) => {
+    const line: Message = { id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } };
+    expect(roomConversationPreview({ busyBotId: null, messages: [line] })).toBe(`Atlas: ${shown}`);
+    expect(conversationPreview(bot([line]))).toBe(shown);
+  });
+
+  it.each([
+    ["many lines", "\x1b[32mok\x1b[0m built\n"],
+    ["one line", "\x1b[32mok\x1b[0m built "],
+    ["links that never end", "[a](<b [c](d(e) "],
+  ])("draws a 300 KB log of colour codes at once: %s", (_name, part) => {
+    const text = part.repeat(Math.ceil(300_000 / part.length));
+    const line: Message = { id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } };
+    const began = performance.now();
+    expect(conversationPreview(bot([line]))).toBe(text.trim());
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+
+  it.each(["[a](", "[a](<", "[a](b", "[a](<b "])("reads 300 KB of links that never end at once: %s", (part) => {
+    const text = `${part.repeat(Math.ceil(300_000 / part.length))}\n\n[plan](C:/work/plan (2).pdf) [b](<C:/a b.png> "b") [c](C:/c.txt 'c')`;
+    const began = performance.now();
+    expect(localLinks(text)).toEqual(["C:/work/plan (2).pdf", "C:/a b.png", "C:/c.txt"]);
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+
   it("names the teammate on a team room row, and keeps You for the host", () => {
     const line = (id: string, kind: "host" | "person", name: string): Message => ({ id, role: "user", kind: "text", text: `hi from ${name}`, at: 1, author: { kind, id, name }, roomEntryId: id });
     expect(roomConversationPreview({ messages: [line("e1", "person", "Mina")] })).toBe("Mina: hi from Mina");
@@ -245,8 +282,8 @@ describe("sidebar preview strips pasted-text wrapper", () => {
 describe("sidebar preview of worker rows", () => {
   it("previews a note in plain words, never the mailbox header", () => {
     const note: Message = { id: "n1", role: "bot", kind: "note", at: 1, text: "[pane bc9c674b] [QCARD-FIX | Opus 5.5 | high] from Wink (61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b): FAIL QCARD-FIX branch=fix/q sha=3623665c dirty=no\nThe build broke." };
-    expect(conversationPreview(bot([note]))).toBe("Failed: The build broke.");
-    expect(conversationPreview(bot([note]), (key, vars) => translate("ko", key, vars))).toBe("실패: The build broke.");
+    expect(conversationPreview(bot([note]))).toBe(`${t("chat.noteFailed")}: The build broke.`);
+    expect(conversationPreview(bot([note]), (key, vars) => translate("ko", key, vars))).toBe("끝나지 않음: The build broke.");
   });
 
   it("previews a launch by its header line only", () => {

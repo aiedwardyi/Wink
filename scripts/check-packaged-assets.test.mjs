@@ -55,6 +55,15 @@ describe("packaged UI assets", () => {
     expect(missingAssets(ui({ ...built, "assets/1.0.304-quick-qvheZUkJ.mp4": "" }))).toEqual([]);
   });
 
+  // import.meta.glob keeps source paths as its keys; one right under assets/ reads like a file that did not ship and stops a release
+  it("finds no lookup key in src that reads like a shipped file", () => {
+    const src = fileURLToPath(new URL("../src/", import.meta.url));
+    const globs = fs.readdirSync(src, { recursive: true }).filter((name) => /\.tsx?$/.test(name))
+      .flatMap((name) => Array.from(fs.readFileSync(path.join(src, name), "utf8").matchAll(/import\.meta\.glob[^;]*;/g), ([call]) => ({ name, call: call.replace(/[*{]/g, "x") })));
+    expect(globs).not.toEqual([]);
+    expect(globs.filter(({ call }) => referencedAssets(ui({ "index.html": call })).length).map(({ name }) => name), "import these files by name").toEqual([]);
+  });
+
   describe("from the command line", () => {
     const shipped = { ...built, "assets/1.0.304-quick-qvheZUkJ.mp4": "" };
 

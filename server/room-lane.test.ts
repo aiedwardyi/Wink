@@ -3,16 +3,16 @@ import { describe, expect, it } from "vitest";
 import { createRoomLanes, laneKey } from "./room-lane.ts";
 
 describe("room lanes", () => {
-  it("gives each bot one lane and caps lanes across bots", () => {
+  it("gives each bot one lane without a shared limit", () => {
     const lanes = createRoomLanes();
     expect(lanes.claim("a", "room-1")).toBe(true);
     expect(lanes.claim("a", "room-2")).toBe(false);
     expect(lanes.claim("b", "room-2")).toBe(true);
-    expect(lanes.free("c")).toBe(false);
-    expect(lanes.claim("c", "room-3")).toBe(false);
+    expect(lanes.free("c")).toBe(true);
+    expect(lanes.claim("c", "room-3")).toBe(true);
     lanes.release("a", "room-1");
     expect(lanes.thread("a")).toBeUndefined();
-    expect(lanes.claim("c", "room-3")).toBe(true);
+    expect(lanes.thread("c")).toBe("room-3");
   });
 
   it("holds live room transcripts through Stop until settlement", () => {
@@ -53,6 +53,16 @@ describe("room lanes", () => {
     lanes.release("a", "room-1", true);
     lanes.release("a", "room-1");
     expect(lanes.thread("a")).toBeUndefined();
+  });
+
+  it("leaves a new turn on the same thread alone when a chain unwinds", () => {
+    const lanes = createRoomLanes();
+    lanes.claim("a", "room");
+    const release = lanes.releaser("a", "room");
+    release();
+    lanes.claim("a", "room");
+    release();
+    expect(lanes.free("a")).toBe(false);
   });
 
   it("keys a lane apart from its bot", () => {

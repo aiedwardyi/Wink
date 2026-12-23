@@ -94,6 +94,27 @@ describe("durable usage waits", () => {
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
+  it("requires a reading after this chat's last undated refusal across restart", async () => {
+    const h = harness();
+    const first = h.arm(null);
+    h.due();
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    h.state.now += 1_000;
+    h.arm(null, first.id);
+    const before = h.report();
+    h.reopen();
+    h.due();
+    h.usage.mockResolvedValueOnce({ report: before, retryAt: 0 });
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    const after = h.report();
+    h.due();
+    h.usage.mockResolvedValueOnce({ report: after, retryAt: 0 });
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("does one overdue probe after sleep and respects the provider retryAt", async () => {
     const h = harness();
     h.arm(null);
@@ -341,7 +362,7 @@ describe("durable usage waits", () => {
     const kgDispatch = vi.fn();
     const kg = new KeepGoing({ file: join(h.dir, "keep-going.json"), now: () => h.state.now, deviceId: () => "pc-a", botThreadId: () => "chat", busy: () => false,
       queuedSends: () => false, wakesPaused: () => h.waits.held("bot"), packet: () => null, usage: async () => h.report(), livePanes: async () => 0,
-      dispatch: kgDispatch, paused: vi.fn(), changed: vi.fn(), log: vi.fn() });
+      dispatch: kgDispatch, paused: vi.fn(), waiting: vi.fn(), changed: vi.fn(), log: vi.fn() });
     kg.enable("bot", "chat", null);
     h.state.now += KEEP_GOING_INTERVAL_MS;
     expect(await kg.check("bot")).toEqual({ skipped: "wakes-paused" });

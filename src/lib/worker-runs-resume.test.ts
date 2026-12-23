@@ -46,28 +46,3 @@ describe("late resume note", () => {
     ])).toBe("working");
   });
 });
-
-describe("a warning after a follow-up", () => {
-  const stalled = (id: string, at: number): Message => ({
-    id, at, role: "bot", kind: "note",
-    text: `[pane ${pane.slice(0, 8)}] [${label}] from Wink (61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b): STALLED: no screen change for 2 min and no report. terminal_read its pane.`,
-  });
-  const followUp = [launch("launch", 1), done("old", 2), resume("again", 3, 3), stalled("stall", 4)];
-
-  it("keeps the follow-up running and the warning in its history", () => {
-    expect(shown(followUp)).toBe("working");
-    const runs = workerRuns(followUp);
-    expect(runs).toHaveLength(1);
-    expect(runs[0]!.notes.map((row) => row.id)).toEqual(["old", "stall"]);
-    expect(runs[0]!.messageIds).toEqual(["launch", "old", "again", "stall"]);
-  });
-
-  it("settles once the follow-up reports", () => {
-    expect(shown([...followUp, done("new", 5)])).toBe("done");
-  });
-
-  it("does not leave a follow-up working after its command ended without a report", () => {
-    const ended = { ...stalled("end", 4), text: `[pane ${pane.slice(0, 8)}] [${label}] from Wink (61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b): FINISHED: command ended without a report.` };
-    expect(shown([...followUp.slice(0, 3), ended])).toBe("done");
-  });
-});

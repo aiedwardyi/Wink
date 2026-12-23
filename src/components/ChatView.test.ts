@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as stats from "@/lib/usage-stats";
 
 import { StoreProvider, useStore, type Bot, type Group, type InstanceInfo, type Message } from "@/state/store";
 
@@ -337,6 +338,43 @@ describe("Arcade chat background", () => {
     }
   });
 
+  it.each([
+    ["precision-arcade", "direct"],
+    ["precision-arcade-light", "direct"],
+    ["messenger", "direct"],
+    ["precision-arcade", "group"],
+    ["precision-arcade-light", "group"],
+    ["messenger", "group"],
+    ["precision", "direct"],
+  ] as const)("plays the %s dots of a %s chat only while a bot works on screen", async (skin, kind) => {
+    localStorage.setItem("omb-skin", skin);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const render = (busy: boolean, messages: Message[], hidden = false) => act(async () => {
+      const group: Group = { id: "g", threadId: "thread-g", name: "Room", memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1, messages, replying: busy ? [{ id: "a", since: 1, slot: "a" }] : [] };
+      root.render(createElement(StoreProvider, null, kind === "group" ? createElement(GroupView, { group, hidden }) : createElement(ChatView, { bot: { ...botA, busy, messages }, hidden })));
+    });
+    // No frame runs here, so no light is on its way and the strips stand for the signal alone.
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const plays = () => host.querySelector("[data-prompt-banner] [data-prompt-light]") !== null;
+    const arcade = skin !== "precision";
+    try {
+      for (const messages of [[], botA.messages]) {
+        await render(false, messages);
+        expect(plays()).toBe(false);
+        await render(true, messages);
+        expect(plays()).toBe(arcade);
+        await render(true, messages, true);
+        expect(plays()).toBe(false);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("keeps the twinkle marks mounted through send, streaming, and settlement", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -507,7 +545,7 @@ describe("ChatView worker rows", () => {
     const current = { ...botA, messages: [userMsg("ua", "go"), launch("p1", LABEL), launch("p2", "B"), launch("p3", "C | script")] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedStarting", "BWorking", "CscriptWorking"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedWorking", "BWorking", "CscriptWorking"]);
       await act(async () => { rows(host)[0]!.click(); });
       expect(host.querySelector("[data-orbit-worker]")?.textContent).toBe("Folder: C:\\repo");
       expect(host.textContent).not.toContain("Launched");
@@ -516,7 +554,7 @@ describe("ChatView worker rows", () => {
     }
   });
 
-  it("jumps to an open pane and ends a closed one with no report", async () => {
+  it("goes straight to an open pane's terminal and folds open only a closed one", async () => {
     stubDom();
     const pane = (sessionId: string) => ({ sessionId, generation: 1, label: null, cwd: "C:\\repo", main: false, exited: false });
     vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot: vi.fn(async () => ({ panes: [pane("p1")] })) } });
@@ -527,10 +565,10 @@ describe("ChatView worker rows", () => {
     const { host, unmount } = await mountChat(current, onOpenTerminalPane);
     try {
       expect(states(host).slice(0, 2)).toEqual(["working", "ended"]);
+      expect(rows(host).slice(0, 2).map((row) => Boolean(row.querySelector(".lucide-chevron-down")))).toEqual([false, true]);
       await act(async () => { rows(host)[0]!.click(); });
-      const open = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-orbit-worker] button")).find((b) => b.textContent === "Running in C:\\repo")!;
-      await act(async () => { open.click(); });
       expect(onOpenTerminalPane).toHaveBeenCalledWith("p1");
+      expect(host.querySelector("[data-orbit-worker]")).toBeNull();
       await act(async () => { rows(host)[1]!.click(); });
       expect(host.textContent).toContain("Ran in C:\\repo");
       expect(onOpenTerminalPane).toHaveBeenCalledTimes(1);
@@ -581,10 +619,10 @@ describe("ChatView worker rows", () => {
     ] } as Bot;
     const { host, unmount } = await mountChat(current, vi.fn());
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["ADone", "BFailed"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["ADone", "BDidn't finish"]);
       await act(async () => { rows(host)[0]!.click(); });
       const shown = host.querySelector("[data-orbit-worker]")?.textContent ?? "";
-      expect(shown).toBe("Ran in C:\\repoFailedfirst try brokeFinishedAll green.");
+      expect(shown).toBe("Ran in C:\\repoDidn't finishfirst try brokeFinishedAll green.");
       for (const machine of ["Session", "Label", "branch=", "sha=", "dirty=", done]) expect(shown).not.toContain(machine);
       expect(paneLabel(host)).toBe("Side pane");
     } finally {
@@ -683,11 +721,11 @@ describe("ChatView worker rows", () => {
     ] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(states(host)).toEqual(["starting", "waiting", "done", "failed"]);
+      expect(states(host)).toEqual(["working", "waiting", "done", "failed"]);
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
-      expect(button.getAttribute("aria-label")).toBe("1 Waiting, 1 Starting. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 working, 1 waiting, 0 failed, 0 done. Show workers");
       const badge = button.querySelector("[data-worker-badge]")!;
       expect(badge.textContent).toBe("2");
       expect(badge.classList.contains("bg-warning")).toBe(true);
@@ -695,7 +733,7 @@ describe("ChatView worker rows", () => {
       const list = await paneList();
       expect(list.querySelector("h2")?.textContent).toBe("A's workers");
       expect(Array.from(list.querySelectorAll("li")).map((li) => li.textContent)).toEqual([
-        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighStarting",
+        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighWorking",
       ]);
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       expect(workerList()).toBeNull();
@@ -704,7 +742,7 @@ describe("ChatView worker rows", () => {
     }
   });
 
-  it("counts all starting workers on the pane button", async () => {
+  it("counts all working helpers on the pane button", async () => {
     stubDom();
     // SAFETY: botA is a full Bot fixture; only messages is replaced, with valid Messages.
     const current = { ...botA, messages: [userMsg("ua", "go"), ...Array.from({ length: 7 }, (_, i) => launch(`${i}0000000-1`, `W${i} | Opus 5.5 | high`, i + 1))] } as Bot;
@@ -712,8 +750,8 @@ describe("ChatView worker rows", () => {
     try {
       const badge = host.querySelector("[data-show-pane-button] [data-worker-badge]")!;
       expect(badge.textContent).toBe("7");
-      expect(badge.classList.contains("bg-ink-secondary")).toBe(true);
-      expect(paneLabel(host)).toBe("7 Starting. Show workers");
+      expect(badge.classList.contains("bg-accent")).toBe(true);
+      expect(paneLabel(host)).toBe("7 working, 0 waiting, 0 failed, 0 done. Show workers");
     } finally {
       await unmount();
     }
@@ -1040,18 +1078,23 @@ describe("ChatView worker rows", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(GroupView, { group }), createElement(WorkersPane))));
-      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighStarting", "CHECKOpus 5.5 · HighDone"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighWorking", "CHECKOpus 5.5 · HighDone"]);
       expect(host.textContent).not.toContain("Green.");
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("1");
-      expect(button.getAttribute("aria-label")).toBe("1 Starting. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers");
       await act(async () => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-      const list = await paneList();
-      expect(list).not.toBeNull();
-      expect(list?.querySelectorAll("li")).toHaveLength(1);
-      expect(list?.querySelector("button")).toBeNull();
+      const list = await vi.waitFor(() => {
+        const people = document.querySelector<HTMLElement>('[data-side-panel][data-tab="people"] [data-people-list]');
+        if (!people) throw new Error("no members list in the side pane");
+        return people;
+      });
+      const workers = list.querySelectorAll("[data-member-worker]");
+      expect(workers).toHaveLength(1);
+      expect(workers[0]?.textContent).toContain("REVIEW");
+      expect(workers[0]?.querySelector("button")).toBeNull();
     } finally {
       await act(async () => { root.unmount(); closeShow(); });
       host.remove();
@@ -1139,6 +1182,66 @@ describe("ChatView transcript window", () => {
   const tool = (i: number): Message => ({ id: `tool-${i}`, at: 1, role: "bot", kind: "activity", tool: { name: "Read", ok: true } });
   const button = (host: HTMLElement, label: string) =>
     Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+
+  it("places one handoff at the limit between replies, including after the next message", async () => {
+    const { host, render, unmount } = await mount();
+    const turnModel = { instanceId: "codex", model: "Second" };
+    const messages: Message[] = [
+      { ...userMsg("one", "one"), turnModel: { instanceId: "claudeAgent", model: "First" } },
+      { id: "partial", parentId: "one", at: 2, role: "bot", kind: "text", text: "Part one" },
+      { id: "limit", parentId: "partial", at: 3, role: "bot", kind: "activity", turnModel,
+        tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null },
+          usageWait: { id: "wait", ownerDeviceId: "here", state: "finished", resumesAt: null, weekly: false, account: "Codex 1" } } },
+      { id: "rest", parentId: "limit", at: 4, role: "bot", kind: "text", text: "Part two" },
+      { ...userMsg("two", "two"), parentId: "rest", at: 5, turnModel },
+    ];
+    try {
+      for (const length of [3, 5]) {
+        await render({ ...botB, messages: messages.slice(0, length), activeLeafId: messages[length - 1].id });
+        const changes = host.querySelectorAll("[data-model-change]");
+        expect(changes).toHaveLength(1);
+        expect(changes[0].closest("[data-mid]")?.getAttribute("data-mid")).toBe("limit");
+        expect(changes[0].nextElementSibling?.hasAttribute("data-usage-wait")).toBe(true);
+        expect(changes[0].getAttribute("aria-label")).toBe("Context handoff from First to Second");
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
+  it.each(["failed", "stopped", "partial", "legacy"])("shows model changes on sends, edits and restored versions after a %s turn", async gap => {
+    const { host, render, unmount } = await mount();
+    const first = { instanceId: "codex", model: "First", effort: "low" } as const;
+    const second = { ...first, instanceId: "claudeAgent", model: "Second" };
+    const messages: Message[] = [{ ...userMsg("one", "one"), parentId: null, turnModel: first }];
+    const send = (id: string, turnModel?: Message["turnModel"], parentId = messages.at(-1)?.id) =>
+      messages.push({ ...userMsg(id, id), parentId, turnModel });
+    const dividers = async (activeLeafId = messages.at(-1)?.id) => {
+      await render({ ...botB, messages: [...messages], activeLeafId });
+      return Array.from(host.querySelectorAll("[data-model-change]"), row => [
+        row.closest("[data-mid]")?.getAttribute("data-mid"), row.getAttribute("aria-label"), row.querySelectorAll("svg").length,
+      ]);
+    };
+    try {
+      send(gap, gap === "partial" ? first : undefined);
+      if (gap === "failed") messages.push({ ...tool(1), parentId: gap, tool: { name: "error", ok: false } });
+      if (gap === "partial" || gap === "legacy") messages.push({
+        id: "reply", parentId: gap, role: "bot", kind: "text", text: "Working", at: 2, stopped: gap === "partial" || undefined,
+      });
+      send("two", second);
+      const handoff = gap === "legacy" ? [] : [["two", "Context handoff from First to Second", 4]];
+      expect(await dividers()).toEqual(handoff);
+      send("three", { ...second, effort: "high" });
+      send("same", { ...second, effort: "high" });
+      const changes = [...handoff, ["three", "Low → High", 0]];
+      expect(await dividers()).toEqual(changes);
+      send("edit", { ...first, model: "Other" }, "one");
+      expect(await dividers()).toEqual([["edit", "First → Other", 0]]);
+      expect(await dividers("same")).toEqual(changes);
+    } finally {
+      await unmount();
+    }
+  });
 
   it("reaches past a tail of hidden tool rows to the last text", async () => {
     const { host, render, unmount } = await mount();
@@ -1380,7 +1483,7 @@ describe("ChatView header avatar tap", () => {
       unobserve() {}
       disconnect() {}
     });
-    vi.stubGlobal("matchMedia", () => ({ matches: phone }));
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: phone }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     let settings = { open: false, avatar: 0 };
     function Probe() {
@@ -1572,7 +1675,7 @@ it("keeps Astra Update available between completed tools", async () => {
   }
 });
 
-describe("agy sign-in error bubble", () => {
+describe("agy sign-in notice", () => {
   it("shows the one-click sign-in button", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -1596,6 +1699,8 @@ describe("agy sign-in error bubble", () => {
       const { dispatch } = useStore();
       useEffect(() => {
         dispatch({ type: "instances", instances: [agy] });
+        dispatch({ type: "connected", value: true });
+        dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
       }, [dispatch]);
       const bot: Bot = {
         ...botA,
@@ -1649,8 +1754,12 @@ describe("error row Retry", () => {
     };
     function Harness() {
       const { dispatch } = useStore();
-      useEffect(() => { dispatch({ type: "instances", instances: [{ instanceId: driverKind, driverKind, displayName: driverKind,
-        models: { options: [], default: "test" }, snapshot: { state: "available", billing: "subscription" } }] }); }, [dispatch]);
+      useEffect(() => {
+        dispatch({ type: "instances", instances: [{ instanceId: driverKind, driverKind, displayName: driverKind,
+          models: { options: [], default: "test" }, snapshot: { state: "available", billing: "subscription" } }] });
+        dispatch({ type: "connected", value: true });
+        dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+      }, [dispatch]);
       return createElement(ChatView, { bot });
     }
     const host = document.createElement("div");
@@ -1658,13 +1767,17 @@ describe("error row Retry", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(Harness))));
-      expect(host.textContent).toContain("Usage limit reached");
+      expect(host.textContent).toContain("Plan used up for now");
       expect(host.querySelector("[data-engine-details]")).toBeNull();
       expect(host.querySelector("[data-engine-details-body]")?.textContent).toBe("Plan spent");
-      expect(host.textContent).toContain("Try again after it resets.");
-      expect(host.textContent).not.toContain("send Continue after it resets");
+      expect(host.textContent).toContain("This AI's plan is used up. It's back at ");
+      expect(host.textContent).not.toContain("Plan used up. Send Continue once it's back.");
       expect(host.textContent).not.toContain("Resumes at");
-      expect([...host.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Retry")).toBe(true);
+      const retry = [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Retry");
+      expect(retry).toBeDefined();
+      const press = vi.spyOn(stats, "trackButton");
+      await act(async () => retry!.click());
+      expect(press).toHaveBeenCalledExactlyOnceWith("retry", "ua");
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -1672,9 +1785,9 @@ describe("error row Retry", () => {
   });
 
   it.each([
-    ["a real turn error", "error: the engine stopped", true],
-    ["a chat sync notice", "error: This chat also changed on another PC. Both versions were kept.", false],
-  ])("offers Retry on %s: %s", async (_label, name, retry) => {
+    ["a real turn error", "error: the engine stopped", "the engine stopped", true],
+    ["a chat sync notice", "error: This chat also changed on another PC. Both versions were kept.", "This chat was also changed on another PC. Both versions are kept, so nothing is lost.", false],
+  ])("offers Retry on %s: %s", async (_label, name, shown, retry) => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     vi.stubGlobal("ResizeObserver", class {
@@ -1698,7 +1811,7 @@ describe("error row Retry", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot }))));
-      expect(host.textContent).toContain(name.slice(6).trim());
+      expect(host.textContent).toContain(shown);
       expect(host.textContent?.includes("Retry")).toBe(retry);
     } finally {
       await act(async () => root.unmount());
@@ -1798,21 +1911,22 @@ describe("ChatView queued sends", () => {
     return { host, root, order, row };
   };
 
-  it("keeps a waiting send below the thinking row and the reply above it", async () => {
+  it("keeps a waiting send above the thinking row and the reply above it", async () => {
     const { host, root, order, row } = await mount(false);
     try {
-      expect(order()).toEqual(["ua", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "q1", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
       const waiting = row("q1");
 
       live.current = { streaming: { "thread-a": "answer for A" }, reasoning: {}, signal: { "thread-a": "started" }, turn: { "thread-a": "0:ua" } };
       await act(async () => show({ ...botA }));
       expect(order()).toEqual(["ua", "stream:thread-a:ua", "thinking", "q1"]);
+      expect(host.querySelector(".turn-presence")).toBeNull();
       expect(row("q1")).toBe(waiting);
 
       live.current = { streaming: {}, reasoning: {}, signal: { "thread-a": "started" }, turn: {} };
       await act(async () => show({ ...botA, messages: [...botA.messages, replyA], activeLeafId: "reply-a" }));
-      expect(order()).toEqual(["ua", "reply-a", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "reply-a", "q1", "thinking"]);
       expect(row("q1")).toBe(waiting);
       expect(row("q1")?.textContent).toContain("Sends next");
     } finally {
@@ -1825,7 +1939,7 @@ describe("ChatView queued sends", () => {
     const { host, root, order, row } = await mount(false);
     try {
       await act(async () => show({ ...botA, messages: [...botA.messages, replyA], activeLeafId: "reply-a" }));
-      expect(order()).toEqual(["ua", "reply-a", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "reply-a", "q1", "thinking"]);
       await act(async () => {
         send({ type: "consumePendingQueued", threadId: "thread-a", queueId: "q1" });
         show({ ...botA, messages: [...botA.messages, replyA, drained], activeLeafId: "ub" });
@@ -1838,10 +1952,10 @@ describe("ChatView queued sends", () => {
     }
   });
 
-  it("puts a send that waits for a steering engine's turn below the thinking row", async () => {
+  it("puts a send that waits for a steering engine's turn above the thinking row", async () => {
     const { host, root, order, row } = await mount(true);
     try {
-      expect(order()).toEqual(["ua", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "q1", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
     } finally {
       await act(async () => root.unmount());
@@ -1853,9 +1967,43 @@ describe("ChatView queued sends", () => {
     const { host, root, order, row } = await mount(false);
     try {
       await act(async () => send({ type: "pendingQueued", threadId: "thread-a", queueId: "q2", text: "waiting C", at: 3 }));
-      expect(order()).toEqual(["ua", "thinking", "q1", "q2"]);
+      expect(order()).toEqual(["ua", "q1", "q2", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
       expect(row("q2")?.textContent).not.toContain("Sends next");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each([
+    ["claudeAgent", true],
+    ["codex", true],
+    ["antigravityAgent", false],
+    ["grokAgent", true],
+    ["grokAgent", false],
+    ["museAgent", false],
+  ])("places queued bubbles above the working row for %s (queueing=%s) across tool steps and sync holds", async (driverKind, queueing) => {
+    const { host, root, order, row } = await mount(queueing);
+    const toolStep: Message = { id: "tool-1", parentId: "ua", at: 2, role: "bot", kind: "activity", tool: { name: "Read" } };
+    try {
+      await act(async () => {
+        send({ type: "instances", instances: [{ ...instance(queueing), driverKind }] });
+        show({ ...botA, messages: [...botA.messages, toolStep], activeLeafId: "tool-1" });
+      });
+      const queuedEl = row("q1")!;
+      const presenceEl = host.querySelector(".turn-presence")!;
+      expect(queuedEl.textContent).toContain("Sends next");
+      expect(queuedEl.compareDocumentPosition(presenceEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      await act(async () => {
+        send({ type: "consumePendingQueued", threadId: "thread-a", queueId: "q1" });
+        send({ type: "pendingQueued", threadId: "thread-a", queueId: "q-sync", text: "after sync", at: 3, reason: "sync" });
+      });
+      const syncEl = row("q-sync")!;
+      expect(syncEl.textContent).toContain("Sends after sync");
+      expect(syncEl.compareDocumentPosition(host.querySelector(".turn-presence")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(order().at(-1)).toBe("thinking");
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -2156,7 +2304,7 @@ describe("phone header name floor", () => {
       unobserve() {}
       disconnect() {}
     });
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: true }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     installRects(overlap, menu?.left, menu?.slide);
     if (menu) {
@@ -2372,7 +2520,7 @@ describe("phone header name floor", () => {
       unobserve() {}
       disconnect() {}
     });
-    vi.stubGlobal("matchMedia", () => ({ matches: phone }));
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: phone }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     Object.defineProperty(document, "fonts", { configurable: true, value: { ready: Promise.resolve() } });
     const computed = window.getComputedStyle.bind(window);
@@ -2426,7 +2574,7 @@ describe("phone header name floor", () => {
       unobserve() {}
       disconnect() {}
     });
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: true }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     // Chrome's fonts.ready getter forces style and layout, which a switch then pays for.
     const fonts = Object.defineProperty(new EventTarget(), "ready", { get: () => { readyReads += 1; return Promise.resolve(); } });

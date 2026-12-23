@@ -6,23 +6,20 @@ import { createAccountNotices } from "./account-notice.ts";
 import { rootForStart } from "./comms-root.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
+import { ownLineDeps } from "./testing/own-lines.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-function section(from: string, to: string): string {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  if (start < 0 || end < start) throw new Error(`Missing section: ${from}`);
-  return source.slice(start, end);
-}
-function compile(body: string) {
+const section = (from: string, to: string) => sliceBetween(source, from, to, "server/account-notice-wiring.test.ts");
+function compile(body: string, listName: string) {
   const javascript = ts.transpileModule(`async function run(scope) { with (scope) { ${body} } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText;
-  return new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<any>;
+  return evalSlice<any>({}, `${javascript}\nreturn run;`, listName);
 }
 
 // The 1:1 and peer turn: notes, the summary rebuild, the dispatch and its accepted-start marks, without booting the server.
-const notes = section("  const syncNotes = threadSyncV2", "\n  let turnTranscript");
+const notes = `${section("  const reportTurn =", "\n")}\n${section("  const syncNotes = threadSyncV2", "\n  let turnTranscript")}`;
 const rebuild = section("              const notes = [", "\n            }\n            turnTranscript");
 const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
 const runTurn = compile(`
@@ -31,9 +28,9 @@ const runTurn = compile(`
   if (summaryRebuild) { ${rebuild} }
   const started = await dispatch(turnPrompt);
   ${delivery}
-  return { first, rebuilt: turnPrompt };`);
-const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop`, "\n      .catch((err) => {");
-const runRoom = compile(`${room}.catch(() => {});`);
+  return { first, rebuilt: turnPrompt };`, "turnScope in server/account-notice-wiring.test.ts");
+const room = section(`    const attended = post?.attended`, "\n      .catch((err) => {");
+const runRoom = compile(`${room}.catch(() => {});`, "room scope in server/account-notice-wiring.test.ts");
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -52,11 +49,12 @@ async function changedMain() {
 function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, dispatch: (text: string) => Promise<{ turnId: string }>, summaryRebuild = false) {
   const store = { markPaneNotesDelivered: vi.fn(), activePath: () => [] };
   return {
-    accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
+    opts: undefined, webhook: false, accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
     paneNotes: ["Pane note: ATLAS-1 finished."], paneNoteIds: [], paneTokens: 0, modelContextWindow: 200_000, newestPaneNoteId: "n1",
     mailForTurn: () => [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
-    routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, recycleDeferred: false, seed: {}, systemSeed: null,
+    routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, transcript: [], recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
+    memoryNotes: [], forumNotes: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
   };
 }
 
@@ -76,20 +74,26 @@ it("puts the Account note first in the next turn's notes after a committed Main 
   expect(next).toBe("Pane note: ATLAS-1 finished.\n\nCurrent message:\n\nhello");
 });
 
-it("delivers a pending note on a room-member turn", async () => {
+it.each([undefined, false, true])("delivers a pending note once on a room turn with post attendance %s", async attended => {
   const notices = await changedMain();
   const sent: string[] = [];
+  const attendance: boolean[] = [];
   let epoch = 2;
   const scope = {
-    accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
+    ...ownLineDeps({}), turn: undefined, vote: undefined, voteInstruction: "",
+    group: {}, groupLines: { sharing: () => [], hears: () => "" }, ownTurn: {}, post: attended === undefined ? undefined : { attended }, spoken: new Set(), asked: undefined,
+    webhook: false, unshared: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
+    roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, finishedNotice: "", roomPauseNotice: () => "",
+    cardContinuation: undefined, dispatchedInstructionId: "question-1",
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
     rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",
-    providerReload: { started: () => ({ adapter: { sendTurn: async (input: { text: string }) => { sent.push(input.text); return { turnId: "room-turn" }; } } }) },
+    providerReload: { started: () => ({ adapter: { sendTurn: async (input: { text: string; attended: boolean }) => { attendance.push(input.attended); sent.push(input.text); return { turnId: "room-turn" }; } } }) },
     dispatchAdapterTurn: (_threadId: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
+    armRoomTurn: vi.fn(),
     isUnattended: () => false, turnCwdByThread: new Map(), memberTurnSelection: () => ({}), bindInterruptedTurn: vi.fn(), markMailRead: vi.fn(),
     store: {}, liveTurnIdByThread: new Map(), reply: { claim: () => false }, wordlessReply: { dispatched() {} }, typed: true, finish: vi.fn(), usageStats: { capturing: () => false },
-    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false,
+    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false, roomLimit: undefined,
   };
   await runRoom(scope);
   await settle();
@@ -98,13 +102,19 @@ it("delivers a pending note on a room-member turn", async () => {
   epoch = 1;
   await runRoom(scope);
   await settle();
+  expect(scope.turnRegistry.prepare).toHaveBeenLastCalledWith(expect.objectContaining({ turnLineId: "question-1", attended: attended !== false }), "room-1");
   expect(sent).toEqual(["Account note: Claude Main is now Claude 2 (was Claude 1). Replies already resolved keep their account. Still on Claude 1: ATLAS-1.\n\nRoom message\n\n" + GROUP_REPLY_LINE]);
-  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), { approval: "ask", readOnly: true });
+  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), { approval: "ask", readOnly: true }, undefined, undefined);
   scope.works = true;
   await runRoom(scope);
   await settle();
-  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), scope.access);
+  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), scope.access, undefined, undefined);
+  expect(attendance).toEqual([attended !== false, attended !== false]);
   expect(sent.at(-1)).toBe(`Room message\n\n${GROUP_REPLY_LINE}`);
+  scope.finishedNotice = "Finished and still open: A.";
+  await runRoom(scope);
+  await settle();
+  expect(sent.at(-1)).toBe(`Room message\n\nFinished and still open: A.\n\n${GROUP_REPLY_LINE}`);
 });
 
 it("adds no await to the send path", () => {

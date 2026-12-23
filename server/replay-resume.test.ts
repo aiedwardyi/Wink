@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { freshCopyLine } from "./fresh-copy-log.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
@@ -19,6 +20,7 @@ let child: ChildProcess;
 let home: string;
 let port = 0;
 let stderr = "";
+let stdout = "";
 const origin = () => `http://127.0.0.1:${port}`;
 
 const api = async (method: "POST" | "PATCH", path: string, body: unknown) => {
@@ -41,6 +43,9 @@ beforeAll(async () => {
   });
   child.stderr?.on("data", (chunk) => {
     stderr += chunk;
+  });
+  child.stdout?.on("data", (chunk) => {
+    stdout += chunk;
   });
   const deadline = Date.now() + 20_000;
   for (;;) {
@@ -116,4 +121,45 @@ describe("resume after busy workers", () => {
       back.close();
     }
   }, 60_000);
+});
+
+describe("a place the server cannot honour", () => {
+  const lines = () => stdout.split(/\r?\n/).filter((line) => line.startsWith("[live-events] sent a fresh copy"));
+  const reconnect = async (query: string, resumed: boolean) => {
+    const seen = lines().length;
+    const stream = await openSse(`${origin()}/api/events${query}`);
+    expect(await stream.until((frame) => frame.kind === "hello")).toMatchObject({ resumed });
+    stream.close();
+    if (resumed) return lines().slice(seen);
+    await expect.poll(() => lines().length).toBe(seen + 1);
+    return lines().slice(seen);
+  };
+
+  it("leaves one log line with the number missed and no address, name or text", async () => {
+    const { status, body } = await api("POST", "/api/bots", { name: "Dee" });
+    expect(status).toBe(201);
+    // SAFETY: a 201 here carries the bot that was made.
+    const { bot } = body as { bot: { id: string } };
+    const made = await api("POST", "/api/groups", { name: "Den", memberIds: [bot.id] });
+    expect(made.status).toBe(201);
+    // SAFETY: a 201 here carries the group that was made.
+    const { group } = made.body as { group: { id: string } };
+    const first = await openSse(`${origin()}/api/events`);
+    const cursor: string = (await first.until((frame) => frame.kind === "hello")).cursor;
+    first.close();
+
+    expect(await reconnect(`?since=${encodeURIComponent(cursor)}`, true)).toEqual([]);
+    expect(await reconnect("", false)).toEqual(["[live-events] sent a fresh copy: no place given, not through the relay"]);
+    expect(await reconnect("?since=gone:7", false)).toEqual(["[live-events] sent a fresh copy: its place is from another run, not through the relay"]);
+
+    for (let turn = 0; turn < 1_010; turn++) expect((await api("PATCH", `/api/groups/${group.id}`, { name: `Den ${turn}` })).status).toBe(200);
+    const [line, ...more] = await reconnect(`?since=${encodeURIComponent(cursor)}`, false);
+    expect(more).toEqual([]);
+    const missed = Number(/^\[live-events\] sent a fresh copy: (\d+) updates missed, not through the relay$/.exec(line!)?.[1]);
+    expect(missed).toBeGreaterThanOrEqual(1_010);
+  }, 60_000);
+
+  it("says when the client came through the relay", () => {
+    expect(freshCopyLine(1_200, true, true)).toBe("[live-events] sent a fresh copy: 1200 updates missed, through the relay");
+  });
 });

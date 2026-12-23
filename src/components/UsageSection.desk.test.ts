@@ -180,8 +180,9 @@ it.each(["en", "ko"] as const)("marks a promo account in Usage: %s", async (loca
   Object.assign(accountOf(server.board, "codex"), { codexPromo: true });
   await mount({ locale });
   const row = host.querySelector('[data-account-row="codex"]');
-  expect(row?.textContent).toContain(locale === "en" ? "Unavailable for Codex: API credit promo" : "Codex 사용 불가: API 크레딧 프로모션");
-  expect(row?.querySelector("button[data-use], [data-main-check]")).toBeNull();
+  expect(row?.textContent).toContain(locale === "en" ? "Codex can't use this key's free credit" : "Codex는 이 키의 무료 크레딧을 쓸 수 없어요");
+  expect(row?.querySelector("button[data-use]")).toBeNull();
+  expect(checkRow("codex")).toBe("codex");
 });
 
 async function unmount() {
@@ -346,6 +347,23 @@ describe("Usage desk", () => {
     expect(all).not.toContain("Account 1");
     expect(all).not.toContain(CLAUDE_3);
     expect(all).not.toContain(CLAUDE_2);
+  });
+
+  it("shows both Gemini groups and the signed-in name on each login", async () => {
+    const board = fresh();
+    const gemini = engineOf(board, "gemini");
+    const first = gemini.accounts[0]!;
+    first.poolWindows = ["gemini", "3p"].flatMap((pool) => accountOf(board, "claude").windows.map((window) => ({ ...window, id: pool + ":" + window.id })));
+    gemini.accounts.push({ ...first, id: "second", number: 2, main: false, nickname: "Studio", name: "Studio" });
+    server.board = board;
+    await mount({ email: (id) => id + "@example.test" });
+    for (const id of ["gemini", "second"]) {
+      expect(text(row(id))).toContain("Gemini Models");
+      expect(text(row(id))).toContain("Claude and GPT models");
+      expect(row(id)?.querySelectorAll("[data-window]")).toHaveLength(4);
+    }
+    expect(text(row("gemini")?.querySelector("[data-account-name]"))).toBe("gemini");
+    expect(text(row("second")?.querySelector("[data-account-name]"))).toBe("Studio");
   });
 
   it.each([false, true])("names a row without a nickname by its email in Settings (phone=%s)", async (phone) => {
@@ -1314,6 +1332,16 @@ describe("Usage desk", () => {
     expect(text(section("claude")?.querySelector("[data-engine-summary] [data-left].text-danger"))).toBe(en ? "0% left" : "0% 남음");
   });
 
+  it("keeps one Main beside Sign In until a replacement takes over", async () => {
+    accountOf(server.board, "claude").signIn = "signed-out";
+    await mount();
+    h.state.instances = instancesFor(server.board).map(each => each.instanceId === "claude" ? { ...each, accountState: "stopped" } : each);
+    await rerender();
+    expect(section("claude")?.querySelectorAll("[data-main-check]")).toHaveLength(1);
+    expect(checkRow()).toBe("claude");
+    expect(row("claude")?.querySelector("button[data-sign-in]")).toBeTruthy();
+  });
+
   it.each(["en", "ko"] as const)("shows Main as a plain tag and Switch as the button (%s)", async (locale) => {
     await mount({ locale });
     const en = locale === "en";
@@ -1428,7 +1456,8 @@ describe("Usage desk", () => {
     accountOf(server.board, "muse").signIn = "signed-out";
     h.state.instances = h.state.instances.map((each) => (each as { instanceId: string }).instanceId === "muse" ? { ...each as object, accountState: "stopped" } : each);
     await act(async () => { boardClient.usageBoardReconnected(); await vi.advanceTimersByTimeAsync(0); });
-    expect(row("muse")?.querySelector("[data-account-bars], [data-main-check]")).toBeNull();
+    expect(row("muse")?.querySelector("[data-account-bars]")).toBeNull();
+    expect(checkRow("muse")).toBe("muse");
     expect(text(row("muse"))).toContain(locale === "en" ? "Sign In" : "로그인");
     accountOf(server.board, "muse").signIn = "ready";
     await act(async () => { boardClient.usageBoardReconnected(); await vi.advanceTimersByTimeAsync(0); });

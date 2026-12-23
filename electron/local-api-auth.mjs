@@ -21,11 +21,7 @@ export function createAppAuthorization() {
       const url = new URL(details.url);
       if (url.origin !== binding.origin || !url.pathname.startsWith("/api/")) return headers;
       if (originOf(webContents.getURL()) !== binding.origin) return headers;
-      const frame = details.frame;
-      // Electron reports an empty address until a new frame commits its first page.
-      const openingChat = details.resourceType === "subFrame" && (frame?.url === "" || frame?.url === "about:blank") &&
-        originOf(frame.parent?.url) === binding.origin && /^\/api\/t3\/screen\/[\w.-]+\/[\w.%-]+\/$/.test(url.pathname);
-      if (!openingChat && (!frame || originOf(frame.url) !== binding.origin)) return headers;
+      if (!details.frame || originOf(details.frame.url) !== binding.origin) return headers;
       for (const name of Object.keys(headers)) {
         if (name.toLowerCase() === "authorization") delete headers[name];
       }

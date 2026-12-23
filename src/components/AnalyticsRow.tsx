@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { api } from "@/state/store";
+import { api, useConnected } from "@/state/store";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { usageStatsSwitched } from "@/lib/usage-stats";
+import { useWhenBack } from "@/lib/use-when-back";
 
 // The last save, which may land after its row has closed.
 let pending: { save: Promise<void>; wanted: boolean } | undefined;
@@ -36,6 +37,9 @@ export function AnalyticsRow() {
     if (last) void Promise.all([first, last.save]).then(() => { if (active()) void read(); });
     return () => { gone = true; };
   }, [refresh]);
+  const readAgain = () => { setError(null); setRefresh((n) => n + 1); };
+  const connected = useConnected();
+  useWhenBack(connected, () => { if (enabled === null) readAgain(); });
   const toggle = () => {
     if (saving || enabled === null) return;
     const wanted = !enabled;
@@ -67,9 +71,9 @@ export function AnalyticsRow() {
           <span className={`absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white transition-all ${enabled ? "left-[21px]" : "left-[3px]"}`} />
         </button>}
       </div>
-      {error && <div role="alert" className="mt-2 flex items-center justify-between gap-3 text-[12px] text-danger">
+      {error && connected && <div role="alert" className="mt-2 flex items-center justify-between gap-3 text-[12px] text-danger">
         <span>{t(error === "read" ? "settings.errorReports.readFailed" : "settings.errorReports.unconfirmed")}</span>
-        <button type="button" className={ROW_BUTTON} onClick={() => { setError(null); setRefresh((n) => n + 1); }}>{t("viewer.retry")}</button>
+        <button type="button" className={ROW_BUTTON} onClick={readAgain}>{t("viewer.retry")}</button>
       </div>}
     </Card>
   );

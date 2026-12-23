@@ -19,13 +19,13 @@ class FakeEventSource {
   }
 }
 
-const models = { default: "claude-opus-5-5", options: [{ id: "claude-opus-5-5", label: "Opus 5.5" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5" }] };
+const models = { default: "claude-opus-5-6", options: [{ id: "claude-opus-5-6", label: "Opus 5.6" }, { id: "claude-sonnet-5-6", label: "Sonnet 5.6" }] };
 const ready: InstanceInfo = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available" }, models };
 const missing: InstanceInfo = { ...ready, snapshot: { state: "unavailable" } };
 const chat: Message[] = [{ id: "u1", at: 1, role: "user", kind: "text", text: "hi" }, { id: "b1", at: 2, role: "bot", kind: "text", text: "Hello" }];
 const atlas = (extra: Partial<Bot> = {}): Bot => ({
   id: "atlas", threadId: "thread-atlas", name: "Atlas", title: "", description: "", notifications: false, color: "blue", unread: false,
-  modelSelection: { instanceId: "claude", model: "claude-opus-5-5" }, messages: chat, hasMore: false, ...extra,
+  modelSelection: { instanceId: "claude", model: "claude-opus-5-6" }, messages: chat, hasMore: false, ...extra,
 });
 
 let root: Root | undefined;
@@ -174,7 +174,7 @@ describe("glasses navigation", () => {
     expect(document.querySelector(".glass-top [data-glass]")).toBeNull();
     await press("ArrowDown");
     expect(focused()).toBe("bar");
-    expect(document.querySelector(".glass-bar")?.textContent).toBe("Opus 5.55h · 38% left");
+    expect(document.querySelector(".glass-bar")?.textContent).toBe("Opus 5.65h · 38% left");
     await press("ArrowUp");
     expect(focused()).toBe("speak");
     expect(shownReply()).toBe("Hello");

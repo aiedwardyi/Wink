@@ -1,5 +1,6 @@
 import { secretLike, userTyping } from "./memory-pass.ts";
 import type { Message } from "./store.ts";
+import { webhookWork } from "./webhook-work.ts";
 
 export const TYPED_VALUES_HEADER =
   "[Values the user typed, copied by Wink from their own messages, oldest first. A later line replaces an earlier one about the same thing.]";
@@ -103,7 +104,7 @@ const WORD_RULES: Rule[] = [
   { kind: "name", pattern: new RegExp(`(?<=\\b(?:is|was|are|were|be|been|being|gets?|got)\\s+(?:called|named|nicknamed|codenamed)\\s+|\\bcodename(?:\\s+for\\s+[^.,;!?]{1,40}?)?\\s+is\\s+)${NAME_START}(?:the\\s+)?[A-Za-z][\\w'-]*(?:\\s+[A-Z][\\w'-]*){0,2}`, "g"), normal: unquote, accept: unquoted },
   { kind: "name", pattern: /(?<=\b(?:I|we|they)\s+call\s+(?:it|him|her|them|this|that|(?:the|our|my|this)(?:\s+[a-z][\w'-]*){1,3})\s+)[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2}/g, accept: unquoted },
   { kind: "name", pattern: /(?<=\b(?:[Mm]y|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir)\s+name\s+is\s+)[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2}/g, accept: unquoted },
-  // A Title Case run only as what something "is", whole and not before a version: "the contact is Marisol Okafor", not a heading or "Claude Opus 5.5".
+  // A Title Case run only as what something "is", whole and not before a version: "the contact is Marisol Okafor", not a heading or "Claude Opus 5.6".
   { kind: "name", pattern: /(?<=\b(?:is|was)\s+)[A-Z][a-z]+(?: [A-Z][a-z]+)+\b(?!\s+(?:[A-Z][a-z]|\d))/g, accept: unquoted },
   // A pick or favorite only as its own clause, so "it is false that my favorite is green" stays out.
   { kind: "pref", pattern: /(?<=(?:^|[:;(]\s*)(?:[Tt]he|[Oo]ur|[Mm]y)\s+[\w ]{1,40}?\s+(?:I|we)\s+(?:picked|chose|prefer|went\s+with|settled\s+on|agreed\s+on)\b[^.!?]{0,30}?\s(?:is|was|are)\s+)[a-z][\w'-]*(?:\s+[a-z][\w'-]*)?/g, accept: unquoted },
@@ -207,7 +208,7 @@ export function typedValueLines(messages: readonly Message[], excludeIds: Readon
       recent = undefined;
       return;
     }
-    if (message.from || message.comm || message.origin || message.quick) return;
+    if (webhookWork(message) || message.from || message.comm || message.origin || message.quick) return;
     const date = new Date(message.at);
     const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     for (const sentence of sentences(userTyping(message.text, false))) {

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +12,37 @@ describe("KeyboardShortcuts", () => {
   afterEach(() => {
     persistPreference("en");
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["en", "Ask about your screen", "Right click"],
+    ["en", "Screenshot an area", "Hold right click and drag"],
+    ["ko", "화면에 대해 질문하기", "마우스 오른쪽 클릭"],
+    ["ko", "영역 캡처하기", "마우스 오른쪽 클릭한 채 드래그"],
+  ] as const)("lists Alt and the mouse gesture only on Windows in %s for %s", (locale, label, gesture) => {
+    persistPreference(locale);
+    const render = () => renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const host = document.createElement("div");
+    host.innerHTML = render();
+    const combo = [...host.querySelectorAll("dt")].find((row) => row.textContent === label)?.nextElementSibling;
+    expect(combo?.getAttribute("aria-label")).toBe(`Alt + ${gesture}`);
+    expect(combo?.textContent).toContain(gesture);
+    expect([...combo!.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["Alt"]);
+    vi.stubGlobal("ogb", { platform: "darwin" });
+    expect(render()).not.toContain(label);
+  });
+
+  it.each([["shortcuts.pointAsk", "Ask about your screen"], [null, null]] as const)("scrolls to the row it was opened for: %s", (reveal, label) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const scrolled: Element[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(I18nProvider, null, createElement(KeyboardShortcuts, { reveal }))));
+    expect(scrolled.map((row) => row.querySelector("dt")?.textContent)).toEqual(label ? [label] : []);
+    act(() => root.unmount());
   });
 
   it.each([

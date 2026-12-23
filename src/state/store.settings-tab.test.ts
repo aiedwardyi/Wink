@@ -56,6 +56,16 @@ describe("themes to reveal", () => {
   });
 });
 
+describe("a shortcut to reveal", () => {
+  it("keeps it for the Shortcuts tab it opened, until the next move in Settings", () => {
+    const opened = reducer(initialState, { type: "toggleAppSettings", open: true, section: "shortcuts", shortcut: "shortcuts.pointAsk" });
+    expect(opened.appSettingsSection).toBe("shortcuts");
+    expect(opened.appSettingsShortcut).toBe("shortcuts.pointAsk");
+    expect(reducer(opened, { type: "toggleAppSettings", open: true, section: "shortcuts" }).appSettingsShortcut).toBeNull();
+    expect(reducer(opened, { type: "toggleAppSettings", open: false }).appSettingsShortcut).toBeNull();
+  });
+});
+
 describe("deleting the open room", () => {
   it("closes Room details instead of opening the next bot's details", () => {
     const group = { id: "g1", threadId: "t1", name: "Room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [] } as const;

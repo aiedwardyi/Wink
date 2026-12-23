@@ -6,7 +6,7 @@ import { saveJoinedRoomPin } from "@/lib/sidebar-order";
 import { useSidebarRooms } from "./SidebarRooms";
 
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { groups: [] }, dispatch: vi.fn() }) }));
-vi.mock("@/lib/i18n", () => ({ useI18n: () => ({ t: String }) }));
+vi.mock("@/lib/i18n", async (original) => ({ ...await original<object>(), useI18n: () => ({ t: (key: string, values?: object) => [key, ...Object.values(values ?? {})].join(" ") }) }));
 vi.mock("./SidebarConversations", () => ({ GroupListItem: () => null }));
 vi.mock("@/lib/joined-rooms", () => ({ useJoinedRooms: () => rooms }));
 
@@ -57,6 +57,12 @@ afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   rooms = [room("one"), room("two")];
+});
+
+it("shows a teammate's bot's link as its words, not the folder on their PC", () => {
+  const text = "Here is [the plan](C:/Users/ada/work/plan.pdf)";
+  rooms = [{ ...room("one"), lastEntry: { author: { kind: "bot", id: "b", name: "Atlas" }, text } } as (typeof rooms)[number]];
+  expect(openView().row().bulletin).toBe("chrome.speakerPrefix Atlas Here is the plan");
 });
 
 it("uses a delayed host pin on a fresh phone only for its owner, without caching it as a choice", () => {
@@ -130,6 +136,36 @@ it("keeps a failed pin and unpin through tab reload and reconnect", () => {
     expect(reload.row().pinned).toBe(pinned);
     closeViews();
   }
+});
+
+it.each([key, "openmausbot.sidebarRoomPin.v1:one:seat"])("keeps the pin and section if a combined move cannot save %s", (blocked) => {
+  const view = openView();
+  view.edit()("one", { section: "Work" });
+  view.edit()("one", { pinned: true });
+  vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+    if (name === blocked) throw new Error("full");
+    window.localStorage.setItem(name, value);
+  });
+  view.edit()("one", { section: "Field", pinned: false });
+  expect(view.row()).toMatchObject({ section: "Work", pinned: true });
+  closeViews();
+  expect(openView().row()).toMatchObject({ section: "Work", pinned: true });
+});
+
+it("saves a move out of inherited pins only for the moving seat", () => {
+  rooms = [room("one", "seat", true, true), room("two")];
+  saveJoinedRoomPin("one", "other", true);
+  const view = openView();
+  view.edit()("two", { section: "Work" });
+  expect(view.row().pinned).toBe(true);
+  view.edit()("one", { section: "Field", pinned: false });
+  closeViews();
+  const reload = openView();
+  expect(reload.row()).toMatchObject({ pinned: false, section: "Field" });
+  expect(reload.row("two").section).toBe("Work");
+  rooms = [room("one", "other", false)];
+  reload.render();
+  expect(reload.row().pinned).toBe(true);
 });
 
 it.each(["full", "blocked"])("keeps earlier section moves in the window while storage is %s and saves them once it works", (storage) => {

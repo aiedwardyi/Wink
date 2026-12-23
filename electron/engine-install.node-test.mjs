@@ -65,8 +65,8 @@ for (const shell of ["powershell.exe", "pwsh.exe"]) {
           assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
         }
         if (scenario === "installer exit") assert.match(result.stdout, /installer-output/);
-        if (["winget failure", "winget missing"].includes(scenario)) assert.match(result.stdout, /Node\.js didn't install\..*https:\/\/nodejs\.org/);
-        if (["failure", "installer exit"].includes(scenario)) assert.match(result.stdout, /The install didn't finish\./);
+        if (["winget failure", "winget missing"].includes(scenario)) assert.match(result.stdout, /A helper Wink needs \(Node\.js\) didn't install\..*nodejs\.org/);
+        if (["failure", "installer exit"].includes(scenario)) assert.match(result.stdout, /Installing didn't finish\./);
         if (scenario === "irm failure") assert.ok(result.stderr, "PowerShell error stays visible");
         // Said as it is written: a window that closed never reaches the line after the script.
         assert.deepEqual([...result.stdout.matchAll(/^user-path-write:(.*?)\r?$/gm)].map((match) => match[1]), claude ? [`%SystemRoot%\\keep;${nativeBin}`] : []);
@@ -94,7 +94,7 @@ test("powershell.exe: a skipped Git approval says so and G asks again in the sam
     });
     assert.ifError(result.error);
     assert.deepEqual(readFileSync(log, "utf8").trim().split(/\r?\n/), ["winget", "winget", "install", "signin"], `${result.stdout}\n${result.stderr}`);
-    assert.equal(result.stdout.match(/Git was skipped\. Chat works without it; Git is only needed for code projects\. Press G to ask for Git again, or any other key to go on\./g)?.length, 2);
+    assert.equal(result.stdout.match(/Git wasn't installed\. Chat works fine without it; it's only needed for coding projects\. Press G to try again\./g)?.length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -144,7 +144,7 @@ for (const [outcome, code] of [["succeeds", 0], ["fails", 7]]) {
         window.once("exit", (status) => done(`exit ${status}`));
       });
       assert.equal(ended, code === 0 ? "exit 0" : "prompt", out);
-      if (code !== 0) assert.match(out, /The install didn't finish\./);
+      if (code !== 0) assert.match(out, /Installing didn't finish\./);
     } finally { window?.kill(); rmSync(dir, { recursive: true, force: true }); }
   });
 }

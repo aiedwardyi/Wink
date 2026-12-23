@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import fs from "node:fs";
@@ -9,13 +10,21 @@ import { syncBuiltinESMExports } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AccountService } from "./accounts.ts";
+import { BotAccounts } from "./bot-accounts.ts";
+import { claudeAuthStatus } from "./drivers/claude.ts";
+import { AntigravityDriver } from "./drivers/antigravity.ts";
+import * as auth from "./drivers/antigravity-auth.ts";
+import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
+import { recordEvents } from "./testing/events.ts";
+import { chooseHandoff, recoverAccount, signedOutLogin, subscriptionLogin } from "./limit-handoff.ts";
+import { LimitWaits } from "./limit-wait.ts";
 import { createAccountRuntime } from "./account-runtime.ts";
 import { createAccountRoutes } from "./account-routes.ts";
-import { DATA_DIR, instanceConfigs } from "./config.ts";
+import { DATA_DIR, ensureDirs, instanceConfigs } from "./config.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createBotRoutes } from "./bot-routes.ts";
 import { resolveAutomaticSelection, type AutomaticCandidate } from "./automatic-selection.ts";
-import type { InstanceConfigMap, ModelSelection } from "./contracts.ts";
+import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { JsonValue } from "./schema.ts";
 import { EventBus } from "./harness/bus.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
@@ -36,6 +45,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 async function fixture(empty = false, of = "claude") {
@@ -113,6 +123,146 @@ async function fixture(empty = false, of = "claude") {
   return { root, bases, accounts, added, registry, providers, store, bot, active, helpers, generators, logout, controller, deps, panes, request, useDefault, resolve, notes, patchModel };
 }
 
+it("leaves a Claude sign-in check inconclusive while the login file is being rewritten", async () => {
+  const f = await fixture(true);
+  const file = join(f.root, ".credentials.json");
+  const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/auth-status-torn-credentials.json", import.meta.url), "utf8"));
+  writeFileSync(file, '{"token":');
+  const check = vi.fn<typeof import("./procs.ts").execCli>((_cli, _args, _options, done) => {
+    done(new Error("exit code 1"), JSON.stringify(recorded.reply));
+  });
+  f.registry.get("claude")!.snapshot = async () => {
+    const status = await claudeAuthStatus("fixture", { CLAUDE_CONFIG_DIR: f.root }, check);
+    return { state: "available", authenticated: status.signedIn };
+  };
+  await f.registry.recheck("claude");
+  expect(check).toHaveBeenCalledOnce();
+  expect(f.registry.accountSnapshot("claude")?.authenticated).toBeUndefined();
+  expect(signedOutLogin("claude", f.registry, f.accounts)).toBeUndefined();
+});
+
+it("keeps a prior signed-out label out of a new inconclusive Claude check", async () => {
+  ensureDirs();
+  const { driver } = makeFakeDriver({ kind: "claudeAgent" });
+  const bases = { claude: { driver: "claudeAgent", config: {} } };
+  const accounts = new AccountService(DATA_DIR, () => bases);
+  const registry = new ProviderRegistry([driver]);
+  registries.push(registry);
+  await registry.load(bases);
+  const instance = registry.get("claude")!;
+  const probe = vi.spyOn(instance, "snapshot").mockResolvedValue({ state: "available", authenticated: false });
+  await registry.describe({ refresh: true });
+  expect(signedOutLogin("claude", registry, accounts)).toBeDefined();
+  probe.mockReset().mockResolvedValue({ state: "available", authenticated: undefined });
+  await registry.describe({ refresh: true });
+  expect(probe).toHaveBeenCalled();
+  expect(registry.accountStopped("claude")).toBe(false);
+  expect(registry.accountSnapshot("claude")?.authenticated).toBeUndefined();
+  expect(registry.describeSaved()[0].snapshot.authenticated).toBe(false);
+  expect(registry.describeSaved()[0].snapshot.authChecked).toBeUndefined();
+  expect(signedOutLogin("claude", registry, accounts)).toBeUndefined();
+});
+
+it.each([
+  ["authentication failed or timed out", false, false],
+  ["authentication failed", false, false],
+  ["MCP session expired during tool call", false, false],
+  ["Authentication required: request timed out", false, false],
+  ["HTTP 409 Conflict", false, false],
+  ["HTTP 409 Conflict: sign-in already in progress", false, false],
+  ["HTTP 403 Forbidden", false, false],
+  ["HTTP 503 Service unavailable", false, false],
+  ["request timed out", false, false],
+  ["429 rate limit", false, false],
+  ["Authentication expired. Please log back in.", true, false],
+  ["You are not logged into Antigravity.", true, false],
+  ["Request failed with status 401: UNAUTHENTICATED", true, false],
+  ["OAuth token revoked", true, false],
+  ["Session expired", true, false],
+  ["INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.", false, true],
+] as const)("classifies Gemini for an automatic account change after %s", async (message, signedOut, keyMode) => {
+  ensureDirs();
+  const create = auth.antigravitySignIn;
+  vi.spyOn(auth, "antigravitySignIn").mockImplementation(() => create(async () => true));
+  vi.stubEnv("FAKE_AGY_RESULT_ERROR", message);
+  const cli = fileURLToPath(new URL("./testing/fake-agy-cli.ts", import.meta.url));
+  const bases: InstanceConfigMap = { claude: { driver: "claudeAgent", config: {} },
+    gemini: { driver: "antigravityAgent", config: { cli, fullAuto: false, ...(keyMode && { auth: "key" }) },
+    ...(keyMode && { environment: { GEMINI_API_KEY: "fake-gemini-key" } }) } };
+  const accounts = new AccountService(DATA_DIR, () => bases);
+  const { driver } = makeFakeDriver({ kind: "claudeAgent" });
+  const createClaude = driver.create;
+  driver.create = async input => ({ ...await createClaude(input),
+    snapshot: async () => ({ state: "available", authenticated: true, accountIdentity: "claude-user" }) });
+  const registry = new ProviderRegistry([AntigravityDriver, driver]);
+  registries.push(registry);
+  await registry.load(bases);
+  await registry.describe({ refresh: true });
+  expect(registry.accountSnapshot("gemini")).toMatchObject({ authenticated: true, authChecked: true });
+  const { adapter } = registry.get("gemini")!;
+  const events = recordEvents(adapter);
+  try {
+    await adapter.sendTurn({ threadId: "probe", text: "hello" });
+    const retry = message === "429 rate limit" || message === "HTTP 503 Service unavailable";
+    if (retry) {
+      await events.until(event => event.type === "turn.retrying");
+      await adapter.interruptTurn("probe");
+    }
+    await events.until(event => event.type === "turn.completed");
+    if (keyMode) await registry.describe({ refresh: true });
+    else if (!retry) {
+      expect(events.events.some(event => event.type === "runtime.error" && event.message === message)).toBe(true);
+    }
+    const store = new Store(() => ({ instanceId: "gemini", mode: "automatic", model: "gemini-4-hydrogen-medium" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    store.markTaskDispatched(bot.id, bot.threadId, "gemini", bot.modelSelection.model);
+    const bots = new BotAccounts(accounts, registry, store, { captured: () => null, geminiKeyMode: () => keyMode });
+    const login = (id: string) => subscriptionLogin(id, bases[id], registry, accounts, () => false);
+    expect(login("claude")?.id).toBe("claude");
+    const candidate = (instance: ProviderInstance): AutomaticCandidate => ({
+      instanceId: instance.instanceId, driverKind: instance.driverKind, defaultModel: instance.models.default,
+      authenticated: registry.accountSnapshot(instance.instanceId)?.authenticated,
+      available: registry.accountSnapshot(instance.instanceId)?.state === "available", capabilities: {},
+    });
+    const waits = new LimitWaits({
+      file: join(DATA_DIR, "routing-waits.json"), deviceId: () => "here",
+      current: () => ({ threadId: bot.threadId, controlKey: "bot", busy: false }),
+      rotation: {
+        login, signedOut: id => signedOutLogin(id, registry, accounts),
+        snapshot: (_, source) => accounts.list().flatMap(({ id }) => source?.id === id ? source : login(id) ?? []),
+        main: base => accounts.defaultFor(base) ?? base, allowed: () => true, verify: async () => true,
+        eligible: () => true, current: () => true, control: () => "bot", label: slot => slot.id,
+        commit: async () => { throw new Error("Both providers use their base login"); },
+      },
+      handoff: (row, slots, refresh) => chooseHandoff(row, slots, bot, {
+        accounts, registry, botAccounts: bots, automaticRequirements: () => [], candidate, control: () => "bot",
+        activate: choice => { store.patchBot(bot.id, usageMovePatch(bot, choice, refresh ? row.threadId : undefined)); },
+      }),
+      usage: async () => ({ retryAt: 0, report: { observedAt: new Date().toISOString(), singleWindow: true,
+        windows: [{ id: "seven_day", usedPercent: 11, resetsAt: null }] } }),
+      dispatch: async () => { throw new Error("A preflight cannot send a prompt"); },
+    });
+    expect.soft(Boolean(signedOutLogin("gemini", registry, accounts)), "sign-out verdict").toBe(signedOut);
+    const switched = await recoverAccount(waits, bots, registry, bot, bot.threadId, () => true);
+    expect.soft(Boolean(switched), "actual switch").toBe(signedOut);
+    expect(bot.modelSelection.instanceId).toBe(signedOut ? "claude" : "gemini");
+    if (signedOut) {
+      expect(bot.modelSelection.mode).toBe("automatic");
+      expect(recoverAccount(waits, bots, registry, bot, bot.threadId, () => true)).toBeUndefined();
+      const task = store.taskByThread(bot.id, bot.threadId)!;
+      expect(task.lastInstanceId).toBe("gemini");
+      const next = resolveAutomaticSelection({
+        candidates: registry.instances().map(candidate), current: bots.normalizeEffort(bot.modelSelection),
+        continuity: automaticContinuity(bot, task.threadId, task.lastInstanceId, task.lastModel), requireAccess: !task.lastInstanceId,
+      });
+      const selection = next && bots.resolve({ modelSelection: next });
+      expect(selection?.instanceId, "first ordinary Auto send after switching away from Gemini").toBe("claude");
+    }
+  } finally {
+    events.stop();
+  }
+});
+
 describe("engine default account routing", () => {
   it.each(["ultra", "persistent"] as const)("routes a saved Codex %s bot through Main at Max", async (effort) => {
     const f = await fixture(false, "codex");
@@ -135,15 +285,15 @@ describe("engine default account routing", () => {
     expect(f.registry.signInCapture("claude", "pc:")).toEqual({ url: capture.url });
   });
 
-  it("submits a code only to a known engine's pending login", async () => {
+  it("trims only surrounding whitespace before submitting a code to a known engine's pending login", async () => {
     const f = await fixture();
     const submit = vi.fn(() => true);
     Object.assign(f.registry.logins, { submit });
     const path = `/api/accounts/${f.added[0].id}/sign-in/code`;
-    expect((await f.request("POST", path, { generation: 7, code: "returned-code#state" })).status).toBe(200);
+    expect((await f.request("POST", path, { generation: 7, code: " \treturned-code#state \r\n" })).status).toBe(200);
     expect(submit).toHaveBeenCalledExactlyOnceWith(f.added[0].id, 7, "returned-code#state");
     submit.mockClear();
-    for (const value of [{ generation: 7, code: "a\nb" }, { generation: 7, code: "code\n" }, { generation: 7, code: "" }, { generation: 0, code: "code" }, { code: "code" }]) {
+    for (const value of [{ generation: 7, code: "a\nb" }, { generation: 7, code: "a b" }, { generation: 7, code: " \t\n" }, { generation: 7, code: "" }, { generation: 0, code: "code" }, { code: "code" }]) {
       expect((await f.request("POST", path, value)).status).toBe(400);
     }
     expect((await f.request("POST", "/api/accounts/missing/sign-in/code", { generation: 7, code: "code" })).status).toBe(404);
@@ -280,6 +430,16 @@ describe("engine default account routing", () => {
     expect(JSON.stringify(f.bot)).toBe(before);
     f.providers.settled(f.bot.threadId);
     expect(f.controller.bots?.instance(f.bot)?.instanceId).toBe(f.added[2].id);
+  });
+
+  it("names the same engine on messages answered before and after Main changes", async () => {
+    const f = await fixture();
+    for (const account of [f.added[0], f.added[2]]) {
+      expect((await f.useDefault(account.id)).status).toBe(200);
+      const answeredBy = f.resolve();
+      expect(answeredBy.instanceId).toBe(account.id);
+      expect(f.controller.bots!.messageModel(answeredBy)).toEqual({ ...answeredBy, instanceId: "claude" });
+    }
   });
 
   it("restores the default after restart without pending account state", async () => {
@@ -563,6 +723,41 @@ describe("account removal drain", () => {
     expect((await f.request("POST", `/api/accounts/${f.added[0].id}/default`)).body.error).toContain("Sign in again in Settings > Connections");
   });
 
+  it("routes a pinned chat past a signed-out Main and a full account", async () => {
+    const f = await fixture();
+    const [a, b, c] = f.added;
+    f.bot.modelSelection.mode = "pinned";
+    await f.useDefault(a.id);
+    await f.registry.describe({ refresh: true });
+    await f.controller.signedOut(a.id);
+    const configs = instanceConfigs({ instances: f.bases }, f.accounts.snapshot);
+    const login = (id: string) => subscriptionLogin(id, configs[id], f.registry, f.accounts, () => false);
+    const waits = new LimitWaits({
+      file: join(f.root, "waits.json"), deviceId: () => "here",
+      current: () => ({ threadId: f.bot.threadId, controlKey: "bot", busy: false }),
+      rotation: {
+        login, signedOut: id => signedOutLogin(id, f.registry, f.accounts),
+        snapshot: (_, source) => f.added.flatMap(({ id }) => source?.id === id ? source : login(id) ?? []),
+        allowed: () => true, verify: async () => true, main: base => f.accounts.defaultFor(base) ?? base,
+        eligible: slot => f.controller.bots!.canRotate(slot.id, f.bot.modelSelection, () => [], f.bot),
+        commit: async (id, guard) => { await f.controller.useForBots(id, guard); },
+        current: () => true, control: () => "bot", label: slot => slot.id,
+      },
+      usage: async row => ({ retryAt: 0, report: { observedAt: new Date().toISOString(), singleWindow: true,
+        windows: [{ id: "seven_day", usedPercent: row.selection.instanceId === b.id ? 100 : 11, resetsAt: null }] } }),
+      dispatch: async () => { throw new Error("preflight must not dispatch"); },
+    });
+    const recover = () => recoverAccount(waits, f.controller.bots!, f.registry, f.bot, f.bot.threadId, () => true);
+    vi.spyOn(f.registry.logins, "state").mockReturnValueOnce("pending");
+    expect(recover()).toBeUndefined();
+    f.accounts.signingOut.add(a.id);
+    expect(recover()).toBeUndefined();
+    f.accounts.signingOut.delete(a.id);
+    expect(await recover()).toBe(true);
+    expect(f.resolve()).toEqual({ ...f.bot.modelSelection, instanceId: c.id });
+    expect(f.accounts.defaultFor("claude")).toBe(c.id);
+  });
+
   it("stops new chats on a Main whose turn just signed out and keeps its sessions, generation and other accounts", async () => {
     const f = await fixture();
     const [main, other] = f.added;
@@ -606,6 +801,7 @@ describe("account removal drain", () => {
     const [main] = f.added;
     expect((await f.useDefault(main.id)).status).toBe(200);
     await f.controller.observe(main.id, { state: "unavailable", reason: "auth status timed out" });
+    expect(signedOutLogin(main.id, f.registry, f.accounts)).toBeUndefined();
     expect(f.accounts.get(main.id)?.state).toBe("ready");
     expect(f.registry.accountBlocked(main.id)).toBe(true);
     expect(f.resolve).toThrow(/^This account's sign-in isn't confirmed yet\.$/);
@@ -923,17 +1119,28 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
   });
 
-  it.each(["added", "base"].flatMap((account) => ["turn", "pane", "unknown pane"].map((kind) => [account, kind])))("keeps the %s destination's %s guard during reauthentication", async (account, kind) => {
+  it.each(["added", "base"].flatMap((account) => ["turn", "pane", "offline"].map((kind) => [account, kind])))("keeps the %s destination's %s guard during reauthentication", async (account, kind) => {
     const f = await fixture();
     const destination = account === "added" ? f.added[2].id : "claude";
     await f.accounts.drain(f.added[0].id, destination, "signed-out");
     if (kind === "turn") f.providers.started("destination-work", destination);
-    else f.panes.mockResolvedValue(Response.json({ count: kind === "pane" ? 1 : 0, unknown: kind === "unknown pane" ? 1 : 0, generations: {} }));
+    else if (kind === "offline") f.panes.mockRejectedValue(new Error("offline"));
+    else f.panes.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: {} }));
     f.registry.blockAccount(destination, true);
     const login = vi.spyOn(f.registry, "startSignIn");
-    await expect(f.controller.signIn(destination, false, "pc:")).rejects.toThrow(kind === "unknown pane" ? /unknown/ : /active work/);
+    await expect(f.controller.signIn(destination, false, "pc:")).rejects.toThrow(kind === "offline" ? /unknown/ : /active work/);
     expect(login).not.toHaveBeenCalled();
     f.providers.settled("destination-work");
+  });
+
+  it("allows a signed-out destination to sign in with an unnamed helper", async () => {
+    const f = await fixture();
+    await f.accounts.drain(f.added[0].id, "claude", "signed-out");
+    f.registry.blockAccount("claude", true);
+    f.panes.mockImplementation(async () => Response.json({ count: 0, unknown: 1, generations: {} }));
+    vi.spyOn(f.registry, "startSignIn").mockResolvedValue({});
+    await expect(f.controller.signIn("claude", false, "pc:")).resolves.toEqual({});
+    await f.controller.settled("claude");
   });
 
   it.each(["draining", "logout", "failed", "signed-out"] as const)("refuses destination reauthentication during %s without a recovery need", async (phase) => {
@@ -962,8 +1169,8 @@ describe("account removal drain", () => {
     expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot?.state).toBe("unavailable");
     base.snapshot = { state: "unavailable", cliMissing: true };
     for (const cliMissing of [true, false]) {
-      main.snapshot = { state: "unavailable", cliMissing, reason: "Version check failed" };
-      expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual(main.snapshot);
+      main.snapshot = { state: "unavailable", cliMissing };
+      expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual({ state: "unavailable", cliMissing });
     }
   });
 
@@ -1060,11 +1267,27 @@ describe("account removal drain", () => {
     expect(disk).not.toHaveProperty("bindings");
   });
 
-  it("retains the conservative refusal for live or unknown panes", async () => {
+  it("a phone and a PC get the same helper message for the engine of an added account", async () => {
+    const f = await fixture(false, "grok");
+    const { id } = f.added[0];
+    f.panes.mockImplementation(async (url) => Response.json({ count: 0, unknown: Number(new URL(String(url)).searchParams.get("engine") === "grok"), generations: {} }));
+    const login = vi.spyOn(f.registry, "startSignIn").mockResolvedValue({});
+    const signIn = (owner: string) => f.request("POST", `/api/instances/${id}/sign-in`, { device: true }, owner);
+    for (const owner of ["phone:paired:", "pc:"]) {
+      expect(await signIn(owner)).toMatchObject({ status: 409, body: { code: "helper-open" } });
+    }
+    expect(login).not.toHaveBeenCalled();
+    await f.controller.signedOut(id);
+    expect((await signIn("phone:paired:")).status).toBe(200);
+    await f.controller.settled(id);
+    expect(login).toHaveBeenCalledExactlyOnceWith(id, true, "phone:paired:", true);
+  });
+
+  it.each(["named", "unnamed"])("names the %s helper when refusing Main removal", async (kind) => {
     const f = await fixture();
     expect((await f.useDefault(f.added[0].id)).status).toBe(200);
-    f.panes.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { [f.added[0].generation]: 1 } }));
-    await expect(f.controller.remove(f.added[0].id, f.added[2].id)).rejects.toThrow(/pane|still used/i);
+    f.panes.mockResolvedValue(Response.json(kind === "named" ? { count: 1, unknown: 0, generations: { [f.added[0].generation]: 1 } } : { count: 0, unknown: 1, generations: {} }));
+    await expect(f.controller.remove(f.added[0].id, f.added[2].id)).rejects.toMatchObject({ code: "helper-open" });
     expect(f.logout).not.toHaveBeenCalled();
   });
 });

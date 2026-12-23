@@ -13,8 +13,6 @@ const MAX_BUILD_RUNS = 2;
 const BUILD_RETRY_MS = 10 * 60_000;
 const BUILD_CALL_TIMEOUT_MS = 240_000;
 const BUILD_RUN_TIMEOUT_MS = 8 * 60_000;
-// Good summaries take 23-81 s, so a shorter call only delays the fallback the repair replaces later.
-const INLINE_FLOOR_MS = 60_000;
 // The engine's own compaction runs slower beside a build call, and a native engine never reads the row back.
 const NATIVE_QUIET_MS = 2_000;
 // Back-to-back turns are never quiet, so a build parked this long runs at the next settle.
@@ -33,11 +31,12 @@ interface CoveredQuotes {
 }
 
 // The quoted text can change on another branch without changing the covered path.
-function coveredQuotes(plan: CompactionNeeded, messages: Message[], excludeIds?: ReadonlySet<string>): CoveredQuotes | undefined {
+function coveredQuotes(plan: CompactionNeeded, messages: Message[], excludeIds?: ReadonlySet<string>, maxIndex?: number): CoveredQuotes | undefined {
   const indices: number[] = [];
   const excluded = new Set<string>();
   const lines: string[] = [];
   for (const unit of plan.old) {
+    if (maxIndex !== undefined && unit.pathIndex > maxIndex) continue;
     const row = messages[unit.pathIndex]!;
     if (row.kind !== "text" || !row.replyToId) continue;
     indices.push(unit.pathIndex);
@@ -141,6 +140,7 @@ interface PlannedBuild {
   instance: BuildInstance;
   taskRecordText: string;
   plan: CompactionNeeded;
+  excludeIds?: ReadonlySet<string>;
   quotes?: CoveredQuotes;
   holdForReplay?: boolean;
   nativeLast?: number;
@@ -177,6 +177,10 @@ interface ActiveRun {
   canShare?: (instance: Pick<ProviderInstance, "generateText">, send?: SummarySend) => boolean;
   done: Promise<void>;
   controller: AbortController;
+  partial?: Built;
+  onProgress?: () => void;
+  discard?: boolean;
+  settled?: boolean;
 }
 
 interface ThreadBuild {
@@ -187,28 +191,22 @@ interface ThreadBuild {
   grace?: boolean;
 }
 
-/** The deadline the send's summary call gets after waiting on a build. */
-export function inlineDeadlineMs(instance: Pick<ProviderInstance, "textTimeoutMs">, waitedMs: number): number | null {
-  if (instance.textTimeoutMs === undefined) return null;
-  return waitedMs > 0 ? instance.textTimeoutMs - waitedMs : instance.textTimeoutMs;
+/** The deadline the send's inline summary call gets. */
+export function inlineDeadlineMs(instance: Pick<ProviderInstance, "textTimeoutMs">, _waitedMs = 0): number | null {
+  return instance.textTimeoutMs ?? null;
 }
 
-/** The send's inline summarizer after waiting on a build: the wait comes out of the engine's deadline, and too little left means the deterministic fallback with no call. */
+/** The send's inline summarizer: a fresh call with the engine's own timeout whenever a build did not cover the send. */
 export function inlineSummarizer(
   instance: SendInstance,
-  waitedMs: number,
+  _waitedMs = 0,
   ownsSend?: () => boolean,
 ): ((prompt: string) => Promise<string>) | undefined {
-  // Codex can require many batches. Keep the last good summary and recent turns
-  // in the deterministic fallback, then repair it after the turn settles.
+  // Codex can require many batches; keep the last good summary and build after the turn settles.
   if (!instance.generateText || instance.driverKind === "codex") return undefined;
-  const remaining = inlineDeadlineMs(instance, waitedMs) ?? 0;
-  if (waitedMs > 0 && remaining < INLINE_FLOOR_MS) return undefined;
   return async (prompt) => {
     if (ownsSend?.() === false) throw new Error("summary call aborted");
-    const answer = waitedMs > 0
-      ? await instance.generateText!(prompt, { timeoutMs: remaining })
-      : await instance.generateText!(prompt);
+    const answer = await instance.generateText!(prompt);
     if (ownsSend?.() === false) throw new Error("summary call aborted");
     return answer;
   };
@@ -231,7 +229,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     return thread;
   };
 
-  const activeFor = (threadId: string) => active?.threadId === threadId && active.thread === threads.get(threadId) ? active : null;
+  const activeFor = (threadId: string) =>
+    active?.threadId === threadId && !active.discard && active.thread === threads.get(threadId) ? active : null;
 
   const forgetBuild = (threadId: string) => {
     for (const timer of threads.get(threadId)?.timers ?? []) clearTimeout(timer);
@@ -240,7 +239,10 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     afterRepairs.delete(threadId);
     const queued = queue.findIndex((job) => job.threadId === threadId);
     if (queued >= 0) queue.splice(queued, 1);
-    if (active?.threadId === threadId) active.controller.abort();
+    if (active?.threadId === threadId) {
+      active.discard = true;
+      active.controller.abort();
+    }
   };
 
   const forgetThread = (threadId: string) => {
@@ -314,11 +316,11 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     return true;
   };
 
-  const land = (built: Built): boolean => {
+  const land = (built: Built, hold = false): boolean => {
     // The engine compacts at the start of its next turn, so a held row would land after that.
     if (built.nativeLast !== undefined) return place(built, false);
     // Only the send knows whether its full request fits the live Codex session.
-    if (built.holdForReplay || deps.busy(built.botId, built.threadId)) {
+    if (hold || built.holdForReplay || deps.busy(built.botId, built.threadId)) {
       held.set(built.threadId, built);
       return true;
     }
@@ -421,12 +423,20 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     if (pending?.holdForReplay) discardReplay(threadId, plan.needed);
     return plan.needed ? {
       instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan,
+      excludeIds: inputs.excludeIds,
       quotes: coveredQuotes(plan, messages, inputs.excludeIds),
       nativeLast: nativePrompt?.last, holdForReplay: inputs.holdForReplay,
     } : null;
   };
 
-  const generate = async (job: BuildJob, current: ActiveRun, work: PlannedBuild, messages: Message[], tail?: { replay: Built; valid(): boolean; current(): Promise<boolean> }) => {
+  const generate = async (
+    job: BuildJob,
+    current: ActiveRun,
+    work: PlannedBuild,
+    messages: Message[],
+    tail?: { replay: Built; valid(): boolean; current(): Promise<boolean> },
+    onBatch?: (compaction: ContextCompactionV1, coveredIndex: number) => void,
+  ) => {
     const { botId, threadId, leafId } = job;
     const { thread, controller } = current;
     const { instance, plan } = work;
@@ -451,19 +461,27 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       goals: () => goalsOf(botId),
       signal: controller.signal,
       summarize: async (prompt) => {
-        if (tail && !tail.valid()) controller.abort();
+        if (tail && !tail.valid()) {
+          current.discard = true;
+          controller.abort();
+        }
         controller.signal.throwIfAborted();
         const text = await abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal);
-        if (tail && !(await tail.current())) controller.abort();
+        if (tail && !(await tail.current())) {
+          current.discard = true;
+          controller.abort();
+        }
         controller.signal.throwIfAborted();
         return text;
       },
       onSummaryCall: (record) => logSummaryCall(context, record),
+      onBatch,
     }).finally(() => clearTimeout(timer));
     if (threads.get(threadId) !== thread) return;
     if (result.status === "ready") return result.compaction;
     if (tail) return;
     delete thread.grace;
+    if (current.settled || current.discard) return;
     if (runNumber >= MAX_BUILD_RUNS) return;
     budgets.set(leafId, { runs: runNumber, nextAt: Date.now() + BUILD_RETRY_MS });
     retryLater(botId, threadId);
@@ -576,9 +594,14 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
         }
         return unchanged();
       },
+    }, (partial) => {
+      if (!unchanged()) return;
+      current.partial = { ...replay, compaction: partial, nativeLast: undefined };
+      current.onProgress?.();
     });
     // A failed tail still leaves a usable prefix for the next live turn.
-    if (unchanged()) place(replay, false, compaction ?? replay.compaction, compaction && nativeLast());
+    if (unchanged()) place(replay, false, compaction ?? current.partial?.compaction ?? replay.compaction, compaction && nativeLast());
+    else if (!compaction && current.partial && !current.discard && current.settled && held.get(threadId) === replay) held.set(threadId, current.partial);
   };
 
   const run = async (job: BuildJob, current: ActiveRun) => {
@@ -606,8 +629,19 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       delete current.thread.grace;
       return;
     }
-    const compaction = await generate(job, current, ready, messages);
-    if (compaction && !current.controller.signal.aborted) land({ ...source, compaction });
+    const compaction = await generate(job, current, ready, messages, undefined, (partial, partialCoveredIndex) => {
+      current.partial = {
+        ...source,
+        coveredIndex: partialCoveredIndex,
+        prefix: prefixKey(messages.slice(0, partialCoveredIndex + 1), previousId),
+        quotes: coveredQuotes(plan, messages, ready.excludeIds, partialCoveredIndex),
+        nativeLast: undefined,
+        compaction: partial,
+      };
+      current.onProgress?.();
+    });
+    if (compaction && !current.controller.signal.aborted) land({ ...source, compaction }, current.settled);
+    else if (current.partial && !current.discard && threads.get(threadId) === current.thread && !disposed) land(current.partial, current.settled);
   };
 
   const pump = () => {
@@ -715,6 +749,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       delete thread.grace;
       const canWait = instance.generateText && instance.textTimeoutMs !== undefined;
       if ((!canWait && !pending?.holdForReplay) || (!onlyReplay && !summarizes())) {
+        if (current) current.discard = true;
         current?.controller.abort();
         held.delete(threadId);
         logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: 0, reason });
@@ -722,15 +757,31 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       }
       let waited = 0;
       const incompatible = current && pending?.holdForReplay && (!canWait || !current.canShare?.(instance, options?.grace));
-      if (current && (instance.driverKind === "codex" || incompatible)) {
+      if (current && incompatible) {
+        current.discard = true;
+        current.controller.abort();
+      } else if (current && instance.driverKind === "codex") {
+        current.settled = true;
+        current.discard = true;
+        if (current.partial) held.set(threadId, current.partial);
         current.controller.abort();
       } else if (current) {
-        const cap = setTimeout(() => current.controller.abort(), capMs);
-        await current.done.finally(() => clearTimeout(cap));
+        current.settled = true;
+        let cap: ReturnType<typeof setTimeout> | undefined;
+        const armCap = () => {
+          clearTimeout(cap);
+          cap = setTimeout(() => current.controller.abort(), capMs);
+        };
+        current.onProgress = armCap;
+        armCap();
+        await current.done.finally(() => {
+          clearTimeout(cap);
+          if (current.onProgress === armCap) current.onProgress = undefined;
+        });
         waited = Date.now() - started;
       }
       const built = threads.get(threadId) === thread && held.get(threadId);
-      if (built && (!built.holdForReplay || !pending || built === pending)) {
+      if (built && (!built.holdForReplay || !pending || built === pending || built === current?.partial)) {
         if ((built.holdForReplay && !deps.store.taskByThread(built.botId, threadId)) || !place(built, false)) held.delete(threadId);
       }
       logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: waited, reason });

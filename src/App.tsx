@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -9,24 +9,26 @@ import {
   terminalAttentionForBot,
   terminalAttentionCount,
   terminalAttentionKey,
+  initialState,
   useStore,
   visibleMessages,
   visibleNotificationThread,
   type Bot,
-  type AppState,
+  type Group,
   type TerminalAttention,
 } from "@/state/store";
 import { collapsedUnreadCount, unreadConversationCount } from "@/lib/unread";
 import { anyChatNeedsYou } from "@/lib/open-question";
 import { anyRoutineRinging, routineChatOnScreen } from "@/lib/routine-ring";
 import { useArrivalGlow } from "@/lib/arrival-glow";
-import { listedGroups, preferredStartupSelectionId, sidebarOrderFor } from "@/lib/sidebar-order";
+import { listedGroups, preferredStartupSelectionId } from "@/lib/sidebar-order";
 import { DRAWER_BADGE, DRAWER_BUTTON_LEFT, DRAWER_BUTTON_RIGHT } from "@/lib/drawer-button";
 import { loadSidebarOrder, useSidebarSide } from "@/lib/sidebar-preferences";
 import { Sidebar } from "@/components/Sidebar";
 import { useSidebarRooms } from "@/components/SidebarRooms";
 import { ChatView, warmCallViews } from "@/components/ChatView";
-import { newChat } from "@/lib/chat-mode";
+import { useChatNoticeHistory } from "@/components/ChatNotice";
+import { PointAsk } from "@/lib/point-ask";
 import { GroupView } from "@/components/GroupView";
 import { BoardView } from "@/components/BoardView";
 import { JoinedRoomView } from "@/components/JoinedRoomView";
@@ -34,8 +36,10 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
-import { useRoomPortraits } from "@/lib/room-portraits";
-import { UpdateBanner } from "@/components/UpdateBanner";
+import { useHostBotPhotos, useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
+import { useRoomModels } from "@/lib/room-models";
+import { StorageHeadsUp } from "@/components/StorageHeadsUp";
+import { useAiUpdateChecks } from "@/lib/ai-updates";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
@@ -46,6 +50,7 @@ import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
+import { projectFolder } from "@/lib/folder-row-drop";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
@@ -53,13 +58,13 @@ import { buildTerminalNotification, showNotification, type NotificationTarget } 
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
 import { ChatPeekParts, ChatPreviewContext } from "@/lib/chat-preview";
 import { altDigitSelectsPane, backquoteTogglesTerminal, workerPaneOrder } from "@/lib/terminal-hotkeys";
-import { shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
+import { optionTypes, shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
 import { workerRuns } from "@/lib/worker-runs";
 import { useTerminalPanes } from "@/lib/terminal-panes";
 import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestart";
 import { useWebTerminalBridge } from "@/lib/web-terminal-bridge";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
-import { answerOnThread, useEndCallUnlessAllowed } from "@/lib/live-call/active";
+import { answerFromStore } from "@/lib/live-call/active";
 import { syncWebPushRooms, webPushCall, webPushSupported, webPushTarget } from "@/lib/web-push";
 import { closeReadAlerts, joinedReadState } from "@/lib/read-alerts";
 import { isPhone, swipeChatIds } from "@/lib/phone-swipe";
@@ -68,7 +73,7 @@ import { BackNavigation, backDepth, followSelection, trailTarget, type BackLayer
 import { SKINS, applySkin, nextSkin, readSkin, type SkinId } from "@/lib/skins";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { lazyView, useStaleBuildReload } from "@/lib/stale-build";
-import { warmViews } from "@/lib/warm-views";
+import { warmDesktopSettings, warmViews } from "@/lib/warm-views";
 import { noteBackStack, watchDeadTaps } from "@/lib/chat-switch-diag";
 import { markColdOpen, noteCacheShown, noteChatShown, noteTerminalOpened, startWarmOpenTiming } from "@/lib/cold-open-timing";
 import { startIdleMotion } from "@/lib/idle-motion";
@@ -77,7 +82,6 @@ import { useUsageOrderSync } from "@/lib/usage-order";
 import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
-export const BotChat = newChat ? lazy(() => import("@/components/T3Screen")) : ChatView;
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const RoomDetailsPanel = lazyView(() => import("@/components/RoomDetailsPanel").then((m) => ({ default: m.RoomDetailsPanel })));
@@ -109,9 +113,8 @@ function BootFallback({
 
 /** Selecting a bot that no longer exists falls back to the sidebar's own
  * first item, never raw server creation order. */
-function fallbackStartupBot(state: AppState): Bot | undefined {
-  const { bots, groups } = state;
-  const id = preferredStartupSelectionId(bots, groups, sidebarOrderFor(state, loadSidebarOrder()));
+function fallbackStartupBot(bots: Bot[], groups: Group[]): Bot | undefined {
+  const id = preferredStartupSelectionId(bots, groups, loadSidebarOrder());
   return bots.find((b) => b.id === id) ?? bots[0];
 }
 
@@ -151,8 +154,9 @@ function PhoneChatPages({ id, enabled, menuVisible, hidden, rider, order, onSele
 
 function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, refreshInstances } = useStore();
   useUsageOrderSync();
+  const aiChecked = useAiUpdateChecks(state.instances, refreshInstances);
   const latestState = useRef(state);
   const handledTerminalAttention = useRef(new Set<string>());
   const pendingTerminalAcknowledgements = useRef(new Map<string, Set<string>>());
@@ -161,6 +165,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [state]);
   const joinedRooms = useJoinedRooms();
   useRoomPortraits(joinedRooms, state.bots);
+  useHostBotPhotos(state.bots, state.groups);
+  useProfilePhotos(joinedRooms, state.config?.profile?.avatarUrl, state.groups.some((group) => group.hosted));
+  useRoomModels(joinedRooms, state.bots, state.groups, state.instances);
   const latestJoined = useRef(joinedRooms);
   useLayoutEffect(() => {
     latestJoined.current = joinedRooms;
@@ -212,7 +219,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const group = state.groups.find((g) => g.id === state.selectedId);
   const joinedId = joinedRoomIdOf(state.selectedId);
   const forum = isForumSelection(state.selectedId);
-  const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state));
+  const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state.bots, state.groups));
+  useChatNoticeHistory(bot ? undefined : state);
   useMonoHud(bot, state.instances);
   const terminalThread = useTerminalThread();
   // a desktop terminal is the side pane's Terminal tab; a phone's covers the chat
@@ -345,22 +353,20 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet. A first bot also waits
-  // for the install window's sign-in, so naming it never covers that sign-in.
-  const installSigningIn = useInstallSignIns(state.instances).length > 0;
+  // for the install's sign-in, so naming it never covers that sign-in.
+  const installSigningIn = useInstallSignIns(state.instances).length > 0 || state.instances.some((row) => row.loginState === "pending");
   const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
-  const noEngines = state.connected && !(newChat && bot) && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
+  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
-  const nativeViewOverlayOpen =
-    drawerOpen ||
+  const modalOpen =
     paletteOpen ||
-    state.settingsOpen ||
-    state.inspectorOpen ||
     state.appSettingsOpen ||
     state.pluginsOpen ||
     Boolean(state.createBotOpen);
+  const nativeViewOverlayOpen = drawerOpen || modalOpen || state.settingsOpen || state.inspectorOpen;
   const watch = useVerifyWatch();
   const show = useShowItem();
   const media = useMediaThread();
@@ -394,7 +400,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, folder: projectFolder(bot), card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -423,7 +429,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+F Folders · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector("[data-media-viewer]")) return;
+      if (document.querySelector("[data-media-viewer]") || optionTypes(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")) {
         e.preventDefault();
@@ -544,10 +550,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     window.ogb?.setUnreadCount?.(unreadCount);
   }, [unreadCount]);
 
-  // Desktop boot parks API calls on every free connection until the server is up, so a gear click could not fetch this.
-  useEffect(() => {
-    if (window.ogb) void import("@/components/SettingsModal").catch(() => {});
-  }, []);
+  // Start the chunk before child effects can fill every connection with boot requests.
+  useLayoutEffect(() => warmDesktopSettings(SettingsModal.preload), []);
 
   useEffect(() => {
     if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
@@ -607,18 +611,16 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // A tapped push notification: its /?bot=&thread= url on a cold open, or a worker message when already open.
   const pushOpenTarget = useRef(webPushTarget(window.location.search));
   const pushOpenCall = useRef(webPushCall(window.location.search));
-  const hydratedBots = state.bots.length > 0;
+  const hydratedBots = state.hydrated;
   useEffect(() => {
     const target = pushOpenTarget.current;
     if (!target || !hydratedBots) return;
     pushOpenTarget.current = null;
     window.history.replaceState(window.history.state, "", window.location.pathname);
     openNotificationTarget(dispatch, target, latestState.current, true);
-    answerOnThread(latestState.current.bots, latestState.current.config?.features?.voiceCalls === true, { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
+    answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
   }, [dispatch, hydratedBots]);
-  const voiceCalls = state.config?.features?.voiceCalls === true;
-  useEffect(() => void answerOnThread(state.bots, voiceCalls), [state.bots, voiceCalls]);
-  useEndCallUnlessAllowed(voiceCalls);
+  useEffect(() => void answerFromStore(latestState.current), [state.bots, state.hydrated, state.config]);
   useEffect(() => {
     const worker = window.ogb ? undefined : navigator.serviceWorker;
     if (!worker) return;
@@ -633,7 +635,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       setTerminalViews((views) => ({ ...views, [target.botId]: false }));
       startWarmOpenTiming(Number(event.data.t0), target.threadId);
       openNotificationTarget(dispatch, target, latestState.current);
-      answerOnThread(latestState.current.bots, latestState.current.config?.features?.voiceCalls === true, { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
+      answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
     };
     worker.addEventListener("message", onMessage);
     return () => worker.removeEventListener("message", onMessage);
@@ -671,7 +673,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const cachedThread = !state.hydrated && shown?.messages?.length ? shown.threadId : undefined;
   useEffect(() => noteCacheShown(cachedThread));
 
-  const taskbarBusy = state.bots.some((candidate) => candidate.busy);
+  const taskbarBusy = state.bots.some((candidate) => candidate.busy)
+    || state.groups.some(group => group.working || group.busyBotId)
+    || joinedRooms.some(room => room.myBots?.some(bot => bot.working));
   useEffect(() => {
     window.ogb?.setTaskbarBusy?.(taskbarBusy);
   }, [taskbarBusy]);
@@ -748,7 +752,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     dispatch({ type: "select", id });
   }, [dispatch]);
   const sidebarChats = useSidebarRooms().state;
-  const swipeOrder = () => swipeChatIds(sidebarChats.bots, sidebarChats.groups, sidebarOrderFor(sidebarChats, loadSidebarOrder()), swipeChatId);
+  const swipeOrder = () => swipeChatIds(sidebarChats.bots, sidebarChats.groups, loadSidebarOrder(), swipeChatId);
   const closeDrawer = () => {
     setDrawerOpen(false);
     menuButtonRef.current?.focus();
@@ -922,6 +926,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   return (
     <div className="flex h-full flex-col">
+      {(window.ogb?.platform === "win32" || window.pointDevice) && <PointAsk bot={bot} state={state} dispatch={dispatch} />}
       {/* Windows titleBarOverlay drag strip; height reserved via body padding. */}
       {typeof window !== "undefined" && window.ogb?.platform === "win32" ? (
         <div className="orbit-windows-caption" aria-hidden />
@@ -930,7 +935,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <GlobalTooltip />
       <CallHostSlot />
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <UpdateBanner />
+      <StorageHeadsUp aiChecked={state.instances !== initialState.instances && aiChecked} />
       {themeToast && (
         <div
           role="status"
@@ -940,7 +945,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           {themeToast}
         </div>
       )}
-      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1">
+      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">
       {phoneMenu()}
       <div
         aria-hidden
@@ -980,14 +985,15 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                   {roomId ? <JoinedRoomView key={roomId} roomId={roomId} hidden={nativeViewOverlayOpen} />
                     : pageGroup && isTeamRoom(pageGroup) ? <TeamRoomView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
                     : pageGroup ? <GroupView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
-                    : pageBot && <Suspense fallback={null}><BotChat
+                    : pageBot && <ChatView
                       bot={pageBot}
                       hidden={terminalCovers || nativeViewOverlayOpen}
+                      chatCovered={terminalCovers || (phoneMenuVisible ? nativeViewOverlayOpen : modalOpen)}
                       focusComposerBlocked={preview || paletteOpen || terminalOpen}
                       findBlocked={preview || paletteOpen || terminalCovers}
                       onOpenTerminal={openMainTerminal}
                       onOpenTerminalPane={openTerminalPane}
-                    /></Suspense>}
+                    />}
                 </ChatPreviewContext.Provider>
               </div>;
             }}
@@ -1093,6 +1099,16 @@ function setOnboardingDone() {
 // On by default; the PC still keeps a choice saved since this screen read it.
 const turnOnStats = () => api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
 
+/** Setup's sign-in screen again, for a browser that finished setup but holds no sign-in any more. */
+function SignInAgain() {
+  const { state, reconnectLive } = useStore();
+  return state.signedOut && (
+    <LazyView overlay fallback={null}>
+      <Onboarding refused onDone={reconnectLive} />
+    </LazyView>
+  );
+}
+
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !onboardingDone());
   const [setupShown] = useState(onboardingOpen);
@@ -1107,7 +1123,7 @@ export default function App() {
       <DesktopCapabilitiesProvider>
       <StoreProvider>
         <Shell onboardingOpen={onboardingOpen} />
-        {onboardingOpen && (
+        {onboardingOpen ? (
           <LazyView overlay fallback={window.ogb ? <div className="orbit-inset-aware fixed inset-0 z-50 bg-app" /> : null}>
             <Onboarding
               onDone={() => {
@@ -1116,7 +1132,7 @@ export default function App() {
               }}
             />
           </LazyView>
-        )}
+        ) : <SignInAgain />}
       </StoreProvider>
       </DesktopCapabilitiesProvider>
     </I18nProvider>

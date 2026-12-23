@@ -5,7 +5,7 @@ import {
   type CompactionPlan, type PreparedModelContext, type ReplayUnit,
 } from "./context-compaction.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, inertMentions, typedByHost } from "./replies.ts";
+import { attachmentLabels, inertMentions, linkedAnswerText, typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { replayEngineTag, type ReplayMessage } from "./turn-context.ts";
@@ -149,6 +149,7 @@ export function packHandoff(input: PackInput) {
   if (!plan.needed && plan.status !== "fits") throw new Error("Missing handoff context");
   const units = plan.needed ? [...plan.old, ...plan.tail] : plan.units ?? [];
   const covered = plan.previous?.coveredIndex ?? -1;
+  const retained = plan.previous?.value.uncoveredIds && new Set(units.map(unit => unit.id));
   const since = input.now - RECENT_MS;
   const linked = new Set<string>();
   const referenced = new Set<string>();
@@ -197,8 +198,11 @@ export function packHandoff(input: PackInput) {
       if (card.dismissed || (!linked.has(row.id) && !(card.requestId && card.answered === "answer" && card.answerText && (card.answeredAt ?? row.at) >= since))) continue;
     } else if (!(referenced.has(row.id) && row.kind === "note" && !row.roomEcho)) continue;
     protectedIds.add(row.id);
-    if (i <= covered) {
-      sources.push(row);
+    if (i <= covered && !retained?.has(row.id)) {
+      // Retained questions appear in the handoff but are absent from this replay pass.
+      sources.push(retained && row.answersCard && row.text
+        ? { ...row, text: linkedAnswerText(messages, i, row.answersCard, row.text) }
+        : row);
       indexes.set(row.id, i);
     }
   }

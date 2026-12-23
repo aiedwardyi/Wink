@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Bot, CodeXml, FileText, Folder, Globe, History, Image as ImageIcon, Images, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -6,9 +6,9 @@ import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { EASE_STANDARD, MOTION_MODERATE_MS } from "@/lib/motion";
 import { hapticTick, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
-import { moveTab, type PaneEntry, type PaneTool } from "@/lib/show-pane";
+import { closeAllTabs, closeOtherTabs, moveTab, type PaneEntry, type PaneTool } from "@/lib/show-pane";
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
-import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { ContextActionMenu, isTouchPrimary, MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { useBackLayer } from "@/lib/use-back-layer";
 
@@ -125,8 +125,8 @@ interface Drag { key: string; id: number; x0: number; y0: number; hold?: ReturnT
 interface Landing { key: string; at: Map<string, number>; look: { scale: string; boxShadow: string; backgroundColor: string; color: string } }
 
 /** Up and Down walk the rail's tabs, Home and End jump to its ends; Enter opens one, so walking past a tab never loads it. */
-export function railKeyDown(event: KeyboardEvent<HTMLElement>) {
-  const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+export function railKeyDown(event: KeyboardEvent<HTMLElement>, horizontal = false) {
+  const step = event.key === (horizontal ? "ArrowLeft" : "ArrowUp") ? -1 : event.key === (horizontal ? "ArrowRight" : "ArrowDown") ? 1 : 0;
   if ((!step && event.key !== "Home" && event.key !== "End") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
   const at = items.findIndex((item) => item === event.target);
@@ -136,10 +136,14 @@ export function railKeyDown(event: KeyboardEvent<HTMLElement>) {
 }
 
 /** The open tabs, across the phone's strip or down the desktop rail. A pressed tab follows the pointer from the first pixel; past 4 px it lifts (a copy, so the row's scroll clip never cuts its shadow) and its neighbors slide aside to open its spot. A finger lifts it by holding still instead, so a swipe still scrolls the row. */
-export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, onClose, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; rail?: boolean; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView, index: number) => void; onSay: (said: string) => void }) {
+export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, onClose, onCloseOthers, onCloseAll, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; rail?: boolean; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView, index: number) => void; onCloseOthers?: (tab: TabView) => void; onCloseAll?: () => void; onSay: (said: string) => void }) {
   const { t } = useI18n();
+  const [menu, setMenu] = useState<{ threadId: string; key: string; x: number; y: number; opener: HTMLElement } | null>(null);
+  const activeMenu = menu?.threadId === threadId ? menu : null;
+  const closeMenu = useCallback(() => setMenu(null), []);
   const drag = useRef<Drag | null>(null);
   const settle = useRef<Landing | null>(null);
+  const held = useRef(false);
   const escape = useRef<(event: globalThis.KeyboardEvent) => void>(undefined);
   const order = tabs.map((tab) => tab.key).join("\n");
   const spring = () => ({ duration: reducedMotion() ? 0 : SWIPE_MOTION_MS, easing: SWIPE_SPRING });
@@ -169,6 +173,19 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
   }, [order]);
   // A chat switch or the pane shutting mid-drag takes the lifted copy down with it.
   useLayoutEffect(() => () => finish(false), [threadId]);
+  // Capture Escape so it closes only the tab menu and never lets ShowPane close the pane.
+  useEffect(() => {
+    if (!activeMenu) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu(null);
+      activeMenu.opener.focus({ preventScroll: true });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [activeMenu]);
   // Only a touchmove can keep a held tab's finger from scrolling the row, and only from a listener already there when the touch began.
   useEffect(() => {
     const el = row.current;
@@ -201,7 +218,16 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     delete el.dataset.slot;
     delete document.documentElement.dataset.paneDragging;
     if (escape.current) window.removeEventListener("keydown", escape.current, true);
-    if (!commit || d.to === d.from) return land(landing);
+    if (!commit || d.to === d.from) {
+      land(landing);
+      // Touch has no right click, so a tab held and let go in place opens its menu.
+      if (commit && !rail && isTouchPrimary() && Math.abs(d.at) < 4) {
+        held.current = true;
+        const box = el.getBoundingClientRect();
+        setMenu({ threadId, key: d.key, x: box.left, y: box.bottom + 6, opener: el.querySelector<HTMLElement>('[role="tab"]') ?? el });
+      }
+      return;
+    }
     settle.current = landing;
     moveTab(threadId, d.key, d.els.filter((_, i) => i !== d.from)[d.to]?.dataset.paneTab ?? null);
     onSay(t("show.tabMoved", { name: tabs[d.from]!.name, position: d.to + 1, count: tabs.length }));
@@ -248,8 +274,8 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     const starts = els.map((el) => rail ? el.offsetTop : el.offsetLeft);
     const sizes = els.map((el) => rail ? el.offsetHeight : el.offsetWidth);
     const scrolled = rail ? scrollTop : scrollLeft;
-    // Rail tabs stand apart, so a neighbor makes way by the tab and the space after it.
-    const gap = rail && els.length > 1 ? starts[1]! - starts[0]! - sizes[0]! : 0;
+    // Tabs stand apart, so a neighbor makes way by the tab and the space after it.
+    const gap = els.length > 1 ? starts[1]! - starts[0]! - sizes[0]! : 0;
     const d: Drag = { key: tab.key, id: event.pointerId, x0: event.clientX, y0: event.clientY, at: 0, from, to: from, els, starts, sizes, gap, view: [scrolled, scrolled + (rail ? clientHeight : clientWidth)], start: 0 };
     drag.current = d;
     if (event.pointerType === "touch") d.hold = setTimeout(() => {
@@ -294,6 +320,13 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
   };
 
   const nudge = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      if (isTouchPrimary()) return;
+      event.preventDefault();
+      const box = event.currentTarget.getBoundingClientRect();
+      setMenu({ threadId, key: tabs[index]!.key, x: box.left + box.width / 2, y: box.top + box.height / 2, opener: event.currentTarget });
+      return;
+    }
     const step = event.key === (rail ? "ArrowUp" : "ArrowLeft") ? -1 : event.key === (rail ? "ArrowDown" : "ArrowRight") ? 1 : 0;
     if (!event.altKey || !event.shiftKey || !step) return;
     event.preventDefault();
@@ -304,13 +337,16 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     onSay(t("show.tabMoved", { name: tab.name, position: at + 1, count: tabs.length }));
   };
 
+  const menuIndex = activeMenu ? tabs.findIndex((tab) => tab.key === activeMenu.key) : -1;
+  const menuTab = menuIndex >= 0 ? tabs[menuIndex] : undefined;
+
   return (
     <>
       {tabs.map((tab, index) => {
         const Icon = tab.icon;
         const on = tab.key === active;
         return (
-          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
+          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onTouchEnd={(event) => { if (held.current) event.preventDefault(); held.current = false; }} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }} onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); setMenu(null); onClose(tab, index); }} onContextMenu={(event) => { if (isTouchPrimary() || drag.current?.ghost) return; event.preventDefault(); event.stopPropagation(); const opener = event.currentTarget.querySelector<HTMLElement>('[role="tab"]') ?? event.currentTarget; setMenu({ threadId, key: tab.key, x: event.clientX, y: event.clientY, opener }); }}>
             <button type="button" role="tab" aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={rail ? 17 : 13} aria-hidden className="shrink-0" />
               <span className={rail ? "sr-only" : undefined}>{tab.name}</span>
@@ -319,6 +355,22 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
           </div>
         );
       })}
+      {activeMenu && menuTab && (
+        <ContextActionMenu
+          key={`${activeMenu.key}:${activeMenu.x}:${activeMenu.y}`}
+          x={activeMenu.x}
+          y={activeMenu.y}
+          opener={activeMenu.opener}
+          anchor={rail ? ".pane-rail" : ".show-pane-tabs"}
+          label={menuTab.name}
+          items={[
+            { id: "close", label: t("show.close"), onSelect: () => onClose(menuTab, menuIndex) },
+            { id: "close-others", label: t("show.closeOthers"), onSelect: () => (onCloseOthers ? onCloseOthers(menuTab) : closeOtherTabs(threadId, menuTab.key)) },
+            { id: "close-all", label: t("show.closeAll"), onSelect: () => (onCloseAll ? onCloseAll() : closeAllTabs(threadId)) },
+          ]}
+          onClose={closeMenu}
+        />
+      )}
     </>
   );
 }

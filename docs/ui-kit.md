@@ -29,8 +29,11 @@ Lint `back`: a button with a left chevron or arrow (icon or ‹ text) that is no
 | `useSettingsSwipe` | src/lib/use-settings-swipe.ts | Swipe back from a pushed page on a phone. |
 | `animate-fade-in` backdrop, `animate-pop-in` card, `usePresence` to close | src/lib/use-presence.ts | Sheets and floating cards (CreateBotSheet). |
 | `PHONE_SHEET_MAX` | src/lib/phone-swipe.ts | Width cap of a phone-layout sheet or card, centered, so a desktop window under the phone breakpoint does not stretch it. |
+| `<TabScroll tab>` | src/components/TabScroll.tsx | The scroll box under a row of tabs: each tab opens at the top. |
 | `Fold` | src/components/Fold.tsx | Expand and collapse in place. |
 | `<DockCard open id>`, `useDockFold` | src/components/DockCard.tsx | A card docked above the message box (question, approval, task recovery, sign-in). On a phone it opens and closes like the call settings sheet; one with a fold state calls `useDockFold` with its shape (row, card, tall): a swipe up opens the row and then makes the card tall, a swipe down folds either to the row in one go, riding the finger over the message box. |
+
+Lint `tabs`: one `overflow-y-auto` box that shows several tabs by turns without `TabScroll`.
 
 ## Dialogs
 
@@ -44,22 +47,22 @@ Lint `back`: a button with a left chevron or arrow (icon or ‹ text) that is no
 |---|---|---|
 | `MENU_CLASS`, `menuKeyDown`, `holdToOpen` | src/components/MessageMenu.tsx | Every popup, dropdown and right-click menu: one menu look and keyboard (#1451). |
 | `MENU_ITEM_HOVER` | src/lib/menu-style.ts | Each row in a menu. |
-| `<AccountPicker field>` | src/components/UsageAccounts.tsx | A single-choice field with a checked menu, optional icons and keyboard navigation. |
 | `MediaMenu`, `FileMenu` | src/components/MediaMenu.tsx | The menu on a file or picture. |
 | `useListMenuDismiss` | src/lib/use-hold-menu.ts | Closing a list's menu on scroll or an outside tap. |
 
 Lint `menu`: `role="menu"`, a positioned `role="listbox"` or the menu look (`bg-card rounded-xl shadow-2xl shadow-black/60`) without `MENU_CLASS`; a `menuitem` without `MENU_ITEM_HOVER`.
-
-Lint `select` rejects native `<select>` elements. Use `<AccountPicker field>` for dropdowns.
 
 ## Buttons
 
 | Part | File | When |
 |---|---|---|
 | `PRIMARY_BUTTON` | src/lib/button-style.ts | The filled accent action (Save, Send, Connect); add size and shape around it. |
+| `CARD_BUTTON` | src/lib/button-style.ts | The corner of every text button on a card, notice, pop-up or call: the theme's own, never more than 8px (6px in the default look). Add fill, border and size around it. |
 | `ROW_BUTTON` | src/components/SettingsPrimitives.tsx | A small bordered action inside a settings or details row. |
 
 Lint `button`: a button with `bg-accent` and `text-accent-ink` but not `PRIMARY_BUTTON`.
+
+Lint `pill`: a full-round text button or link, except on the pages whose filters, tabs and chips keep it (`pillPages` in the lint). Icon-only buttons and counts stay round.
 
 ## Hover and press
 

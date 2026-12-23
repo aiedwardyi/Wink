@@ -7,7 +7,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { testHome } from "../server/testing/test-home.ts";
-import { deliverMailboxOutbox, retryMailboxOutbox } from "./mailbox-outbox.mjs";
+import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createServerRevival } from "./server-revival.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
@@ -169,7 +169,7 @@ it("adopts what the worker host kept and restarts only panes that are gone with 
   const adopted = [];
   const dropped = [];
   const restarted = [];
-  const workerHost = { left: () => "kept", prewarm: async () => true, panes: async () => [{ id: "kept" }], attach: () => ({ pty: { detach() {}, onData() {}, onExit() {}, onError() {} }, replayed: Promise.resolve() }), drop: id => dropped.push(id), state: () => ({}) };
+  const workerHost = { left: () => "kept", ended: () => new Map(), prewarm: async () => true, panes: async () => [{ id: "kept" }], attach: () => ({ pty: { detach() {}, onData() {}, onExit() {}, onError() {} }, replayed: Promise.resolve() }), drop: id => dropped.push(id), state: () => ({}) };
   const terminalHost = { adoptPane: run => { adopted.push(run.id); runs.adopted(run.id); return Promise.resolve({ running: true, exitCode: null, reported: false }); }, closeForBot: async () => {} };
   await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox, adoptWorkers, workerHost, terminalHost, paneRuns: runs, paneMailbox: async () => null, paneBotNames: async () => null, recoverWorkers: async ({ runs: recovering, kept }) => {
     expect([...kept.keys()]).toEqual(["bot"]);
@@ -225,55 +225,6 @@ it("delivers reports queued while the server was down once it revives", async ()
   await Promise.all(drains);
   expect(drains).toHaveLength(1);
   expect(await fs.readdir(f.dir)).toEqual([]);
-});
-
-it("empties the outbox again every half minute while the app runs, one pass at a time", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const posts = [];
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  const f = await fixture(async (req, res) => {
-    let text = "";
-    for await (const chunk of req) text += chunk;
-    posts.push(JSON.parse(text));
-    await held;
-    res.end("{}");
-  });
-  const app = { isPackaged: true, getPath: () => f.profile };
-  const outbox = { deliverMailboxOutbox, retryMailboxOutbox, SERVER_PORT: Number(new URL(f.url).port) };
-  try {
-    await startup({ app, ...outbox, quitting: false });
-    const at = Date.now();
-    const run = randomUUID();
-    await f.write(at - 1);
-    await fs.writeFile(path.join(f.dir, `${at}-${run}.json`), JSON.stringify({ url: f.url, headers: { Authorization: "Bearer fixture", "X-Orbit-Helper": "1", "X-Orbit-Pane": "pane", "X-Orbit-Bot": "bot", "X-Orbit-Teacher": "bot" }, payload: { run, event: "exit", code: 0 } }));
-    vi.advanceTimersByTime(30_000);
-    await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 5_000 });
-    vi.advanceTimersByTime(60_000);
-    expect(posts).toHaveLength(1);
-    release();
-    await vi.waitFor(async () => expect(await fs.readdir(f.dir)).toEqual([]), { timeout: 5_000 });
-    expect(posts.map(post => post.event ?? post.kind)).toEqual(["report", "exit"]);
-  } finally {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  }
-});
-
-it.each([{ quitting: true }, { quitting: false, serverReady: false }])("leaves the outbox alone when the app is closing or its server is down (%j)", async (state) => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const retried = vi.fn(async () => {});
-  try {
-    await startup({ retryMailboxOutbox: retried, ...state });
-    vi.advanceTimersByTime(90_000);
-    expect(retried).not.toHaveBeenCalled();
-    await startup({ retryMailboxOutbox: retried, quitting: false });
-    vi.advanceTimersByTime(30_000);
-    expect(retried).toHaveBeenCalledOnce();
-  } finally {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  }
 });
 
 it("does not run a follow-up drain when the server is unavailable", async () => {

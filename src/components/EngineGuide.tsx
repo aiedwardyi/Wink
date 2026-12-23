@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { ProviderBrandMark } from "./ProviderIcons";
 
-export const ENGINE_GUIDE_BUTTON = "rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-semibold text-accent-ink hover:brightness-110";
+export const ENGINE_GUIDE_BUTTON = `${CARD_BUTTON} bg-accent px-3 py-1.5 text-[12.5px] font-semibold text-accent-ink hover:brightness-110`;
 
 export function macInstallGuide(t: ReturnType<typeof useI18n>["t"], name: string, phase: "running" | "opened" | "copied" | "failed" | "retry" | null, command: string) {
   if (phase === "opened" || phase === "copied") return {
@@ -10,13 +11,13 @@ export function macInstallGuide(t: ReturnType<typeof useI18n>["t"], name: string
   };
   if (phase === "running") return { title: t("engine.macInstallTitle", { name }), help: t("engine.macInstallRunning"), status: true };
   if (phase === "retry") return { title: name, help: t("engine.macInstallRetry"), status: true };
-  return { title: name, help: t(phase === "failed" ? "engine.macInstallFailed" : "engine.macInstallNote"), status: phase === "failed" };
+  return { title: name, help: phase === "failed" ? t("engine.macInstallFailed") : undefined, status: phase === "failed" };
 }
 
 export function EngineGuide({ driverKind, title, help, command, status, children }: {
   driverKind: string;
   title: string;
-  help?: string;
+  help?: ReactNode;
   command?: string;
   status?: boolean;
   children?: ReactNode;

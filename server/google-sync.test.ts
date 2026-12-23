@@ -234,6 +234,22 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect((await work.sync.read()).join).toEqual({ first: false, pcs: 2 });
   });
 
+  it("counts a PC once when its only changes are manual model picks", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    await startOn(home);
+    for (const sequence of [1, 2]) {
+      writeSyncOperation(home.folder!, createSyncOperation({
+        operationId: `${randomUUID()}.pick-${randomUUID().replaceAll("-", "")}`, deviceId: "desk-pc", sequence, recordedAt: Date.now(),
+        entity: "bot", entityId: home.bots[0].syncId, changes: { model: "one" },
+      }));
+    }
+    await settle(home);
+    const laptop = makePC("laptop");
+    keepStart(laptop);
+    laptop.account.setSession(A);
+    expect((await laptop.sync.read()).join).toEqual({ first: false, pcs: 2 });
+  });
+
   it("counts a PC whose only published change is an empty section creation", async () => {
     const home = makePC("home", { bots: [bot("Counsel")] });
     await startOn(home);
@@ -515,6 +531,42 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     await laptop.sync.idle();
     expect(laptop.sync.catchingUp("thread-open")).toBe(false);
     expect(laptop.sync.status().state).toBe("up-to-date");
+  });
+
+  it.each([["the open chat", "thread-open"], ["another chat", null]])("reads %s once its own files are down when another PC handed messages on, before the rest of the download", async (_, open) => {
+    const home = makePC("home", { bots: [bot("Counsel", { chats: ["thread-open"] })] });
+    const laptop = makePC("laptop");
+    await startOn(home);
+    await startOn(laptop);
+    laptop.sync.stop();
+    const dir = `threads-v2/${home.bots[0].syncId}/thread-open/${home.writerId}`;
+    const own = [`${dir}/from-writer-gone-1-2.json.gz`, `${dir}/from-writer-gone-3-4.json.gz`, `${dir}/head.json`];
+    for (const path of own) write(home.folder!, path, `new ${path}`);
+    write(home.folder!, "pictures/other.png", "png");
+    await settle(home);
+
+    let reached!: () => void;
+    const reaching = new Promise<void>((done) => { reached = done; });
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    driveA().onDownload = (file) => {
+      if (decodeDrivePath(file.name) !== "pictures/other.png") return;
+      reached();
+      return held;
+    };
+    const down: number[] = [];
+    laptop.sync = boot(laptop, { openThread: () => open, pull: async (threadId) => {
+      expect(threadId).toBe("thread-open");
+      down.push(own.filter((path) => existsSync(join(laptop.folder!, ...path.split("/"))) && readFileSync(join(laptop.folder!, ...path.split("/")), "utf8") === `new ${path}`).length);
+    } });
+    laptop.sync.resume();
+    await reaching;
+    try {
+      expect(down).toEqual([own.length]);
+      expect(laptop.sync.catchingUp("thread-open")).toBe(false);
+    } finally { release(); }
+    await laptop.sync.idle();
+    expect(down).toHaveLength(1);
   });
 
   it("runs one more pass for a reply that settles mid-pass, however many kicks land, then keeps the 30 s pace", async () => {

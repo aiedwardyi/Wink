@@ -71,7 +71,7 @@ function wireGrants(engine: Engine, approval: Approval, dump: Dump): { edits: Gr
 
 const SAY: Record<Grant, string> = {
   free: "without asking",
-  auto: "with Auto approval",
+  auto: "without asking (Wink asks the user only for risky ones)",
   ask: "once the user approves; just call the tool to ask them",
   own: "as your own sandbox and approval settings allow",
   off: "",
@@ -106,7 +106,8 @@ describe("every engine states what it may do", () => {
     mkdirSync(dumpDir(engine), { recursive: true });
     expect((await api("POST", path, { text })).status).toBe(202);
     const deadline = Date.now() + 20_000;
-    // fake-acp rewrites dump.json on every run, probes included: only the copy holding the prompt has the turn's argv
+    // fake-acp rewrites dump.json on every run, probes included: only the copy holding the prompt has the turn's argv.
+    // fake-agy does too, so its turns have a file of their own.
     const ready = (snap: { file: string; text: string }[]) =>
       snap.some((f) => f.text.includes(text)) && (engine !== "grok" || Boolean(snap.find((f) => f.file === "dump.json")?.text.includes(text)));
     let snap = files(engine);
@@ -115,7 +116,7 @@ describe("every engine states what it may do", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       snap = files(engine);
     }
-    const main = snap.find((f) => f.file === "dump.json");
+    const main = snap.find((f) => f.file === "turn.json") ?? snap.find((f) => f.file === "dump.json");
     return {
       prompt: snap.map((f) => f.text).join("\n").replaceAll("\\'", "'").replaceAll('\\"', '"'),
       dump: (main ? JSON.parse(main.text) : {}) as Dump,
@@ -138,11 +139,14 @@ describe("every engine states what it may do", () => {
       chmodSync(fake(spec.cli), 0o755);
       return [engine, {
         driver: spec.driver,
-        environment: { ...spec.env, [spec.dump]: join(dumpDir(engine), "dump.json") },
+        environment: { ...spec.env, [spec.dump]: join(dumpDir(engine), "dump.json"), ...(engine === "gemini" && { FAKE_AGY_TURN_DUMP: join(dumpDir(engine), "turn.json") }) },
         config: { cli: fake(spec.cli), ...spec.config },
       }];
     }));
     writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances }));
+    // Grok is signed in here: without a login, its sends are refused once the first engine check lands.
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_PORT: String(PORT) };
     if (process.env.PATH) env.PATH = process.env.PATH;
     // Without SystemRoot, winsock fails to initialize in the child.

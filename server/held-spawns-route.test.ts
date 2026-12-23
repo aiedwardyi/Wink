@@ -32,6 +32,8 @@ type Body = { fromBotId: string; label: string; command: string; cwd: string } |
 
 async function start() {
   const home = createFixtureHome("held-spawns-route-");
+  mkdirSync(join(home, ".grok"));
+  writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
   mkdirSync(join(home, "data"));
   mkdirSync(join(home, "ui"));
   writeFileSync(join(home, "ui/index.html"), "<h1>shell</h1>");
@@ -89,7 +91,7 @@ async function start() {
 
 const Bot = z.object({ id: z.string(), busy: z.boolean().optional(), messages: z.array(z.object({ kind: z.string(), noteType: z.string().optional() })) });
 
-it("includes the playbook on the first worker launch without a wake", async () => {
+it("sends a worker spawn held on the playbook even when a plain spawn passes later in the turn", async () => {
   const api = await start();
   const bot = async (id: string) => z.object({ bots: z.array(Bot) }).parse(await api("GET", "/api/bots?messages=30")).bots.find((each) => each.id === id)!;
   const until = async (id: string, busy: boolean) => {
@@ -102,12 +104,9 @@ it("includes the playbook on the first worker launch without a wake", async () =
   expect(z.object({ bot: z.object({ modelSelection: z.object({ instanceId: z.string() }) }) }).parse(pinned).bot.modelSelection.instanceId).toBe("held");
   expect(await api("POST", `/api/bots/${id}/messages`, { text: "hello" })).toMatchObject({ ok: true });
   await until(id, true);
-  const launch = await spawn(id, 'claude "build the login page"');
-  expect(launch.hold).toBeUndefined();
-  expect(launch.playbook).toContain("##");
-  expect((await spawn(id, 'claude "again"')).playbook).toBeUndefined();
+  expect((await spawn(id, 'claude "build the login page"')).hold).toContain("has not read the worker playbook");
   expect((await spawn(id, "npm run dev")).hold).toBeUndefined();
   await api("POST", `/api/bots/${id}/interrupt`);
   await until(id, false);
-  expect((await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toHaveLength(0);
+  await expect.poll(async () => (await bot(id)).messages.filter((message) => message.noteType === "held-spawn")).toHaveLength(1);
 }, 120_000);

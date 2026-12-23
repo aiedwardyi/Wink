@@ -24,6 +24,17 @@ const BOT_ROW_ROOM = ["box-content", "px-3", "-mx-3"];
 const TALL_TARGET_MARGIN = 16;
 const LANDING_ROWS = 12;
 
+export function flashMessage(target: HTMLElement, untilFindMoves = false) {
+  const flash = target.dataset.orbitMessage === "bot" ? [...FLASH_CLASSES, ...BOT_ROW_ROOM] : FLASH_CLASSES;
+  target.classList.add(...flash);
+  const clear = () => target.classList.remove(...flash);
+  const timer = untilFindMoves ? undefined : setTimeout(clear, 1800);
+  return () => {
+    clearTimeout(timer);
+    clear();
+  };
+}
+
 /** Scroll a message into the transcript pane without moving the window.
  * `scrollIntoView({ block: "center" })` walks every scrollable ancestor,
  * including the Electron visual viewport — that hides the chat header and
@@ -143,15 +154,13 @@ export function useFocusMessage(threadId: string, ready: boolean) {
     let tries = 0;
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let flashTimer: ReturnType<typeof setTimeout> | null = null;
+    let unflash: (() => void) | null = null;
     let unsubscribe: (() => void) | null = null;
     let unland: (() => void) | null = null;
-    let target: HTMLElement | null = null;
-    let flash = FLASH_CLASSES;
     const attempt = () => {
       if (cancelled) return;
       const wrapper = document.querySelector<HTMLElement>(findRowSelector(focus.messageId));
-      target = wrapper?.lastElementChild as HTMLElement | null;
+      const target = wrapper?.lastElementChild as HTMLElement | null;
       if (!target) {
         if (tries++ < 20) retryTimer = setTimeout(attempt, 100);
         return;
@@ -166,24 +175,22 @@ export function useFocusMessage(threadId: string, ready: boolean) {
       // Consuming the focus leaves its landing and flash in place until cleanup.
       dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
       restoreChatChrome();
-      if (target.dataset.orbitMessage === "bot") flash = [...FLASH_CLASSES, ...BOT_ROW_ROOM];
-      target.classList.add(...flash);
-      const unflash = () => target?.classList.remove(...flash);
-      // a find hit with nothing to mark keeps its ring until find moves on
-      if (!match && findCurrentId() === focus.messageId) {
+      // A find hit with nothing to mark keeps its ring until find moves on.
+      const held = !match && findCurrentId() === focus.messageId;
+      unflash = flashMessage(target, held);
+      if (held) {
         unsubscribe = subscribeFindCurrent(() => {
-          if (findCurrentId() !== focus.messageId) unflash();
+          if (findCurrentId() !== focus.messageId) unflash?.();
         });
-      } else flashTimer = setTimeout(unflash, 1800);
+      }
     };
     attempt();
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
-      if (flashTimer) clearTimeout(flashTimer);
+      unflash?.();
       unsubscribe?.();
       unland?.();
-      target?.classList.remove(...flash);
     };
   }, [dispatch, focus?.nonce, focus?.threadId, focus?.messageId, threadId, ready]);
 }

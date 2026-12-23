@@ -10,7 +10,7 @@
 //                                          immediately, the peer runs after your
 //                                          current turn finishes, the user sees
 //                                          the peer's reply as its own turn
-//   create_bot(name, role, instructions) → add a specialist to
+//   create_bot(name, role, instructions) → Chiefs can add a specialist to
 //                                          their own section
 //   create_channel(name, member_ids, …)  → open a shared room with existing
 //                                          bots (self is added automatically)
@@ -24,15 +24,15 @@
 //   usage_status()                        → the Usage page's % left and resets, read-only
 //   pc_load()                             → each PC's CPU and memory load, read-only
 //   list_routines()                       → inspect this bot's scheduled work
-//   propose_routine(...)                  → schedule work or ask for confirmation
-//   propose_routine_action(...)           → change a routine or ask for confirmation
+//   propose_routine(...)                  → show a confirmation card for a new routine
+//   propose_routine_action(...)           → show a confirmation card for a routine change
 //   wake_me(at, note) / wake_me(cancel)   → one-off wake of this bot in this chat, no card
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
 //   search_my_chats(query)                → search the owner's own chats with this bot
+//   save_lesson(lesson, replaces, who)    → keep a teammate's correction for this group
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
-//   hand_off()                            → a busy bot's room reply: run the asked work once it is free
 //   import_memory(decline?)               → a new chat: save the user's pasted other-AI answer to Import Memory
 //   web_read(url, own_tool_failed?)       → read a public page as text before saying it can't be read
 //
@@ -42,16 +42,19 @@
 //   OMB_HARNESS_URL  base URL of the harness (http://127.0.0.1:8799)
 //   OMB_BOT_ID       the calling bot's id (excluded from list_bots; sender)
 //   OMB_COMMS_TOKEN  shared secret for the localhost-only internal endpoints
-//   OMB_TURN_DEPTH   this turn's comms depth
+//   OMB_TURN_DEPTH   this turn's comms depth (the harness refuses recursion)
+//   OMB_PEER_LIMITED "1" when a turn answering another bot traces back to a guest or a webhook
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { TEAM_REPORT_TOOL } from "./team-report-tool.ts";
 
+import { readOnlyRefusal } from "../../shared/bot-sharing.ts";
 import { FORUM_STUCK_RULE } from "../../shared/forum-rule.ts";
 import { CREDENTIAL_BROKER, CREDENTIAL_TARGETS, customCredentialId, isBrokeredCredentialId, isCredentialTargetId, parseCustomService } from "../../shared/credential-request.ts";
-import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
+import { DEFAULT_IMAGE_QUALITY, IMAGE_QUALITIES } from "../../shared/image-quality.ts";
+import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
-import { intervalText } from "../routine-interval.ts";
+import { githubSchedule, githubText } from "../github-schedule.ts";
 import { recordToolSchemas } from "../turn-timing.ts";
 import { createToolCatalog, deferOptional } from "./tool-catalog.ts";
 import { WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
@@ -63,15 +66,20 @@ const TOKEN = process.env.OMB_COMMS_TOKEN ?? "";
 const DEPTH = Number(process.env.OMB_TURN_DEPTH ?? "0") || 0;
 // Machine-wide mounts outside a bot turn have no identity and get no tools.
 const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
-// Routine inspection and delegation waits stay callable without proactive prompt guidance.
-// A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
-export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
+// A turn that answers another bot starts no other bot: that is what stops two bots from answering each other forever.
+const STARTS_BOT = new Set(["ask_bot", "delegate_bot", "create_bot", "create_channel"]);
+// What stays open when such a turn traces back to a guest, a webhook or a read-only ask.
+const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats", "post_to_owner"]);
+// A room turn asked by someone the bot only answers: no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
+export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read", "search_my_chats", "save_lesson"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
-// In-flight verify_site calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
-const verifyCalls = new Map<unknown, AbortController>();
+const LIMITED_PEER = DEPTH > 0 && (READ_ONLY || process.env.OMB_PEER_LIMITED === "1");
+const peerAllows = (name: string) => DEPTH === 0 || (!STARTS_BOT.has(name) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name)));
+// In-flight verify_site and post_to_group calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
+const liveCalls = new Map<unknown, AbortController>();
 
 const VERIFY_SITE_TOOL = {
-  name: VERIFY_TOOL,
+  name: "verify_site",
   description: "After every change that renders in a browser, call verify_site before saying done, unless the user says not to. Checks static files in any folder or a local dev server, hidden in a real browser on desktop and phone. Fix reported problems in this turn, then recheck at most twice. Reports page errors, dead links, phone sideways scroll, missing phone menus and leftover copy, with locations and reproduction steps. Not checked means unverified; form delivery is never proved.",
   inputSchema: {
     type: "object",
@@ -101,27 +109,27 @@ const ROUTINE_SCHEDULE_SCHEMA = {
   type: "object",
   additionalProperties: false,
   description:
-    'Use {"type":"interval","minutes":15} or {"type":"interval","hours":2} for repeats, {"type":"once","at":RFC3339} for one future run, {"type":"weekly","time":"HH:MM","weekdays":[...]} for chosen days, or {"type":"daily","time":"HH:MM"} for every day.',
+    'One of {"type":"once","at":RFC3339}, {"type":"weekly","time":"HH:MM","weekdays":[...]}, {"type":"daily","time":"HH:MM"} or {"type":"github","repo":"owner/name","event":"opened"}. Sub-day intervals are not supported.',
   properties: {
     type: {
       type: "string",
-      enum: ["once", "weekly", "daily", "interval"],
+      enum: ["once", "weekly", "daily", "github"],
     },
-    minutes: { type: "integer", minimum: 1, description: "Interval in minutes. Choose minutes or hours." },
-    hours: { type: "integer", minimum: 1, description: "Interval in hours. Choose minutes or hours." },
+    repo: { type: "string" },
+    event: { type: "string", enum: ["opened", "checks", "comment"], description: "For github: a pull request opens, its checks finish, a comment or review." },
     at: {
       type: "string",
       description:
-        "Only for type once: future RFC3339 date-time with an explicit timezone offset, for example 2026-09-01T09:00:00+05:30 or 2026-09-01T03:30:00Z.",
+        "For once: future RFC3339 with an explicit offset, for example 2026-09-01T09:00:00+05:30.",
     },
     time: {
       type: "string",
-      description: "For type weekly or daily: local computer time in 24-hour HH:MM format, for example 09:00.",
+      description: "For weekly or daily: local computer time, 24-hour HH:MM.",
     },
     weekdays: {
       type: "array",
       items: { type: "string", enum: WEEKDAYS },
-      description: "Only for type weekly: which days the routine runs, in the computer's local timezone.",
+      description: "For weekly: the days it runs, in the computer's timezone.",
     },
   },
   required: ["type"],
@@ -142,7 +150,7 @@ const SHORT_WEEKDAYS = {
 
 const SUPPORTED_SCHEDULES =
   'Supported schedules: {"type":"once","at":"2026-09-01T09:00:00+05:30"} (future RFC3339 with explicit offset), ' +
-  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"}, or {"type":"interval","minutes":15}.';
+  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"} for every day, or {"type":"github","repo":"owner/name","event":"opened"} for pull requests (opened, checks or comment).';
 
 /** The outcome of coercing a model-sent schedule: the harness-dialect
  * schedule, or a message telling the model exactly what to send instead. */
@@ -167,6 +175,10 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
   }
   if (!jsonRecord(raw)) return { error: `The schedule must be a JSON object. ${SUPPORTED_SCHEDULES}` };
   const type = typeof raw.type === "string" ? raw.type.trim().toLowerCase() : "";
+  if (type === "github") {
+    const parsed = githubSchedule.safeParse({ ...raw, type });
+    return parsed.success ? { schedule: parsed.data } : { error: `A github schedule needs "repo" as owner/name and "event" as opened, checks or comment. ${SUPPORTED_SCHEDULES}` };
+  }
   if (type === "once") {
     if (typeof raw.at !== "string" || !raw.at.trim()) {
       return { error: `A once schedule needs "at": a future RFC3339 date-time with an explicit offset, for example 2026-09-01T09:00:00+05:30.` };
@@ -199,12 +211,8 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
     }
     return { schedule: { type: "weekly", time, weekdays: normalized } };
   }
-  if (type === "interval") {
-    const value = raw.minutes ?? raw.hours;
-    if ((raw.minutes != null && raw.hours != null) || typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-      return { error: "Choose one positive whole number of minutes or hours." };
-    }
-    return { schedule: { type, minutes: raw.minutes == null ? value * 60 : value } };
+  if (type === "interval" || type === "cron" || type === "hourly" || type === "minutes") {
+    return { error: `Routines cannot run on sub-day intervals. ${SUPPORTED_SCHEDULES} Pick the closest daily or weekly time and tell the user about this limit.` };
   }
   return { error: `Unknown schedule type "${type || "(missing)"}". ${SUPPORTED_SCHEDULES}` };
 }
@@ -215,7 +223,7 @@ const ROUTINE_FIELDS_SCHEMA = {
     type: "string",
     minLength: 1,
     maxLength: 20_000,
-    description: "The complete instructions the bot should follow each time the routine runs.",
+    description: "The complete instructions to follow each run.",
   },
   schedule: ROUTINE_SCHEDULE_SCHEMA,
   run_on: {
@@ -233,7 +241,7 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs.",
+  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. In a 1:1 it also searches what was said in your groups. Results are private: in a room, share only what the task needs.",
   inputSchema: {
     type: "object",
     properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find." } },
@@ -242,10 +250,18 @@ const SEARCH_MY_CHATS_TOOL = {
   },
 };
 
-const HAND_OFF_TOOL = {
-  name: "hand_off",
-  description: "You are busy elsewhere and can't edit or run things in this reply. Call this when the room asks for edits or new work: it starts here as soon as you are free.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+export const SAVE_LESSON_TOOL = {
+  name: "save_lesson",
+  description: "Keeps a teammate's correction of how you write or answer, for this group. Not for a wish about one answer, a question or a fact.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      lesson: { type: "string", description: "The rule alone, one short line, their words and language: no name, date or please. Empty drops the old one." },
+      replaces: { type: "string", description: "The lesson it changes." },
+      who: { type: "string", description: "Who, if several wrote." },
+    },
+    required: ["lesson"],
+  },
 };
 
 export const BOARD_TOOLS = [
@@ -281,13 +297,15 @@ const TOOLS = [
   ...(process.env.OMB_TEAM_REPORTS === "1" ? [TEAM_REPORT_TOOL] : []),
   ...(process.env.OMB_IMPORT_MEMORY === "1" ? [IMPORT_MEMORY_TOOL] : []),
   ...(process.env.OMB_OWNER_CHATS === "1" ? [SEARCH_MY_CHATS_TOOL] : []),
-  ...(process.env.OMB_HAND_OFF === "1" ? [HAND_OFF_TOOL] : []),
+  ...(process.env.OMB_GROUP_LESSONS === "1" ? [SAVE_LESSON_TOOL] : []),
   ...(LIVE_VERIFY_V0 && process.env[VERIFY_TOOL_ENV] === "1" ? [VERIFY_SITE_TOOL] : []),
   WEB_READ_TOOL,
   ...BOARD_TOOLS,
   {
     name: "list_bots",
-    description: "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability.",
+    description: DEPTH > 0
+      ? "Inspect the other bots in your Wink workspace, your own section first, with their section, model and whether they're busy."
+      : "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability, not to survey the team before answering.",
     inputSchema: { type: "object", properties: {
       groupJobs: { type: "boolean", description: "Only shared helper statuses in this group, without terminal content." },
       jobId: { type: "string", description: "Look up one shared round by ID in this group." },
@@ -304,7 +322,7 @@ const TOOLS = [
         goal: { type: "string", minLength: 1, maxLength: 500, pattern: "\\S", description: "The user's durable outcome, at most 500 characters. Omit when unchanged." },
         plan: {
           type: "array",
-          description: "The current concise plan, at most 20 steps.",
+          description: "The current concise plan, at most 20 steps. Start each step with a verb. Use a few words.",
           items: {
             type: "object",
             additionalProperties: false,
@@ -339,7 +357,7 @@ const TOOLS = [
         },
         artifacts: {
           type: "array",
-          description: "New files created inside this task's working folder, at most 20.",
+          description: "New files this task created, at most 20.",
           items: {
             type: "object",
             additionalProperties: false,
@@ -352,12 +370,12 @@ const TOOLS = [
         },
         asks: {
           type: "array",
-          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Omitted asks stay.",
+          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Join parts that ship apart with +. Omitted asks stay.",
           items: {
             type: "object",
             additionalProperties: false,
             properties: {
-              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Wink's id for the ask, like A3. Omit to add a new one." },
+              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Wink's id for the ask, like A3, or A3.1 for a part. Omit to add a new one." },
               ask: { type: "string", minLength: 1, maxLength: 80, pattern: "\\S", description: "The ask in a few words, at most 80 characters. Needed to add one." },
               status: { type: "string", enum: ["open", "building", "waiting-for-user", "parked", "done", "declined"] },
               ref: { type: "string", maxLength: 80, pattern: "^$|\\S", description: "The PR, card or pane it points to, at most 80 characters. Empty string clears it." },
@@ -403,7 +421,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        task_id: { type: "string", description: "The task id delegate_bot or ask_bot returned, or a unique prefix of 8+ characters." },
+        task_id: { type: "string", description: "The returned task id, or a unique prefix of 8+ characters." },
       },
       required: [],
     },
@@ -415,7 +433,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        task_id: { type: "string", description: "The task id delegate_bot or ask_bot returned, or a unique prefix of 8+ characters." },
+        task_id: { type: "string", description: "The returned task id, or a unique prefix of 8+ characters." },
         timeout_seconds: { type: "integer", description: "give up waiting after this many seconds; default 60, max 240" },
       },
       required: ["task_id"],
@@ -424,7 +442,7 @@ const TOOLS = [
   {
     name: "create_bot",
     description:
-      "Create a specialist bot in your section. Available to the section's Chief of Staff and bots on Auto working for their owner. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
+      "Create a specialist bot in your section. Only a section's Chief of Staff may use this. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
     inputSchema: {
       type: "object",
       properties: {
@@ -434,7 +452,7 @@ const TOOLS = [
         model: { type: "string", description: "Model picker id, any engine." },
         effort: { type: "string", description: "low, medium, high, ..." },
       },
-      required: ["name"],
+      required: ["name", "role", "instructions"],
     },
   },
   {
@@ -448,7 +466,7 @@ const TOOLS = [
         member_ids: {
           type: "array",
           items: { type: "string" },
-          description: "Bot ids to include (from list_bots or create_bot). You are added automatically if omitted.",
+          description: "Bot ids from list_bots or create_bot.",
         },
         bulletin: { type: "string", description: "Optional shared instructions for everyone in the room." },
         answers: {
@@ -503,7 +521,7 @@ const TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
-        path: { type: "string", description: "Absolute path to a local image. In Ask mode, use your project or workspace folder." },
+        path: { type: "string", description: "Absolute path to the image file, inside your project or workspace folder." },
         caption: { type: "string", description: "Optional short caption." },
       },
       required: ["path"],
@@ -520,7 +538,7 @@ const TOOLS = [
         prompt: { type: "string", description: "What to draw: subject, style, composition, colors, and any text to include." },
         filename: { type: "string", description: "Optional short name like \"hero-banner\". A unique suffix and .png are added." },
         size: { type: "string", enum: ["1024x1024", "1536x1024", "1024x1536"], default: "1024x1024", description: "Square, landscape, or portrait." },
-        quality: { type: "string", enum: ["low", "medium", "high"], default: "medium", description: "Higher is slower and costs more." },
+        quality: { type: "string", enum: IMAGE_QUALITIES, default: DEFAULT_IMAGE_QUALITY, description: "Higher is slower and costs more. Use max for a final piece." },
         show: { type: "boolean", default: true, description: "Post the image in this chat." },
       },
       required: ["prompt"],
@@ -529,7 +547,7 @@ const TOOLS = [
   {
     name: "call_api",
     description:
-      "Call a service's HTTPS API with the user's saved key for it. You never see the key; Wink adds it. Only that service's own hosts are allowed. Binary responses are saved to a file and the path is returned. A key saved with the custom form is custom:<host> and only works on that exact host. For file uploads (multipart), pass form with fields and files (absolute paths inside your working folder).",
+      "Call a service's HTTPS API with the user's saved key for it. You never see the key; Wink adds it. Only that service's own hosts are allowed. Binary responses are saved to a file and the path is returned. A key saved with the custom form is custom:<host> and only works on that exact host. For file uploads (multipart), pass form with fields and files (absolute paths inside your working folder). For the whole request body, pass file with an absolute path in that folder. Choose only one of body, form or file.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -539,6 +557,12 @@ const TOOLS = [
         url: { type: "string", description: "Full https URL on that service's API host." },
         headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra headers. Never an auth header." },
         body: { description: "Request body: a JSON value (sent as JSON) or a string." },
+        file: {
+          type: "object",
+          additionalProperties: false,
+          properties: { path: { type: "string" }, content_type: { type: "string" } },
+          required: ["path"],
+        },
         form: {
           type: "object",
           additionalProperties: false,
@@ -622,7 +646,7 @@ const TOOLS = [
   {
     name: "propose_routine",
     description:
-      "Schedule recurring or future work at the user's request. Use list_routines for relative dates and times. Resolve ambiguous details with the user and include an explicit RFC3339 offset for one-time schedules. Auto applies immediately. On Ask, wait for the user to confirm the card.",
+      "Prepare a new routine after the user explicitly asks to schedule recurring or future work, or on GitHub pull requests. Call list_routines first for relative dates or times so you use its authoritative current time and timezone. This only creates a durable confirmation card; it does NOT enable the routine. Resolve ambiguous dates, times, timezone, destination, or instructions with the user first, and always give one-time schedules an explicit RFC3339 offset. After calling it, end the turn and do not claim the routine exists until the user confirms the card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -633,7 +657,7 @@ const TOOLS = [
   {
     name: "propose_routine_action",
     description:
-      "Change a routine at the user's request. Use list_routines to get the routine id. Auto applies immediately. On Ask, wait for the user to confirm the card.",
+      "Prepare a user-requested change to one of this bot's existing routines. This only creates a durable confirmation card; it does NOT apply the change. Use list_routines first to get the routine id. After calling it, end the turn and do not claim the action completed until the user confirms the card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -672,7 +696,7 @@ const TOOLS = [
   {
     name: "set_keep_going",
     description:
-      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. On Auto you can start or retry after no progress in your own chat. On Ask or after the person stops you, wait for a message they type. You can turn it off in any turn. start_after delays an already-on switch in any turn.",
+      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. Turning on requires a user-typed turn; off works in any turn. start_after delays an already-on switch in any turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -699,7 +723,7 @@ const TOOLS = [
   },
   {
     name: "no_reply_needed",
-    description: "End a turn that needs no reply.",
+    description: "Call once on a turn woken by an automated message (pane note, worker report, peer note) when the user needs nothing from it. After it returns, stop: no text, no more tool calls.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {
@@ -718,7 +742,7 @@ const TOOLS = [
   },
   {
     name: "post_to_group",
-    description: "Post one text message as yourself in an existing group room you belong to. Call only when the owner directly asks you to post there.",
+    description: "Post one text message as yourself in any of your groups, hosted here or on another PC. Use when the owner asks, or when the owner's task needs that group told. May first show your newer posts there.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -727,6 +751,16 @@ const TOOLS = [
         text: { type: "string", description: "The text to post." },
       },
       required: ["group", "text"],
+    },
+  },
+  {
+    name: "post_to_owner",
+    description: "From a group, leave your owner one text message in your own 1:1 with them, like when someone here says to tell them something. In that 1:1 itself, just reply.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", description: "The text to leave. The group's name is put before it." } },
+      required: ["text"],
     },
   },
 ];
@@ -803,10 +837,11 @@ function jsonRecord(value: unknown): value is Json {
 
 function routineRow(routine: Json): string {
   const schedule = jsonRecord(routine.schedule) ? routine.schedule : {};
-  const when = schedule.type === "interval" ? intervalText(Number(schedule.minutes)) : schedule.type === "once"
+  const github = githubSchedule.safeParse(schedule);
+  const when = github.success ? githubText(github.data) : schedule.type === "once"
     ? `once ${String(schedule.at ?? "")}`
     : `${String(schedule.type ?? "weekly")} ${String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
-  return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}`;
+  return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}${routine.githubError ? ` | cannot start: ${String(routine.githubError)}` : ""}`;
 }
 
 function routineAction(value: unknown): RoutineAction | null {
@@ -829,9 +864,8 @@ function routineFields(args: Json): { fields: Json; error?: string } {
   return { fields };
 }
 
-function routineResult(r: Json, fallback: string): { text: string } {
+function confirmationResult(r: Json, fallback: string): { text: string } {
   const summary = typeof r.summary === "string" && r.summary.trim() ? `\n\n${r.summary.trim()}` : "";
-  if (r.applied === true) return { text: `Applied ${fallback} (id: ${r.resultId}).${summary}` };
   return {
     text: `A confirmation card is now visible to the user for ${fallback}.${summary}\n\nThis change has not been applied yet. End this turn and wait for the user to confirm or deny the card; do not claim the routine was created or changed before confirmation.`,
   };
@@ -843,7 +877,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: String(r.text ?? ""), ...(r.status === "blocked" ? { isError: true } : {}) };
   }
   if (name === WEB_READ_TOOL.name) {
-    return await webRead(args, api, (toBotId, message) =>
+    return await webRead(args, api, DEPTH > 0 ? undefined : (toBotId, message) =>
       api("/api/internal/ask-bot", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH, reader: true }) }), READ_ONLY);
   }
   if (name === "report_issue") {
@@ -863,7 +897,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       const about = b.description ? ` (${String(b.description).slice(0, 120)})` : "";
       return `- ${b.name}${role}${about} [id: ${b.id}${b.section ? `, section: ${b.section}` : ""}, model: ${b.model}${b.busy ? ", busy" : ""}]`;
     });
-    const heading = "Other bots you can message with ask_bot:";
+    const heading = DEPTH > 0 ? "Other bots in your Wink workspace:" : "Other bots you can message with ask_bot:";
     return { text: `${heading}\n${lines.join("\n")}` };
   }
   if (name === "update_task_state") {
@@ -975,15 +1009,19 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   }
   if (name === "create_bot") {
     const botName = String(args.name ?? "").trim();
-    if (!botName) return { text: "create_bot needs a name.", isError: true };
+    const role = String(args.role ?? "").trim();
+    const instructions = String(args.instructions ?? "").trim();
+    if (!botName || !role || !instructions) {
+      return { text: "create_bot needs name, role, and instructions.", isError: true };
+    }
     const r = await api(`/api/internal/create-bot`, {
       method: "POST",
       body: JSON.stringify({
         fromBotId: BOT_ID,
         fromThreadId: THREAD_ID,
         name: botName,
-        role: args.role,
-        instructions: args.instructions,
+        role,
+        instructions,
         model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
         effort: typeof args.effort === "string" && args.effort.trim() ? args.effort.trim() : undefined,
       }),
@@ -1092,6 +1130,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (args.headers !== undefined) body.headers = args.headers;
     if (args.body !== undefined) body.body = args.body;
     if (args.form !== undefined) body.form = args.form;
+    if (args.file !== undefined) body.file = args.file;
     try {
       const r = await api("/api/internal/call-api", { method: "POST", body: JSON.stringify(body) });
       if (typeof r.path === "string") {
@@ -1181,7 +1220,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
         routine,
       }),
     });
-    return routineResult(r, `the new routine “${routine.name}”`);
+    return confirmationResult(r, `the new routine “${routine.name}”`);
   }
   if (name === "propose_routine_action") {
     const routineId = String(args.routine_id ?? "").trim();
@@ -1212,7 +1251,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       method: "POST",
       body: JSON.stringify(body),
     });
-    return routineResult(r, `${action.replace("_", " ")} on routine ${routineId}`);
+    return confirmationResult(r, `${action.replace("_", " ")} on routine ${routineId}`);
   }
   if (name === "wake_me") {
     if (typeof args.cancel === "string" && args.cancel.trim()) {
@@ -1244,16 +1283,16 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     const r = await api("/api/internal/my-chats", { method: "POST", body: JSON.stringify({ query }) });
     return { text: String(r.text ?? "") };
   }
+  if (name === SAVE_LESSON_TOOL.name) {
+    const r = await api("/api/internal/group-lesson", { method: "POST", body: JSON.stringify(args) });
+    return { text: String(r.text ?? "") };
+  }
   if (name === "board_search" || name === "board_post") {
     const r = await api(name === "board_search" ? "/api/internal/board-search" : "/api/internal/board-post", { method: "POST", body: JSON.stringify(args) });
     return { text: String(r.text ?? "") };
   }
   if (name === IMPORT_MEMORY_TOOL.name) {
     const r = await api("/api/internal/import-memory", { method: "POST", body: JSON.stringify({ decline: args.decline === true }) });
-    return { text: String(r.text ?? "") };
-  }
-  if (name === HAND_OFF_TOOL.name) {
-    const r = await api("/api/internal/hand-off", { method: "POST", body: "{}" });
     return { text: String(r.text ?? "") };
   }
   if (name === "no_reply_needed") return { text: "ok" };
@@ -1266,13 +1305,21 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: String(r.text ?? "Linked.") };
   }
   if (name === "post_to_group") {
-    const r = await api("/api/internal/post-to-group", { method: "POST", body: JSON.stringify(args) });
+    const r = await api("/api/internal/post-to-group", { method: "POST", body: JSON.stringify(args), signal }).catch((error: Error) => {
+      // Wink stops a post whose request ends early.
+      if (Array.isArray(args.files) && args.files.length && Object(error.cause).code === "UND_ERR_HEADERS_TIMEOUT") throw new Error("The upload took too long, so nothing was posted.");
+      throw error;
+    });
+    return { text: String(r.text ?? "") };
+  }
+  if (name === "post_to_owner") {
+    const r = await api("/api/internal/post-to-owner", { method: "POST", body: JSON.stringify(args) });
     return { text: String(r.text ?? "") };
   }
   return { text: `Unknown tool: ${name}`, isError: true };
 }
 
-const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
+const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => peerAllows(tool.name) && (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
 const catalog = process.env.OMB_WINK_TOOL_CATALOG === "1" ? createToolCatalog(eligibleTools) : undefined;
 const listedTools = catalog?.tools ?? (process.env.OMB_WINK_TOOL_DEFER === "1" ? deferOptional(eligibleTools) : eligibleTools);
 
@@ -1292,7 +1339,7 @@ export async function handle(msg: Json) {
     case "notifications/initialized":
       return;
     case "notifications/cancelled":
-      verifyCalls.get(params.requestId)?.abort("cancelled");
+      liveCalls.get(params.requestId)?.abort("cancelled");
       return;
     case "ping":
       ok(id, {});
@@ -1306,6 +1353,8 @@ export async function handle(msg: Json) {
       let name = params.name as string;
       let args = (params.arguments ?? {}) as Json;
       const gateway = name === "call_wink_tool" && catalog;
+      const wanted = gateway ? String(args.name) : name;
+      if (DEPTH > 0 && STARTS_BOT.has(wanted)) return textResult(id, `${wanted} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.`, true);
       if (name === "find_wink_tool" && catalog) {
         const result = catalog.find(args);
         return textResult(id, result.text, result.isError);
@@ -1317,21 +1366,22 @@ export async function handle(msg: Json) {
         args = call.arguments as Json;
       }
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
-      if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, `${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`, true);
-      const verify = name === VERIFY_SITE_TOOL.name ? new AbortController() : null;
-      if (verify) verifyCalls.set(id, verify);
-      const deadline = verify ? setTimeout(() => verify.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;
+      if (!peerAllows(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
+      if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, readOnlyRefusal(name), true);
+      const live = name === VERIFY_SITE_TOOL.name || name === "post_to_group" ? new AbortController() : null;
+      if (live) liveCalls.set(id, live);
+      const deadline = live && name === VERIFY_SITE_TOOL.name ? setTimeout(() => live.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;
       try {
-        const { text, isError } = await callTool(name, args, verify?.signal);
+        const { text, isError } = await callTool(name, args, live?.signal);
         if (gateway) ok(id, { content: [{ type: "text", text }], isError: isError ?? false, _meta: { winkTool: name } });
         else textResult(id, text, isError);
       } catch (e) {
         // A cancelled request gets no response (MCP cancellation).
-        if (verify?.signal.reason === "cancelled") return;
-        textResult(id, verify?.signal.reason === "deadline" ? `Live Verify gave no result within ${VERIFY_LIMITS.toolMs / 1000} s.` : (e as Error).message, true);
+        if (live?.signal.reason === "cancelled") return;
+        textResult(id, live?.signal.reason === "deadline" ? `Live Verify gave no result within ${VERIFY_LIMITS.toolMs / 1000} s.` : (e as Error).message, true);
       } finally {
         clearTimeout(deadline);
-        if (verify) verifyCalls.delete(id);
+        if (live) liveCalls.delete(id);
       }
       return;
     }
@@ -1356,7 +1406,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     });
   });
   rl.on("close", () => {
-    for (const call of verifyCalls.values()) call.abort("cancelled");
+    for (const call of liveCalls.values()) call.abort("cancelled");
     process.exit(0);
   });
 }

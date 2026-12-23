@@ -3,6 +3,7 @@
 // ~/.config/muse/auth.json) or META_API_KEY. The generic protocol runtime
 // lives in acp/core.ts; this file is only the per-harness quirks.
 import { execFile, execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -14,18 +15,14 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 
 export const STATIC_MUSE_MODELS: ModelCatalog = {
-  default: "muse-spark-1.3",
-  options: [
-    { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-    { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-    { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
-  ],
+  default: "muse-ember-1.1",
+  options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }],
 };
 
 const nonBlank = (value: string | undefined): boolean => Boolean(value?.trim());
 const museAuthSchema = z.object({
   providers: z.object({
-    meta: z.object({ access_token: z.string().optional(), api_key: z.string().optional(), storage: z.string().optional() }),
+    meta: z.object({ user_email: z.unknown().optional(), access_token: z.string().optional(), api_key: z.string().optional(), storage: z.string().optional() }),
   }),
 });
 
@@ -34,7 +31,7 @@ function museConfigDir(env: Record<string, string | undefined>): string {
   return env.XDG_CONFIG_HOME || join(home, ".config", "muse");
 }
 
-function museAuthPath(env: Record<string, string | undefined>): string {
+export function museAuthPath(env: Record<string, string | undefined>): string {
   if (env.MUSE_AUTH_PATH) return env.MUSE_AUTH_PATH;
   const dir = museConfigDir(env);
   // XDG_CONFIG_HOME names the config root only; the muse segment is appended
@@ -49,6 +46,14 @@ export function museAccount(env: Record<string, string | undefined>): string | u
     const parsed = z.object({ providers: z.object({ meta: z.object({ user_email: z.unknown().optional(), user_full_name: z.unknown().optional() }) }) }).safeParse(auth);
     return parsed.success ? accountLabel(parsed.data.providers.meta.user_email, parsed.data.providers.meta.user_full_name) : undefined;
   });
+}
+
+export function museSubscription(env: Record<string, string | undefined>) {
+  if (nonBlank(env.META_API_KEY)) return;
+  try {
+    const meta = museAuthSchema.parse(JSON.parse(readFileSync(museAuthPath(env), "utf8"))).providers.meta;
+    if (!nonBlank(meta.api_key) && (nonBlank(meta.access_token) || meta.storage === "keychain")) return accountLabel(meta.user_email);
+  } catch { return; }
 }
 
 /** Spawn command for this platform. The native Windows launcher is preferred;
@@ -161,7 +166,7 @@ function probeWslMuseAuth(env: NodeJS.ProcessEnv = { ...process.env, PATH: augme
 export function museIsAuthenticated(
   env: Record<string, string | undefined>,
   _config?: unknown,
-  overrides?: { platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
+  overrides?: { nativeOnly?: boolean; platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
 ): boolean | undefined {
   if (nonBlank(env.META_API_KEY)) return true;
   const signedIn = () => storedSignIn(museAuthPath(env), (text) => {
@@ -171,9 +176,9 @@ export function museIsAuthenticated(
     // macOS Muse keeps the tokens in Keychain and leaves only this descriptor.
     return nonBlank(meta.access_token) || nonBlank(meta.api_key) || meta.storage === "keychain";
   });
-  // Native Windows Muse reads its own auth file. Keep the WSL probe as a
-  // fallback for older installs and explicit WSL configurations.
-  if ((overrides?.platform ?? process.platform) === "win32") {
+  // A resolved native CLI cannot use a WSL login. Keep the fallback for
+  // unresolved and WSL configurations.
+  if (!overrides?.nativeOnly && (overrides?.platform ?? process.platform) === "win32") {
     let native: boolean | undefined = false;
     try {
       native = signedIn();
@@ -264,7 +269,7 @@ const support: AcpSupport = {
   // `muse serve` takes no --model/--reasoning-effort (1.2.1 serve --help:
   // sandbox + --no-session-log only); they exit 2. Model/effort ride MSP
   // session/start + turn/start, unreachable from this ACP core: drop flags.
-  spawnArgs: () => ["serve"],
+  spawnArgs: () => ["serve", "--contributor-mode", "off"],
   credentialEnv: ["META_API_KEY"],
   // The harness advertises no ACP authMethods (verified against live `muse
   // serve` initialize), so there is no method to pick: the META_API_KEY /

@@ -16,6 +16,7 @@ import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
 const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { revealWindow } = require("./window-state.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { nativePageLook } = require("./skin-overlay.cjs");
 const LOOK = nativePageLook("precision", "sans-serif", "");
@@ -48,7 +49,7 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
     clipboard: { writeText: (href) => links.push(href) },
     Menu: { buildFromTemplate: (template) => { items = template; return { popup: (options) => popups.push(options) }; } },
     app: { getPath: () => "downloads" },
-    dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showErrorBox: (...args) => errors.push(args) },
+    dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showMessageBox: async (parent, opts) => errors.push([parent, { ...opts }]) },
     saveImageCopy: (url, options) => saveImageCopy(url, { ...options, fsp: { writeFile: async (...args) => writes.push(args) } }),
   });
   return { callback, win, copies, fetches, writes, errors, popups, bytes, links, items: () => items };
@@ -88,7 +89,7 @@ test("remote image menu reports download failures without writing", async () => 
   menu.callback({}, remoteImageParams);
   await menu.items()[1].click();
   assert.deepEqual(menu.writes, []);
-  assert.deepEqual(menu.errors, [["native.saveCopyFailed", "That image could not be downloaded (401)"]]);
+  assert.deepEqual(menu.errors, [[menu.win, { type: "warning", title: "native.saveCopyFailed", message: "native.saveCopyFailedBody", detail: "That image could not be downloaded (401)" }]]);
 });
 
 test("remote image menu ignores non-image targets", () => {
@@ -178,7 +179,7 @@ test("paints the named connecting page before showing or contacting the PC", asy
       if (url === loading) await loadingDone;
     },
   };
-  const start = startDeviceWindow(win, loading, URL_);
+  const start = startDeviceWindow(win, loading, URL_, "linux");
   assert.deepEqual(steps, [loading]);
   webContents.emit("dom-ready");
   assert.deepEqual(steps, [loading, "show"]);
@@ -201,9 +202,33 @@ test("shows the window and loads the PC after the connecting load rejects", asyn
       if (url === "data:connecting") throw Object.assign(new Error("ERR_ABORTED"), { errno: -3 });
     },
   };
-  await startDeviceWindow(win, "data:connecting", URL_);
+  await startDeviceWindow(win, "data:connecting", URL_, "linux");
   assert.deepEqual(steps, ["data:connecting", "show", URL_]);
 });
+
+for (const fails of [false, true]) {
+  test(`on Windows, asks the PC right away and shows its window ${fails ? "when the connecting page fails" : "once a page is drawn"}`, async () => {
+    const { startDeviceWindow } = require("./device-window.cjs");
+    const steps = [];
+    const win = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), { capturePage: async () => void steps.push("drawn") }),
+      isDestroyed: () => false,
+      show: () => steps.push("show"),
+      loadURL: async (url) => {
+        steps.push(url);
+        if (fails && url === "data:connecting") throw new Error("ERR_ABORTED");
+      },
+    });
+    void startDeviceWindow(win, "data:connecting", URL_, "win32");
+    win.webContents.emit("dom-ready");
+    await new Promise(setImmediate);
+    if (fails) return assert.deepEqual(steps, ["data:connecting", "show", URL_]);
+    assert.deepEqual(steps, ["data:connecting", URL_], "an undrawn page shows the browser's own canvas");
+    win.emit("ready-to-show");
+    await new Promise(setImmediate);
+    assert.deepEqual(steps, ["data:connecting", URL_, "drawn", "show"]);
+  });
+}
 
 test("help and Retry meet 4.5:1 contrast in every skin", () => {
   const { SKIN_CHROME } = require("./skin-overlay.cjs");
@@ -524,10 +549,12 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     PHONE_COOKIE, os: { hostname: () => "Laptop" }, URL, AbortController,
     relayDeviceUrl,
     deviceWindowUrl,
+    revealWindow,
     openOrFocus: (byOrigin, key, create, refresh) => openOrFocus(byOrigin, key, () => {
       windows.push(key);
       return create();
     }, refresh),
+    process: { platform: "win32" }, pointDevicePreferences: () => ({}), watchPointDevice() {},
     deviceWindows: new Map(),
     deviceLinkPages: new WeakMap(),
     devicePairing: new WeakMap(),
@@ -537,7 +564,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     serveNativeFonts: () => {}, FONTS_DIR: "",
     BrowserWindow: function (options) { title = options.title; return win; }, desktopViewerWindowOptions: () => ({}),
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key, vars) => vars ? translate("en", key, vars) : key,
-    setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
+    setDevicePermissions: () => {}, keepFrames: () => {}, deviceOrigin: null, micAllowed: null,
     watchDeviceLoad: () => ({ reloadIfStuck() {} }), slog: (line) => void logs.push(line), deviceConnectingPage,
     startDeviceWindow: async (window, loading, url) => {
       await window.loadURL(url ?? loading);
@@ -576,6 +603,7 @@ function handOffPc({ ready = 204, claimed = () => Response.json({ ok: true, phon
     loopback.push(sent);
     const answer = await fetch(back);
     sent[2] = await answer.text();
+    sent[3] = answer.headers.get("content-security-policy");
     sent[1] = answer.status;
   };
   const request = async (url, init) => {
@@ -638,8 +666,9 @@ test("a relay-only PC opens in the Wink window, signed in once through the brows
   // The browser's code reached this app's loopback, whose answer tells the tab Wink is open.
   assert.deepEqual(pc.loopback.map(([url, status]) => [new URL(url).host, status]), [[`127.0.0.1:${opened.searchParams.get("port")}`, 200]]);
   const done = pc.loopback[0][2];
+  assert.equal(pc.loopback[0][3], "default-src 'none'; style-src 'unsafe-inline'");
   assert.match(done, /<html lang="ko">/);
-  assert.match(done, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><h2[^>]*><svg[^>]*aria-hidden="true".*?<\/svg>packaged\.deviceTabOpen<\/h2><p[^>]*>packaged\.deviceTabClose<\/p>/);
+  assert.match(done, /<main[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><h1[^>]*><svg[^>]*aria-hidden="true".*?<\/svg>packaged\.deviceTabOpen<\/h1><p[^>]*>packaged\.deviceTabClose<\/p><\/main>/);
   assert.doesNotMatch(done, /google\.failedHint|<script|<button/);
   const claims = pc.calls.filter((call) => call.method === "POST");
   assert.equal(claims.length, 1);
@@ -1049,7 +1078,7 @@ test("a relay menu pick keeps the listed PC name through first sign-in", async (
   assert.equal(device.saved.length, 1);
   device.pageTitle();
   assert.equal(device.title(), "Wink - Studio");
-  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/h2>/);
+  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/span><\/span><\/h2>/);
 });
 
 test("a tailnet menu pick uses the listed name on the link page", async () => {
@@ -1080,7 +1109,7 @@ test("a PC known only to the source picker still has a name before sign-in", asy
   const device = openDevice({ ...handOffPc(), remote: [{ host, name: "Studio" }] });
   await device.open(...calls.opened[0]);
   await settle(() => device.pages.at(-1) === `https://${host}/`);
-  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/h2>/);
+  assert.match(decodeURIComponent(device.pages[0]), />Connecting to Studio<\/span><\/span><\/h2>/);
   assert.equal(device.title(), "Wink - Studio");
 });
 
@@ -1136,6 +1165,12 @@ test("link page only navigates to the PC's own handshake", () => {
   assert.ok(page.includes('const host="home.ts.net"'));
   assert.ok(page.includes('"https://"+host+"/remote?key="+key'));
   assert.ok(page.includes("&lt;b&gt;"));
+  const [, script] = page.match(/<script>([\s\S]*)<\/script>/);
+  for (const hash of ["", "#refused"]) {
+    const alert = { hidden: true };
+    vm.runInNewContext(script, { location: { hash }, URL, document: { querySelector: (selector) => selector === "form" ? { addEventListener() {} } : alert } });
+    assert.equal(alert.hidden, hash === "");
+  }
 });
 
 test("unreachable help is escaped and preserves the retry destination", () => {
@@ -1143,6 +1178,70 @@ test("unreachable help is escaped and preserves the retry destination", () => {
   assert.ok(page.includes("&lt;Check Tailscale&gt;"));
   assert.ok(page.includes('location.assign("https://"+'));
   assert.equal(page.includes("<Check Tailscale>"), false);
+});
+
+function assertTabStatus(html) {
+  const { handOffPage } = require("./tab-page.cjs");
+  const tab = handOffPage({ heading: "Wink is open." });
+  const [tile] = tab.match(/<main[^>]*><svg.*?<\/svg>/);
+  assert.ok(html.includes(tile), "the tab's centered Wink tile");
+  assert.match(html, /<\/svg><h2 style="[^"]*display:flex;align-items:center;justify-content:center;gap:8px/);
+}
+
+test("connecting shows the tab's tile and status row with a motion-aware spinner", () => {
+  const html = decodeURIComponent(deviceConnectingPage({ title: "Wink", heading: "Connecting to Studio", look: LOOK }));
+  assertTabStatus(html);
+  assert.match(html, /<h2[^>]*><span style="white-space:nowrap"><span class="spinner" aria-hidden="true"><\/span><span style="white-space:normal">Connecting to Studio<\/span><\/span><\/h2>/);
+  assert.match(html, /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\.spinner\{animation:spin /);
+  assert.doesNotMatch(html, /<p\b|<button|<script|#16a34a/);
+});
+
+test("the spinner stays beside the first line when the PC name wraps", async () => {
+  const connecting = (lang, name) => deviceConnectingPage({ title: "Wink", heading: translate(lang, "packaged.deviceConnecting", { name }), look: LOOK });
+  const english = connecting("en", "Studio-Workstation-Video-Editing-02");
+  if (process.env.PLAYWRIGHT) {
+    const { chromium } = require(process.env.PLAYWRIGHT);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    try {
+      const page = await browser.newPage({ offline: true, reducedMotion: "reduce" });
+      for (const [width, url] of [[360, english], [1280, english], [360, connecting("ko", "작업실가".repeat(16))]]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(url);
+        const { wrapped, gap, offset } = await page.locator(".spinner").evaluate((spinner) => {
+          const box = spinner.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(spinner.nextSibling);
+          const rects = range.getClientRects();
+          const first = rects[0];
+          return { wrapped: rects[rects.length - 1].top >= first.bottom, gap: first.left - box.right, offset: (box.top + box.bottom - first.top - first.bottom) / 2 };
+        });
+        assert.ok(wrapped, `expected a wrapped heading at ${width}px`);
+        assert.ok(Math.abs(gap - 8) < 1 && Math.abs(offset) < 3, `${width}px: gap ${gap}px, vertical offset ${offset}px`);
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+  assert.match(decodeURIComponent(english), /\.spinner\{display:inline-block;[^}]*margin-inline-end:8px/);
+});
+
+test("unreachable shows the tab's tile and failure row above the help and Retry", () => {
+  const html = decodeURIComponent(deviceUnreachablePage({ host: "home.ts.net", title: "Wink", heading: "Can't reach Studio", help: "Check the PC", retry: "Retry", look: LOOK }));
+  assertTabStatus(html);
+  assert.match(html, /<h2[^>]*>Can't reach Studio<\/h2><p style="[^"]*line-height:1.5;word-break:keep-all[^"]*">Check the PC<\/p>\s*<button[^>]*>Retry<\/button>/);
+  assert.doesNotMatch(html, /spinner|#16a34a/);
+});
+
+test("connecting and unreachable use the sign-in tab's heading and help fonts", () => {
+  const look = nativePageLook("precision-arcade", "Geist, sans-serif");
+  const data = { title: "Wink", heading: "Connecting to Studio", look };
+  const connecting = decodeURIComponent(deviceConnectingPage(data));
+  const unreachable = decodeURIComponent(deviceUnreachablePage({ ...data, host: "home.ts.net", help: "Check the PC", retry: "Retry" }));
+  for (const html of [connecting, unreachable]) {
+    assert.match(html, /<h2 style="[^"]*font:bold 18px system-ui,sans-serif[;"]/);
+  }
+  assert.match(unreachable, /<p style="[^"]*font:14px system-ui,sans-serif[;"]/);
+  assert.match(unreachable, /<button style="[^"]*font:inherit;font-weight:600;/);
 });
 
 test("PC pages wear the app's skin: its face, ground and ink", () => {
@@ -1159,7 +1258,8 @@ test("PC pages wear the app's skin: its face, ground and ink", () => {
     assert.match(html, /url\(wink-font:\/\/bundle\/Geist-Variable\.woff2\)/, name);
     assert.match(html, /h2\{font-size:20px;font-weight:600;letter-spacing:-0.02em;/, name);
     assert.ok(html.includes("background:#22272e") && html.includes("color:#adbac7"), name);
-    assert.doesNotMatch(html, /system-ui|#070707|#f5f5f5|#a1a1aa|#18181b|#3f3f46|font-size:18px/, name);
+    assert.doesNotMatch(html, /#070707|#f5f5f5|#a1a1aa|#18181b|#3f3f46/, name);
+    if (name === "link") assert.doesNotMatch(html, /system-ui|font-size:18px/, name);
   }
 });
 
@@ -1181,6 +1281,8 @@ test("main process sandboxes PC windows without the app preload", () => {
   assert.ok(open.includes("nodeIntegration: false"));
   assert.ok(open.includes("contextIsolation: true"));
   assert.equal(open.includes("preload"), false);
+  assert.ok(open.includes("pointDevicePreferences(url.href)"));
+  assert.ok(open.includes("watchPointDevice(win, url.href)"));
   assert.equal(open.includes("appAuthorization"), false);
   assert.ok(open.includes("watchDeviceLoad(win.webContents"));
   assert.ok(open.includes("host: url.hostname"));
@@ -1379,9 +1481,32 @@ test("the loopback takes one well-formed code from this PC and answers the tab o
   assert.equal(back.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
   // That code claims nothing, so the tab gets one line and no check mark.
   const failed = await back.text();
-  assert.match(failed, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><p[^>]*>Go back to Wink and try again\.<\/p><\/div>/);
+  assert.match(failed, /<main[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><h1[^>]*>Go back to Wink and try again\.<\/h1><\/main>/);
   assert.doesNotMatch(failed, /aria-hidden|<h2|Wink is open|<script/);
   // An unknown code claims nothing, and the listener is gone once the sign-in ends.
   assert.equal(await result, "refused");
   await assert.rejects(fetch(`http://127.0.0.1:${port}/?code=${code}`));
+});
+
+test("the open-PC tab keeps its words and layout with one main heading", () => {
+  const { handOffPage } = require("./tab-page.cjs");
+  const logo = '<svg width="64" height="64" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto 20px"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg>';
+  const check = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const start = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Wink</title>
+<body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px system-ui,sans-serif">
+<main style="max-width:440px;padding:32px;text-align:center">${logo}`;
+  const end = `</main>
+</body></html>`;
+  const open = `${start}<h1 style="margin:0 0 10px;font-size:18px;display:flex;align-items:center;justify-content:center;gap:8px">${check}Wink is open.</h1><p style="margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">You can close this tab.</p>${end}`;
+  function openTab(lang) {
+    const heading = translate(lang, "packaged.deviceTabOpen");
+    const help = translate(lang, "packaged.deviceTabClose");
+    return handOffPage({ lang, heading, help });
+  }
+  assert.equal(openTab("en"), open);
+  assert.equal(openTab("ko"), open.replace('lang="en"', 'lang="ko"').replace("Wink is open.", "Wink가 열렸어요.").replace("You can close this tab.", "이 탭은 닫아도 돼요."));
+  assert.equal(handOffPage({ lang: "en", help: "Go back to Wink and try again." }),
+    `${start}<h1 style="font:inherit;margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">Go back to Wink and try again.</h1>${end}`);
+  assert.equal(handOffPage({ lang: "en", heading: "<Wink & friends>", help: `"you're" fine` }),
+    open.replace("Wink is open.", "&#60;Wink &#38; friends&#62;").replace("You can close this tab.", "&#34;you&#39;re&#34; fine"));
 });

@@ -75,6 +75,7 @@ export function forkClaude(spawn: ClaudeSpawn, input: SideInput): SideHandle {
     args.push("--resume", spawn.cursor, "--fork-session", "--no-session-persistence");
 
     const env: NodeJS.ProcessEnv = { ...spawn.env, ELECTRON_RUN_AS_NODE: "1" };
+    delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
     const child = spawnCli(spawn.cli, args, { ...spawn.policy, cwd: spawn.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const live: SideHandle["live"] = {
       pid: child.pid ?? 0,

@@ -18,6 +18,7 @@ import { useI18n } from "@/lib/i18n";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
+import { useWhenBack } from "@/lib/use-when-back";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
@@ -91,6 +92,8 @@ export function SavedKeys() {
     ...(config?.customKeys ?? []).map((k) => ({ id: customCredentialId(k.host), label: `${k.name} · ${k.host}`, target: customCredentialTarget(k), service: k })),
   ];
 
+  const [refresh, setRefresh] = useState(0);
+  useWhenBack(state.connected, () => { if (uses === "failed") setRefresh((n) => n + 1); });
   useEffect(() => {
     let live = true;
     api("/api/key-uses")
@@ -99,7 +102,7 @@ export function SavedKeys() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [refresh]);
 
   const remove = (id: CredentialId) => {
     setError(null);

@@ -1,7 +1,8 @@
 import type { FEATURES, SCREENS, SETTINGS, StatsEvent } from "../../shared/usage-stats";
+import { buildReload, createJourney } from "./stats-journey";
 
 // Anonymous usage stats, screen side. Events wait here and go to this PC's server, which owns the switch and the upload.
-// No runtime imports: the settings modules call into this one.
+// Keep runtime dependencies independent of settings and the lazy schema.
 
 type Row = Record<string, unknown>;
 type Tracked = Row & { e: StatsEvent["e"] };
@@ -16,7 +17,7 @@ const FLUSH_MS = 60_000;
 const HOUR = 3_600_000;
 export const FIRST_REPLY_KEY = "omb-stats-first";
 const CAPTURE_PERIOD_KEY = "omb-stats-capture-period";
-const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "active", "setting", "feature", "error", "stall"]);
+const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "active", "setting", "feature", "error", "stall", "session", "action", "exit"]);
 const INPUTS = ["pointerdown", "keydown", "wheel"] as const;
 
 // undefined while the switch is unknown or first run has not finished: events wait and none are sent.
@@ -29,6 +30,7 @@ let heard = savedPeriod();
 let switches = 0;
 // Whether the PC has a saved choice, as last read; undefined until a read answers.
 let chosen: boolean | undefined;
+let savedOff = false;
 // Set once setup has closed on this screen: asks the PC for On unless a choice is saved.
 let turnOn: (() => Promise<{ enabled?: unknown; capture?: unknown; period?: unknown }>) | undefined;
 let buffer: Tracked[] = [];
@@ -45,6 +47,12 @@ let nextInput: Of<"send">["input"] | undefined;
 let sending: { event: Tracked; start: number; threadId: string | undefined; reply: () => Reply } | undefined;
 let first: { start?: number; finish?: number; tries: number } | undefined;
 let streamDown = 0;
+// The live stream tells of a switch at once, so what the PC last answered stands (`sure`) for as long as the stream stays open.
+// Undefined on a page with no stream, null until the first one opens: there one answer is good for one send.
+let live: boolean | null | undefined;
+let sure = false;
+let drops = 0;
+let begun = false;
 let updater: string | undefined;
 const once = new Set<string>();
 
@@ -58,6 +66,21 @@ export function track(event: Tracked): void {
   buffer.push(event);
 }
 
+type Journey = ReturnType<typeof createJourney>;
+let journey: Journey | undefined;
+
+export function startStatsJourney(target: Window = window): void {
+  journey = createJourney(track);
+  if (on === false) return;
+  const launch = buildReload(target, true) ?? target.ogb?.statsSource;
+  journey.begin(launch ?? (target.document.visibilityState === "hidden" ? "background" : "user"));
+}
+
+export function trackButton(...args: Parameters<Journey["button"]>) {
+  if (!journey || on === false) return () => {};
+  return journey.button(...args);
+}
+
 export function trackScreen(name: Screen): void {
   if (on !== false) screens.set(name, (screens.get(name) ?? 0) + 1);
 }
@@ -65,6 +88,7 @@ export function trackScreen(name: Screen): void {
 /** Input on a visible page: each wall-clock minute with any counts once. */
 function trackInput(): void {
   if (on === false || globalThis.document?.visibilityState !== "visible") return;
+  journey?.input();
   const minute = Math.floor(Date.now() / 60_000);
   if (minute === activeMinute) return;
   activeMinute = minute;
@@ -171,10 +195,12 @@ export function trackOnboard(step: Of<"onboard">["step"], engine?: string): void
   if (step === "welcome") {
     began = performance.now();
     firstRun = true;
+    if (savedOff) return;
     if (on === false) on = undefined;
     if (!first) saveFirst({ start: Date.now(), tries: 0 });
   }
   if (step === "finish" && first) saveFirst({ ...first, finish: Date.now() });
+  journey?.onboard(step);
   track({ e: "onboard", step, ms: since(began), engine });
 }
 
@@ -194,8 +220,19 @@ export function trackUpdater(status: string | undefined, to?: string): void {
   else if (status === "error") trackUpdate("failed", to);
 }
 
-/** The live stream to the PC dropped or came back; 5 s or more down on a visible page is a stall. */
-export function trackStream(open: boolean): void {
+/** The live stream to the PC dropped or came back; 5 s or more down on a visible page is a stall. Undefined: not open yet. */
+export function trackStream(open: boolean | undefined): void {
+  if (open === undefined) {
+    live = null;
+    return;
+  }
+  if (!open || !live) {
+    // A switch made while it was down was not heard.
+    sure = false;
+    drops++;
+    live = open;
+    if (open && begun) void learn();
+  }
   if (!open) {
     if (!streamDown && on !== false && globalThis.document?.visibilityState === "visible") streamDown = performance.now();
     return;
@@ -204,24 +241,13 @@ export function trackStream(open: boolean): void {
   streamDown = 0;
 }
 
-function trackError(site: "rendererError" | "rendererRejection", error: unknown, source: Window & { Error?: ErrorConstructor }): void {
+function trackError(site: "rendererError" | "rendererRejection", error: unknown): void {
   if (on === false) return;
-  const trace = error instanceof (source.Error ?? Error) ? error.stack : undefined;
+  const trace = error instanceof Error ? error.stack : undefined;
   // The schema module is loaded on the first error, never at startup.
   void import("../../shared/usage-stats")
     .then(({ stackHash }) => track({ e: "error", site, code: "UNKNOWN_ERROR", stack: trace ? stackHash(trace)?.stack : undefined }))
     .catch(() => {});
-}
-
-export function installUsageErrorStats(target: Window) {
-  const error = (event: ErrorEvent) => { if (event.error) trackError("rendererError", event.error, target); };
-  const rejected = (event: PromiseRejectionEvent) => trackError("rendererRejection", event.reason, target);
-  target.addEventListener("error", error);
-  target.addEventListener("unhandledrejection", rejected);
-  return () => {
-    target.removeEventListener("error", error);
-    target.removeEventListener("unhandledrejection", rejected);
-  };
 }
 
 // The period this screen last heard On, null once it heard Off. Never stored is 0: the PC's period before it saved one.
@@ -232,18 +258,28 @@ function savedPeriod(): number | null {
 }
 
 function drop(): void {
+  journey?.reset();
   buffer = [];
   screens.clear();
   activeMinute = 0;
   activeMinutes = 0;
   sending = undefined;
+  streamDown = 0;
+  nextInput = undefined;
+  nextVia = undefined;
 }
 
 /** The switch as this PC's server reports it, at load and after a change made on this screen. */
 export function usageStatsSwitched(capture: boolean, id?: unknown, answered = true): void {
   // What waited while the switch was unknown may be from an Off stretch: kept only for the period this screen heard On, or first run's own answer.
-  const kept = on === true ? id === period : on === undefined && ((firstRun && answered) || id === heard);
-  if (capture && !kept) drop();
+  // A setup PUT can return someone else's saved On. Only an unchosen read in
+  // this same period can vouch for the waiting setup rows.
+  const setup = firstRun && answered && id === period && !savedOff;
+  const kept = on === true ? id === period : on === undefined && (setup || id === heard);
+  if (capture && !kept) {
+    drop();
+    if (first) saveFirst(undefined);
+  }
   const next = capture && typeof id === "number" ? id : null;
   if (heard !== next) {
     heard = next;
@@ -252,31 +288,45 @@ export function usageStatsSwitched(capture: boolean, id?: unknown, answered = tr
   if (answered) {
     firstRun = false;
     switches++;
+    sure = live !== false;
   }
   period = id;
-  on = capture ? true : firstRun ? undefined : false;
+  if (answered) savedOff = !capture;
+  on = capture ? true : firstRun && !savedOff ? undefined : false;
   if (on === false) {
     drop();
     saveFirst(undefined);
   } else if (on && answered) flush();
 }
 
-async function learn(): Promise<void> {
+/** The PC's switch was moved on some screen. */
+export function statsSwitchMoved(capture: boolean): void {
+  if (!capture) usageStatsSwitched(false);
+  else if (on === false && !firstRun) void learn();
+}
+
+/** Asks the PC for its switch. True when its answer was taken. */
+async function learn(): Promise<boolean> {
   const started = switches;
+  const during = drops;
   try {
     const response = await fetch(SWITCH_PATH);
-    if (!response.ok) return;
+    if (!response.ok) return false;
     const body = await response.json() as { enabled?: unknown; chosen?: unknown; capture?: unknown; period?: unknown };
     // A switch made here while the PC was answering wins. An answer without enabled goes by capture alone.
-    if (started !== switches) return;
-    usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
+    if (started !== switches) return false;
+    sure = live !== false && during === drops;
     chosen = body.chosen !== false;
+    savedOff = body.chosen === true && body.enabled === false;
+    usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
     askOn();
-  } catch { /* Events wait until the PC answers. */ }
+    return true;
+  } catch { return false; /* Events wait until the PC answers. */ }
 }
 
 /** Setup has closed on this screen (`closed`), or was done before it. `put` asks the PC for On unless a choice is saved; at start it is sent only when the last read found none. */
 export function statsOnUnlessChosen(put: NonNullable<typeof turnOn>, closed = false): void {
+  if (closed && on !== false) journey?.leaveSetup();
   turnOn = put;
   askOn(closed);
 }
@@ -310,17 +360,33 @@ function flush(last = false): void {
     activeMinutes = 0;
   }
   screenHour = hour;
-  if (!buffer.length) return;
+  const newest = buffer.at(-1);
+  if (!newest) return;
+  // Local only. The desktop host can then continue this clock even if the window is gone.
+  const desktopSeconds = window.ogb ? journey?.seconds() : undefined;
+  // Only what was here when the PC was asked: its answer says nothing of a later press.
+  const send = () => post(buffer.indexOf(newest) + 1, desktopSeconds);
+  // A closing page is gone before an answer, but its open stream would have told of an Off.
+  if (sure && (last || live === undefined)) {
+    sure = live === true;
+    return send();
+  }
+  // Off, or off and on again, elsewhere: the answer drops what waited here, so it is never sent.
+  void learn().then((answered) => { if (answered && on) send(); });
+}
+
+function post(count: number, desktopSeconds: number | undefined): void {
+  if (!count) return;
   const c = window.ogb ? "desktop" : isPhone() ? "phone" : "browser";
-  const events = buffer.map((event) => (WITH_CLIENT.has(event.e) ? { ...event, c } : event));
-  buffer = [];
+  const events = buffer.slice(0, count).map((event) => (WITH_CLIENT.has(event.e) ? { ...event, c } : event));
+  buffer = buffer.slice(count);
   const ui = uiChanged ? readUi?.() : undefined;
   uiChanged = false;
   // Not api(): its reload hold would make an update wait on a stats post.
   fetch(PATH, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ events, ui, lang: document.documentElement.dataset.locale === "ko" ? "ko" : "en", period }),
+    body: JSON.stringify({ events, desktopSeconds, ui, lang: document.documentElement.dataset.locale === "ko" ? "ko" : "en", period }),
     keepalive: true,
   }).then((response) => {
     if (response.status !== 409) return;
@@ -338,17 +404,23 @@ export function startUsageStats(ui: () => Row, phone: () => boolean, target: Win
   idle(() => {
     screenHour = Math.floor(Date.now() / HOUR);
     loadFirst();
+    begun = true;
     void learn();
     target.setInterval(flush, FLUSH_MS);
-    target.addEventListener("pagehide", () => flush(true));
+    target.addEventListener("pagehide", (event) => {
+      if (!event?.persisted && on !== false && !buildReload(target)) journey?.close(Boolean(target.ogb));
+      flush(true);
+    });
     for (const input of INPUTS) target.addEventListener(input, trackInput, { capture: true, passive: true });
     target.document.addEventListener("visibilitychange", () => {
       if (target.document.visibilityState === "hidden") {
+        journey?.hidden();
         streamDown = 0;
         flush(true);
       } else if (on !== true) void learn();
     });
-    installUsageErrorStats(target);
+    target.addEventListener("error", (event) => { if (event.error) trackError("rendererError", event.error); });
+    target.addEventListener("unhandledrejection", (event) => trackError("rendererRejection", event.reason));
     try {
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) if (entry.duration >= 1000) track({ e: "stall", where: "ui", ms: Math.round(entry.duration) });

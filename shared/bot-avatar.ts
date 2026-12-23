@@ -331,7 +331,13 @@ export interface BotAvatarProfile {
   mascotStyle: BotAvatarChoice;
 }
 
-export function botAvatarProfile(value: BotAvatarProfileInput): BotAvatarProfile {
+/** Every redraw asks for every bot, so each picture is checked once and looked up after that. */
+const checkedProfiles = new Map<string, Readonly<BotAvatarProfile>>();
+
+export function botAvatarProfile(value: BotAvatarProfileInput): Readonly<BotAvatarProfile> {
+  const key = JSON.stringify([value.avatarUrl, value.avatarCrop, value.mascotStyle, value.color]);
+  const checked = checkedProfiles.get(key);
+  if (checked) return checked;
   const style = z.string().safeParse(value.mascotStyle);
   const color = z.string().safeParse(value.color);
   const profile: BotAvatarProfile = {
@@ -340,7 +346,14 @@ export function botAvatarProfile(value: BotAvatarProfileInput): BotAvatarProfile
   };
   const url = botAvatarUrlSchema.safeParse(value.avatarUrl);
   if (url.success) profile.avatarUrl = url.data;
+  checkedProfiles.set(key, profile);
   return profile;
+}
+
+/** The photo a bot shows, or none while it shows an icon. */
+export function botPhotoUrl(bot: BotAvatarProfileInput): string | undefined {
+  const profile = botAvatarProfile(bot);
+  return profile.avatarCrop === "mascot" ? undefined : profile.avatarUrl;
 }
 
 /** Mirrors MAUS_COLOR_NAMES in src/lib/mascot.ts; public/notify-icons has one PNG per style x color. */

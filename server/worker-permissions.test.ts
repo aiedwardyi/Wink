@@ -1,17 +1,20 @@
 import { mkdirSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
-import { listedRuns, listedSessionId, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
+import { listedRuns, listedSessionId, rosterChip, workerProjection, workerRuns } from "../src/lib/worker-runs.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, permissionGrant } from "./mailbox.ts";
-import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
+import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead, updateMessage, withMessageTransaction } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
+import { createRoomThreads } from "./room-thread-sync.ts";
 import { Store, type Message } from "./store.ts";
+import type { SyncChange } from "./thread-sync-v2.ts";
 import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
@@ -26,6 +29,71 @@ const close: Message = {
   text: "[pane abc00001] PERMISSION CLOSED: The worker has moved on.",
 };
 const read = (id: string) => workerPermissions(id, storedHead(id) ?? null);
+
+/** Steps the history walk takes during `run`: each step is one page of worker_steps. */
+function walked<T>(run: () => T) {
+  const db = messageDatabase();
+  const prepare = db.prepare.bind(db);
+  let steps = 0;
+  const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const statement = prepare(sql);
+    if (!sql.includes("CROSS JOIN messages")) return statement;
+    const all = statement.all.bind(statement);
+    return Object.assign(statement, { all: (...args: Parameters<typeof all>) => { steps++; return all(...args); } });
+  });
+  try {
+    return { result: run(), steps };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+const sessionOf = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-a000-000000000000`;
+const launched = (i: number): Message => ({ id: "launch" + i, role: "bot", kind: "launch", at: 10 + i, text: `Launched Job${i}\nSession: ${sessionOf(i)}` });
+const reported = (i: number): Message => ({ id: "report" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] DONE Job${i} branch=local sha=12345678 dirty=no\nPlain: Finished.` });
+const requested = (i: number): Message => ({ id: "request" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i), workerPermission: "open",
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] PERMISSION: Review the request in the worker.` });
+const ended = (i: number): Message => ({ id: "ended" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] **PASS** static review only`, queuedReport: { sentAt: 10 + i, turnEnded: true } });
+
+/** A long chat of launches with `extra` rows placed at the given offsets, as one linear branch. */
+function launchChat(threadId: string, extra: Record<number, Message> = {}) {
+  const rows: Message[] = [start];
+  for (let i = 0; i < 600; i++) {
+    const row = extra[i] ?? (i % 3 === 1 ? launched(i) : { ...start, id: "row" + i, role: i % 3 ? "bot" : "user", at: 10 + i, text: "row " + i });
+    rows.push({ ...row, at: 10 + i, parentId: rows.at(-1)!.id });
+  }
+  replaceThread(threadId, rows, rows.at(-1)!.id);
+  closeMessageDb();
+  // The whole branch, projected at once: what the walk must agree with.
+  const workerRows = rows.filter(row => row.kind === "launch" || row.workerPermission || row.text?.startsWith("[pane "));
+  return workerProjection(workerRows);
+}
+
+it("answers a chat of launches without reports or requests without walking it, and still walks the rest", () => {
+  expect(launchChat("launches")).toEqual([]);
+  expect(walked(() => read("launches"))).toEqual({ result: [], steps: 0 });
+  // A report, an open request or a turn ending 300 rows back keeps the walk and its result.
+  for (const [name, row] of [["report", reported(298)], ["request", requested(299)], ["turn end", ended(298)]] as const) {
+    const whole = launchChat(name, { [300]: row });
+    expect.soft(whole, name).not.toEqual([]);
+    const { result, steps } = walked(() => read(name));
+    expect.soft(result, name).toEqual(whole);
+    expect.soft(steps, name).toBeGreaterThan(0);
+  }
+});
+
+it("still finds a turn ending when the drive had no room left to build its index", () => {
+  const whole = launchChat("no index", { [300]: ended(298) });
+  messageDatabase().exec("DROP INDEX messages_turn_end");
+  try {
+    expect(whole).not.toEqual([]);
+    expect(read("no index")).toEqual(whole);
+  } finally { closeMessageDb(); }
+  messageDatabase();
+  expect(messageDatabase().prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_turn_end'").get()).toBeDefined();
+});
 
 it("preserves plain Codex turn endings on a cold branch without retiring a resumed turn", () => {
   const session = "abc00001-first";
@@ -332,6 +400,7 @@ it("keeps the host session on unlabelled notes when two panes share a prefix", a
   const post = async (pane: string, permission: "open" | "closed") => {
     const messageId = crypto.randomUUID();
     const text = permission === "open" ? "PERMISSION: Review" : "PERMISSION CLOSED: Done";
+    // SAFETY: The mailbox reads only the body stream and headers supplied below.
     const req = Readable.from([Buffer.from(JSON.stringify({ text, permission, messageId }))]) as IncomingMessage;
     req.headers = {
       "x-orbit-pane": pane, "x-orbit-bot": id, "x-orbit-teacher": id,
@@ -710,4 +779,399 @@ it("finds an open request when sync delivers the missing message above it", () =
   expect(workerPermissions(id, leaf.id)).toEqual([]);
   applySyncedRows(id, [gap]);
   expect(workerPermissions(id, leaf.id).map((row) => row.id)).toEqual([ask.id]);
+});
+
+const synced = (message: Message): SyncChange => ({ cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false });
+const picked = (id: string): SyncChange => ({ cursor: 0, kind: "head", rowId: "", value: id, conflict: false });
+
+it("announces only the pick a synced page ends on, in a chat and in a group", () => {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const group = store.createGroup("Plans", [bot.id]);
+  const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id });
+  const seen: Array<[string, string | null]> = [];
+  store.onChange((change) => {
+    if (change.type === "thread") seen.push(["pick", change.activeLeafId]);
+    else if (change.type === "message" || change.type === "message.patch") seen.push([change.type, change.message.id]);
+  });
+  const said = (id: string, parentId: string | null, text = id): Message => ({ id, role: "bot", kind: "text", at: 1, parentId, text });
+  const page = [synced(said("a", null)), picked("a"), synced(said("b", "a")), picked("b"), synced(said("a", null, "edited")), picked("b"), synced(said("c", "b"))];
+  const told = [["message", "a"], ["message", "b"], ["message.patch", "a"], ["pick", "b"], ["message", "c"]];
+  store.applySyncChanges(bot.id, bot.threadId, page);
+  expect(seen.splice(0)).toEqual(told);
+  expect(store.activeLeaf(bot.threadId)).toBe("b");
+  rooms.apply(group.id, group.threadId, page);
+  expect(seen.splice(0)).toEqual(told);
+  // a chat whose pick was cleared has no branch to show
+  store.applySyncChanges(bot.id, bot.threadId, [{ ...picked("b"), value: null }]);
+  expect(seen).toEqual([]);
+});
+
+/** Statement runs one call needs: each is a read on the thread that serves the app. */
+function reads(work: () => void): number {
+  const spies = (["get", "all"] as const).map((method) => vi.spyOn(StatementSync.prototype, method));
+  try {
+    work();
+    return spies.reduce((count, spy) => count + spy.mock.calls.length, 0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+it("batches the first bot list and reuses its answers across more chats than fit in worker history", () => {
+  const chats = Array.from({ length: 16 }, (_, i) => `list-${i}`);
+  const rows: Message[] = [start, { ...resume, parentId: start.id }, { ...wait, parentId: resume.id }];
+  for (let i = 0; i < 256; i++) {
+    rows.push({ ...late, id: `job${i}`, parentId: rows.at(-1)!.id, text: `Launched Job\nSession: ${String(i).padStart(8, "0")}-x` });
+    rows.push({ ...start, id: `words${i}`, parentId: rows.at(-1)!.id });
+  }
+  const other = { ...completed, id: "other", parentId: rows.at(-1)!.id, workerSessionId: "abc00002-x",
+    text: "[pane abc00002] FAIL Other branch=local sha=12345678 dirty=no" };
+  const pending = { ...ask, id: "pending", parentId: completed.id, at: 8, workerSessionId: "abc00003-x", text: "[pane abc00003] PERMISSION: Review" };
+  rows.push(other, { ...completed, parentId: other.id }, pending);
+  const fork = { ...close, id: "fork", parentId: wait.id };
+  const leaf = { ...start, id: "leaf", parentId: pending.id };
+  for (const id of chats) replaceThread(id, [...rows, fork, leaf], leaf.id);
+  const expected = workerProjection(rows);
+  expect(expected.map(row => row.id)).toEqual(["pending", "completed", "other"]);
+  const list = (head = leaf.id) => {
+    for (const id of chats) {
+      const settled = new Set<string>();
+      expect(workerPermissions(id, head, settled)).toEqual(expected);
+      expect([...settled]).toEqual([wait.id]);
+    }
+  };
+  const first = reads(list);
+  const repeat = reads(list);
+  expect.soft(first).toBeLessThan(chats.length * 32);
+  expect.soft(repeat).toBeLessThan(chats.length * 3);
+  const reply: Message = { ...start, role: "bot", id: "reply", parentId: leaf.id, text: "typing" };
+  for (const id of chats) appendMessage(id, reply);
+  expect(reads(() => list(reply.id))).toBeLessThan(chats.length * 6);
+  for (const id of chats) updateMessage(id, { ...reply, text: "finished" });
+  expect(reads(() => list(reply.id))).toBeLessThan(chats.length * 3);
+});
+
+it.each(["current", "legacy"])("opens and answers a new request without rereading %s jobs after 77 other chats", (format) => {
+  const id = "long-approvals";
+  const rows = [start];
+  const add = (row: Message) => rows.push({ ...row, parentId: rows.at(-1)!.id, at: rows.length });
+  for (let i = 0; i < 1024; i++) {
+    const workerSessionId = `abc00001-${i}`;
+    add({ ...late, id: `job${i}`, text: `Launched Job\nSession: ${workerSessionId}` });
+    const identity = format === "legacy" && i > 0 && i <= 232 ? undefined : workerSessionId;
+    add({ ...ask, id: `ask${i}`, workerSessionId: identity });
+    add({ ...close, id: `close${i}`, workerSessionId: identity });
+    if (format === "legacy" && i % 3 === 1) add({ ...resume, id: `resume${i}`, text: `Resumed Job\nSession: ${workerSessionId}\nSubmitted: ${rows.length}` });
+  }
+  add(completed);
+  add(wait);
+  replaceThread(id, rows, wait.id);
+  const check = () => {
+    const settled = new Set<string>();
+    const expected = workerProjection(rows, undefined, settled);
+    const actual = new Set<string>();
+    const count = reads(() => expect(workerPermissions(id, rows.at(-1)!.id, actual)).toEqual(expected));
+    expect([...actual]).toEqual([...settled]);
+    return count;
+  };
+  expect(check()).toBeLessThan(64);
+  for (let i = 0; i < 77; i++) {
+    const chat = `away-${i}`;
+    replaceThread(chat, [start, ask], ask.id);
+    read(chat);
+  }
+  expect(check()).toBe(1);
+  for (const row of [{ ...start, id: "stream" }, { ...wait, id: "new" }, { ...close, workerSessionId: session }]) {
+    add(row);
+    appendMessage(id, rows.at(-1)!);
+    expect.soft(check()).toBeLessThan(10);
+    if (row.id === "stream") {
+      rows.at(-1)!.text = "typing";
+      updateMessage(id, rows.at(-1)!);
+      expect(check()).toBeLessThan(3);
+    }
+  }
+  expect(workerPage([wait, rows.at(-2)!], id, close.id).every(row => row.workerPermissionSettled)).toBe(true);
+  const closed = rows.pop()!;
+  expect.soft(check()).toBeLessThan(10);
+  const fork = { ...start, id: "fork", parentId: "gap" };
+  appendMessage(id, fork);
+  expect(read(id)).toEqual([]);
+  const gap = { ...start, id: "gap", parentId: "new" };
+  applySyncedRows(id, [gap]);
+  rows.push(gap, fork);
+  expect.soft(check()).toBeLessThan(10);
+  gap.parentId = closed.id;
+  updateMessage(id, gap);
+  rows.splice(-2, 0, closed);
+  expect.soft(check()).toBeLessThan(10);
+
+  // Editing a close below the shared branch point revives its request.
+  const firstClose = rows[3]!;
+  rows[3] = { ...start, id: firstClose.id, parentId: firstClose.parentId };
+  updateMessage(id, rows[3]);
+  check();
+  expect(read(id).map(row => row.id)).toContain("ask0");
+});
+
+it("projects full session IDs in event order alongside late and unscoped evidence", () => {
+  const id = "approval-order";
+  const rows = [start];
+  replaceThread(id, rows, start.id);
+  const other = "abc00001-second";
+  const input = [
+    late, wait, { ...wait, id: "other", workerSessionId: other },
+    { ...close, workerSessionId: other }, { ...wait, id: "tied", at: close.at, workerSessionId: other },
+    { ...resume, text: "Resumed Check\nSession: abc00001-first\nSubmitted: 20" },
+    { ...wait, id: "delayed", at: 19 }, { ...wait, id: "now", at: 20 },
+    { ...close, id: "late-close", at: 18, workerSessionId: session },
+    { ...completed, at: 21 }, { ...wait, id: "after", at: 21 },
+    { ...close, id: "legacy", at: 22 }, { ...wait, id: "again", at: 23 },
+  ];
+  for (const row of input) {
+    rows.push({ ...row, parentId: rows.at(-1)!.id });
+    appendMessage(id, rows.at(-1)!);
+    const settled = new Set<string>(), actual = new Set<string>();
+    const expected = workerProjection(rows, undefined, settled);
+    expect(workerPermissions(id, row.id, actual)).toEqual(expected);
+    expect([...actual]).toEqual([...settled]);
+  }
+});
+
+it("evicts whole answers under aggregate size pressure without clipping a wait", () => {
+  const large = { ...ask, text: ask.text + "x".repeat(900_000) };
+  for (let i = 0; i < 18; i++) {
+    const id = `large-${i}`;
+    replaceThread(id, [start, large], large.id);
+    workerPermissions(id, large.id);
+  }
+  const check = (id: string) => expect(workerPermissions(id, large.id)).toEqual([large]);
+  expect(reads(() => check("large-9"))).toBe(1);
+  expect(reads(() => check("large-0"))).toBeGreaterThan(1);
+});
+
+it("rechecks reports, parents and settled waits after the detailed history was evicted", () => {
+  const id = "evicted";
+  const leaf = { ...start, id: "leaf", parentId: completed.id };
+  replaceThread(id, [start, wait, completed, leaf], leaf.id);
+  const check = (ids: string[], settled: boolean) => {
+    expect(workerPermissions(id, leaf.id).map(row => row.id)).toEqual(ids);
+    expect(!!workerPage([wait], id, leaf.id)[0]?.workerPermissionSettled).toBe(settled);
+  };
+  let next = 0;
+  const cycle = () => {
+    for (let i = 0; i < 9; i++) {
+      const chat = `other-${next++}`;
+      applySyncedRows(chat, [start, ask], ask.id);
+      read(chat);
+    }
+  };
+  check([completed.id], true);
+  cycle();
+  updateMessage(id, { ...start, id: completed.id, parentId: wait.id, text: "ordinary" });
+  check([wait.id], false);
+  cycle();
+  updateMessage(id, completed);
+  check([completed.id], true);
+  cycle();
+  updateMessage(id, { ...leaf, parentId: "gap" });
+  check([], false);
+  cycle();
+  const gap = { ...start, id: "gap", parentId: wait.id };
+  expect(() => withMessageTransaction(() => {
+    applySyncedRows(id, [gap]);
+    check([wait.id], false);
+    cycle();
+    throw new Error("undo");
+  })).toThrow("undo");
+  check([], false);
+  cycle();
+  applySyncedRows(id, [{ ...gap, parentId: completed.id }]);
+  check([completed.id], true);
+  cycle();
+  messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(id, gap.id);
+  check([], false);
+  expect(workerPermissions(id, wait.id)).toEqual([wait]);
+});
+
+/** A chat with many helper launches, then a line of its own for each of two PCs. */
+function twoLines(id: string, launches: number): Message[] {
+  const rows: Message[] = [start];
+  for (let i = 0; i < launches; i++) rows.push({ id: `launch${i}`, role: "bot", kind: "launch", at: 10 + i, parentId: rows.at(-1)!.id, text: `Launched Job${i}\nSession: ${String(i).padStart(8, "0")}-x` });
+  const fork = rows.at(-1)!.id;
+  rows.push({ ...ask, id: "here", parentId: fork, at: 9000 }, { ...late, id: "there", parentId: fork, at: 9001 });
+  replaceThread(id, rows, "here");
+  return rows;
+}
+
+it("spares only the costliest walk and ages it out even when bot lists reuse its answer", () => {
+  for (const [id, count] of [["larger", 2500], ["smaller", 2200]] as const) {
+    twoLines(id, count);
+    expect(read(id).map(row => row.id)).toEqual(["here"]);
+  }
+  const visit = (i: number) => {
+    const id = `other-list-${i}`;
+    replaceThread(id, [start, ask], ask.id);
+    read(id);
+  };
+  for (let i = 0; i < 77; i++) visit(i);
+  const switchBranch = (id: string) => reads(() => expect(workerPermissions(id, "there")).toEqual([]));
+  expect(switchBranch("smaller")).toBeGreaterThan(30);
+  expect(switchBranch("larger")).toBeLessThan(10);
+  for (let i = 77; i < 220; i++) {
+    visit(i);
+    if (i % 20 === 0) expect(workerPermissions("larger", "there")).toEqual([]);
+  }
+  expect(reads(() => expect(read("larger").map(row => row.id)).toEqual(["here"]))).toBeGreaterThan(30);
+});
+
+it("reads a chat's helpers once for a page whose pick moves with every row, though the page is still being saved", () => {
+  const id = "moving-pick";
+  twoLines(id, 500);
+  expect(workerPermissions(id, "here").map((row) => row.id)).toEqual(["here"]);
+  const moved = reads(() => withMessageTransaction(() => {
+    let parentId = "there";
+    for (let i = 0; i < 50; i++) {
+      applySyncedRows(id, [{ id: `step${i}`, role: "bot", kind: "activity", at: 9100 + i, parentId, tool: { name: "Read" } }]);
+      parentId = `step${i}`;
+      expect(workerPermissions(id, parentId)).toEqual([]);
+    }
+  }));
+  // a few key lookups for each pick, never the 500 launches above them
+  expect(moved).toBeLessThan(50 * 10);
+  expect(reads(() => expect(workerPermissions(id, "here").map((row) => row.id)).toEqual(["here"]))).toBeLessThan(10);
+});
+
+it("forgets what it read of a page that was undone", () => {
+  const id = "undone-page";
+  twoLines(id, 3);
+  const opened: Message = { ...ask, id: "opened", parentId: "there", at: 9100 };
+  expect(() => withMessageTransaction(() => {
+    applySyncedRows(id, [opened]);
+    expect(workerPermissions(id, "opened").map((row) => row.id)).toEqual(["opened"]);
+    throw new Error("full disk");
+  })).toThrow("full disk");
+  // the undone row's place in the file goes to the next one
+  applySyncedRows(id, [{ ...opened, kind: "text", workerPermission: undefined, text: "words" }]);
+  expect(workerPermissions(id, "opened")).toEqual([]);
+  // part of a page undone, the rest saved
+  withMessageTransaction(() => {
+    expect(() => withMessageTransaction(() => {
+      applySyncedRows(id, [{ ...opened, id: "part" }]);
+      expect(workerPermissions(id, "part").map((row) => row.id)).toEqual(["part"]);
+      throw new Error("bad row");
+    })).toThrow("bad row");
+    applySyncedRows(id, [{ ...opened, id: "part", kind: "text", workerPermission: undefined, text: "words" }]);
+    expect(workerPermissions(id, "part")).toEqual([]);
+  });
+});
+
+it("drops a report it kept once sync turns that row into words", () => {
+  const id = "unsaid-report";
+  const report: Message = { ...ask, id: "report", at: 4, parentId: late.id, workerPermission: undefined, workerSessionId: "abc00001-first", text: "[pane abc00001] [Check] DONE CHECK branch=local" };
+  const other: Message = { ...late, id: "other", at: 5, parentId: report.id, text: "Launched Other\nSession: abc00002-first" };
+  const line = (key: string): Message => ({ id: key, role: "bot", kind: "text", at: 6, parentId: other.id, text: key });
+  replaceThread(id, [start, { ...late, parentId: start.id }, report, other, line("here"), line("there")], "here");
+  const shown = (leaf: string) => workerPermissions(id, leaf).map((row) => row.id);
+  expect(shown("here")).toContain(report.id);
+  applySyncedRows(id, [{ ...report, kind: "text", workerSessionId: undefined, text: "words" }]);
+  expect(shown("here")).not.toContain(report.id);
+  expect(shown("there")).not.toContain(report.id);
+});
+
+it("looks past a missing message again once it arrives, from a line that left it further up", () => {
+  const id = "late-parent-above";
+  const gap: Message = { id: "gap", role: "bot", kind: "text", at: 10, parentId: ask.id, text: "gap" };
+  const below: Message = { ...gap, id: "below", at: 11, parentId: gap.id, text: "below" };
+  const launch: Message = { ...late, id: "launch", at: 12, parentId: below.id, text: "Launched Other\nSession: abc00002-first" };
+  const leaf: Message = { ...gap, id: "leaf", at: 13, parentId: launch.id, text: "leaf" };
+  replaceThread(id, [start, ask], ask.id);
+  applySyncedRows(id, [below, launch, leaf]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).not.toContain(ask.id);
+  applySyncedRows(id, [gap]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).toContain(ask.id);
+});
+
+it("answers from what it kept exactly as from a fresh read, through any mix of branches, edits, deletes and undone pages", () => {
+  for (let seed = 1; seed <= 25; seed++) {
+    let state = seed;
+    const random = (below: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return (state >>> 8) % below;
+    };
+    const id = `mixed${seed}`;
+    const rows: Message[] = [];
+    // parents sync has not delivered yet
+    const awaited: string[] = [];
+    let at = 1;
+    const make = (key: string, parentId: string | null | undefined): Message => {
+      const pane = `abc0000${random(3)}`;
+      const session = `${pane}-s${random(2)}`;
+      const base = { id: key, role: "bot" as const, at: at++, parentId };
+      const kinds: Array<() => Message> = [
+        () => ({ ...base, kind: "text", text: key }),
+        () => ({ ...base, kind: "activity", tool: { name: "Read", ok: random(2) === 1 } }),
+        () => ({ ...base, kind: "launch", text: `${random(4) ? "Launched" : "Resumed"} Check\nSession: ${session}` }),
+        () => ({ ...base, kind: "note", workerPermission: "open", workerSessionId: random(2) ? session : undefined, text: `[pane ${pane}] [Check] PERMISSION: Review` }),
+        () => ({ ...base, kind: "note", workerPermission: "closed", workerSessionId: random(2) ? session : undefined, text: `[pane ${pane}] [Check] PERMISSION CLOSED: Done` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, text: `[pane ${pane}] [Check] ${["DONE", "FAIL", "BLOCKED"][random(3)]} ${key} branch=local` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, text: `[pane ${pane}] still going` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, queuedReport: { sentAt: at - random(5), turnEnded: true }, text: `[pane ${pane}] [Check] ready` }),
+      ];
+      return kinds[random(kinds.length)]!();
+    };
+    const any = () => rows[random(rows.length)]!;
+    // mostly the newest row, else any branch, one still awaited, or none as in a legacy row
+    const parent = () => {
+      const roll = random(16);
+      if (roll === 0) awaited.push(`late${at}`);
+      return roll === 0 ? awaited.at(-1) : roll === 1 ? undefined : roll < 5 ? any().id : rows.at(-1)!.id;
+    };
+    const step = () => {
+      const roll = random(12);
+      if (roll < 7) {
+        const row = make(`r${at}`, parent());
+        rows.push(row);
+        applySyncedRows(id, [row]);
+      } else if (roll < 9) {
+        const index = random(rows.length);
+        rows[index] = { ...make(rows[index]!.id, random(3) ? rows[index]!.parentId : parent()), at: rows[index]!.at };
+        applySyncedRows(id, [rows[index]!]);
+      } else if (roll === 9 && rows.length > 4) {
+        const [gone] = rows.splice(1 + random(rows.length - 1), 1);
+        messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(id, gone!.id);
+      } else if (awaited.length) {
+        rows.push(make(awaited.splice(random(awaited.length), 1)[0]!, any().id));
+        applySyncedRows(id, [rows.at(-1)!]);
+      }
+    };
+    const agrees = () => {
+      const leaf = random(2) ? rows.at(-1)!.id : any().id;
+      const settled = new Set<string>(), fresh = new Set<string>();
+      const kept = workerPermissions(id, leaf, settled);
+      // an undone write drops everything kept
+      expect(() => withMessageTransaction(() => { throw new Error("forget"); })).toThrow("forget");
+      expect({ seed, leaf, rows: workerPermissions(id, leaf, fresh), settled: [...fresh] }).toEqual({ seed, leaf, rows: kept, settled: [...settled] });
+    };
+    rows.push({ ...start, parentId: null });
+    replaceThread(id, rows, start.id);
+    for (let turn = 0; turn < 60; turn++) {
+      const before = [rows.slice(), awaited.slice()] as const;
+      const undo = random(6) === 0;
+      try {
+        withMessageTransaction(() => {
+          for (let i = random(4); i >= 0; i--) step();
+          if (random(2)) workerPermissions(id, any().id);
+          if (undo) throw new Error("undone");
+        });
+      } catch (error) {
+        if (!undo) throw error;
+        rows.splice(0, rows.length, ...before[0]);
+        awaited.splice(0, awaited.length, ...before[1]);
+      }
+      workerPermissions(id, any().id);
+      if (random(3) === 0) agrees();
+    }
+  }
 });

@@ -14,6 +14,7 @@ import { PHONE_RELAY_OFF, ROOM_CODE_RE, SETUP_PREFIX, labelFromHost, parseSetupC
 import { writeFileAtomic } from "./atomic.ts";
 import type { HarnessHandler } from "./early-listen.ts";
 import { linkedFileGrant } from "./linked-files.ts";
+import { refuseLiveSync } from "./live-sync/auth.ts";
 import {
   PHONE_CLEAR_COOKIE,
   RateLimiter,
@@ -29,12 +30,13 @@ import {
   type EnrollError,
   type RelayProblem,
 } from "./phone-auth.ts";
-import { PhoneDevices, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
+import { PhoneDevices, TAILNET_PREFIX, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
 import { APP_KEY_RE, APP_NONCE_RE, APP_PROOF_RE, GPAIR_CLEAR_COOKIE, PhoneGoogle, gpairCookie, type AppReturn, type AppSignIn, type GoogleSignInError } from "./phone-google.ts";
 import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
 import type { PhoneRelay, PhoneRelayConfig, PhoneRelayEnrollOptions, PhoneRelayOptions } from "./phone-relay/index.ts";
-import { frontDoorHost, relayAvailable, relayMode } from "./phone-relay/mode.ts";
+import { frontDoorHost, relayMode } from "./phone-relay/mode.ts";
+import { createSyncRelay } from "./phone-relay/live-sync.ts";
 import { relayDir } from "./phone-relay/store.ts";
 import { isRelayRequest } from "./phone-relay/via.ts";
 import { parseJson } from "./schema.ts";
@@ -107,13 +109,19 @@ export interface PhoneAccessOptions {
   googleEnroll?(options: GoogleEnrollOptions): Promise<GoogleJoinResult>;
   /** The relay this build joins with Google when none is saved. */
   teamBase?: string | null;
+  setupCode?: string;
+  onSyncHost?(host: string | null): void;
   loadClient?(): Promise<RelayClient>;
   /** Phone sign-in with Google. Without it, or without a Web client id, the Google button stays hidden. */
   google?: PhoneGoogleAccount;
   /** The team room door. Without it, every /room path is 404. */
   room?(req: IncomingMessage, res: ServerResponse, relay: { host: string; peer: string | null }): Promise<void>;
+  /** Live chat sync from another PC of the owner; it answers every request itself. */
+  liveSync?(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Another PC of this Google account uploaded a change. */
   onPoked?(): void;
+  /** A phone of the Tailscale link was removed. */
+  onTailnetRemoved?(): void;
 }
 
 /** This PC's Google sign-in, as phone sign-in needs it. */
@@ -149,7 +157,7 @@ const HANDLED: RelayGate = { handled: true };
 
 /** GET /api/phone-relay/status: the section 7 status plus what Settings needs. Never keys, tickets or invites. */
 export interface PhoneAccessStatus extends PhoneRelayStatus {
-  /** False when ORBIT_RELAY=0 or in Wink Preview: Settings shows nothing, not even the setup card. */
+  /** False when ORBIT_RELAY=0: Settings shows nothing, not even the setup card. */
   available: boolean;
   configured: boolean;
   /** The configured relay base domain. */
@@ -158,6 +166,10 @@ export interface PhoneAccessStatus extends PhoneRelayStatus {
   problem: RelayProblem | null;
   /** No relay saved, but this PC can join the team relay with its Google sign-in. */
   joinable: boolean;
+}
+
+function driveFull(cause: unknown) {
+  return cause instanceof Error && "code" in cause && cause.code === "ENOSPC";
 }
 
 type Reply =
@@ -203,6 +215,7 @@ function readBody<T>(req: IncomingMessage, schema: z.ZodType<T>, maxBytes = MAX_
 }
 
 export class PhoneAccess {
+  readonly syncRelay: ReturnType<typeof createSyncRelay>;
   private readonly options: PhoneAccessOptions;
   private readonly clock: Clock;
   private handler: HarnessHandler | null = null;
@@ -212,7 +225,7 @@ export class PhoneAccess {
   private client: RelayClient | null = null;
   /** Why the relay client last failed to load or start. */
   private failure: string | null = null;
-  private readonly sockets = new Map<string, Set<Duplex>>();
+  private readonly sockets = new Map<string, Set<Duplex | ServerResponse>>();
   private readonly peerLimit: RateLimiter;
   private readonly pcLimit: RateLimiter;
   private readonly startLimit: RateLimiter;
@@ -224,6 +237,7 @@ export class PhoneAccess {
 
   constructor(options: PhoneAccessOptions) {
     this.options = options;
+    this.syncRelay = createSyncRelay(options, () => this.relayClient());
     this.clock = options.clock ?? realClock;
     const now = () => this.clock.now();
     this.peerLimit = new RateLimiter(10, MINUTE_MS, now);
@@ -245,10 +259,22 @@ export class PhoneAccess {
     this.seenGoogleSub = options.google?.sub();
   }
 
-  /** Created on first use, so a PC without the relay never reads or writes phone files. */
+  /** Created on first use, so a PC no phone uses never reads or writes phone files. */
   private get phones(): PhoneDevices {
     this.registry ??= new PhoneDevices(this.options.dataDir, this.clock);
     return this.registry;
+  }
+
+  private async relayClient() {
+    if (this.client) return this.client;
+    const client = await (this.options.loadClient ?? loadRelayClient)();
+    this.client = {
+      ...client,
+      start: this.options.start ?? client.start,
+      enroll: this.options.enroll ?? client.enroll,
+      googleEnroll: this.options.googleEnroll ?? client.googleEnroll,
+    };
+    return this.client;
   }
 
   /** Starts the relay, once the real request handler exists. */
@@ -280,9 +306,11 @@ export class PhoneAccess {
     }
     const config = this.options.config() ?? {};
     const handler = this.handler;
-    if (!handler || relayMode(config, this.options.env).kind === "off") return;
+    const off = relayMode(config, this.options.env).kind === "off";
+    await this.syncRelay.running(!!handler && off);
+    if (!handler || off) return;
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
+      const client = await this.relayClient();
       const relayOptions: PhoneRelayOptions = {
         dataDir: this.options.dataDir,
         config,
@@ -303,10 +331,10 @@ export class PhoneAccess {
           person: () => google.person?.() ?? "",
         };
       }
-      const relay: PhoneRelay = (this.options.start ?? this.client.start)(relayOptions);
+      const relay: PhoneRelay = client.start(relayOptions);
       this.relay = relay;
     } catch (cause) {
-      this.failure = cause instanceof Error ? cause.message : String(cause);
+      this.failure = driveFull(cause) ? "disk_full" : cause instanceof Error ? cause.message : String(cause);
       console.error(`[phone-relay] start failed: ${this.failure}`);
     }
     this.options.onChange?.();
@@ -396,9 +424,9 @@ export class PhoneAccess {
     return this.handler !== null && relayMode(this.options.config() ?? {}, this.options.env).kind === "on" && this.presenceHost() !== null;
   }
 
-  /** A relay phone still signed in. */
-  paired(id: string): boolean {
-    return this.phones.paired(id);
+  /** A phone still signed in, over the relay or (`tailnet`) the Tailscale link. */
+  paired(id: string, tailnet?: boolean): boolean {
+    return this.phones.paired(id, tailnet);
   }
 
   /** The base a relay phone's device picker is limited to. */
@@ -409,7 +437,7 @@ export class PhoneAccess {
 
   private describe(): PhoneAccessStatus {
     const config = this.options.config() ?? {};
-    const available = relayAvailable(this.options.env);
+    const available = this.options.env.ORBIT_RELAY !== "0";
     const base = relayHost(config.base);
     const configured = Boolean(base) && available;
     const status = this.status();
@@ -472,6 +500,10 @@ export class PhoneAccess {
         if (this.options.room) await this.options.room(req, res, { host, peer: this.client?.peer(req) ?? null });
         else send(res, 404, { error: "not found" });
         return HANDLED;
+      case "live-sync":
+        if (this.options.liveSync) await this.options.liveSync(req, res);
+        else refuseLiveSync(res);
+        return HANDLED;
       case "owner": {
         const phone = this.session(req, res);
         if (phone && this.owner(phone.id)) return { handled: false, phone };
@@ -482,9 +514,9 @@ export class PhoneAccess {
     const phone = this.session(req, res);
     if (phone) return { handled: false, phone };
     const path = new URL(req.url ?? "/", "https://relay.invalid").pathname;
-    if (linkedFileGrant(req.method, path, (holder) => this.phones.paired(holder))) return { handled: false, phone: null };
+    if (linkedFileGrant(req.method, path, (holder) => this.phones.paired(holder, false))) return { handled: false, phone: null };
     if (path.startsWith("/api/")) {
-      send(res, path.startsWith("/api/t3/") ? 403 : 401, { error: "unauthorized", code: "SIGNED_OUT" });
+      send(res, 401, { error: "unauthorized", code: "SIGNED_OUT" });
       return HANDLED;
     }
     if (shellNavigation(req.method ?? "GET", path)) {
@@ -539,13 +571,29 @@ export class PhoneAccess {
     send(res, 200, { ok: true }, { "set-cookie": PHONE_CLEAR_COOKIE, "clear-site-data": '"cache", "storage"', connection: "close" });
   }
 
-  private revoke(id: string, answering: Duplex): boolean {
+  private revoke(id: string, answering?: Duplex): boolean {
+    const tailnet = this.phones.paired(id, true);
     try {
       return this.phones.revoke(id);
     } finally {
       // A revoke whose write failed still refuses the phone, so cut it either way.
-      this.cut(id, answering);
+      if (tailnet) this.options.onTailnetRemoved?.();
+      this.cut(id, answering, tailnet);
     }
+  }
+
+  /** The phone, browser or PC window whose Tailscale sign-in is `token`. */
+  tailnetPhone(token: string): PublicPhone | null {
+    return this.phones.authenticate(token, TAILNET_PREFIX)?.phone ?? null;
+  }
+
+  /** Lists a phone of the Tailscale link under `token`; false when that could not be saved, unless `unsaved` lets it in all the same. */
+  admitTailnet(name: string, token: string, unsaved?: boolean): boolean {
+    return this.phones.admit(name, "tailnet", undefined, token, unsaved).ok;
+  }
+
+  signOutTailnet(): void {
+    for (const phone of this.phones.list()) if (phone.tailnet) this.revoke(phone.id);
   }
 
   /** Checked against this PC's account now, so a later sign-out or account change ends it. */
@@ -554,15 +602,20 @@ export class PhoneAccess {
   }
 
   /** Ends a phone everywhere it is open. `answering` is the socket still owed a reply. */
-  private cut(id: string, answering?: Duplex): void {
+  private cut(id: string, answering?: Duplex, tailnet = false): void {
     this.google?.dropPhone(id);
     for (const socket of this.sockets.get(id) ?? []) if (socket !== answering) socket.destroy();
     this.sockets.delete(id);
-    removePhonePushSubscriptions(this.options.dataDir, id);
+    try {
+      removePhonePushSubscriptions(this.options.dataDir, id, tailnet);
+    } catch (error) {
+      if (!tailnet) throw error;
+      console.error("Could not save the notification addresses:", error);
+    }
   }
 
-  /** Remembers which sockets a phone used, so revoking it can cut them. */
-  private track(id: string, socket: Duplex): void {
+  /** Remembers what a phone has open, so revoking it can cut that. Tailscale Serve may share a socket between phones, so there it is the response. */
+  track(id: string, socket: Duplex | ServerResponse): void {
     let open = this.sockets.get(id);
     if (!open) {
       open = new Set();
@@ -700,10 +753,10 @@ export class PhoneAccess {
   /** `base` enrolls at a relay other than the saved one, before anything is saved. */
   private async enroll(invite: string, base?: string): Promise<EnrollError | null> {
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
+      const client = await this.relayClient();
       const saved = this.options.config() ?? {};
       const config = base ? { ...saved, base, enabled: true } : saved;
-      await (this.options.enroll ?? this.client.enroll)({ dataDir: this.options.dataDir, config, invite });
+      await client.enroll({ dataDir: this.options.dataDir, config, invite });
       return null;
     } catch (cause) {
       const reason = safeRelayError(cause instanceof Error ? cause.message : String(cause)) ?? "enrollment failed";
@@ -712,11 +765,12 @@ export class PhoneAccess {
     }
   }
 
-  private async googleEnroll(options: GoogleEnrollOptions): Promise<GoogleJoinResult> {
+  private async googleEnroll(options: GoogleEnrollOptions): Promise<GoogleJoinResult | "disk_full"> {
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
-      return await (this.options.googleEnroll ?? this.client.googleEnroll)(options);
+      const client = await this.relayClient();
+      return await client.googleEnroll(options);
     } catch (cause) {
+      if (driveFull(cause)) return "disk_full";
       return { ok: false, error: "enroll-failed", reason: cause instanceof Error ? cause.message : String(cause) };
     }
   }
@@ -746,7 +800,12 @@ export class PhoneAccess {
       if (!body) return reply(400, { error: "enabled must be a boolean" });
       if (!this.describe().configured) return reply(409, { error: "phone access is not set up on this PC" });
       if (!body.enabled) this.dropOpenCode();
-      this.options.saveEnabled(body.enabled);
+      try {
+        this.options.saveEnabled(body.enabled);
+      } catch (cause) {
+        if (driveFull(cause)) return reply(507, { error: "disk_full" });
+        throw cause;
+      }
       this.options.onChange?.();
       await this.restart();
       return reply(200, this.describe());
@@ -771,7 +830,7 @@ export class PhoneAccess {
     if (method === "POST" && path === "/api/phone-relay/setup") {
       const body = await readBody(req, setupBodySchema);
       if (!body) return reply(400, { error: "enter a setup code" });
-      if (!relayAvailable(this.options.env) || !this.options.saveSetup) return reply(409, { error: "phone access is turned off on this PC" });
+      if (this.options.env.ORBIT_RELAY === "0" || !this.options.saveSetup) return reply(409, { error: "phone access is turned off on this PC" });
       const code = parseSetupCode(body.code);
       if (!code.ok) return reply(400, { error: SETUP_ERROR[code.reason] });
       const current = this.describe().base;
@@ -793,16 +852,22 @@ export class PhoneAccess {
       const google = this.options.google;
       const current = this.describe().base;
       const base = current ?? this.options.teamBase ?? null;
-      if (!relayAvailable(this.options.env) || !this.options.saveSetup || !this.google || !google || !base) return reply(409, { error: "relay-unavailable" });
+      if (this.options.env.ORBIT_RELAY === "0" || !this.options.saveSetup || !this.google || !google || !base) return reply(409, { error: "relay-unavailable" });
       if (current && (await this.holdsTicket())) {
         return reply(409, { error: `this PC already uses the relay at ${current}` });
       }
       const joined = await this.googleEnroll({ dataDir: this.options.dataDir, base, sub: () => google.sub(), idToken: () => google.idToken(), freshIdToken: () => google.freshIdToken() });
+      if (joined === "disk_full") return reply(507, { error: joined });
       if (!joined.ok) {
         console.error(`[phone-relay] Google join failed: ${safeRelayError(joined.reason)}`);
         return reply(409, { error: joined.error });
       }
-      this.options.saveSetup(base);
+      try {
+        this.options.saveSetup(base);
+      } catch (cause) {
+        if (driveFull(cause)) return reply(507, { error: "disk_full" });
+        throw cause;
+      }
       await this.restart();
       return reply(200, this.describe());
     }
@@ -821,7 +886,7 @@ export class PhoneAccess {
     }
     if (method === "GET" && path === "/api/phone/devices") {
       const enabled = this.describe().enabled;
-      return reply(200, { phones: enabled ? this.phones.list() : [], paired: enabled ? this.phones.pairingReceipt() : null });
+      return reply(200, { phones: this.phones.list(), paired: enabled ? this.phones.pairingReceipt() : null });
     }
     if (method === "DELETE" && device) return this.revoke(device[1]!, req.socket) ? reply(200, { ok: true }) : reply(404, { error: "no such phone" });
     return reply(405, { error: "method not allowed" });

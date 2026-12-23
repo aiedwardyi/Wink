@@ -9,7 +9,7 @@ import type { Bot, InstanceInfo } from "@/state/store";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const MIN = 60_000;
-const SKINS = ["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"] as const;
+const SKINS = ["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"] as const;
 const DRIVER: Record<string, string> = { claude: "claudeAgent", codex: "codex", grok: "grokAgent", gemini: "antigravityAgent", muse: "museAgent" };
 
 type Mods = {

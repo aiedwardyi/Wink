@@ -1,6 +1,9 @@
 import { Suspense } from "react";
 
-import { useActiveCall, useCallNote } from "@/lib/live-call/active";
+import { useStore } from "@/state/store";
+import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
+import { isTeamRoom } from "@/lib/team-rooms";
+import { useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
 import { lazyView } from "@/lib/stale-build";
 
 const LiveCallHost = lazyView(() => import("./LiveCallBar").then((m) => ({ default: m.LiveCallHost })));
@@ -9,7 +12,19 @@ export const warmCallSlots = () => Promise.all([LiveCallHost.preload(), CallWidg
 
 // Both load with the first call, so a chat without one pays nothing.
 export function CallHostSlot() {
-  return useActiveCall() ? <Suspense fallback={null}><LiveCallHost /></Suspense> : null;
+  const active = useActiveCall();
+  const { state: { bots, groups, hydrated, config } } = useStore();
+  const joined = useLoadedJoinedRooms();
+  const bot = active && bots.find(candidate => candidate.id === active.botId);
+  const room = active?.room;
+  const inRoom = !room || (room.kind === "host"
+    ? groups.some(group => isTeamRoom(group) && group.hosted.roomId === room.id)
+    : joined.some(view => view.roomId === room.id && view.status === "joined"));
+  const access = !config || (config.features?.voiceCalls === true && (!active?.openaiTrial || config.liveCall?.openaiTrial === true));
+  const allowed = access && (!hydrated || Boolean(bot && bot.threadId === active?.bot.threadId && inRoom));
+  useEndCallUnlessAllowed(active, allowed, config?.gemini?.configured);
+  if (!active || !allowed || !hydrated || !config || !bot) return null;
+  return <Suspense fallback={null}><LiveCallHost key={active.id} active={active} bot={bot} /></Suspense>;
 }
 
 export function CallWidgetSlot(props: { narrow?: boolean; className?: string }) {

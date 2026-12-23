@@ -22,14 +22,13 @@
 // ensureAntigravityComputerMcp below. Computer use is full-auto instances
 // only; the host desktop stays off (no approval channel in print mode, ever).
 import { cliRevision, describeSpawnFailure, killCliTree, spawnCli } from "../procs.ts";
-import { isWslCommand, wslProbeAllowed } from "../wsl-gate.ts";
-import { checkCliVersion } from "./cli-version.ts";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
+import { accountLaunch } from "../account-policy.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -51,20 +50,28 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 type ModelOption = ModelCatalog["options"][number];
+import { checkCliVersion } from "./cli-version.ts";
 import { newEventId, newId } from "../contracts.ts";
+import { safeToolErrorCode } from "../forum-use.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
+import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, quotaReached, textUsageError } from "./rate-limits.ts";
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
-import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
-import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
+import { isSignOut } from "./signout.ts";
+import { GEMINI_SIGNED_OUT, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, antigravitySignInHold, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
+import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, assertSafeAntigravityHome, dropAntigravityHelperToken, helperHome, trackAntigravityHome } from "./antigravity-home.ts";
+import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
+import { removeWorkspaceDir } from "../workspace.ts";
+import { QUIET_TOOL } from "../quiet-turn.ts";
 import { unrestated } from "../turn-reply.ts";
-import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
+import { voiceTurn } from "../voice-answer.ts";
+import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiFreeTierQuota, geminiKeyRuns, geminiModelsMatch, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
 const DRIVER_KIND = "antigravityAgent";
+const AGY_SUMMARY_TIMEOUT_MS = 120_000;
 const AGY_STOPPED_NOTE = "The bot stopped before finishing.";
 const AGY_BUSY_RESUME_PROMPT = "continue";
 const AGY_STILL_BUSY = "Gemini is still busy after 3 tries. Try another model.";
@@ -75,8 +82,12 @@ const AGY_ACCOUNT_REFUSED =
   /\b(?:in)?eligib(?:le|ility)\b|\bverify your (?:account|identity)\b|\bverification\b[^.\n]{0,40}\b(?:required|browser)\b|\bterms of service\b|\bappeal\b|\bforbidden\b|(?<![\w-])403(?![\w-])|permission_denied|permission denied|has not been used in project|\bapi\b[^.\n]{0,120}\bdisabled\b/i;
 // agy holds no sign-in it can use.
 const AGY_SIGN_IN_ERROR = /unauthorized|unauthenticated|(?<![\w-])401(?![\w-])|not logged in|\bsign[\s-]?in\b|\blog back in\b|authentication (?:failed|required|expired)/i;
+// agy's own line once nobody finished its sign-in page (1.5.10).
+const AGY_SIGN_IN_UNFINISHED = "authentication failed or timed out";
 const AGY_NOT_ACCOUNT_ERROR = /\brate[\s-]?limit\b|(?<![\w-])429(?![\w-])|\berror-code-(?:429|5\d\d)\b|\btoo many requests\b|resource[ _]exhausted|quota exceeded|exceeded[^.\n]{0,40}\bquota\b|(?<![\w-])5\d\d(?![\w-])|\b5xx\b/i;
 const AGY_TIMEOUT_ERROR = /\b(?:watchdog timeout|timed out|time-out|timeout)\b/i;
+// agy's own lines for a used-up plan (checked against agy 1.5.29); a bare 429 can pass by itself.
+const AGY_PLAN_SPENT = /\bYou(?:'ve reached your (?:.+ )?quota limit| have exhausted your quota on this model)\./;
 // agy keeps one conversation store for every account and backend (a Vertex
 // project, a consumer sign-in), but the API only takes back the thought
 // signatures it minted itself. After a sign-in change, every model refuses
@@ -84,6 +95,8 @@ const AGY_TIMEOUT_ERROR = /\b(?:watchdog timeout|timed out|time-out|timeout)\b/i
 const AGY_SIGNATURES_REFUSED = /\bthought[_ ]signature\b/i;
 const AGY_MODEL_DENIED = /\bpermission\b[^\n]{0,80}\bdenied\b[^\n]{0,200}\bmodels\/|\bmodels\/[^\n]{0,200}\b(?:permission[_ ]denied|not[_ ]found|(?:may|does) not exist)\b/i;
 
+const agySignedOut = (text: string) => !AGY_TIMEOUT_ERROR.test(text) && !/\b(?:409|conflict|already in progress)\b/i.test(text) &&
+  (isSignOut(text) || /\b(?:authentication expired|not logged into Antigravity)\b|^(?:(?:Gemini|Antigravity) )?(?:session (?:has )?expired|token (?:has been )?revoked)\b/i.test(text));
 const agyAccountWording = (text: string) => AGY_ACCOUNT_REFUSED.test(text) || AGY_SIGN_IN_ERROR.test(text);
 
 /** What agy says is wrong with the account: "refused" while signed in, "sign-in" with none it can use. Rate limits, 5xx, and timeout-only lines are neither. */
@@ -91,7 +104,7 @@ export function agyAccountError(text: string): "refused" | "sign-in" | null {
   if (AGY_NOT_ACCOUNT_ERROR.test(text)) return null;
   // Checked first: agy's eligibility line can end "log back in (/login)".
   if (AGY_ACCOUNT_REFUSED.test(text)) return "refused";
-  return AGY_SIGN_IN_ERROR.test(text) ? "sign-in" : null;
+  return AGY_SIGN_IN_ERROR.test(text) || agySignedOut(text) ? "sign-in" : null;
 }
 
 export function isAgyAccountError(text: string): boolean {
@@ -126,11 +139,11 @@ export interface AntigravityConfig {
   auth?: "key";
 }
 
-// model catalog from `agy models` (agy 1.5.20)
+// model catalog from `agy models` (agy 1.6.0)
 export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
   default: "gemini-4-carbon-high",
   options: [
-    // Carbon, Neon and Hydrogen ids confirmed against `agy models` on agy 1.5.20
+    // Carbon, Neon, Helium and Hydrogen ids confirmed against `agy models` on agy 1.6.0
     { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", contextWindow: 1_048_576 },
@@ -138,6 +151,10 @@ export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
     { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-high", label: "Gemini Helium (High)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-low", label: "Gemini Helium (Low)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
@@ -160,9 +177,9 @@ function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}, keyMode = fal
 
 const AGY_MODEL_ID = /^[a-z0-9][a-z0-9._:/-]*$/i;
 const AGY_ORCHESTRATOR_ID = /^gemini-pro-orchestrator\b/;
-const AGY_FAMILY_ORDER = ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"];
+const AGY_FAMILY_ORDER = ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"];
 const AGY_TIER_ORDER = ["high", "medium", "low", "xhigh"];
-const AGY_DEFAULT_ORDER = ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"];
+const AGY_DEFAULT_ORDER = ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-helium-high", "gemini-4-hydrogen-high"];
 const LIVE_MODELS_CACHE_MAX = 32;
 const liveModelsCache = new Map<string, ModelCatalog>();
 const liveModelsInFlight = new Map<string, Promise<ModelCatalog | null>>();
@@ -236,7 +253,7 @@ export function readAntigravityLiveModels(
   env: NodeJS.ProcessEnv = process.env,
   opts?: { force?: boolean; timeoutMs?: number },
 ): Promise<ModelCatalog | null> {
-  const key = JSON.stringify([cliRevision(cli) ?? cli, readAntigravityAccount(env) ?? "", Boolean(env[GEMINI_KEY_ENV]), env.FAKE_AGY_MODELS_FILE ?? ""]);
+  const key = JSON.stringify([cliRevision(cli) ?? cli, env.HOME || env.USERPROFILE, readAntigravityAccount(env) ?? "", Boolean(env[GEMINI_KEY_ENV]), env.FAKE_AGY_MODELS_FILE ?? ""]);
   if (!opts?.force) {
     const cached = liveModelsCache.get(key);
     if (cached) return Promise.resolve(cached);
@@ -341,6 +358,23 @@ const ANTIGRAVITY_AGENTS_MCP_KEY = "openmausbot-agents";
 const ANTIGRAVITY_TERMINAL_MCP_KEY = "openmausbot-terminal";
 
 type TurnUsage = { input: number; output: number; cachedInput?: number };
+type TurnPrompt = { first: number; last: number };
+
+function antigravityToolTitle(toolName: unknown, parameters: unknown): string | undefined {
+  if (typeof toolName !== "string" || !toolName) return undefined;
+  if (
+    toolName === "call_mcp_tool" &&
+    parameters !== null &&
+    typeof parameters === "object" &&
+    !Array.isArray(parameters)
+  ) {
+    const { ServerName, ToolName, Arguments } = parameters as Record<string, unknown>;
+    if (ServerName === ANTIGRAVITY_AGENTS_MCP_KEY && typeof ToolName === "string" && ToolName.trim().length > 0) {
+      return originalCatalogCall(ToolName, Arguments, "agents").name;
+    }
+  }
+  return originalCatalogCall(toolName, parameters, "agents").name;
+}
 
 export interface AntigravityComputerMcpServer {
   command: string;
@@ -557,7 +591,7 @@ export function ensureAntigravityComputerMcp(
   const userServers = withoutWinkMcpServers(config.mcpServers, owned);
   const servers = {
     ...userServers,
-    [ANTIGRAVITY_AGENTS_MCP_KEY]: winkProxyMcpServer(SPAWNED_PROXIES.agents),
+    [ANTIGRAVITY_AGENTS_MCP_KEY]: { ...winkProxyMcpServer(SPAWNED_PROXIES.agents), timeoutSeconds: 300 },
     [ANTIGRAVITY_TERMINAL_MCP_KEY]: winkProxyMcpServer(SPAWNED_PROXIES.terminal),
     ...(server ? { [ANTIGRAVITY_COMPUTER_MCP_KEY]: { command: server.command, args: server.args, env: server.env } } : {}),
   };
@@ -686,6 +720,14 @@ export interface AntigravityTurnArgvInput {
   keyMode?: boolean;
 }
 
+function planArgs(keyMode?: boolean, guestText?: boolean): string[] {
+  return ["--mode", "plan", "--settings", JSON.stringify({
+    allowNonWorkspaceAccess: false,
+    ...(guestText && { permissions: { deny: ["read_file(*)"] } }),
+    ...(keyMode && GEMINI_KEY_SETTINGS),
+  })];
+}
+
 /** Print-mode argv with the prompt on stdin — never on --print. */
 export function buildAntigravityTurnArgv(input: AntigravityTurnArgvInput): string[] {
   const args = [
@@ -702,7 +744,7 @@ export function buildAntigravityTurnArgv(input: AntigravityTurnArgvInput): strin
   // plan reads outside the workspace only with Non-Workspace Access, which the owner may have turned on for themselves
   // and reads the workspace, the host's project, unasked: someone else's words read no file at all
   const keySettings = input.keyMode ? GEMINI_KEY_SETTINGS : undefined;
-  if (input.readOnly) args.push("--mode", "plan", "--settings", JSON.stringify({ allowNonWorkspaceAccess: false, ...(input.guestText && { permissions: { deny: ["read_file(*)"] } }), ...keySettings }));
+  if (input.readOnly) args.push(...planArgs(input.keyMode, input.guestText));
   else if (input.fullAuto) args.push("--dangerously-skip-permissions");
   else {
     args.push("--mode", "accept-edits");
@@ -761,19 +803,19 @@ type Standby = {
   releaseMcpLock: () => void;
   detach: () => void;
   lease: Lease;
+  runFailed: () => Promise<void>;
   /** agy's account as its logs named it at launch */
   account: string | undefined;
 };
 
-/** Idle standbys of every instance, each resolving when its process exits. */
-const standbyExits = new Set<Promise<void>>();
+const standbyExits = new Map<Promise<void>, { instanceId: string; isolated?: string }>();
 
-/** agy's sign-in is one per machine: retires every idle Gemini standby and waits for their exits (5 s at most). */
-async function retireStandbys(reason: string): Promise<void> {
-  warmPool.invalidate({ engine: DRIVER_KIND }, reason);
-  if (!standbyExits.size) return;
+async function retireStandbys(reason: string, isolated?: string): Promise<void> {
+  const matching = [...standbyExits].filter(([, owner]) => owner.isolated === isolated);
+  for (const instanceId of new Set(matching.map(([, owner]) => owner.instanceId))) warmPool.invalidate({ instanceId }, reason);
+  if (!matching.length) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([Promise.all([...standbyExits]), new Promise<void>((done) => { timer = setTimeout(done, 5_000); })]);
+  await Promise.race([Promise.all(matching.map(([exit]) => exit)), new Promise<void>((done) => { timer = setTimeout(done, 5_000); })]);
   clearTimeout(timer);
 }
 
@@ -785,12 +827,11 @@ function launchFingerprint(cli: string, args: string[], cwd: string, env: NodeJS
 }
 
 const credentialStore = (env = antigravityEnvironment()) => antigravityCredentialStore(env, {
-  probe: () => probeAntigravitySignIn(),
-  forget: () => forgetAntigravitySignIn(ANTIGRAVITY_KEYRING),
+  read: readAntigravityKeyring,
+  forget: forgetAntigravitySignIn,
 });
 
-// agy's saved sign-in is one per machine, so every instance shares one keyring sign-out and its running turns.
-const keyringSignOut = antigravityKeyringSignOut(async () => {
+const sharedSignOut = antigravityKeyringSignOut(async () => {
   await retireStandbys("sign-out");
   return credentialStore().clear();
 }, {
@@ -822,18 +863,31 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
   async create(input: DriverCreateInput<AntigravityConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     // Per call, so agy installed after Wink started is on PATH without a restart.
-    const keyMode = config.auth === "key";
+    const keyMode = !input.account && config.auth === "key";
     // a new key is a new instance, so a refusal holds only for the key it was about
     let keyRefused = false;
-    const env = () => antigravityEnvironment(input.environment, keyMode);
+    const env = () => accountLaunch(input.account, DRIVER_KIND, [], antigravityEnvironment(input.environment, keyMode)).env;
     sweepAntigravityMcpLeftover(env());
-    const credentials = () => credentialStore(env());
+    const files = input.account && antigravityFileStore(input.account.home, input.account.identity);
+    const credentials = () => files ?? credentialStore(env());
+    const keyringSignOut = files ? antigravityKeyringSignOut(files.clear) : sharedSignOut;
     const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()), Date.now,
-      signedOutMarkFile(join(DATA_DIR, "gemini-sign-in-refused")));
+      signedOutMarkFile(join(input.account?.home ?? DATA_DIR, "gemini-sign-in-refused")));
+    // A key, a Cloud login or a gateway neither needs the Google sign-in nor says anything about it.
+    const hold = antigravitySignInHold(join(helperHome(env(), DATA_DIR), "gemini-sign-in-hold"), env, () => {
+      const launch = env();
+      return !keyMode && !launch.AGY_ADC_AUTH && !launch.AGY_LLM_GATEWAY_URL;
+    }, async () => files ? [] : (await readAntigravityKeyring()).found);
+    const signInWorked = () => {
+      signIn.record(true);
+      hold.worked();
+    };
     const forgetSignedOut = keyringSignOut.onSignedOut(() => {
+      files?.clearStatus();
       dropAntigravityHelperToken(env());
       signIn.record(false);
-      void retireStandbys("signed out");
+      hold.signedOut();
+      void retireStandbys("signed out", input.account?.id);
     });
     keyringSignOut.attach();
     let disposed = false;
@@ -875,26 +929,41 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       liveInFlight = run;
       return run;
     };
-    const refreshModels = async () => {
-      if (isWslCommand(config.cli) && !wslProbeAllowed()) return;
-      await refreshLive(true);
-    };
+    const refreshModels = () => refreshLive(true);
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
-    const active = new Map<string, { stop: () => void; interrupt: () => void; turnId: string }>();
+    const active = new Map<string, { stop: () => void; interrupt: (reason?: "sendNow") => void; end?: () => void; turnId: string }>();
     const systemHeld = systemLedger(true, instanceId);
+    // A busy resume continues the same prompt and still needs its files.
+    const promptDirs = new Map<string, { dir: string; hasSystem: boolean }>();
+    const clearPrompt = (turnId: string) => {
+      const dir = promptDirs.get(turnId)?.dir;
+      if (!dir) return;
+      promptDirs.delete(turnId);
+      try {
+        removeWorkspaceDir(dir);
+      } catch {
+        console.warn("Could not remove a temporary Gemini prompt folder.");
+      }
+    };
     // every live agy child, tracked independently of `active`: a child can
     // hang AFTER emitting `result` (so it's already removed from `active`), and
     // dispose()/stopAll() must still be able to reap it. Removed on process exit.
     const children = new Set<ChildProcess>();
+    const untrack = trackAntigravityHome(env(), children);
 
     const emit = (event: RuntimeEvent) => {
       // A key's answer says nothing about agy's own sign-in. Google refusing the account means agy signed in.
-      if (!keyMode && event.type === "turn.completed" && event.ok) signIn.record(true);
-      else if (!keyMode && event.type === "runtime.error" && event.signIn) signIn.refuse();
-      else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signIn.record(true);
-      if (event.type === "turn.started") keyringSignOut.turnStarted(`${instanceId}\0${event.turnId}`);
-      else if (event.type === "turn.completed") keyringSignOut.turnEnded(`${instanceId}\0${event.turnId}`);
+      if (!keyMode && event.type === "turn.completed" && event.ok) signInWorked();
+      else if (!keyMode && event.type === "runtime.error" && event.signIn) {
+        const confirmed = agySignedOut(event.message);
+        if (!input.account || confirmed) signIn.refuse(confirmed);
+      } else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signInWorked();
+      if (event.type === "turn.started") keyringSignOut.turnStarted(`${incarnation}\0${event.turnId}`);
+      else if (event.type === "turn.completed") {
+        if (event.turnId) clearPrompt(event.turnId);
+        keyringSignOut.turnEnded(`${incarnation}\0${event.turnId}`);
+      }
       finishNative(event);
       for (const l of [...listeners]) l(event);
     };
@@ -974,6 +1043,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       };
       // a standby started beside a running turn would load the conversation before that turn's messages
       if (disposed || active.has(threadId) || keyringSignOut.pending || mcpExclusiveWanted()) return finalizeMcp();
+      const runFailed = hold.watch(childEnv);
       const args = buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd, model: turn.model, resumeCursor: conversation, readOnly: turn.readOnly, guestText: guestText(turn), keyMode });
       const lease = warmPool.reserve(warmKey(threadId), launchFingerprint(config.cli, args, cwd, childEnv, turn), captured(threadId), "speculative", { evict: true });
       if (lease === "denied" && conversation) refusedStandby.set(threadId, { conversation, turn, cwd, childEnv, epoch: warmPool.generation(warmKey(threadId)) });
@@ -991,7 +1061,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const standby: Standby = {
         child, lines: [], partial: "", stderr: "", closed: false, broken: false,
         exited: new Promise((done) => { exited = done; }),
-        restoreMcp: mcp.restoreMcp, releaseMcpLock: mcp.releaseMcpLock, detach: () => {}, lease, account: readAntigravityAccount(env()),
+        restoreMcp: mcp.restoreMcp, releaseMcpLock: mcp.releaseMcpLock, detach: () => {}, lease, runFailed, account: readAntigravityAccount(env()),
       };
       const unusable = (reason: string) => {
         standby.broken = true;
@@ -1019,6 +1089,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const onError = () => unusable("spawn error");
       const onClose = () => {
         finalizeMcp();
+        void runFailed();
         lease.release("exit");
       };
       child.once("close", () => {
@@ -1040,7 +1111,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         child.off("close", onClose);
         standbyExits.delete(standby.exited);
       };
-      standbyExits.add(standby.exited);
+      standbyExits.set(standby.exited, { instanceId, isolated: input.account?.id });
       standbys.set(lease, standby);
       standbyOf.set(threadId, standby);
       lease.attach({
@@ -1073,10 +1144,19 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
     // A resume fallback relaunch is the same logical turn: the harness holds
     // the first id as live and drops events from any other.
-    const sendTurn = async (turn: SendTurnInput, relaunchOf?: string, busyResumes = 0, priorUsage: TurnUsage = { input: 0, output: 0 }, shownResponses = new Set<string>()) => {
+    const sendTurn = async (
+      turn: SendTurnInput,
+      relaunchOf?: string,
+      busyResumes = 0,
+      priorUsage: TurnUsage = { input: 0, output: 0 },
+      shownResponses = new Set<string>(),
+      priorPrompt?: TurnPrompt,
+    ) => {
       const { threadId } = turn;
       const pendingSignOut = !relaunchOf && keyringSignOut.pending;
       const signedOut = pendingSignOut && await pendingSignOut;
+      const refusal = !relaunchOf && turn.attended === false && hold.refused();
+      const held = refusal && await refusal;
       if (disposed) throw new Error("Antigravity instance is disposed");
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const turnId = relaunchOf ?? newId();
@@ -1088,6 +1168,12 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "signed_out", cost: null });
         return { turnId };
       }
+      if (held) {
+        emit({ ...base(threadId, turnId), type: "turn.started" });
+        emit({ ...base(threadId, turnId), type: "runtime.error", message: AGY_SIGN_IN_UNFINISHED, signIn: true });
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "no_final_text", cost: null });
+        return { turnId };
+      }
 
       const { cwd, childEnv } = launchOf(turn);
 
@@ -1096,12 +1182,29 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // transport and is what blew Windows CreateProcess (~32k) with long
       // pastes / injected continuity. Continuity stays in system/text.
       const resumeCursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
-      const system = systemHeld.prompt(resumeCursor, turn.system);
+      let promptDir = promptDirs.get(turnId);
+      const system = promptDir ? undefined : systemHeld.prompt(resumeCursor, turn.system);
+      let prompt = composeAntigravityPrompt(system, turn.text);
+      if (Buffer.byteLength(prompt) > AGY_INLINE_BYTES) {
+        try {
+          if (guestText(turn)) throw new Error("This Gemini prompt is too large for a read-only turn that cannot read files.");
+          if (promptDir) clearPrompt(turnId);
+          promptDir = { dir: makePromptDir(cwd), hasSystem: Boolean(system) };
+          promptDirs.set(turnId, promptDir);
+          prompt = writePromptOverflow(promptDir.dir, system, turn.text);
+        } catch (error) {
+          emit({ ...base(threadId, turnId), type: "turn.started" });
+          emit({ ...base(threadId, turnId), type: "runtime.error", message: error instanceof Error ? error.message : String(error) });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "prompt_overflow", cost: null });
+          return { turnId };
+        }
+      }
       if (system && resumeCursor) systemHeld.forget(resumeCursor);
       else if (resumeCursor) systemHeld.begin(resumeCursor);
-      const prompt = composeAntigravityPrompt(system, turn.text);
 
       let settled = false;
+      // per-call prompt sizes from agent_response steps (first and latest call)
+      let turnPrompt: TurnPrompt | undefined = priorPrompt;
       // the model answered this prompt, so the session holds it
       let promptAccepted = false;
       // conversation_id from the init event → the resumeCursor (session.started
@@ -1110,6 +1213,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // agy's checkpoint step summarizes the conversation; a later turn can drop
       // everything before it, so the next prompt re-sends the system text
       let checkpointed = false;
+      let checkpointing = false;
       // backstop watchdog: if agy hangs without emitting `result` and without
       // exiting, the bot would stay busy forever (agy's own --print-timeout 60m
       // is the only other net). Assigned just below; settle() always clears it.
@@ -1123,6 +1227,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         settled = true;
         clearTimeout(watchdog);
         if (abandoned) systemHeld.forget(abandoned);
+        clearPrompt(turnId);
         armPostSettleCleanup();
         active.delete(threadId);
         emit({ ...base(threadId, turnId), type: "turn.retrying", attempt: 1, delayMs: 0, reason: "resume_cursor" });
@@ -1146,12 +1251,14 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           });
         });
       };
-      const endAttempt = () => {
+      const endAttempt = (ok: boolean) => {
         if (settled) return false;
         settled = true;
         const conversation = conversationId ?? resumeCursor;
-        if (conversation && checkpointed) systemHeld.forget(conversation);
-        else if (conversation && system && promptAccepted) systemHeld.record(conversation, turn.system!);
+        // A busy retry sends only "continue" but can finish the original system prompt.
+        const hasSpilledSystem = promptDir?.hasSystem;
+        if (conversation && (checkpointed || (hasSpilledSystem && !ok))) systemHeld.forget(conversation);
+        else if (conversation && (system || hasSpilledSystem) && promptAccepted && (!hasSpilledSystem || ok)) systemHeld.record(conversation, turn.system!);
         else if (conversation) systemHeld.keep(conversation);
         clearTimeout(watchdog);
         armPostSettleCleanup();
@@ -1163,7 +1270,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         cost: number | null = null,
         usage?: TurnUsage,
       ) => {
-        if (!endAttempt()) return;
+        if (!endAttempt(ok)) return;
         active.delete(threadId);
         emit({
           ...base(threadId, turnId),
@@ -1172,6 +1279,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           stopReason,
           cost,
           ...(usage ? { usage } : {}),
+          ...(turnPrompt ? { prompt: turnPrompt } : {}),
           ...(promptAccepted ? { promptAccepted: true } : {}),
         });
       };
@@ -1179,6 +1287,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // Set only by a user Stop; the watchdog and post-settle reaper kill the
       // child without it.
       let interrupted = false;
+      // Set by endTurn after no_reply_needed; agy exits cleanly on its own.
+      let quietEnd = false;
+      const end = () => {
+        quietEnd = true;
+      };
       // agy's config is global, so every turn holds the MCP lock for its
       // complete child lifetime; only a computer turn holds it alone.
       const computer = antigravityComputerMcpServer(turn.integrations);
@@ -1191,6 +1304,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         guestText: guestText(turn),
         keyMode,
       });
+      if (promptDir) args.push("--add-dir", promptDir.dir);
       // a computer turn's mount carries its box token, so it never runs on or leaves a standby
       const ordinary = computer === null;
       const taken = ordinary && !relaunchOf
@@ -1205,6 +1319,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           interrupted = true;
           mcpLock?.cancel();
         },
+        end,
         turnId,
       });
       emit({ ...base(threadId, turnId), type: "turn.started" });
@@ -1212,6 +1327,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let releaseMcpLock: () => void;
       let restoreMcp = () => {};
       let child: ReturnType<typeof spawnCli>;
+      const runFailed = turn.attended === false ? standby?.runFailed ?? hold.watch(childEnv) : undefined;
       if (standby) {
         ({ releaseMcpLock, restoreMcp, child } = standby);
       } else {
@@ -1227,6 +1343,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           return { turnId };
         }
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home, { config: true });
           restoreMcp = mountAntigravityMcp(computer, env());
         } catch (error) {
           releaseMcpLock();
@@ -1284,47 +1401,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         children.add(child);
       }
 
-      // Deliver the full prompt (system/persona + user text, continuity included)
-      // as one stream-json user event, then close stdin so one-shot print exits
-      // after the turn — same lifecycle as the old --print argv path.
-      const stdinLine = antigravityStreamUserLine(prompt);
-      try {
-        const stdin = child.stdin;
-        if (!stdin || stdin.destroyed || !stdin.writable) {
-          throw new Error("agy stdin is not writable");
-        }
-        stdin.write(stdinLine, (writeError) => {
-          if (writeError) {
-            emit({
-              ...base(threadId, turnId),
-              type: "runtime.error",
-              message: `failed to write Antigravity prompt to stdin: ${writeError.message}`,
-            });
-            settle(false, "stdin_write_failed");
-            killCliTree(child);
-          }
-        });
-        stdin.end();
-      } catch (error) {
-        try {
-          restoreMcp();
-        } finally {
-          releaseMcpLock();
-        }
-        children.delete(child);
-        try {
-          killCliTree(child);
-        } catch {}
-        standby?.lease.release("stdin");
-        emit({
-          ...base(threadId, turnId),
-          type: "runtime.error",
-          message: `failed to write Antigravity prompt to stdin: ${error instanceof Error ? error.message : String(error)}`,
-        });
-        settle(false, "stdin_write_failed");
-        return { turnId };
-      }
-
       let childClosed = false;
       // the conversation a clean reply leaves, for the thread's next standby
       let next: string | null = null;
@@ -1337,6 +1413,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         try {
           restoreMcp();
         } catch (error) {
+          if (interrupted || settled) return;
           emit({
             ...base(threadId, turnId),
             type: "runtime.error",
@@ -1383,10 +1460,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let toolRan = false;
       let lastStepType: string | undefined;
       let lastStepState: string | undefined;
+      let textAfterTool = false;
       // every text_delta so far, and the shown text already streamed from it
       let deltaText = "";
       let streamed = "";
       const steps = new Map<number, string>();
+      const quietSteps = new Set<number>();
+      const activeQuietTools = new Set<string>();
       const streamDelta = (delta: string) => {
         deltaText += delta;
         if (cancelledTool) return;
@@ -1408,9 +1488,9 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           : {}),
       });
 
-      // The thread stays held through the wait so Stop or a new message cancels it.
+      // The thread stays held through the wait so Stop or Send now can cancel it.
       const resumeWhenFree = (conversation: string, reason: string, attemptUsage: TurnUsage) => {
-        endAttempt();
+        endAttempt(false);
         const abort = new AbortController();
         active.set(threadId, { stop: () => abort.abort(), interrupt: () => abort.abort(), turnId });
         const delayMs = BUSY_RESUME_DELAYS_MS[busyResumes];
@@ -1427,6 +1507,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             busyResumes + 1,
             attemptUsage,
             shownResponses,
+            turnPrompt,
           );
         }).catch((error) => {
           emit({ ...base(threadId, turnId), type: "runtime.error", message: error instanceof Error ? error.message : String(error) });
@@ -1435,6 +1516,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       };
 
       const handleLine = (line: string) => {
+        if (interrupted || settled) return;
         let o: any;
         try {
           o = JSON.parse(line);
@@ -1458,24 +1540,56 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             promptAccepted = true;
             lastStepType = payload.step_type;
             lastStepState = payload.state;
-            if (payload.step_type === "checkpoint") checkpointed = true;
-            if (payload.step_type === "tool") {
+            if (payload.step_type === "checkpoint") {
+              checkpointed = true;
+              checkpointing = payload.state === "ACTIVE";
+            }
+            if (payload.step_type === "system_message") {
+              // A background-task wake keeps the same agy turn alive; disarm quietEnd so a real report lands.
+              quietEnd = false;
+              emit({ ...base(threadId, turnId), type: "turn.stage", stage: "system" });
+            } else if (payload.step_type === "tool") {
               toolRan = true;
+              textAfterTool = false;
               cancelledTool ||= isCancelledTool(payload);
               const itemId = `${conversationId ?? o.conversation_id ?? "conv"}:${payload.step_index}`;
               if (payload.state === "ACTIVE") {
-                emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId, title: payload.tool_name && originalCatalogCall(payload.tool_name, payload.tool_info?.parameters, "agents").name });
+                const title = antigravityToolTitle(payload.tool_name, payload.tool_info?.parameters);
+                if (QUIET_TOOL.test(title ?? "")) activeQuietTools.add(itemId);
+                else if (activeQuietTools.size === 0) quietEnd = false;
+                emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId, title });
               } else if (payload.state === "DONE") {
+                activeQuietTools.delete(itemId);
                 emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: true });
               } else if (payload.state === "ERROR") {
-                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false });
+                activeQuietTools.delete(itemId);
+                const toolText = typeof payload.tool_info === "string"
+                  ? payload.tool_info
+                  : typeof payload.tool_info?.output === "string"
+                    ? payload.tool_info.output
+                    : undefined;
+                const errorCode = safeToolErrorCode({
+                  toolName: typeof payload.tool_name === "string" ? payload.tool_name : undefined,
+                  text: toolText,
+                });
+                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false, ...(errorCode ? { errorCode } : {}) });
               }
             } else if (payload.step_type === "agent_response") {
               if (typeof payload.text_delta === "string") {
                 steps.set(payload.step_index, (steps.get(payload.step_index) ?? "") + payload.text_delta);
-                streamDelta(payload.text_delta);
+                textAfterTool = true;
+                if (quietEnd) quietSteps.add(payload.step_index);
+                else streamDelta(payload.text_delta);
               }
-              if (payload.usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...withPriorUsage(payload.usage) });
+              if (payload.usage) {
+                if (!(o.conversation_id != null && conversationId != null && o.conversation_id !== conversationId)) {
+                  const callPrompt = (payload.usage.input_tokens || 0) + (payload.usage.cache_read_tokens || 0);
+                  if (Number.isFinite(callPrompt) && callPrompt > 0) {
+                    turnPrompt = { first: turnPrompt?.first ?? callPrompt, last: callPrompt };
+                  }
+                }
+                emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...withPriorUsage(payload.usage) });
+              }
             }
             break;
           }
@@ -1484,15 +1598,36 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             // result.response is every text_delta joined; a later step restating an earlier one drops it
             const joined = typeof payload.response === "string" ? payload.response : "";
             const parts = [...steps.values()];
-            const response = stripAntigravitySystemNotices(parts.join("") === joined ? unrestated(parts).join("") : joined);
+            const rawParts = parts.join("");
+            let responseText: string;
+            if (quietSteps.size === 0) {
+              responseText = rawParts === joined ? unrestated(parts).join("") : joined;
+            } else {
+              const audible = [...steps.entries()].filter(([index]) => !quietSteps.has(index)).map(([, text]) => text);
+              if (joined === rawParts) responseText = unrestated(audible).join("");
+              else if (joined.startsWith(rawParts)) responseText = unrestated(quietEnd ? audible : [...audible, joined.slice(rawParts.length)]).join("");
+              else responseText = unrestated(audible).join("") || (quietEnd ? "" : joined);
+            }
+            const response = stripAntigravitySystemNotices(responseText);
             const realResponse = Boolean(response.trim()) && !cancelledTool;
             const parsedError = z.string().safeParse(payload.error);
             const agyError = parsedError.success ? parsedError.data : "";
             const agyResultError = payload.status === "ERROR" && agyError.length > 0;
+            const freeQuota = keyMode && agyResultError && !cancelledTool && !interrupted
+              ? geminiFreeTierQuota(agyError)
+              : null;
             const busyReason =
               agyResultError && !cancelledTool && !interrupted && !isAgyAccountError(agyError)
-                ? busyResumeReason(agyError)
+                ? freeQuota
+                  ? (freeQuota.kind === "minute" ? "rate_limited" : null)
+                  : busyResumeReason(agyError)
                 : null;
+            const keyModelUnavailable = freeQuota?.kind === "model_unavailable" && turn.model &&
+              currentModel(DRIVER_KIND, turn.model) !== GEMINI_KEY_MODEL &&
+              (!freeQuota.model || geminiModelsMatch(turn.model, freeQuota.model))
+              ? (freeQuota.model || turn.model)
+              : undefined;
+            if (keyModelUnavailable && !realResponse) promptAccepted = false;
             if (
               agyResultError && !realResponse && !toolRan && !interrupted &&
               resumeCursor && turn.resumeFallback && AGY_SIGNATURES_REFUSED.test(agyError)
@@ -1507,14 +1642,18 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               // item.completed carries the reply; a result that disagrees with the stream adds no delta
               const rest = response.startsWith(streamed) ? response.slice(streamed.length) : "";
               if (rest) emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: rest });
-              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response });
+              // the lines said before a tool are in the same text: a voice call reads only the last step
+              const last = stripAntigravitySystemNotices(parts.at(-1) ?? "");
+              const final = !toolRan && parts.length < 2 ? undefined : textAfterTool && last.trim() && response.endsWith(last) ? last : null;
+              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response, ...(turn[voiceTurn] && { final }) });
             }
             const conversation = conversationId ?? resumeCursor;
-            if (busyReason && !recoveredTransient && conversation && busyResumes < BUSY_RESUME_DELAYS_MS.length) {
+            if (busyReason && !recoveredTransient && !quietEnd && conversation && busyResumes < BUSY_RESUME_DELAYS_MS.length) {
               resumeWhenFree(conversation, busyReason, payload.usage ? withPriorUsage(payload.usage) : priorUsage);
               break;
             }
-            if (ordinary && payload.status === "SUCCESS" && realResponse && !interrupted) next = conversation;
+            const cleanQuiet = quietEnd && payload.status === "SUCCESS" && !cancelledTool && !agyResultError && !interrupted;
+            if (ordinary && ((payload.status === "SUCCESS" && realResponse && !interrupted) || cleanQuiet)) next = conversation;
             if (agyResultError && !recoveredTransient) {
               const trouble = agyAccountError(agyError);
               if (keyMode && !AGY_MODEL_DENIED.test(agyError) && (isGeminiKeyRefusal(agyError) || trouble)) {
@@ -1524,12 +1663,17 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, signIn: true });
               } else if (trouble === "refused") {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError.trim(), accountRefused: true });
+              } else if (keyModelUnavailable) {
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, keyModelUnavailable, usageLimit: { resetsAt: freeQuota!.resetsAt } });
+              } else if (freeQuota?.kind === "daily" || freeQuota?.kind === "model_unavailable") {
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: true, usageLimit: { resetsAt: freeQuota.resetsAt } });
               } else {
-                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError });
+                const quota = keyMode ? null : quotaReached(agyError);
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: (!keyMode && (AGY_PLAN_SPENT.test(agyError) || quota !== null)) || undefined, ...(quota && { usageLimit: quota }) });
               }
               if (busyReason && busyResumes > 0) emit({ ...base(threadId, turnId), type: "runtime.error", message: AGY_STILL_BUSY });
             }
-            if (!realResponse && !agyResultError) {
+            if (!realResponse && !agyResultError && !cleanQuiet) {
               emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: AGY_STOPPED_NOTE });
             }
             if (payload.usage) {
@@ -1538,14 +1682,16 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             // result.usage is the turn total (the per-step agent_response
             // figures above are its parts, not additions to it)
             settle(
-              (payload.status === "SUCCESS" && realResponse) || recoveredTransient,
+              (payload.status === "SUCCESS" && realResponse) || recoveredTransient || cleanQuiet,
               cancelledTool
                 ? "cancelled_tool"
                 : recoveredTransient
                   ? "recovered_transient_error"
-                  : realResponse
-                    ? payload.status ?? null
-                    : "no_final_text",
+                  : cleanQuiet
+                    ? null
+                    : realResponse
+                      ? payload.status ?? null
+                      : "no_final_text",
               null,
               payload.usage
                 ? {
@@ -1579,12 +1725,15 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       });
 
       child.on("error", (e) => {
+        if (settled) return;
+        if (interrupted) return settle(false, "interrupted");
         emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, cwd) });
         settle(false, "spawn_error");
       });
 
       child.on("close", (code) => {
         childClosed = true;
+        void runFailed?.();
         children.delete(child); // close is the true process-exit signal
         clearTimeout(postSettleReaper);
         clearTimeout(terminationEscalation);
@@ -1621,10 +1770,12 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
       active.set(threadId, {
         stop,
-        interrupt: () => {
+        interrupt: (reason) => {
+          if (reason === "sendNow" && (checkpointing || interrupted)) return;
           interrupted = true;
           stop();
         },
+        end,
         turnId,
       });
 
@@ -1632,12 +1783,48 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // settles first; this is the backstop for a fully wedged child.
       watchdog = setTimeout(() => {
         if (!settled) {
+          if (interrupted) return settle(false, "interrupted");
           emit({ ...base(threadId, turnId), type: "runtime.error", message: "agy watchdog timeout" });
           stop();
           settle(false, "timeout");
         }
       }, 61 * 60_000);
       watchdog.unref?.();
+
+      // Deliver the full prompt (system/persona + user text, continuity included)
+      // as one stream-json user event, then close stdin so one-shot print exits
+      // after the turn — same lifecycle as the old --print argv path.
+      const stdinLine = antigravityStreamUserLine(prompt);
+      const writeFailed = (error: unknown) => {
+        if (settled) return;
+        if (interrupted || (error instanceof Error && error.message === "turn setup cancelled")) {
+          settle(false, "interrupted");
+        } else {
+          emit({
+            ...base(threadId, turnId),
+            type: "runtime.error",
+            message: `failed to write Antigravity prompt to stdin: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          settle(false, "stdin_write_failed");
+        }
+        stop();
+      };
+      try {
+        if (interrupted || (turn.canContinue && !turn.canContinue())) {
+          stop();
+          settle(false, "interrupted");
+          return { turnId };
+        }
+        const stdin = child.stdin;
+        if (!stdin || stdin.destroyed || !stdin.writable) throw new Error("agy stdin is not writable");
+        stdin.write(stdinLine, (error) => {
+          if (error) writeFailed(error);
+        });
+        turn.onPromptSent?.();
+        stdin.end();
+      } catch (error) {
+        writeFailed(error);
+      }
       for (const line of standby?.lines ?? []) handleLine(line);
 
       return { turnId };
@@ -1648,16 +1835,19 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       if (failure) return failure;
       if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) && !keyRefused };
       const authenticated = await signIn.check(opts?.rescan || opts?.refresh);
-      const account = authenticated ? credentials().account() : undefined;
+      const account = authenticated ? (files ? await files.currentAccount(config.cli, env(), Boolean(opts?.refresh || opts?.rescan)) : credentials().account()) : undefined;
       // a sign-in made outside Wink changes agy's account under the idle standbys
-      if ([...standbyOf.values()].some((standby) => standby.account !== account)) void retireStandbys("account changed");
-      return { state: "available", version, authenticated, account };
+      if ([...standbyOf.values()].some((standby) => standby.account !== account)) void retireStandbys("account changed", input.account?.id);
+      return { state: "available", version, authenticated, account,
+        ...(account && files?.consumer() === account && { billing: "subscription" }),
+        ...(input.account && { accountAuthenticated: authenticated, accountIdentity: account && antigravityIdentity(account) }) };
     };
 
     const textModelDenied = new Set<string>();
 
     return {
       instanceId,
+      account: input.account,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,
@@ -1668,30 +1858,33 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       get textModel() {
         return textModelDenied.size && textModelDenied.has(readAntigravityAccount(env()) ?? "") ? undefined : selectAntigravityTextModel(models.options);
       },
+      textTimeoutMs: AGY_SUMMARY_TIMEOUT_MS,
       refreshModels,
       snapshot,
-      loginConfig: () => ({
+      canRecoverSignOut: () => !keyMode && signIn.canRecoverSignOut(),
+      loginConfig: () => files ? { cli: config.cli, env: env() } : ({
         cli: `"${process.execPath}" "${SPAWNED_PROXIES.antigravityAuth}"`,
         env: { ...env(), ELECTRON_RUN_AS_NODE: "1", OMB_AGY_CLI: config.cli },
       }),
       // agy older than 1.5 has no ACP logout, and could not update to get one: delete its saved sign-in instead.
       signOutWithoutCli: async (failure) => {
-        if (failure !== "update_offline" && failure !== "update_failed") return false;
-        await retireStandbys("sign-out");
+        if (!files && failure !== "update_offline" && failure !== "update_failed") return false;
+        await retireStandbys("sign-out", input.account?.id);
         return keyringSignOut.signOut();
       },
       signingIn: async () => {
-        await retireStandbys("sign-in");
+        await retireStandbys("sign-in", input.account?.id);
         const ended = await keyringSignOut.signingIn();
         return (succeeded) => {
-          if (succeeded) signIn.record(true);
+          if (succeeded) { files?.markSignedIn(); signInWorked(); }
           ended(succeeded);
         };
       },
-      onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? credentials().account() : undefined })),
+      onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? (files ? files.cachedAccount() : credentials().account()) : undefined })),
       signedOutByCli: () => {
         dropAntigravityHelperToken(env());
-        void retireStandbys("signed out");
+        hold.signedOut();
+        void retireStandbys("signed out", input.account?.id);
         keyringSignOut.signedOutByAgy();
       },
       // a chat with a conversation gets its standby when its last turn exits, or when next opened if the pool was full then
@@ -1706,10 +1899,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         const launch = fresh
           ? antigravityComputerMcpServer(turn.integrations) === null && { conversation: null, turn, ...launchOf(turn) }
           : refused?.epoch === warmPool.generation(warmKey(focus.threadId)) && refused;
-        if (!launch) return;
+        if (!launch || await hold.refused()) return;
         const releaseMcpLock = await acquireAntigravityMcpLock(false).granted;
         let restoreMcp: () => void;
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home, { config: true });
           restoreMcp = mountAntigravityMcp(null, env());
         } catch {
           releaseMcpLock();
@@ -1721,6 +1915,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         provider: DRIVER_KIND,
         capabilities: {
           sessionModelSwitch: "in-session",
+          interruptOnSend: true,
           images: true,
           // Usage refresh polls the local agy quota server, so the engine
           // reports subscription windows instead of sitting unreported.
@@ -1744,11 +1939,15 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         },
         sendTurn,
         access: (turn) => antigravityAccess(buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd: "", readOnly: turn.readOnly, keyMode })),
-        interruptTurn: async (threadId) => {
+        interruptTurn: async (threadId, _turnId, reason) => {
           // a Stop or a bot delete ends the chat's idle standby too
           warmPool.invalidate({ instanceId, threadId }, "stopped");
           refusedStandby.delete(threadId);
-          active.get(threadId)?.interrupt();
+          active.get(threadId)?.interrupt(reason);
+        },
+        endTurn: async (threadId, turnId) => {
+          const turn = active.get(threadId);
+          if (turn?.turnId === turnId) turn.end?.();
         },
         respondToRequest: async () => "unavailable" as const, // this engine has no asks to answer
         hasSession: (threadId) => active.has(threadId),
@@ -1766,21 +1965,31 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         stopped.throwIfAborted();
         const pendingSignOut = keyringSignOut.pending;
         if (pendingSignOut) {
-          if (await pendingSignOut) throw new Error("Gemini is not signed in.");
+          if (await pendingSignOut) throw new Error(GEMINI_SIGNED_OUT);
           stopped.throwIfAborted();
         }
+        if (await hold.refused()) throw new Error(GEMINI_SIGNED_OUT);
+        stopped.throwIfAborted();
+        let runFailed = async () => {};
         let cwd: string | null = null;
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home);
           const helperEnv = env();
           const home = antigravityHelperHome(helperEnv);
           Object.assign(helperEnv, { HOME: home, USERPROFILE: home });
           const dir = cwd = mkdtempSync(join(tmpdir(), "omb-agy-summary-"));
+          runFailed = hold.watch(helperEnv, basename(dir));
+          const overflow = Buffer.byteLength(prompt) > AGY_INLINE_BYTES;
+          const inline = overflow ? writePromptOverflow(dir, undefined, prompt) : prompt;
+          const access = overflow
+            ? ["--add-dir", dir, ...planArgs(keyMode)]
+            : keyMode ? ["--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] : [];
           let denied = false;
           // stdin like a turn: a summary prompt on argv blows the Windows command line
           const run = (model: string) => new Promise<string>((resolve, reject) => {
             const child = spawnCli(
               config.cli,
-              ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model, ...(keyMode ? ["--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] : [])],
+              ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model, ...access],
               { cwd: dir, env: helperEnv, stdio: ["pipe", "pipe", "pipe"] },
             );
             let result: { status?: unknown; response?: unknown; error?: unknown; usage?: { input_tokens?: number; cache_read_tokens?: number; output_tokens?: number } } | null = null;
@@ -1791,7 +2000,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             };
             const abort = () => stop(new Error("agy summary aborted"));
             stopped.addEventListener("abort", abort, { once: true });
-            const timer = setTimeout(() => stop(new Error("agy summary timed out")), opts?.timeoutMs ?? 120_000);
+            const timer = setTimeout(() => stop(new Error("agy summary timed out")), opts?.timeoutMs ?? AGY_SUMMARY_TIMEOUT_MS);
             timer.unref?.();
             let buf = "";
             child.stdout.setEncoding("utf8");
@@ -1831,7 +2040,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 resolve(response);
               }
             });
-            child.stdin.end(antigravityStreamUserLine(prompt));
+            child.stdin.end(antigravityStreamUserLine(inline));
           });
           // a caller that names its model gets that model or an error, never a stand-in
           if (opts?.model) return await run(opts.model);
@@ -1858,22 +2067,37 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             textModelDenied.add(account);
             return await run(fallback);
           }
+        } catch (error) {
+          await runFailed();
+          throw error;
         } finally {
           try {
-            if (cwd) rmSync(cwd, { recursive: true, force: true });
+            if (cwd) removeWorkspaceDir(cwd);
           } catch {}
+        }
+      },
+      unattended: async (run) => {
+        if (await hold.refused()) throw new Error(GEMINI_SIGNED_OUT);
+        const runFailed = hold.watch(env());
+        try {
+          return await run();
+        } catch (error) {
+          await runFailed();
+          throw error;
         }
       },
       dispose: async () => {
         if (disposed) return;
         disposed = true;
         forgetSignedOut();
+        untrack();
         warmPool.invalidate({ instanceId, incarnation }, "dispose");
         for (const { stop } of active.values()) stop();
         reapChildren(true); // escalate to SIGKILL — disposal must reap every child
+        for (const turnId of promptDirs.keys()) clearPrompt(turnId);
         listeners.clear();
         // Its turns are stopped: a delete waiting on them lands before Wink exits.
-        await keyringSignOut.release((turn) => turn.startsWith(`${instanceId}\0`));
+        await keyringSignOut.release((turn) => turn.startsWith(`${incarnation}\0`));
       },
     };
   },

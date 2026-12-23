@@ -32,16 +32,4 @@ export function useRemoveBotConfirm() {
   return { ask, dialog };
 }
 
-export function RemoveBotButton({ label, remove }: { label: string; remove: AskedRemove }) {
-  const { t } = useI18n();
-  return (
-    <button
-      type="button"
-      onClick={remove[ASK]}
-      aria-label={label}
-      className="-mr-2 shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
-    >
-      {t("teamRoom.remove")}
-    </button>
-  );
-}
+export const runAskedRemove = (remove: AskedRemove) => remove[ASK]();

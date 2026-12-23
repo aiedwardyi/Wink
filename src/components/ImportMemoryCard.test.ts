@@ -111,6 +111,7 @@ it("the row does not come back after an Only this bot import", async () => {
 });
 
 it("a successful paste send tracks memory.import", async () => {
+  const press = vi.spyOn(usageStats, "trackButton");
   const track = vi.spyOn(usageStats, "trackFeature");
   const post = (url: string) => url === "/api/about-you" ? Response.json({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0 }) : new Response("{}", { status: 404 });
   const host = await mount({ ...bot([]), id: "other" }, { sources: [], declined: false }, post);
@@ -123,6 +124,7 @@ it("a successful paste send tracks memory.import", async () => {
   });
   expect(track).not.toHaveBeenCalled();
   await click([...host.querySelectorAll("button")].find((button) => button.textContent === "Add to memory"));
+  expect(press.mock.calls.map(([name]) => name)).toEqual(["import-memory-add"]);
   expect(track).toHaveBeenCalledExactlyOnceWith("memory.import");
 });
 

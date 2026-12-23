@@ -30,6 +30,7 @@ import { closeJoinedDb } from "./joined.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { peopleRoute } from "./people-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { evalSlice } from "../testing/source-slice.ts";
 
 const COMMS = "c".repeat(48);
 const BOT = "Bearer bot-token";
@@ -50,7 +51,6 @@ function app(deps: Record<string, unknown>) {
   expect(end).toBeGreaterThan(start);
   // Selected routes must stay top-level in the request handler.
   const wanted = [
-    'const signedIn =',
     'if (path.startsWith("/api/") &&', 'if (await phoneAccess.handle(', 'if (method === "GET" && path === "/api/bots")',
     'if (await joinedFileRoute(', 'if (await peopleRoute(', 'if (await hostFileRoute(', 'const joinedReply =', 'if (joinedReply)',
   ].map((prefix) => {
@@ -64,12 +64,7 @@ function app(deps: Record<string, unknown>) {
   expect(create).toBeDefined();
   const code = `async function serve(req, res) { let m; ${[...texts.slice(start, end), ...wanted, create, ...texts.slice(messages, messages + 2)].join("\n")} res.writeHead(404).end(); }`;
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  const serve = new Function(...Object.keys(deps), `${js}\nreturn serve;`)(...Object.values(deps)) as (req: IncomingMessage, res: ServerResponse) => Promise<void>;
-  // The server's catch is not extracted: answer now and rethrow so the run names a missing dep.
-  return (req: IncomingMessage, res: ServerResponse) => serve(req, res).catch((error: unknown) => {
-    res.writeHead(500).end(String(error));
-    throw error;
-  });
+  return evalSlice<(req: IncomingMessage, res: ServerResponse) => Promise<void>>(deps, `${js}\nreturn serve;`, "app deps in server/rooms/phone-relay.test.ts");
 }
 
 let r: Rig;
@@ -132,15 +127,15 @@ beforeAll(async () => {
     onChange: () => {}, timing: { retryMs: 50, maxRetryMs: 200 },
   });
   const handler = app({
-    PORT: 0, REMOTE_HOST: undefined, REMOTE_KEY: undefined, phoneAccess: access, store, guestClient: guest,
-    isRelayRequest, requestCredentials, roomDoorPath, json, readBody, apiRequestAuthorized,
+    PORT: 0, REMOTE_HOST: undefined, remoteSignIns: { open: () => null }, phoneAccess: access, store, guestClient: guest,
+    isRelayRequest, isLiveSyncPath: () => false, requestCredentials, roomDoorPath, json, readBody, apiRequestAuthorized,
     authorizedComms: (value: string) => value === `Bearer ${COMMS}` || value === BOT,
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
     peopleRoute, hostFileRoute, joinedRoute, joinedFileRoute, commsCallers: { resolve: (value: string) => value === BOT },
     traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
     publicBotRecord: (bot: unknown) => bot, messagePage: (id: string) => ({ messages: store.messagesFor(id) }), publicGroupState: (group: unknown) => group,
     computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
-    createdSections: [], profileSyncSettings: { deviceId: "pc-host" }, sidebarRanks: { ranks: {} },
+    createdSections: [], liveTurnSteps: new Map(),
     groupRoutes: createGroupRoutes({ store, publicGroupState: (group: GroupRecord) => group } as unknown as Parameters<typeof createGroupRoutes>[0]),
     threadRoutes: createThreadRoutes({ store, dataDir: DATA_DIR, threadSyncGate: { enabled: false }, pullSyncedThread: () => {}, DEFAULT_PAGE: 200,
       pageSize: () => undefined, messagePage: (id: string) => ({ messages: store.messagesFor(id) }),
@@ -201,7 +196,8 @@ describe("rooms through the fake phone relay", () => {
     expect(recentRoomEntries(group.hosted.roomId, 10).map((e) => e.text)).toEqual(["from the phone", "phone.png", "notes.txt"]);
     expect((await call(`/api/threads/${group.threadId}/messages`)).body.messages.map((m: { text: string }) => m.text)).toEqual(["from the phone", "phone.png", "notes.txt"]);
     const heic = await call(`${base}/files?name=iphone.heic&uploadId=${randomUUID()}`, { method: "POST", body: Buffer.from("00000018667479706865696300000000", "hex") });
-    expect(heic.status).toBe(415);
+    expect(heic.status).toBe(200);
+    expect(heic.body.file).toMatchObject({ name: "iphone.heic", type: "application/zip" });
   });
 
   it("joins by code, lists and reads the joined room, sends and leaves", async () => {

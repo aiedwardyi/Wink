@@ -252,19 +252,21 @@ function parseSidebarOrder(raw: string | null): SidebarOrder | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const record = parsed as { sectionOrder?: unknown; itemOrder?: unknown };
+    const record = parsed as { sectionOrder?: unknown; itemOrder?: unknown; pinnedOrder?: unknown };
     const sectionOrder = Array.isArray(record.sectionOrder)
-      ? [...new Set(record.sectionOrder.filter((id): id is string => typeof id === "string" && id.length > 0))]
+      ? [...new Set(record.sectionOrder.filter((id): id is string => typeof id === "string" && id.length > 0))].slice(0, 100)
       : [];
     const itemOrder: Record<string, string[]> = {};
     if (record.itemOrder && typeof record.itemOrder === "object" && !Array.isArray(record.itemOrder)) {
       for (const [sectionId, rawItems] of Object.entries(record.itemOrder)) {
         if (sectionId.length === 0 || !Array.isArray(rawItems)) continue;
         const items = rawItems.filter((id): id is string => typeof id === "string" && id.length > 0);
-        itemOrder[sectionId] = [...new Set(items)];
+        itemOrder[sectionId] = [...new Set(items)].slice(0, 100);
       }
     }
-    return { sectionOrder, itemOrder };
+    const pinned = z.array(z.string().min(1)).safeParse(record.pinnedOrder);
+    if (!pinned.success) return { sectionOrder, itemOrder };
+    return { sectionOrder, itemOrder, pinnedOrder: [...new Set(pinned.data)].slice(0, 100) };
   } catch {
     return null;
   }
@@ -287,13 +289,14 @@ export function saveSidebarOrder(
 ): void {
   try {
     const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
-    const sectionOrder = [...new Set(order.sectionOrder.filter((id) => id.length > 0))];
+    const sectionOrder = [...new Set(order.sectionOrder.filter((id) => id.length > 0))].slice(0, 100);
     const itemOrder: Record<string, string[]> = {};
     for (const [sectionId, ids] of Object.entries(order.itemOrder)) {
       if (!sectionId) continue;
-      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))];
+      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))].slice(0, 100);
     }
-    target?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder, itemOrder }));
+    const pinnedOrder = order.pinnedOrder && [...new Set(order.pinnedOrder.filter((id) => id.length > 0))].slice(0, 100);
+    target?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder, itemOrder, pinnedOrder }));
     // Keep the pre-v1.0.25 section preference readable by older builds.
     target?.setItem(
       SIDEBAR_SECTION_ORDER_KEY,

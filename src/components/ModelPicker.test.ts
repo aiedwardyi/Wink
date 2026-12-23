@@ -57,7 +57,7 @@ const { mockInstances } = vi.hoisted(() => {
           default: "claude-fable-5-1",
           options: [
             { id: "claude-fable-5-1", label: "Fable 5.1" },
-            { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+            { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
           ],
         },
       },
@@ -273,6 +273,10 @@ describe("ModelPicker friends chip", () => {
           { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
           { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
           { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+          { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+          { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+          { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+          { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
           { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
           { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
           { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
@@ -303,16 +307,20 @@ describe("ModelPicker friends chip", () => {
     expect(list).not.toContain('model-cross-name">Gemini 4 Argon<');
     expect(list).not.toContain('model-cross-name">Gemini 3.8 Flash<');
     expect(list).toContain('model-cross-name">Gemini 4 Hydrogen<');
+    expect(list).toContain('model-cross-name">Gemini Helium<');
     expect(list).toContain('model-cross-name">Gemini 4 Carbon<');
     expect(list).toContain('model-cross-name">Gemini 4 Neon<');
     expect(list.indexOf("Gemini 4 Carbon")).toBeLessThan(list.indexOf("Gemini 4 Neon"));
-    expect(list.indexOf("Gemini 4 Neon")).toBeLessThan(list.indexOf("Gemini 4 Hydrogen"));
+    expect(list.indexOf("Gemini 4 Neon")).toBeLessThan(list.indexOf("Gemini Helium"));
+    expect(list.indexOf("Gemini Helium")).toBeLessThan(list.indexOf("Gemini 4 Hydrogen"));
     expect(list.indexOf("Gemini 4 Hydrogen")).toBeLessThan(list.indexOf("Gemini 4 Argon"));
     expect(list.match(/model-cross-note/g)).toHaveLength(1);
     for (const tier of ["low", "medium", "high"]) {
       expect(list).toContain(`data-model-tier="gemini-4-argon-${tier}"`);
     }
     expect(list).toContain('data-model-cell="gemini-4-hydrogen-high"');
+    expect(list).toContain('data-model-cell="gemini-helium-high"');
+    expect(list).toContain("gemini-helium-xhigh");
     expect(list).toContain('data-model-cell="gemini-4-carbon-high"');
     expect(list).toContain('data-model-cell="gemini-4-neon-high"');
     expect(list).toContain("gemini-4-neon-xhigh");
@@ -331,7 +339,7 @@ describe("ModelPicker friends chip", () => {
     expect(html).toContain("whitespace-nowrap");
   });
 
-  it("keeps three Muse cells and shortens only the contributor card", () => {
+  it("shows Ember for a saved Contributor pick without restoring retired cards", () => {
     const muse: InstanceInfo = {
       instanceId: "muse",
       driverKind: "museAgent",
@@ -363,14 +371,15 @@ describe("ModelPicker friends chip", () => {
       ),
     );
     const list = html.slice(html.indexOf("data-model-picker-content"));
-    expect(list.match(/data-model-cell=/g)).toHaveLength(3);
+    expect(list.match(/data-model-cell=/g)).toHaveLength(1);
     expect(list).toContain('data-model-cell="muse-ember-1.1"');
+    expect(list.split('data-model-cell="muse-ember-1.1"')[1]!.split("</button>")[0]).toContain("#0081fb");
     expect(list).toContain("model-cross-name\">Meta Muse Ember 1.1<");
-    expect(list).toContain('data-model-cell="muse-spark-1.3-contributor" aria-pressed="true"');
-    expect(list).toContain("model-cross-name\">Meta Muse 1.3<");
-    expect(list).toContain(">Contrib<");
-    expect(list).toContain('aria-label="Meta Muse 1.3 Contributor"');
-    expect(list).toContain('title="Meta Muse 1.3 Contributor"');
+    expect(list).toContain('data-model-cell="muse-ember-1.1" aria-pressed="true"');
+    expect(list).not.toContain("muse-spark-");
+    expect(list).not.toContain(">Contrib<");
+    expect(list).not.toContain('aria-label="Meta Muse 1.3 Contributor"');
+    expect(list).not.toContain('title="Meta Muse 1.3 Contributor"');
     expect(list).not.toContain("model-cross-name\">Meta Muse 1.3 Contributor<");
   });
 
@@ -445,8 +454,8 @@ describe("ModelPicker friends chip", () => {
   });
 
   it("shortens the Claude chip on phones only", () => {
-    const html = markup({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned", effort: "xhigh" });
-    expect(html).toContain('<span class="max-md:hidden">Claude Opus 5.5</span><span class="md:hidden">Opus 5.5</span>');
+    const html = markup({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned", effort: "xhigh" });
+    expect(html).toContain('<span class="max-md:hidden">Claude Opus 5.6</span><span class="md:hidden">Opus 5.6</span>');
     expect(html).toContain('class="max-md:hidden">Extra High<');
     expect(html).toContain('class="md:hidden">XHigh<');
   });
@@ -475,18 +484,15 @@ describe("ModelPicker friends chip", () => {
     expect(html).toContain("#8b929c");
   });
 
-  it("shows the family dot for a wizard-made muse contributor with no effort", () => {
+  it("keeps the family dot after migrating a wizard-made Contributor bot without effort", () => {
     const museWizard: InstanceInfo = {
       instanceId: "muse",
       driverKind: "museAgent",
       displayName: "Meta Muse",
       snapshot: { state: "available" as const, authenticated: true, version: "1.0.0" },
       models: {
-        default: "muse-spark-1.3-contributor",
-        options: [
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-        ],
+        default: "muse-ember-1.1",
+        options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }],
       },
       capabilities: {},
     };
@@ -506,7 +512,7 @@ describe("ModelPicker friends chip", () => {
         }),
       ),
     );
-    expect(chipText(html)).toContain("Meta Muse 1.3 Contributor");
+    expect(chipText(html)).toContain("Meta Muse Ember 1.1");
     expect(html).not.toContain("data-model-effort");
     expect(html).toContain("#43ce8b");
   });
@@ -637,7 +643,7 @@ describe("ModelPicker friends chip", () => {
   });
 
   it.each([["MacIntel", "Option"], ["Win32", "Alt"]])("opens a modal with ordered model groups and %s keycap bindings", (platform, shortcut) => {
-    for (const [id, model] of [["antigravity", "gemini-4-hydrogen-high"], ["codex", "gpt-6.3-astra"], ["muse", "muse-spark-1.3"]]) {
+    for (const [id, model] of [["antigravity", "gemini-4-hydrogen-high"], ["codex", "gpt-6.3-astra"], ["muse", "muse-ember-1.1"]]) {
       mockInstances.find((instance) => instance.instanceId === id)!.models = { default: model!, options: [{ id: model!, label: model! }] };
     }
     const html = platformMarkup(platform, true);
@@ -739,8 +745,8 @@ describe("ModelPicker held pick", () => {
   const held = (pending: Bot["modelSelection"] | null) => renderToStaticMarkup(createElement(I18nProvider, null, createElement(ModelPicker, { bot: { ...bot, busy: true, pendingModelSelection: pending } as Bot })));
 
   it("marks a mid-reply engine pick as waiting for the next reply", () => {
-    const html = held({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
-    expect(html).toContain("Claude Opus 5.5");
+    const html = held({ instanceId: "claude", model: "claude-opus-5-6", mode: "pinned" });
+    expect(html).toContain("Claude Opus 5.6");
     expect(html).toMatch(/data-model-next[^>]*>Next reply</);
   });
 

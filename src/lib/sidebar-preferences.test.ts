@@ -83,6 +83,18 @@ describe("sidebar order preferences", () => {
       itemOrder: { "section:Work": ["group:g1", "bot:b1"] },
     });
   });
+
+  it("round-trips the pinned order and reads a record without one unchanged", () => {
+    const saved = new Map<string, string>();
+    const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) };
+    const order = { sectionOrder: ["unassigned"], itemOrder: { unassigned: ["group:g1", "bot:b1"] } };
+    saveSidebarOrder(order, storage);
+    expect(loadSidebarOrder(storage)).toStrictEqual(order);
+    saveSidebarOrder({ ...order, pinnedOrder: ["bot:b1", "group:g1", "bot:b1", ""] }, storage);
+    expect(loadSidebarOrder(storage)).toStrictEqual({ ...order, pinnedOrder: ["bot:b1", "group:g1"] });
+    saved.set(SIDEBAR_ORDER_KEY, JSON.stringify({ ...order, pinnedOrder: "junk" }));
+    expect(loadSidebarOrder(storage)).toStrictEqual(order);
+  });
 });
 
 describe("sidebar width preferences", () => {

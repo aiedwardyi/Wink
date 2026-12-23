@@ -11,9 +11,9 @@ import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, type MailboxIdentity } from "./mailbox.ts";
 import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
-import { bootPaneWakes, paneWakeChats } from "./pane-wake.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { Store, type Message } from "./store.ts";
+import { clientUsageNote } from "./usage-pc.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
 import { workerPermissions } from "./worker-permissions.ts";
 
@@ -29,8 +29,8 @@ function state(rows: Message[], projected?: Message[]) {
   return listedRuns(chip.runs, chip.livePanes, chip.paneLabels)[0]?.state;
 }
 
-function settled(coalesceSaves = false) {
-  const store = new Store(select, { coalesceSaves });
+function settled(room = false) {
+  const store = new Store(select);
   const { id, threadId } = store.createBot({}, { seedMessages: false });
   const stamp = Date.now() - 30_000;
   store.appendMessage(threadId, { role: "bot", kind: "launch", text: launch, at: stamp });
@@ -47,35 +47,27 @@ function settled(coalesceSaves = false) {
     req.headers = { "x-orbit-pane": sessionId, "x-orbit-bot": id, "x-orbit-teacher": id,
       authorization: authorized ? "Bearer " + mailboxGrant(secret, sessionId, id, id) : "" };
     return receiveMailboxPost(req, { store, secret, receipts, origin: "local", label: async () => label,
+      thread: () => room ? threadId : undefined, usageAccount: () => "person@example.com",
       auto: async () => false, attention, reported, refresh() {}, notify() {}, arrived() {} });
   };
   return { store, rows, post, threadId, attention, reported, sentAt: stamp + 12_000, context, id, afterMessageId: old.id };
 }
 
+it.each([
+  "LIMIT: Grok hit its usage limit and started again on Grok 2 in the same pane.",
+  "LIMIT: Grok hit its usage limit. Its work so far stays in /project. Next in the Usage order with room: Claude 2.",
+])("names the sign-in only in private windows for %s", async text => {
+  for (const room of [true, false]) {
+    const f = settled(room);
+    expect((await f.post({ text })).status).toBe(200);
+    const row = f.rows().at(-1)!;
+    expect(row.text).toContain(text);
+    if (room) expect(JSON.stringify(row)).not.toContain("person@example.com");
+    expect(clientUsageNote(row).text).toContain(room ? text : text.replace(/(Grok|Claude) 2/, "person@example.com"));
+  }
+});
+
 const snapshot = () => Response.json({ sessionId, label, panes: [{ sessionId, main: false }] });
-
-it("recovers a chat's first report when the app ends right after storing it", async () => {
-  const { store, id, threadId, post } = settled(true);
-  const append = store.appendMessage.bind(store);
-  let wakes: ReturnType<typeof bootPaneWakes> = [];
-  vi.spyOn(store, "appendMessage").mockImplementation((key, row) => {
-    const stored = append(key, row);
-    // What the next start would find on disk at this moment.
-    const reopened = new Store(select);
-    wakes = bootPaneWakes(paneWakeChats(reopened).filter(chat => chat.threadId === threadId), chat => reopened.activePath(chat).toReversed(), "local");
-    return stored;
-  });
-  expect((await post({ kind: "report", text: report })).status).toBe(200);
-  expect(wakes).toEqual([{ botId: id, threadId }]);
-});
-
-it("recovers a report received before the first turn settles", async () => {
-  const { id, threadId, post } = settled();
-  expect((await post({ kind: "report", text: report })).status).toBe(200);
-  const reopened = new Store(select);
-  const chats = paneWakeChats(reopened).filter(chat => chat.botId === id);
-  expect(bootPaneWakes(chats, key => reopened.activePath(key).toReversed(), "local")).toEqual([{ botId: id, threadId }]);
-});
 
 async function resumed() {
   const f = settled();
@@ -113,7 +105,7 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
       expect.soft(state(f.rows())).toBe(expected);
       await f.post({ text: "Progress." });
       expect.soft(state(f.rows())).toBe(expected);
-      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(fresh ? "done" : "unknown");
+      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(fresh ? "done" : "working");
     }
   }
 });
@@ -259,14 +251,14 @@ it("does not resurrect a report across a hidden resume, a branch switch or a syn
   const leaf = rows.at(-1)!.id;
   replaceThread(threadId, rows, leaf);
   const read = (id: string) => state([], workerPermissions(threadId, id));
-  expect(read(leaf)).toBe("unknown");
+  expect(read(leaf)).toBe("working");
   expect.soft(read("done")).toBe("done");
   const fork = { ...rows[1]!, id: "fork", text: note(report.replace("DONE", "FAIL")) };
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
-  expect(read(leaf)).toBe("unknown");
+  expect(read(leaf)).toBe("working");
   applySyncedRows(threadId, [{ ...fork, text: note("Progress.") }]);
-  expect(read(fork.id)).toBe("unknown");
+  expect(read(fork.id)).toBe("working");
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
 });

@@ -11,11 +11,11 @@
 // real login shell reports.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
-import { isFile, parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
+import { ownGitDirs, parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
 
@@ -33,6 +33,23 @@ function nvmBinDirs(): string[] {
   } catch {
     return [];
   }
+}
+
+export function cliWords(cli: string): string[] {
+  const trimmed = cli.trim();
+  return existsSync(trimmed) ? [trimmed] : splitCliString(trimmed);
+}
+
+export function hasCliFile(command: string, cwd: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  if (!command) return false;
+  const isFile = (file: string) => {
+    try { return statSync(file, { throwIfNoEntry: false })?.isFile() === true; }
+    catch { return true; }
+  };
+  if (process.platform === "win32") return whichWin(command) !== null || windowsFile(command, env?.PATH ?? "", env?.PATHEXT) !== null;
+  if (command.includes("/")) return isFile(resolve(cwd, command));
+  const path = (env ?? process.env).PATH ?? "/usr/bin:/bin";
+  return path.split(delimiter).some((dir) => isFile(resolve(cwd, dir, command)));
 }
 
 function knownDirs(): string[] {
@@ -66,7 +83,41 @@ const preferred = new Map<string, string>();
 
 export function preferCli(name: string, file: string | null): void {
   if (file) preferred.set(name, file);
-  else preferred.delete(name);
+  else {
+    preferred.delete(name);
+    if (updatedCli(name)) useUpdatedCli(name, null);
+  }
+}
+
+// The copy an AI update installed and verified while an older one stays first on PATH. Kept across rescans and restarts.
+const updated = new Map<string, string>();
+let updatedLoaded = false;
+const updatedFile = () => join(resolveDataDir("server/env-path.ts"), "updated-clis.json");
+
+export function updatedCli(name: string): string | undefined {
+  if (!updatedLoaded) {
+    updatedLoaded = true;
+    try {
+      for (const [cli, file] of Object.entries(JSON.parse(readFileSync(updatedFile(), "utf8")))) if (typeof file === "string") updated.set(cli, file);
+    } catch {}
+  }
+  const file = updated.get(name);
+  return file && existsSync(file) ? file : undefined;
+}
+
+export function useUpdatedCli(name: string, file: string | null): void {
+  updatedCli(name);
+  if (file) updated.set(name, file);
+  else updated.delete(name);
+  try {
+    mkdirSync(dirname(updatedFile()), { recursive: true });
+    writeFileAtomic(updatedFile(), JSON.stringify(Object.fromEntries(updated)), { mode: 0o600 });
+  } catch {}
+}
+
+/** The executable a spawn of `name` by name runs, for a shell that does not search the server's PATH. */
+export function cliLauncher(name: string): string | null {
+  return preferred.get(name) ?? updatedCli(name) ?? findCliCandidates(name)[0] ?? null;
 }
 
 function pathCacheFile(): string {
@@ -106,6 +157,7 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
   const dirs = process.platform === "win32" ? windowsKnownDirs() : knownDirs();
   const known = await Promise.all(dirs.map(async (dir) => (await stat(dir).catch(() => null)) ? dir : ""));
   const path = mergePaths([
+    ...(process.platform === "win32" ? ownGitDirs() : []),
     ...(process.env.OMB_EXTRA_PATH ?? "").split(delimiter),
     ...(process.env.PATH ?? "").split(delimiter),
     ...(loginShellPath ?? "").split(delimiter),
@@ -177,6 +229,7 @@ export function augmentedPath(): string {
   loadPathCache();
   if (cached === null) {
     cached = mergePaths([
+      ...(process.platform === "win32" ? ownGitDirs() : []),
       ...(process.env.OMB_EXTRA_PATH ? process.env.OMB_EXTRA_PATH.split(delimiter) : []),
       ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
       // Keep the last successful login-shell result while a rescan starts a
@@ -231,6 +284,8 @@ export function resetPathCacheForTests(): void {
   cliGenerations.clear();
   cached = null;
   preferred.clear();
+  updated.clear();
+  updatedLoaded = true;
   probed = false;
   loginShellPath = null;
   diskLoaded = false;
@@ -279,6 +334,7 @@ export function findCliCandidates(name: string): string[] {
 export interface ResolvedSpawn {
   command: string;
   args: string[];
+  missingTarget?: string;
 }
 
 /** Split a `cli` string into [command, ...fixedArgs] on unquoted whitespace —
@@ -308,6 +364,8 @@ export function splitCliString(cli: string): string[] {
 function whichWin(cli: string): string | null {
   const path = augmentedPath();
   if (preferred.has(cli)) return preferred.get(cli)!;
+  const chosen = updatedCli(cli);
+  if (chosen) return chosen;
   if (windowsFiles.has(cli)) return windowsFiles.get(cli)!;
   return windowsFile(cli, path, process.env.PATHEXT);
 }
@@ -348,35 +406,30 @@ function parseNodeShebang(file: string): ResolvedSpawn | null {
  */
 /** Resolve a single command word (no tokenizer) — the platform spawn rules. */
 function resolveWord(cli: string, args: string[]): ResolvedSpawn {
-  if (process.platform !== "win32") return { command: preferred.get(cli) ?? cli, args };
+  if (process.platform !== "win32") return { command: preferred.get(cli) ?? updatedCli(cli) ?? cli, args };
   const file = whichWin(cli);
   // not found: hand back the name so spawn reports its own ENOENT
   if (!file) return { command: cli, args };
   const ext = extname(file).toLowerCase();
   if (ext === ".cmd" || ext === ".bat") {
-    const direct = parseCmdShim(file, nodeExe);
-    return direct ? { command: direct.command, args: [...direct.args, ...args] } : { command: file, args };
+    const fallback: ResolvedSpawn = { command: file, args };
+    const direct = parseCmdShim(file, nodeExe, target => { fallback.missingTarget = target; });
+    return direct ? { command: direct.command, args: [...direct.args, ...args] } : fallback;
   }
   if (ext === ".exe" || ext === ".com") return { command: file, args };
   const viaNode = parseNodeShebang(file);
   return viaNode ? { command: viaNode.command, args: [...viaNode.args, ...args] } : { command: file, args };
 }
 
-export function cliWords(cli: string): string[] {
-  // Candidate paths may contain spaces or apostrophes without shell quoting.
-  const trimmed = cli.trim();
-  return existsSync(trimmed) ? [trimmed] : splitCliString(trimmed);
-}
-
-export function hasCliFile(command: string, cwd: string, env: NodeJS.ProcessEnv | undefined): boolean {
-  if (!command) return false;
-  if (process.platform === "win32") return whichWin(command) !== null;
-  if (command.includes("/")) return isFile(resolve(cwd, command));
-  const path = (env ?? process.env).PATH ?? "/usr/bin:/bin";
-  return path.split(delimiter).some((dir) => isFile(resolve(cwd, dir, command)));
-}
-
 export function resolveCliSpawn(cli: string, args: string[]): ResolvedSpawn {
+  // Candidate paths may contain spaces or apostrophes without shell quoting.
+  // A `cli` value may carry fixed leading arguments — wrapper scripts like
+  // `/usr/local/bin/ag claude agp` are one string in the Engines panel. ONE
+  // tokenizer pass, then resolve the head directly (never re-tokenized: a
+  // quoted token may itself contain spaces, so feeding it back through the
+  // splitter would shred it). Fixed args go BEFORE invocation args — a
+  // wrapper's subcommand must lead (`ag claude agp --help`), or the wrapper
+  // swallows the flag itself.
   const [head, ...fixed] = cliWords(cli);
   return head ? resolveWord(head, [...fixed, ...args]) : { command: cli, args };
 }

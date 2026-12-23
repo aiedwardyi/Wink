@@ -1,10 +1,8 @@
 // Room threads ride chat sync v2 under the scope `room-<groupId>`, with the
 // room's own thread ids. Bot ids inside rows travel as sync ids. Team rooms
 // stay on their host.
-import { syncedRow } from "./line-taker.ts";
-import { applySyncedRows, withMessageTransaction } from "./message-db.ts";
 import { localIdForSyncId } from "./profile-sync.ts";
-import { UNTITLED_TASK, type GroupRecord, type Message, type Store, type StoreChange } from "./store.ts";
+import { UNTITLED_TASK, type GroupRecord, type Message, type Store } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 
 const ROOM_SCOPE = "room-";
@@ -55,49 +53,42 @@ export function createRoomThreads(host: RoomThreadsHost) {
     return store.groupTaskByThread(groupId, threadId);
   }
 
-  /** A room another PC wrote to; a new task joins the list and the active task stays. */
+  function accepts(groupId: string, threadId: string): boolean {
+    const group = room(groupId);
+    return Boolean(group && (!group.dm || group.threadId === threadId));
+  }
+
   function apply(groupId: string, threadId: string, changes: SyncChange[]): void {
     const group = room(groupId);
-    if (!group || !changes.length || (group.dm && group.threadId !== threadId)) return;
-    store.applySyncImport(() => {
-      if (changes.some((change) => change.kind === "delete")) {
-        if (!threadIds(group).includes(threadId)) return;
-        // the last thread empties here; the room goes with its tombstone
-        if (!group.dm && group.tasks!.length > 1) store.deleteGroupTask(groupId, threadId);
-        else store.deleteThreadRecord(threadId);
-        host.deleted?.(groupId);
-        return;
+    if (!group || !changes.length || !accepts(groupId, threadId)) return;
+    const deleted = changes.some((change) => change.kind === "delete");
+    if (deleted && !threadIds(group).includes(threadId)) return;
+    store.commitSyncImport((db) => {
+      if (deleted) {
+        store.deleteSyncedRows(threadId);
+        return () => {
+          if (!group.dm && group.tasks!.length > 1) store.deleteGroupTask(groupId, threadId, true);
+          else store.forgetThreadRecord(threadId);
+          host.deleted?.(groupId);
+        };
       }
-      let record = group.dm ? undefined : store.groupTaskByThread(groupId, threadId);
-      if (!group.dm && !record) {
-        record = { threadId, title: UNTITLED_TASK, createdAt: 0 };
-        group.tasks = [...(group.tasks ?? []), record];
-      }
-      const events: StoreChange[] = [];
-      withMessageTransaction((db) => {
-        for (const change of changes) {
-          if (change.kind === "metadata" && record) {
-            // SAFETY: The sync engine validates metadata before adding a change page.
-            const metadata = change.value as { title: string; createdAt: number };
+      const { events, metadata } = store.writeSyncPage(threadId, changes, db);
+      return () => {
+        if (!group.dm) {
+          let record = store.groupTaskByThread(groupId, threadId);
+          if (!record) {
+            record = { threadId, title: UNTITLED_TASK, createdAt: 0 };
+            group.tasks = [...(group.tasks ?? []), record];
+          }
+          if (metadata) {
             record.title = metadata.title;
             record.createdAt = metadata.createdAt;
-          } else if (change.kind === "row") {
-            // SAFETY: The sync engine validates each row before adding a change page.
-            const message = syncedRow(structuredClone(change.value as Message), store.row(threadId, (change.value as Message).id));
-            const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
-            if (!applySyncedRows(threadId, [message], undefined, db)) continue;
-            events.push(exists ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
-          } else if (change.kind === "head") {
-            // SAFETY: The sync engine accepts only a string or null for branch heads.
-            const leaf = change.value as string | null;
-            applySyncedRows(threadId, [], leaf, db);
-            if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
           }
+          group.tasks?.sort((a, b) => b.createdAt - a.createdAt);
         }
-      });
-      group.tasks?.sort((a, b) => b.createdAt - a.createdAt);
-      store.syncedGroupThread(groupId, threadId);
-      for (const event of events) store.emit(event);
+        store.syncedGroupThread(groupId, threadId);
+        store.emitPage(events);
+      };
     });
   }
 
@@ -107,7 +98,7 @@ export function createRoomThreads(host: RoomThreadsHost) {
       return group && !group.hosted ? target(group) : null;
     },
     scopes: () => store.groups.filter((group) => !group.hosted).map(target),
-    owns: (groupId: string) => Boolean(room(groupId)),
+    accepts,
     threads: (groupId: string) => {
       const group = room(groupId);
       return group ? threadIds(group) : [];

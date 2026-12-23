@@ -59,6 +59,23 @@ it("waits for the switch to the rung thread before it starts the call", async ()
   expect(contexts).toHaveLength(1);
 });
 
+it("waits for the first bot snapshot before answering a notification", async () => {
+  const { answerOnThread } = await import("./active");
+  const ring = { botId: bot.id, threadId: "t1", opener: "Check the build" };
+  expect(answerOnThread(undefined, true, ring)).toBeNull();
+  expect(contexts).toEqual([]);
+  expect(answerOnThread([{ ...bot, threadId: "t1" }], true)).toMatchObject({ botId: bot.id });
+});
+
+it.each(["bot", "access"])("does not ring later after losing the %s during a task switch", async loss => {
+  const { answerOnThread } = await import("./active");
+  const bots = [{ ...bot, threadId: "t1" }];
+  answerOnThread(bots, true, { botId: bot.id, threadId: "t2", opener: "Check the build" });
+  answerOnThread(loss === "bot" ? [] : bots, loss !== "access");
+  expect(answerOnThread([{ ...bot, threadId: "t2" }], true)).toBeNull();
+  expect(contexts).toEqual([]);
+});
+
 it("drops a rung call whose switch never lands", async () => {
   vi.useFakeTimers();
   const { answerOnThread } = await import("./active");

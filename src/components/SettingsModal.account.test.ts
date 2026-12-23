@@ -126,7 +126,11 @@ describe("Account settings", () => {
   it("gives About You its own entry, right under Account", async () => {
     const pane = await render("about-you");
     expect(host.querySelector('nav [aria-current="page"]')?.getAttribute("aria-label")).toBe("Import Memory");
-    expect(pane.querySelector('button[aria-label="Copy Prompt"]')).not.toBeNull();
+    expect(pane.querySelectorAll("[data-import-card]")).toHaveLength(1);
+    expect(pane.querySelector("[data-import-card] textarea")?.closest("[data-fold]")).toBeNull();
+    expect(pane.querySelector('button[aria-label="Don\'t import"]')).toBeNull();
+    expect(pane.textContent).toContain("Open your AI. The prompt is copied for you.");
+    expect(pane.textContent).toContain("Paste its answer here");
     expect(pane.querySelector("#settings-profile-name")).toBeNull();
   });
 
@@ -141,10 +145,8 @@ describe("Account settings", () => {
       box()!.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await render("about-you");
-    if (hasSources) {
-      const addMore = [...host.querySelectorAll("button")].find((button) => button.textContent === "Add More")!;
-      await act(async () => addMore.click());
-    }
+    expect(box()).not.toBeNull();
+    expect(host.textContent).not.toContain("Add More");
     const draft = "- 한국어로 답변해 주세요.\n- Keep the first line.";
     await type(draft);
     expect(box()?.value).toBe(draft);
@@ -189,7 +191,8 @@ describe("Account settings", () => {
     expect(pane.querySelector("[data-phone-settings]")).not.toBeNull();
     expect(pane.querySelector("#settings-profile-name")).toBeNull();
     expect(pane.querySelector("input")).toBeNull();
-    await act(async () => pane.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    expect(pane.querySelector('[role="switch"]')).toBeNull();
+    await act(async () => [...pane.querySelectorAll("button")].find((node) => node.textContent === "Set Up Tailscale")!.click());
     expect(document.querySelector('input[aria-label="Setup Code"]')).toBeNull();
     expect(pane.querySelector('[aria-controls="devices-other"]')?.getAttribute("aria-expanded")).toBe("true");
     expect(pane.querySelector("#devices-tailscale [data-devices-settings]")).not.toBeNull();

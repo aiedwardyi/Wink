@@ -50,7 +50,7 @@ it("finds absolute file links, angle-bracketed and file:// ones too", () => {
 
 it("reads link paths the way the chat renders them", () => {
   const text = "[a](C:/My%20Drive/a.pdf) [b](C:/My Drive/b.pdf) [c](C:/w/c.png#top) `[d](C:/w/d.png)`\n```\n[e](C:/w/e.png)\n```";
-  expect(showableLinks(text)).toEqual(["C:/My Drive/a.pdf", "C:/w/c.png"]);
+  expect(showableLinks(text)).toEqual(["C:/My Drive/a.pdf", "C:/My Drive/b.pdf", "C:/w/c.png"]);
 });
 
 it("opens on its own only for a file handed over while the chat is open", () => {

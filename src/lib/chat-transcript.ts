@@ -18,9 +18,62 @@ export interface ChatTranscriptOptions {
   transcript: Message[];
 }
 
+type LimitHandoff = "folded" | { earlierIds: string[] };
+
 export interface ChatTranscriptRow {
   visible: boolean;
   newDay: boolean;
+  limitHandoff?: LimitHandoff;
+}
+
+function planLimit(row: Message) {
+  const tool = row.tool;
+  if (row.kind !== "activity" || row.role !== "bot" || row.from || !tool?.name.startsWith("error:") || tool.ok ||
+      tool.otherPc || tool.signIn || tool.accountId || tool.accountRefused || tool.setup || tool.folder) return;
+  const limit = tool.usageLimit;
+  if (!tool.engineId || !limit?.ownerDeviceId) return;
+  const wait = tool.usageWait;
+  if (wait && (wait.ownerDeviceId !== limit.ownerDeviceId || wait.state !== "finished" || wait.scanning || wait.cancelable)) return;
+  return limit;
+}
+
+const handoffCache = new WeakMap<Message[], Map<Message, LimitHandoff>>();
+
+function limitHandoffs(transcript: Message[]) {
+  const cached = handoffCache.get(transcript);
+  if (cached) return cached;
+  const handoffs = new Map<Message, LimitHandoff>();
+  for (let i = 0; i < transcript.length; i++) {
+    const handoff = transcript[i];
+    const switched = handoff.tool?.usageWait;
+    if (!switched?.account?.trim() || switched.resumesAt !== null || !isShownMessage(handoff)) continue;
+    if (switched.signedOut && switched.state === "finished") {
+      handoffs.set(handoff, { earlierIds: [] });
+      continue;
+    }
+    const limit = planLimit(handoff);
+    if (!limit) continue;
+    const earlierIds: string[] = [];
+    handoffs.set(handoff, { earlierIds });
+    if (!Number.isFinite(limit.resetsAt)) continue;
+    // A retry can get a new wait id. Follow only linked errors and pane notes back to the spent wait.
+    for (let j = i - 1; j >= 0 && transcript[j].id === transcript[j + 1].parentId; j--) {
+      const row = transcript[j];
+      if (row.role === "bot" && row.kind === "note" && !row.takenHome && !row.noteType && !row.verify) continue;
+      const prior = planLimit(row);
+      if (!prior || prior.ownerDeviceId !== limit.ownerDeviceId || prior.resetsAt !== limit.resetsAt ||
+          prior.model !== limit.model || row.tool?.engineId !== handoff.tool?.engineId || row.replyTurnId !== handoff.replyTurnId) break;
+      if (prior.model && !row.turnModel) break;
+      if (row.turnModel && (row.turnModel.model !== handoff.turnModel?.model || row.turnModel.instanceId !== handoff.turnModel?.instanceId)) break;
+      const wait = row.tool?.usageWait;
+      if (wait && (wait.account || !Number.isFinite(wait.resumesAt))) break;
+      handoffs.set(row, "folded");
+      earlierIds.push(row.id);
+      if (wait) break;
+    }
+  }
+  handoffCache.set(transcript, handoffs);
+  return handoffs;
 }
 
 /** Mirrors the row ChatView's Transcript renders for one message. */
@@ -46,9 +99,8 @@ export function messageVisible(message: Message, options: ChatTranscriptOptions)
       if (message.card?.requestId && message.card.tool) return true;
       if (shouldHideOnboardingCard(message)) return false;
       return Boolean(message.card);
-    case "routine.run":
-      return !message.routineRun?.wake;
     case "activity":
+      if (message.tool?.usageLimit && limitHandoffs(options.transcript).get(message) === "folded") return false;
       return Boolean(
         message.tool?.name.startsWith("error:") || activityVisibleInChat(message, options.showActivities ?? options.showToolCalls),
       );
@@ -70,9 +122,10 @@ export function chatTranscriptRows(
       item.kind === "run"
         ? activityRunVisible(item.messages, options.showActivities ?? options.showToolCalls)
         : messageVisible(first, options);
-    if (!visible) return { visible, newDay: false };
+    const limitHandoff = first.tool?.usageLimit || first.tool?.usageWait?.signedOut ? limitHandoffs(options.transcript).get(first) : undefined;
+    if (!visible) return { visible, newDay: false, limitHandoff };
     const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
     prev = item.kind === "message" ? item.message : item.messages.at(-1);
-    return { visible, newDay };
+    return { visible, newDay, limitHandoff };
   });
 }

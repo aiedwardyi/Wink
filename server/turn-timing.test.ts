@@ -302,7 +302,7 @@ describe("flags off", () => {
     apply: () => name,
   });
   const scope = {
-    tracePart, slimStaticText, privateWorkspace: true, canMessage: true, tagged: [], opts: {}, cfg: {},
+    tracePart, slimStaticText, privateWorkspace: true, canMessage: true, fullTools: true, tagged: [], opts: {}, cfg: {},
     integrations: {}, instance: { driverKind: "claudeAgent" }, SHOW_IMAGE_GUIDANCE: "show. To create an image or logo, call generate_image first.", roomTaskThreads: () => new Set(),
   } as Record<string | symbol, unknown>;
   const build = (body: string) => {

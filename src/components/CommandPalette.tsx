@@ -15,6 +15,8 @@ import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
 import { isPhone } from "@/lib/phone-swipe";
 import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
 import { composerEnterIntent } from "@/lib/composer-enter";
+import { serverWords } from "@/lib/server-error-text";
+import { ErrorDetails } from "./ErrorDetails";
 
 type PaletteCommand = {
   kind: "command";
@@ -105,7 +107,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
           setMessageHits(result.hits ?? []);
           setMoreHits(Boolean(result.more));
         })
-        .catch((error) => alive && setSearchError(error instanceof Error ? error.message : String(error)));
+        .catch((error) => alive && setSearchError(serverWords(error)));
     }, 150);
     return () => {
       alive = false;
@@ -160,7 +162,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       })
       .catch((error) => {
         if (searchRun.current !== run) return;
-        setSearchError(error instanceof Error ? error.message : String(error));
+        setSearchError(serverWords(error));
         setMoreHits(true);
       });
   };
@@ -349,7 +351,12 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 true,
               );
             })}
-          {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
+          {q && searchError && (
+            <div className="px-3 py-2 text-[12.5px] text-danger">
+              <div>{t("search.error")}</div>
+              <ErrorDetails raw={searchError} />
+            </div>
+          )}
         </div>
         {moreRow && (
           <button

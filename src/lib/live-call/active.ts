@@ -1,25 +1,52 @@
 // The live call outlives the chat it started in: a host above every view owns it, chats and the widget only read it.
-import { useEffect, useSyncExternalStore } from "react";
+import { pauseReading } from "@/lib/tts/reading";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
-import type { Bot } from "@/state/store-types";
-import type { CallAnswer, CallRoom } from "../../../shared/live-call";
+import type { AppState, Bot } from "@/state/store-types";
+import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
 import type { CallState } from "./controller";
 import { holdReloadOpen } from "../reload-hold";
+import { keepScreenOn } from "../screen-lock";
 import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
 
-/** `bot` is the bot as it was when called, for a store that has not listed it yet; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `handoff` the audio and mute of the session it took over from. */
-export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; handoff?: { audio: CallAudio; muted: boolean } };
+/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `handoff` the audio and mute of the session it took over from. */
+export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; handoff?: { audio: CallAudio; muted: boolean } };
 
 let calls = 0;
 let call: ActiveCall | null = null;
-export type CallNote = Pick<CallState, "error" | "notice"> & { botId: string; inChat: boolean };
+let session: { revoke(): void } | undefined;
+export type CallNote = Pick<CallState, "error" | "notice"> & { botId: string; inChat: boolean; threadId?: string; sendId?: string };
 let note: CallNote | null = null;
+const deliveries = new Map<string, CallNote>();
 let inView = 0;
 let releaseReload: (() => void) | null = null;
+// Android gives a web page no microphone once the screen is dark, so a call would stop hearing.
+let releaseScreen: (() => void) | null = null;
 const watchers = new Set<() => void>();
 const cancels = new Set<(sendIds: string[]) => void>();
+const answers = new Set<(answer: VoiceAnswer) => void>();
+
+export function voiceAnswered(answer: VoiceAnswer) {
+  for (const fn of answers) fn(answer);
+}
+
+export function onVoiceAnswer(fn: (answer: VoiceAnswer) => void) {
+  answers.add(fn);
+  return () => { answers.delete(fn); };
+}
+
+const outcomes = new Set<(outcome: VoiceOutcome) => void>();
+
+export function voiceSettled(outcome: VoiceOutcome) {
+  for (const fn of outcomes) fn(outcome);
+}
+
+export function onVoiceOutcome(fn: (outcome: VoiceOutcome) => void) {
+  outcomes.add(fn);
+  return () => { outcomes.delete(fn); };
+}
 
 function notify() {
   for (const fn of [...watchers]) fn();
@@ -35,9 +62,27 @@ export function callsSupported(): boolean {
   return typeof AudioContext !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
 }
 
-export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: ActiveCall["room"], answer?: CallAnswer): ActiveCall {
+export function claimCall(active: ActiveCall, owner: { revoke(): void }) {
+  if (active === call) session = owner;
+}
+
+// A lazy session may still be loading when its call is dropped.
+function releaseUnclaimed() {
+  if (!call || session) return;
+  if (call.handoff) return call.handoff.audio.revoke();
+  call.sound.voice.pause();
+  void call.sound.ctx.close().catch(() => {});
+}
+
+export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: ActiveCall["room"], answer?: CallAnswer, openaiTrial?: true): ActiveCall {
+  pauseReading();
+  rung = null;
+  releaseUnclaimed();
   call = { id: ++calls, botId: bot.id, bot, sound, opener, room, answer };
+  if (openaiTrial && !room && !opener && answer !== "bot") call.openaiTrial = true;
+  session = undefined;
   releaseReload ??= holdReloadOpen();
+  releaseScreen ??= keepScreenOn();
   trackScreen("live-call");
   note = null;
   notify();
@@ -47,7 +92,18 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
 /** The same call, now answered by the other session: it keeps the mic and speaker the old one hands over. */
 export function switchAnswer(from: ActiveCall, answer: CallAnswer, handoff: NonNullable<ActiveCall["handoff"]>): boolean {
   if (call !== from) return false;
+  session = undefined;
   call = { ...from, id: ++calls, opener: undefined, answer, handoff };
+  notify();
+  return true;
+}
+
+/** OpenAI could not start this call, so Gemini answers it on the same tap. */
+export function fallBack(from: ActiveCall, muted: boolean): boolean {
+  if (call !== from) return false;
+  session = undefined;
+  call = { ...from, id: ++calls, muted };
+  delete call.openaiTrial;
   notify();
   return true;
 }
@@ -58,6 +114,7 @@ export function answerCall(bot: Bot | undefined, opener: string | null, voiceCal
   const sound = callAudio();
   if (sound.ctx.state === "suspended") {
     addEventListener("pointerdown", () => {
+      if (call?.sound !== sound) return;
       void sound.ctx.resume();
       sound.voice.play().catch(() => {});
     }, { once: true });
@@ -69,37 +126,67 @@ type Rung = { botId: string; threadId: string; opener: string | null };
 const RUNG_MS = 30_000;
 let rung: (Rung & { at: number }) | null = null;
 
+export function answerFromStore({ bots, hydrated, config }: Pick<AppState, "bots" | "hydrated" | "config">, next?: Rung) {
+  return answerOnThread(hydrated ? bots : undefined, config ? config.features?.voiceCalls === true : undefined, next);
+}
+
 /** The voice briefs from the bot's active thread, so a tapped call waits for the switch to its thread to land; one that never lands lapses. */
-export function answerOnThread(bots: readonly Bot[], voiceCalls: boolean, next?: Rung): ActiveCall | null {
+export function answerOnThread(bots: readonly Bot[] | undefined, voiceCalls: boolean | undefined, next?: Rung): ActiveCall | null {
   if (next) rung = next.opener ? { ...next, at: Date.now() } : null;
   const want = rung;
   if (!want) return null;
-  if (Date.now() - want.at > RUNG_MS) return (rung = null);
+  if (voiceCalls === false || Date.now() - want.at > RUNG_MS) return (rung = null);
+  if (!bots) return null;
   const bot = bots.find((candidate) => candidate.id === want.botId);
-  if (bot?.threadId !== want.threadId) return null;
+  if (!bot) return (rung = null);
+  if (bot.threadId !== want.threadId) return null;
   if (!voiceCalls) return null;
   rung = null;
   return answerCall(bot, want.opener, voiceCalls);
 }
 
-/** A call must not outlive the right to place one: losing team membership mid-call hangs it up, mic included. */
-export function useEndCallUnlessAllowed(voiceCalls: boolean) {
-  useEffect(() => {
-    if (!voiceCalls && call) dropCall(call);
-  }, [voiceCalls]);
+export function revokeCall(active: ActiveCall) {
+  if (active !== call) return;
+  session?.revoke();
+  dropCall(active);
+}
+
+export function useEndCallUnlessAllowed(active: ActiveCall | null, allowed: boolean, configured?: boolean) {
+  // A missing key can start setup. Removing the key ends a call that used it.
+  const keyed = useRef<CallSound | null>(null);
+  useLayoutEffect(() => {
+    if (!active || active.openaiTrial) keyed.current = null;
+    else if (configured) keyed.current = active.sound;
+    if (active && (!allowed || (configured === false && keyed.current === active.sound))) revokeCall(active);
+  }, [active, allowed, configured]);
 }
 
 /** Only drops this call: a late teardown of an old one never hangs up a newer one. */
 export function dropCall(ended: ActiveCall, failure?: CallState) {
   if (call !== ended) return;
+  releaseUnclaimed();
+  session = undefined;
   call = null;
   releaseReload?.();
   releaseReload = null;
+  releaseScreen?.();
+  releaseScreen = null;
   if (failure) note = { botId: ended.botId, inChat: inView > 0, error: failure.error, notice: failure.notice };
   notify();
 }
 
-export function dismissCallNote() {
+export function reportDelivery(botId: string, threadId: string, sendId: string, notice: CallState["notice"]) {
+  if (notice) deliveries.set(sendId, { botId, threadId, sendId, notice, inChat: true });
+  else deliveries.delete(sendId);
+  notify();
+}
+
+export function dismissCallNote(target?: CallNote) {
+  if (target?.sendId) {
+    deliveries.delete(target.sendId);
+    notify();
+    return;
+  }
   if (!note) return;
   note = null;
   notify();
@@ -129,8 +216,21 @@ export function useActiveCall(): ActiveCall | null {
   return useSyncExternalStore(watch, () => call, () => null);
 }
 
-export function useCallNote(): CallNote | null {
-  return useSyncExternalStore(watch, () => note, () => null);
+export function useCallNote(bot?: Bot): CallNote | null {
+  const current = useSyncExternalStore(watch, () => {
+    if (bot && call?.botId !== bot.id && note?.botId !== bot.id) {
+      for (const issue of deliveries.values()) {
+        if (issue.botId === bot.id && issue.threadId === bot.threadId) return issue;
+      }
+    }
+    return note;
+  }, () => null);
+  const landed = current?.sendId && current.notice?.kind === "unconfirmed" && bot?.messages.some(row =>
+    row.role === "user" && !row.placeholder && !row.queued && row.sendId === current.sendId);
+  useEffect(() => {
+    if (current && landed) dismissCallNote(current);
+  }, [current, landed]);
+  return landed ? null : current;
 }
 
 export function useCallChatShown(): boolean {

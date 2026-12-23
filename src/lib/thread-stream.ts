@@ -12,3 +12,15 @@ export function useLiveReply(row: Message | null, threadId: string): Message | n
   const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), sameLiveReply);
   return useMemo(() => (row && reply ? { ...row, text: reply.text, streamWhole: reply.whole } : null), [row, reply]);
 }
+
+/** Replies running side by side: one row per stream that has text, each row's id naming its stream. */
+export function useLiveReplies(rows: readonly Message[]): Message[] {
+  const replies = useStreamSelect(
+    (stream) => rows.map((row) => liveReply(stream, row.id)),
+    (a, b) => a.length === b.length && a.every((reply, i) => sameLiveReply(reply, b[i])),
+  );
+  return useMemo(() => rows.flatMap((row, i) => {
+    const reply = replies[i];
+    return reply ? [{ ...row, text: reply.text, streamWhole: reply.whole }] : [];
+  }), [rows, replies]);
+}

@@ -3,6 +3,7 @@
 // Each page() below is a fresh page load: new modules, same localStorage.
 import { afterEach, expect, it, vi } from "vitest";
 
+import { setRoomHolds } from "@/lib/drafts";
 import type { Bot, Group, Message } from "./store";
 
 const bot = {
@@ -54,7 +55,7 @@ async function page(answer: (post: Post) => Promise<Response>, conversations: { 
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots: conversations.bots ?? [bot], groups: conversations.groups ?? [group], computerControl: {} });
-    if (init?.method === "POST" && path.endsWith("/messages")) {
+    if (init?.method === "POST" && (path.endsWith("/messages") || path.endsWith("/send"))) {
       const post = { path, body: JSON.parse(String(init.body)) };
       posts.push(post);
       return answer(post);
@@ -96,6 +97,39 @@ const waiting = () => {
   return Object.values(all).flat().filter((send) => send.sending);
 };
 
+it.each([true, false])("settles a guest message after a reload with its original send id (accepted %s)", async (accepted) => {
+  const draftId = "joined:r9";
+  const threadId = "/api/joined/rooms/r9";
+  const text = "@Mina answer";
+  const send = { sendId: "guest-send-123456", text, replyToId: "e1", mentionIds: ["p2"] };
+  localStorage.setItem("omb-failed-sends", JSON.stringify({ [draftId]: [{
+    ...send, id: "held", threadId, requestText: text, sending: { room: { chipIds: [], fileIds: [] } },
+  }] }));
+  const back = await page(async () => Response.json({}, { status: accepted ? 200 : 503 }));
+  expect(back.posts).toEqual([{ path: threadId + "/send", body: send }]);
+  expect(waiting()).toEqual([]);
+  const later = await page(never);
+  const drafts = await import("@/lib/drafts");
+  expect(later.posts).toEqual([]);
+  expect(drafts.storedDraft(draftId)).toBe(accepted ? "" : text);
+  expect(drafts.replyDraft(threadId)).toBe(accepted ? undefined : "e1");
+  expect(drafts.mentionPicks(draftId)).toEqual(accepted ? undefined : ["p2"]);
+  expect(drafts.restoredSendId(draftId)).toBe(accepted ? undefined : send.sendId);
+});
+
+it.each([false, true])("never posts a guest message without its file on reload (uploaded %s)", async (uploaded) => {
+  const id = "joined:r9";
+  const fileIds = uploaded ? ["file"] : undefined;
+  localStorage.setItem("omb-failed-sends", JSON.stringify({ [id]: [{
+    id: "held", threadId: "/api/joined/rooms/r9", text: "notes", requestText: "notes",
+    sendId: "guest-send-123456", sending: { room: { chipIds: ["chip"], fileIds } },
+  }] }));
+  const back = await page(async () => Response.json({}));
+  expect(back.posts.map((post) => post.body.fileIds)).toEqual(uploaded ? [fileIds] : []);
+  expect((await import("@/lib/drafts")).storedDraft(id)).toBe(uploaded ? "" : "notes");
+  expect(waiting()).toEqual([]);
+});
+
 const sends = [
   {
     name: "bot chat",
@@ -111,15 +145,18 @@ const sends = [
   },
 ] as const;
 
+const attached = [{ path: "/pc/Downloads/page.html", name: "page.html" }];
+
 for (const send of sends) {
   it(`sends a ${send.name} message again once, with its sendId, when the page died before the PC answered`, async () => {
     const lost = await page(never);
-    await lost.act(async () => lost.store().dispatch({ ...send.action, onError: vi.fn() } as never));
+    await lost.act(async () => lost.store().dispatch({ ...send.action, keep: { ...send.action.keep, pasted: [[1, 4]], attached }, onError: vi.fn() } as never));
     expect(lost.posts).toHaveLength(1);
 
     const back = await page(receipt(send.threadId));
     await vi.waitFor(() => expect(back.posts).toHaveLength(1));
-    expect(back.posts[0]).toMatchObject({ path: send.path, body: { sendId: "s1", text: "hello", threadId: send.threadId } });
+    expect(back.posts[0]).toMatchObject({ path: send.path, body: { sendId: "s1", text: "hello", threadId: send.threadId, pasted: [[1, 4]] } });
+    if (send.name === "room") expect(back.posts[0]!.body.attached).toEqual(attached);
     await vi.waitFor(() => expect(waiting()).toEqual([]));
 
     const later = await page(receipt(send.threadId));
@@ -146,6 +183,53 @@ it("does not send again a message that reached the PC before the page died", asy
   await back.settle();
   expect(back.posts).toEqual([]);
   expect(waiting()).toEqual([]);
+});
+
+it.each([false, true])("keeps a closed room's held line across two opens (full storage: %s)", async full => {
+  const id = "group:g1:t-group";
+  const text = "pick apples";
+  setRoomHolds(localStorage, id, [{ text, requestText: text, sendId: "s1", threadId: group.threadId, revision: 3, attachments: [{ kind: "file", id: "f1", ...attached[0]!, size: 4 }] }]);
+  if (full) {
+    const store = localStorage;
+    const limit = store.getItem("omb-room-holds")!.length + "omb-room-holds".length + 20;
+    vi.stubGlobal("localStorage", {
+      getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
+      key: store.key.bind(store), get length() { return store.length; },
+      setItem(key: string, value: string) {
+        let size = key.length + value.length;
+        for (let i = 0; i < store.length; i++) {
+          const other = store.key(i)!;
+          if (other !== key) size += other.length + store.getItem(other)!.length;
+        }
+        if (size > limit) throw new DOMException("full", "QuotaExceededError");
+        store.setItem(key, value);
+      },
+    });
+  }
+  for (const first of [true, false]) {
+    const live = await page(receipt(group.threadId));
+    const drafts = await import("@/lib/drafts");
+    expect(live.posts.map(post => post.body.text)).toEqual(first && !full ? [text] : []);
+    expect(live.posts.map(post => post.body.attached)).toEqual(first && !full ? [attached] : []);
+    expect(drafts.storedDraft(id)).toBe(full ? text : "");
+    expect(drafts.getRoomHolds(localStorage, id)).toEqual([]);
+    expect(drafts.failedComposerSends(id)).toEqual([]);
+    expect(drafts.unconfirmedSends()).toEqual([]);
+  }
+});
+
+it("does not send twice if storage refuses to remove the room hold", async () => {
+  const id = "group:g1:t-group";
+  setRoomHolds(localStorage, id, [{ text: "hello", requestText: "hello", sendId: "s1", threadId: group.threadId, revision: 1, attachments: [] }]);
+  const { takeClosedRoomHold } = await import("@/lib/drafts");
+  const store = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), setItem() { throw new Error("blocked"); },
+  });
+  expect(takeClosedRoomHold(id)).toBeUndefined();
+  vi.unstubAllGlobals();
+  const next = await page(receipt(group.threadId));
+  expect(next.posts.map(post => post.body.sendId)).toEqual(["s1"]);
 });
 
 it("sends a closed room's held line once on load, so a refusal leaves one copy to recover", async () => {

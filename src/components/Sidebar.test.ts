@@ -386,7 +386,7 @@ describe("Sidebar priority ordering", () => {
       expect(host.querySelector('[data-sidebar-section-id="section:Other"]')?.textContent).toContain("other");
       expect(host.querySelector('[data-sidebar-section-id="section:Other"]')?.textContent).not.toContain("both");
 
-      await choose("regular", "Pin");
+      await choose("regular", "Pin to top");
       expect(rowIds()).toEqual(["chief", "both", "regular", "pinned", "other"]);
       expect(host.querySelector('[data-sidebar-priority-tier="pinned"]')?.textContent).toContain("regular");
 
@@ -474,11 +474,11 @@ describe("Sidebar priority ordering", () => {
         lastEventId: "",
       }));
       await vi.waitFor(() => expect(rowIds()).toEqual(["pinned-one", "pinned-two", "regular"]));
-      await act(async () => fire(rows()[0]!, "dragstart"));
-      await act(async () => fire(rows()[2]!, "dragover"));
+      await act(async () => fire(rows()[2]!, "dragstart"));
+      await act(async () => fire(rows()[0]!, "dragover"));
       expect(dropMarker()).toBeNull();
-      await act(async () => fire(rows()[2]!, "drop"));
-      await act(async () => fire(rows()[0]!, "dragend"));
+      await act(async () => fire(rows()[0]!, "drop"));
+      await act(async () => fire(rows()[2]!, "dragend"));
       expect(rowIds()).toEqual(["pinned-one", "pinned-two", "regular"]);
 
       await act(async () => fire(rows()[0]!, "dragstart"));

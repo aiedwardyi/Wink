@@ -248,12 +248,12 @@ describe("AA refresh integration", () => {
           const parsed = new URL(url);
           if (parsed.hostname === "artificialanalysis.ai") {
             const pages = {
-              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.0.2",
+              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.1",
               "terminalbench-4-1": "Terminal-Bench 4.1 Benchmark",
               "frontiercode-2-0": "FrontierCode-AA 2.0 Benchmark",
               "gdpval-aa": "GDPval-AA v2.1 Benchmark",
             };
-            const row = { slug: "claude-opus-5-5-high", release: { slug: "claude-opus-5-5" }, effort: { slug: "high" },
+            const row = { slug: "claude-opus-5-6-high", release: { slug: "claude-opus-5-6" }, effort: { slug: "high" },
               score: 0.45, costPerTask: { cost: { total: 2 } }, evalCost: { total: 132 } };
             for (const [slug, title] of Object.entries(pages)) {
               if (parsed.pathname === "/evaluations/" + slug) return { status: 200, text: async () => "<title>" + title + " | Artificial Analysis</title>66 tasks, 132 tasks, 220 tasks" };
@@ -288,16 +288,16 @@ describe("AA refresh integration", () => {
       assert(webdev.rows.some((row) => row.model === "gpt-6.1-terra" && row.score_date && row.value === 1672.6547058209349));
       assert(!run.stdout.includes("lmarena-webdev:"));
       const design = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/rams-index.json")));
-      assert.equal(design.rows.length, 17);
+      assert.equal(design.rows.length, 16);
       assert(design.rows.every((row) => row.cost_per_task > 0 && row.interval));
       const legal = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/vals-legal-research.json")));
       const legalBefore = JSON.parse(readFileSync(join(root, "shared/model-index-sources/vals-legal-research.json")));
       for (const row of legalBefore.rows) assert(legal.rows.some((next) => next.model === row.model && next.effort === row.effort && next.value === row.value && next.cost_per_task === row.cost_per_task));
       const intelligence = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/aa-intelligence-index.json")));
-      assert.equal(intelligence.rows.length, 3);
+      assert.deepEqual(intelligence.rows.map((row) => row.model), ["gpt-6.1-sol"]);
       assert.match(run.stdout, /needs hand check: cost:/);
       assert(intelligence.rows.every((row) => row.source_url.startsWith("https://artificialanalysis.ai/models/")));
-      assert.match(readFileSync(join(dir, "shared/model-index-data.ts"), "utf8"), /score: 62.9/);
+      assert.match(readFileSync(join(dir, "shared/model-index-data.ts"), "utf8"), /score: 87.2/);
       const skipped = spawnSync(process.execPath, ["--import", stub.href, script], { windowsHide: true, encoding: "utf8", env });
       assert.equal(skipped.status, 0, skipped.stderr + skipped.stdout);
       assert.match(skipped.stdout, /AA: skipped/);

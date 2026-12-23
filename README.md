@@ -162,7 +162,7 @@ Claude's installer may say `.local\bin` is not in your PATH. Wink works without 
 - Usage stats are anonymous and never include chats, files or names. On by default; **Settings > General** turns them off. GlitchTip error reports are off by default.
 - Listens on this PC only, behind a per-launch token.
 - Engine logins stay in each CLI's own store.
-- New bots start in **Auto**: every tool request in a turn you start is approved, destructive ones included. On this PC's own screen, destructive or secret-reading actions still ask. On a schedule or a wake, Auto can approve destructive commands, including deletions outside the project folder. In the [latest release](https://github.com/aiedwardyi/Wink/releases/latest), Auto skips desktop control on unattended turns. On webhook runs, it also skips requests it can't read in full and deletions it detects outside the project folder.
+- New bots start in **Auto**: every tool request is approved, destructive ones included, also in a turn nobody started (a schedule or a wake). There Auto skips only control of this PC's own screen and, in a webhook run, requests it can't read in full and deletes it detects outside the project folder. On this PC's own screen, destructive or secret-reading actions still ask. A turn started by a team report from outside your own PCs can only read.
 - Workers run with their CLI's permission prompts off: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, `muse --yolo`, `grok --always-approve`, `agy --dangerously-skip-permissions`.
 
 <details>
@@ -177,8 +177,8 @@ This is everything Wink listens on, sends and stores, usage stats included.
 
 **Sends with no setup**
 
-- Anonymous usage stats, while they're on (on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address but doesn't write it down, and keeps stats for 90 days.
-- Update checks to GitHub Releases (`aiedwardyi/orbit-releases`) 15 s after launch, then hourly. The stock updater adds a random per-install ID header (`x-user-staging-id`) for staged rollouts. Downloads start only when you press the button and are checked against the release's sha512 hash. The Windows build isn't code-signed yet.
+- Anonymous usage stats, while they're on (on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Stats also include how each session started, selected button presses in order, seconds since session start, attempt counts and outcomes, window and app closes, and the last step when setup closes. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address, keeps the install's country but not the address, and keeps stats for 90 days.
+- Update checks to GitHub Releases (`aiedwardyi/orbit-releases`) 15 s after launch, then every 10 minutes. The stock updater adds a random per-install ID header (`x-user-staging-id`) for staged rollouts. Wink downloads an update by itself, checks it against the release's sha512 hash, and installs it when you press the button or, on a Mac, when you quit. The Windows build isn't code-signed yet.
 - Your engine CLIs, which Wink starts to list models and check sign-in at launch, on refocus and in the model picker. Each talks to its own vendor with your login and keeps its own telemetry settings.
 - `tailscale serve --bg --https=443` at launch when Tailscale is installed and logged in, so your phone can reach Wink over your tailnet. Tailnet only, never Funnel, and the API still needs the phone link's sign-in key. The rule stays after Wink quits. `ORBIT_REMOTE_AUTO=0` turns it off.
 - Wink asks your Claude Code CLI to read Anthropic's usage API with your login every 30 seconds while a usage view is open, when a bot starts a worker or waits out a usage limit, and on Refresh. If that login expired, the CLI renews it and rewrites `~/.claude/.credentials.json`.
@@ -247,10 +247,10 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
-To build from the same source as your installer, use its release tag. This example uses `v1.0.348`.
+To build from the same source as your installer, use its release tag. This example uses `v1.0.352`.
 
 ```powershell
-git clone --branch v1.0.348 --single-branch https://github.com/aiedwardyi/Wink.git
+git clone --branch v1.0.352 --single-branch https://github.com/aiedwardyi/Wink.git
 cd Wink
 pnpm install --frozen-lockfile
 pnpm dev:desktop    # the desktop app
@@ -304,7 +304,7 @@ Its first codebase came from [OpenMausBot](https://github.com/milind-soni/OpenMa
 
 The cross-model picker uses [Ghostex](https://github.com/maddada/Ghostex) by Mohamad Yahia (MIT) as its design source.
 
-Parts of the one-to-one chat are built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
+Parts of the engine drivers and the chat are adapted from [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
 ## License
 

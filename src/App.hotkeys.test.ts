@@ -11,13 +11,16 @@ import {
   DRAWER_BUTTON_LEFT,
   DRAWER_BUTTON_RIGHT,
   DRAWER_HEADER_LEFT,
+  DRAWER_HEADER_MIDDLE_LEFT,
+  DRAWER_HEADER_MIDDLE_RIGHT,
   DRAWER_HEADER_RIGHT,
+  DRAWER_PANEL_HEADER,
 } from "@/lib/drawer-button";
 import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import { PHONE_HEADER_MENU_GAP, PHONE_MENU_BUTTON_PX } from "@/lib/phone-header";
 import { closeShow } from "@/lib/show-pane";
 import { CHAT_MIN_WIDTH } from "@/lib/sidebar-preferences";
-import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKIN_IDS, nextSkin, type SkinId } from "@/lib/skins";
+import { LIGHT_SKIN_IDS, OFFERED_SKINS, nextSkin, type SkinId } from "@/lib/skins";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
@@ -32,6 +35,10 @@ const HEADERS = [
   "TeamRoomView.tsx",
   "TerminalWorkspace.tsx",
 ];
+/** What every platform but the Mac app sees. */
+const elsewhere = (classes: string) => classes.split(" ").filter((name) => !name.startsWith("mac:")).join(" ");
+/** The classes a narrow Mac window adds, without their prefixes. */
+const narrowMac = (classes: string) => classes.split(" ").filter((name) => name.startsWith("mac:")).join(" ").replaceAll("mac:", "");
 /** A Tailwind spacing class in px (one step is 4px), e.g. "max-md:pl-13" is 52 and "-right-1" is -4. */
 const spacing = (classes: string, name: string) => {
   const match = new RegExp(String.raw`(?:^|\s)(-?)(?:max-md:)?${name}-(\d+(?:\.\d+)?)(?:\s|$)`).exec(classes);
@@ -51,7 +58,7 @@ describe("phone drawer menu button", () => {
     // The scene CSS picks the line color by this side.
     expect(button).toContain('data-side={sidebarOnRight ? "right" : "left"}');
     // Both sides share one inset and one top, so neither can drift from the header row.
-    expect(DRAWER_BUTTON_LEFT).toBe(DRAWER_BUTTON_RIGHT.replace("right-3.5", "left-3.5"));
+    expect(elsewhere(DRAWER_BUTTON_LEFT)).toBe(DRAWER_BUTTON_RIGHT.replace("right-3.5", "left-3.5"));
     expect(DRAWER_BUTTON_LEFT).toContain("top-[15px]");
   });
 
@@ -82,12 +89,57 @@ describe("phone drawer menu button", () => {
   });
 
   it("centers on the same leading row every page header reserves", () => {
-    expect(DRAWER_HEADER_LEFT).toBe(DRAWER_HEADER_RIGHT.replace("pr-", "pl-"));
+    expect(elsewhere(DRAWER_HEADER_LEFT)).toBe(elsewhere(DRAWER_HEADER_RIGHT).replace("pr-", "pl-"));
     // 30px button centered on the row: 15 + 15 + 30 = 60.
     expect(DRAWER_HEADER_LEFT).toContain("max-md:min-h-[60px]");
     for (const header of HEADERS) {
       const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "components", header), "utf8");
       expect(source, header).toContain("sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT");
+    }
+  });
+
+  it("clears the three Mac window buttons, and the headers clear both", () => {
+    // 16px in, three 14px buttons with 6px between them.
+    const macButtonsEnd = 16 + 3 * 14 + 2 * 6;
+    const menu = spacing(narrowMac(DRAWER_BUTTON_LEFT), "left");
+    expect(menu).toBeGreaterThan(macButtonsEnd);
+    expect(narrowMac(DRAWER_BUTTON_RIGHT)).toBe("");
+    const menuReach = menu + 30 - spacing(DRAWER_BADGE, "right");
+    expect(spacing(narrowMac(DRAWER_HEADER_LEFT), "pl")).toBeGreaterThanOrEqual(menuReach + PHONE_HEADER_MENU_GAP);
+    expect(spacing(narrowMac(DRAWER_HEADER_RIGHT), "pl")).toBeGreaterThan(macButtonsEnd);
+    // At every width: a bot list on the right leaves the corner to the page.
+    expect(DRAWER_HEADER_RIGHT).toMatch(/(?:^|\s)mac:pl-/);
+    for (const middle of [DRAWER_HEADER_MIDDLE_LEFT, DRAWER_HEADER_MIDDLE_RIGHT]) {
+      expect(spacing(elsewhere(middle), "pl")).toBe(spacing(elsewhere(middle), "pr"));
+      expect(spacing(narrowMac(middle), "pl")).toBe(spacing(narrowMac(middle), "pr"));
+    }
+  });
+
+  it("clears the three Mac window buttons at the head of a side panel that fills the window", () => {
+    expect(spacing(narrowMac(DRAWER_PANEL_HEADER), "pl")).toBe(spacing(narrowMac(DRAWER_HEADER_RIGHT), "pl"));
+    const dir = dirname(fileURLToPath(import.meta.url));
+    for (const panel of ["SettingsPanel.tsx", "RoomDetailsPanel.tsx"]) {
+      expect(readFileSync(join(dir, "components", panel), "utf8"), panel).toContain("max-md:pr-0\", DRAWER_PANEL_HEADER)");
+    }
+    expect(readFileSync(join(dir, "components", "ShowPane.tsx"), "utf8")).toContain('className="show-pane-head orbit-page-header"');
+    expect(readFileSync(join(dir, "styles.css"), "utf8")).toMatch(/"darwin"\] \.show-pane-head \{\s+padding-left: 80px;/);
+  });
+
+  it("lets a narrow Mac window be moved by the header, with its buttons and what covers it left alone", () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(dir, "styles.css"), "utf8").replaceAll("\r\n", "\n");
+    const rules = css.slice(css.indexOf("@media (width < 48rem) {\n  html[data-orbit-caption=\"darwin\"]"), css.indexOf(".orbit-mark-rings {"));
+    expect(rules).toContain("-webkit-app-region: drag;");
+    for (const header of [DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT]) expect(header.split(" ")).toContain("orbit-page-header");
+    expect(rules).toContain(".orbit-page-header :is(a, button, input, [role], [tabindex])");
+    expect(rules).toContain(':not(:has([aria-modal="true"], [data-phone-menu][aria-expanded="true"]))');
+    // the button's own spot is cut out of the drag strip by the box that holds it
+    expect(rules).toContain("[data-menu-shell]:has(> [data-phone-menu])::after");
+    expect(app).toMatch(/data-menu-shell="">\s+\{phoneMenu\(\)\}/);
+    for (const [, selector] of rules.matchAll(/^ {2}(html.*) \{$/gm)) expect(selector).toContain('[data-orbit-caption="darwin"]');
+    expect(readFileSync(join(dir, "main.tsx"), "utf8")).toContain('platform === "win32" || platform === "darwin"');
+    for (const call of ["CallView.tsx", "GroupCallView.tsx"]) {
+      expect(readFileSync(join(dir, "components", call), "utf8"), call).toContain('<div data-call-cover="" className="absolute inset-0');
     }
   });
 
@@ -173,12 +225,12 @@ describe("settings section shortcuts", () => {
 
 describe("worker list shortcut", () => {
   // A tab behind the open one stays mounted with data-kept.
-  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
+  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept]), [data-people-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
   const panel = () => document.body.querySelector<HTMLElement>("aside[data-verify-watch]:not([data-closing])");
   const terminalTab = () => document.body.querySelector<HTMLElement>('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
-  const paneList = () => vi.waitFor(() => {
-    const list = document.body.querySelector<HTMLElement>("[data-side-panel]:not([data-closing]) [data-worker-list]");
-    if (!list) throw new Error("no workers list in the side pane");
+  const paneList = (group = false) => vi.waitFor(() => {
+    const list = document.body.querySelector<HTMLElement>(`[data-side-panel]:not([data-closing]) ${group ? "[data-people-list]" : "[data-worker-list]"}`);
+    if (!list) throw new Error(`no ${group ? "members" : "workers"} list in the side pane`);
     return list;
   });
   const mount = async (group = false, phone = false, workers = true) => {
@@ -221,9 +273,12 @@ describe("worker list shortcut", () => {
       expect(button.getAttribute("aria-pressed")).toBe("false");
       expect((await press()).defaultPrevented).toBe(true);
       expect(button.getAttribute("aria-pressed")).toBe("true");
-      const list = await paneList();
-      expect(list.textContent).toContain(group ? "Team's workers" : "Scout's workers");
-      expect(document.body.querySelector('[data-side-panel] [role="tab"][aria-selected="true"]')?.textContent).toBe("Workers");
+      const list = await paneList(group);
+      if (group) {
+        expect(list.textContent).toContain("Team");
+        expect(list.querySelector("[data-member-worker]")?.textContent).toContain("WORK");
+      } else expect(list.textContent).toContain("Scout's workers");
+      expect(document.body.querySelector('[data-side-panel] [role="tab"][aria-selected="true"]')?.textContent).toBe(group ? "Members" : "Workers");
       await press();
       expect((openLists()[0] ?? null)).toBeNull();
     } finally {
@@ -249,7 +304,9 @@ describe("worker list shortcut", () => {
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Side pane");
       expect((await press()).defaultPrevented).toBe(true);
-      expect((await paneList()).textContent).toContain("No bots working in Team right now.");
+      const list = await paneList(true);
+      expect(list.textContent).toContain("Team");
+      expect(list.querySelectorAll("[data-member-worker]")).toHaveLength(0);
     } finally {
       await unmount();
     }
@@ -328,7 +385,8 @@ describe("worker list shortcut", () => {
   const rule = (file: string, selector: string) => { const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)?.[1] ?? ""; };
   const dock = (expr: string, box: number, saved?: number) => {
     const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
-    return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
+    const snap = (_: string, px: number, step: number) => Math.floor(px / step) * step;
+    return Math.round(new Function("clamp", "max", "min", "round", "down", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min, snap, "down"));
   };
 
   it("keeps the side pane's dock max on the chat's minimum, as its edge does", () => {
@@ -482,7 +540,7 @@ describe("theme cycle shortcut", () => {
   });
 
   it("falls back to the first skin for an unknown id", () => {
-    expect(nextSkin("gone" as SkinId)).toBe(SKIN_IDS[0]);
+    expect(nextSkin("gone" as SkinId)).toBe(order[0]);
   });
 
   it("binds Alt+Shift+T to cycling the skin and ignores repeat or IME composition", () => {
@@ -848,5 +906,95 @@ describe("model picker owns Alt+T", () => {
     } finally {
       await unmount();
     }
+  });
+});
+
+describe("Option characters on a Mac", () => {
+  const mount = async (platform: string) => {
+    localStorage.setItem("omb-onboarding-done", "true");
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
+      bots: [{ id: "b1", threadId: "t1", name: "Scout", messages: [], modelSelection: { instanceId: "inst", model: "m" } }],
+      groups: [],
+      selectedId: "b1",
+    }));
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    const terminal = document.body.appendChild(document.createElement("div"));
+    terminal.className = "xterm";
+    const boxes = {
+      chat: document.body.appendChild(document.createElement("textarea")),
+      search: document.body.appendChild(document.createElement("input")),
+      terminal: terminal.appendChild(document.createElement("textarea")),
+      menu: document.body.appendChild(document.createElement("button")),
+    };
+    return {
+      /** Whether the focused box still gets the key. */
+      types: async (box: keyof typeof boxes, code: string, key: string, init: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent("keydown", { code, key, altKey: true, bubbles: true, cancelable: true, ...init });
+        let reached = false;
+        const onKey = () => { reached = true; };
+        boxes[box].addEventListener("keydown", onKey);
+        await act(async () => { boxes[box].focus(); boxes[box].dispatchEvent(event); });
+        boxes[box].removeEventListener("keydown", onKey);
+        return reached && !event.defaultPrevented;
+      },
+      unmount: async () => {
+        await act(async () => { root.unmount(); closeShow(); });
+        host.remove();
+        terminal.remove();
+        for (const box of Object.values(boxes)) box.remove();
+        document.documentElement.removeAttribute("data-skin");
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        localStorage.clear();
+      },
+    };
+  };
+  const KEYS: [layout: string, code: string, key: string, init?: KeyboardEventInit][] = [
+    ["German", "KeyL", "@"], ["German", "Digit5", "["], ["German", "Digit6", "]"], ["German", "Digit7", "|"], ["German", "Digit8", "{"], ["German", "Digit9", "}"],
+    ["Swiss", "KeyG", "@"], ["Swiss", "Digit3", "#"], ["Swiss", "Digit5", "["], ["Swiss", "Digit7", "|"],
+    ["Spanish", "Digit1", "|"], ["Spanish", "Digit2", "@"], ["Spanish", "Digit3", "#"],
+    ["Nordic", "Digit2", "@"], ["Nordic", "Digit8", "["], ["Nordic", "Digit9", "]"],
+    ["UK", "Digit3", "#"],
+    ["Polish", "KeyC", "ć"], ["Polish", "KeyL", "ł"], ["UK", "KeyT", "Ê", { shiftKey: true }],
+  ];
+
+  it.each(["chat", "search", "terminal"] as const)("reach the %s box on every layout", async (box) => {
+    const f = await mount("MacIntel");
+    try {
+      const swallowed: string[] = [];
+      for (const [layout, code, key, init] of KEYS) if (!await f.types(box, code, key, init)) swallowed.push(`${layout} ${key}`);
+      expect(swallowed).toEqual([]);
+    } finally { await f.unmount(); }
+  });
+
+  it.each([
+    ["US", "chat", ["™", "ç", "Dead", "†"]], ["US", "search", ["™", "ç", "Dead", "†"]], ["Korean", "chat", ["2", "c", "u", "t"]],
+  ] as const)("stay shortcuts on a %s keyboard in the %s box", async (_layout, box, keys) => {
+    const f = await mount("MacIntel");
+    try {
+      for (const [i, code] of ["Digit2", "KeyC", "KeyU", "KeyT"].entries()) expect(await f.types(box, code, keys[i]!), code).toBe(false);
+    } finally { await f.unmount(); }
+  });
+
+  it("stay shortcuts outside a text box, and Control+number works in one", async () => {
+    const f = await mount("MacIntel");
+    try {
+      for (const [code, key] of [["Digit2", "@"], ["KeyC", "ç"], ["KeyU", "Dead"], ["KeyT", "†"]] as const) expect(await f.types("menu", code, key), code).toBe(false);
+      expect(await f.types("chat", "Digit1", "1", { altKey: false, ctrlKey: true })).toBe(false);
+    } finally { await f.unmount(); }
+  });
+
+  it("leave Alt shortcuts and AltGr as they are on Windows", async () => {
+    const f = await mount("Win32");
+    try {
+      for (const [code, key] of [["KeyC", "c"], ["KeyT", "t"]] as const) expect(await f.types("chat", code, key), code).toBe(false);
+      for (const [code, key] of [["Digit2", "@"], ["KeyT", "ŧ"], ["Digit8", "["]] as const) expect(await f.types("chat", code, key, { ctrlKey: true }), key).toBe(true);
+    } finally { await f.unmount(); }
   });
 });

@@ -116,6 +116,24 @@ describe("ComposerAttachments media previews", () => {
     host.remove();
   });
 
+  it("shows a picked picture the browser can't draw as a plain file chip with its name", async () => {
+    const photo = new File([new Uint8Array(3)], "IMG_0001.HEIC", { type: "image/heic" });
+    for (const path of ["C:/w/IMG_0001.HEIC", ""]) {
+      const { attachments } = await intakeFiles([photo], { allowImages: true, getPath: () => path, t: (key) => key });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      await act(async () =>
+        root.render(createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {} })),
+      );
+      await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
+      expect(host.querySelector("img")).toBeNull();
+      expect(host.textContent).toContain("IMG_0001.HEIC");
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("shows a pending picture as a bare thumb and a file as icon and name, with no size or kind tag", async () => {
     const shot = new File([new Uint8Array(44_646)], "shot.png", { type: "image/png" });
     const notes = new File(["x".repeat(2048)], "notes.pdf", { type: "application/pdf" });

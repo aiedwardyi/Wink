@@ -80,7 +80,7 @@ describe("delegated ask-back", () => {
     const admit = source.match(/new PaneWakeScheduler\(\{[\s\S]+?\n  admit: (.+),\n/)![1];
     const pending = source.match(/\nfunction paneNotesPending\([\s\S]+?\n}\n/)![0];
     const javascript = ts.transpileModule(`${pending}\nconst enabled = ${enabled};\nconst admit = ${admit};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    const scope = { ...paneWake, ...mail, paneNotesSinceLastUserTurn, store, commsBus: bus };
+    const scope = { ...paneWake, ...mail, paneNotesSinceLastUserTurn, store, commsBus: bus, joinedRoomThreads: new Set() };
     const prod = new Function(...Object.keys(scope), `${javascript}\nreturn { enabled, admit, paneNotesPending };`)(...Object.values(scope));
     scheduler = new PaneWakeScheduler({
       enabled: prod.enabled,

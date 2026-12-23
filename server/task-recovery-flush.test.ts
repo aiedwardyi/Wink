@@ -205,7 +205,7 @@ describe("normal-reopen shutdown stamps", () => {
         { id: "dismissed", busy: false, threadId: "dismissed-thread" },
         { id: "stopped", busy: false, threadId: "stopped-thread" },
         { id: "busy", busy: true, threadId: "busy-thread", activeThreadId: "busy-thread" },
-        { id: "speaker", busy: true, threadId: "speaker-dm" },
+        { id: "speaker", busy: true, threadId: "speaker-dm", activeThreadId: "speaker-dm" },
         { id: "routine", busy: true, threadId: "viewed-thread", activeThreadId: "viewed-thread" },
       ],
       groups: [
@@ -216,6 +216,7 @@ describe("normal-reopen shutdown stamps", () => {
       packetFor: (threadId) => packets[threadId] ?? null,
     })).toEqual([
       { threadId: "busy-thread", botId: "busy", reason: "shutdown" },
+      { threadId: "speaker-dm", botId: "speaker", reason: "shutdown" },
       { threadId: "routine-thread", botId: "routine", reason: "shutdown" },
       { threadId: "room-busy", botId: "speaker", reason: "shutdown" },
       { threadId: "idle-thread", botId: "idle", reason: "shutdown" },
@@ -266,10 +267,8 @@ describe("normal-reopen shutdown stamps", () => {
     expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\], [^\n]*\);\n {2}store\.flushSaves\(\);/);
   });
 
-  it("waits for the done log before quitting", () => {
-    const shutdown = indexSource.slice(indexSource.lastIndexOf("hostShutdown =")).replace(/\s+/g, " ");
-    expect(shutdown).toContain("const flushed = flushDoneLogAfter(registry.disposeAll());");
-    expect(shutdown).toContain("void (t3 ? Promise.allSettled([flushed, t3.close()]) : flushed).finally(() => { store.flushSaves(); process.exit(0);");
+  it("waits for the done log and the post looks before quitting", () => {
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => roomFixes\?\.looksSaved\(\)\)\.finally\(\(\) => endLinkCopies\(\(\) => store\.flushSaves\(\)\)\)\.finally\(\(\) => \{\n\s*closeMessageDb\(\);\n\s*process\.exit\(0\);/);
   });
 });
 
@@ -314,7 +313,8 @@ describe("unsettled request", () => {
     expect(indexSource).toContain('(opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || ""');
     expect(indexSource).toContain("{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }");
     expect(indexSource).toContain('taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord,');
-    expect(indexSource).toContain('{ recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }');
+    expect(indexSource).toContain('{ recovering: recovering || Boolean(continuation), latestUserText: ownerHandoff ? "" : recoveryLatestUserText,');
+    expect(indexSource).toContain('unsettledRequest: continuation && ownerHandoff ? "" : unsettled, allAsks: statusTurn }');
   });
 });
 
@@ -408,17 +408,17 @@ describe("turn completion disposition after stop", () => {
   });
 
   it("drops the task's cursors and seed when a rewound turn dispatches, not only the bot mirror", () => {
-    expect(indexSource).toContain("if (rewound) store.clearResumeCursors(bot.id, threadId);");
-    expect(indexSource).toContain("if (rewound) store.patchBot(bot.id, { rewound: false });");
+    expect(indexSource).toContain("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);");
+    expect(indexSource).toContain("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });");
     expect(indexSource).not.toContain("{ rewound: false, resumeCursors: {} }");
   });
 
   it("clears a rewound turn's cursors before the send, so a session announced during dispatch survives", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
-    const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
-    const clear = indexSource.indexOf("if (rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
-    const spent = indexSource.indexOf("if (rewound) store.patchBot(bot.id, { rewound: false });", claimed);
+    const send = indexSource.indexOf("return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);", dispatch);
+    const clear = indexSource.indexOf("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
+    const spent = indexSource.indexOf("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });", claimed);
     expect(dispatch).toBeGreaterThan(claimed);
     expect(send).toBeGreaterThan(dispatch);
     expect(clear).toBeGreaterThan(claimed);
@@ -444,21 +444,19 @@ describe("turn completion disposition after stop", () => {
 
   it("stages the send's record before dispatch and settles it when the dispatch ends", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
-    const staged = indexSource.indexOf("const stagedPacket = stageTaskInstruction(", claimed);
+    const staged = indexSource.indexOf("stagedPacket = persistTaskPacket(packet, { staged: true });", claimed);
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
     const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
     expect(staged).toBeLessThan(dispatch);
-    const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
+    const send = indexSource.indexOf("return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);", dispatch);
     expect(send).toBeGreaterThan(dispatch);
     expect(settle).toBeGreaterThan(send);
-    const lifecycle = readFileSync(new URL("./t3/lifecycle.ts", import.meta.url), "utf8");
-    expect(indexSource.slice(staged, dispatch)).toContain("opts, persistTaskPacket);");
-    expect(lifecycle.match(/return persist\(.*\{ staged: true \}\);/g)).toHaveLength(1);
+    expect(indexSource.split("{ staged: true")).toHaveLength(2);
   });
 
   it("settles the staged record on every early return before the dispatch", () => {
-    const staged = indexSource.indexOf("const stagedPacket = stageTaskInstruction(");
+    const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });");
     const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(turnKey);", staged));
     const exits = early.split("logSummaryWait();").slice(1);
     expect(exits).toHaveLength(6);
@@ -468,15 +466,12 @@ describe("turn completion disposition after stop", () => {
   it("keeps a routine turn fired in a chat out of that chat's recovery and completion", () => {
     expect(indexSource).toContain("const routineTurn = Boolean(opts?.cardContinuation && opts?.automationSource);");
     expect(indexSource).toContain("const recovering = !routineTurn && isRecoveringPacket(priorTaskPacket);");
-    expect(indexSource).toMatch(/if \(routineTurn\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
+    expect(indexSource).toMatch(/if \(routineTurn && !routineOwnsTask\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
     const completions = [...indexSource.matchAll(/persistTaskPacket\(recordTaskCompletion\(packet/g)];
-    const guards = completions.map(({ index }) => indexSource.slice(index - 300, index));
-    const resumed = guards.filter(guard => guard.includes("onTaskResumed(answer)"));
-    expect(resumed).toHaveLength(1);
-    expect(resumed[0]).toContain("packet.updatedAt !== interrupted?.updatedAt || packet.flushReason !== interrupted.flushReason");
-    const ordinary = guards.filter(guard => !guard.includes("onTaskResumed(answer)"));
-    expect(ordinary).toHaveLength(3);
-    for (const guard of ordinary) expect(guard).toContain("routineTurnThreads.has(");
+    expect(completions).toHaveLength(3);
+    for (const completion of completions) {
+      expect(indexSource.slice(completion.index - 300, completion.index)).toContain("routineTurnThreads.has(");
+    }
   });
 
   it("binds each turn seed to its dispatch so a stopped turn cannot drop or consume its replacement's", () => {

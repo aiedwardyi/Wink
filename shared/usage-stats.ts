@@ -29,11 +29,11 @@ export const SKINS = [
   "wink", "wink-cyber", "wink-violet", "wink-black", "wink-day", "midnight", "atelier", "foundry", "lagoon", "ledger",
   "catppuccin-frappe", "tokyo-night", "vesper", "onyx", "peach", "coral", "dracula", "cobalt", "gruvbox", "kanagawa",
   "hurtado", "rose-pine", "nord", "github-dimmed", "tui", "tui-black", "tui-amber", "tui-ice", "tui-slate", "tui-smoke",
-  "terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal", "vscode-dark", "studio-gray", "steel-gray",
+  "terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal", "vscode-dark", "studio-gray", "steel-gray",
   "claude", "precision", "precision-arcade", "precision-arcade-light", "mono-hud", "servo-gray", "notebook", "messenger", "astra", "community", "community-light", "code-review", "blueprint",
   "blueprint-gray", "blueprint-charcoal", "instrument", "matte", "carbon", "pewter", "pewter-dusk", "pewter-night", "coal", "folio",
   "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "lagoon-night", "snow", "snow-night", "neon-grid",
-  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "astra-dark",
+  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "astra-dark", "event-horizon", "sky-palace",
   "other",
 ] as const;
 // The queue and upload schema still accept effort values from older builds.
@@ -103,6 +103,15 @@ const has = (list: readonly string[], value: string) => list.includes(value);
 
 const event = <N extends string, S extends z.ZodRawShape>(name: N, shape: S) => z.strictObject({ e: z.literal(name), h, ...shape });
 
+const onboardStep = z.enum(["welcome", "engine", "commands", "installing", "signin", "ready", "finish"]);
+// Older relays reject extra keys on known events. Only new rows carry the session clock.
+const position = { c: client, t: count(604_800), seq: count(1_000_000, 1) };
+const actions = [
+  "send", "retry", "stop", "question-answer", "install-tile", "engine-install", "engine-signin",
+  "setup-continue", "setup-back", "setup-skip", "model-picker-open", "usage-open", "clean-up",
+  "update-install", "update-later", "import-memory-add",
+] as const;
+
 export const statsEventSchema = z.discriminatedUnion("e", [
   event("state", {
     pc: z.strictObject({ cores: count(64, 1), ramGb: z.literal(RAM_STEPS), scale: z.literal(SCALE_STEPS), screens: count(3, 1) }),
@@ -127,7 +136,7 @@ export const statsEventSchema = z.discriminatedUnion("e", [
     c: client, label: z.enum(["open", "notification", "warm", "resume"]),
     fcpMs: ms.optional(), mountMs: ms.optional(), helloMs: ms.optional(), chatMs: ms.optional(), cached: flag.optional(),
   }),
-  event("onboard", { step: z.enum(["welcome", "engine", "commands", "installing", "signin", "ready", "finish"]), ms, engine: engine.optional() }),
+  event("onboard", { step: onboardStep, ms, engine: engine.optional() }),
   event("first_reply", { msStart: ms.optional(), msFinish: ms.optional(), engine, model, tries: count(9, 1) }),
   event("turn", {
     c: z.enum(["desktop", "phone", "browser", "voice", "system"]), surface, engine, model, effort, ok: flag,
@@ -177,12 +186,18 @@ export const statsEventSchema = z.discriminatedUnion("e", [
     c: client.optional(), where: z.enum(["ui", "server", "engine", "stream"]), ms: z.literal(STALL_STEPS), engine: engine.optional(), surface: surface.optional(),
   }),
   event("update", { phase: z.enum(["offered", "clicked", "installed", "failed"]), from: version.optional(), to: version.optional(), ms: ms.optional() }),
+  event("action", { ...position, name: z.enum(actions), outcome: z.enum(["ok", "error", "cancelled", "none"]), attempt: count(9, 1) }),
+  event("session", { ...position, t: z.literal(0), seq: z.literal(1), source: z.enum(["user", "autostart", "update-restart", "background"]) }),
+  event("exit", {
+    ...position, what: z.enum(["app-close", "window-close", "onboard-exit"]),
+    reason: z.enum(["quit", "update", "clean"]).optional(), step: onboardStep.optional(),
+  }).refine((row) => (row.what === "onboard-exit") === (row.step !== undefined)),
 ]);
 export type StatsEvent = z.infer<typeof statsEventSchema>;
 
 export const EVENT_NAMES = [
   "state", "launch", "open", "onboard", "first_reply", "turn", "turn_error", "send", "switch",
-  "screen", "active", "setting", "feature", "worker", "crash", "error", "stall", "update",
+  "screen", "active", "setting", "feature", "worker", "crash", "error", "stall", "update", "action", "session", "exit",
 ] as const satisfies readonly StatsEvent["e"][];
 
 const envelope = {

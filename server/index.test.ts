@@ -817,7 +817,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("lets Chiefs and bots on Auto create operators in their own chats and channels", async () => {
+  it("lets a Chief create operators from its direct and channel tasks but not from channels it cannot access", async () => {
     const chief = (await api("POST", "/api/bots")).body.bot;
     const outsider = (await api("POST", "/api/bots")).body.bot;
     let channel: any;
@@ -879,10 +879,11 @@ describe("harness HTTP API", () => {
         setup: { bulletin: "", defaultResponder: { kind: "member", botId: outsider.id } },
       })).body.group;
       const outsiderHeaders = await agentsHeaders(api, fakeClaudeDump, outsider.id, outsiderChannel.threadId, outsiderChannel.id);
-      expect((await api("PATCH", `/api/bots/${outsider.id}`, { autoApprove: false })).status).toBe(200);
-      expect((await createOperator(outsiderChannel.threadId, "Ask Operator", outsider.id, outsiderHeaders)).status).toBe(403);
-      expect((await api("PATCH", `/api/bots/${outsider.id}`, { autoApprove: true })).status).toBe(200);
-      expect((await createOperator(outsiderChannel.threadId, "Auto Operator", outsider.id, outsiderHeaders)).status).toBe(201);
+      const nonChief = await createOperator(outsiderChannel.threadId, "Non-Chief Operator", outsider.id, outsiderHeaders);
+      expect(nonChief).toEqual({
+        status: 403,
+        body: { error: "only a section's Chief of Staff can create operator bots" },
+      });
       expect((await api("PATCH", `/api/groups/${channel.id}`, {
         memberIds: [outsider.id], defaultResponder: { kind: "member", botId: outsider.id },
       })).status).toBe(200);
@@ -2906,14 +2907,18 @@ describe("harness HTTP API", () => {
       });
       expect(outside.status).toBe(200);
       const { notice: outsideNotice } = (await outside.json()) as { notice: string };
-      expect(outsideNotice).toMatch(/^Dropped artifacts that are not files inside /);
-      expect(outsideNotice).toContain(outsidePath);
+      // A new bot is on Auto, so a real file anywhere on this PC counts.
+      expect(outsideNotice).toMatch(/^Dropped artifacts that are not files on this PC: /);
+      expect(outsideNotice).not.toContain(outsidePath);
       expect(outsideNotice).toContain(join(home, "gone.txt"));
-      expect(storedTaskPacket(bot.threadId).artifacts).toEqual([{ ref: groundedArtifactPath, label: "Weekly brief" }]);
+      const groundedOutsidePath = realpathSync(outsidePath);
+      expect(storedTaskPacket(bot.threadId).artifacts).toEqual([
+        { ref: groundedArtifactPath, label: "Weekly brief" }, { ref: groundedOutsidePath, label: "Outside" },
+      ]);
       // no update_task_state row was open for these calls; a synced row still carries the files
       const rows = z.array(z.object({ recorded: z.array(z.object({ ref: z.string() })).optional() }).passthrough())
         .parse((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages);
-      expect(rows.flatMap((row) => row.recorded ?? []).map((item) => item.ref)).toEqual([groundedArtifactPath]);
+      expect(rows.flatMap((row) => row.recorded ?? []).map((item) => item.ref)).toEqual([groundedArtifactPath, groundedOutsidePath]);
       const foreign = await fetch(`${BASE}/api/internal/task-state`, {
         method: "POST",
         headers: { authorization: `Bearer ${commsToken}`, "content-type": "application/json" },
@@ -3513,16 +3518,16 @@ describe("harness HTTP API", () => {
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
 
       const before = (await api("GET", "/api/bots")).body;
-      expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);
-      expect(before.groups.find((group: { id: string }) => group.id === room.id)?.busyBotId).toBe(botId);
+      expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(false);
+      expect(before.groups.find((group: { id: string }) => group.id === room.id)).toMatchObject({ working: true, busyBotId: botId });
 
       const saved = await api("PUT", "/api/config", { rooms: { turnTimeoutMinutes: 20 } });
       expect(saved.status).toBe(200);
 
       const after = (await api("GET", "/api/bots")).body;
-      expect(after.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);
+      expect(after.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(false);
       const activeRoom = after.groups.find((group: { id: string }) => group.id === room.id);
-      expect(activeRoom?.busyBotId).toBe(botId);
+      expect(activeRoom).toMatchObject({ working: true, busyBotId: botId });
       expect(activeRoom.messages.some((message: { tool?: { name?: string } }) =>
         message.tool?.name?.includes("provider settings changed"),
       )).toBe(false);
@@ -4267,44 +4272,7 @@ describe("harness HTTP API", () => {
     }
   }, 30_000);
 
-  it("applies all six routine actions on Auto without a confirmation card", async () => {
-    const bot = (await api("POST", "/api/bots", {})).body.bot;
-    try {
-      await api("PATCH", `/api/bots/${bot.id}`, {
-        autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
-      });
-      const headers = await agentsHeaders(api, fakeClaudeDump, bot.id, bot.threadId);
-      const apply = async (action: string, fields: object) => {
-        const response = await fetch(`${BASE}/api/internal/routine-requests`, {
-          method: "POST", headers,
-          body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, action, ...fields }),
-        });
-        expect(response.status).toBe(201);
-        return z.object({ applied: z.literal(true), resultId: z.string() }).parse(await response.json()).resultId;
-      };
-      const routineId = await apply("create", {
-        routine: { name: "Test", instructions: "Check", schedule: { type: "weekly", time: "10:00", weekdays: ["monday"] } },
-      });
-      const current = async () => (await api("GET", "/api/routines")).body.routines.find((row: { id: string }) => row.id === routineId);
-      expect(await current()).toMatchObject({ enabled: true, sourceThreadId: bot.threadId });
-      await apply("update", { routineId, changes: { name: "Edited" } });
-      expect((await current()).name).toBe("Edited");
-      await apply("pause", { routineId });
-      expect((await current()).enabled).toBe(false);
-      await apply("resume", { routineId });
-      expect((await current()).enabled).toBe(true);
-      const runId = await apply("run_now", { routineId });
-      expect((await api("GET", "/api/routines")).body.runs).toContainEqual(expect.objectContaining({ id: runId, routineId }));
-      await apply("delete", { routineId });
-      expect(await current()).toBeUndefined();
-      const chat = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
-      expect(chat.messages.some((row: { card?: { routineRequest?: unknown } }) => row.card?.routineRequest)).toBe(false);
-    } finally {
-      await api("DELETE", `/api/bots/${bot.id}`);
-    }
-  }, 30_000);
-
-  it("keeps Ask chat-created routines inert until their durable card is confirmed", async () => {
+  it("keeps chat-created routines inert until their durable card is confirmed", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     let routineId = "";
     let orphanRoutineId = "";
@@ -4312,7 +4280,6 @@ describe("harness HTTP API", () => {
     let scratchRoomId = "";
     try {
       const selected = await api("PATCH", `/api/bots/${bot.id}`, {
-        autoApprove: false,
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       });
       expect(selected.status).toBe(200);
@@ -4533,7 +4500,7 @@ describe("harness HTTP API", () => {
       }).parse(orphanSource.body).task.threadId;
       const orphanProposalResponse = await fetch(`${BASE}/api/internal/routine-requests`, {
         method: "POST",
-        headers: await agentsHeaders(api, fakeClaudeDump, bot.id, orphanThreadId, scratchRoomId),
+        headers: internalHeaders,
         body: JSON.stringify({
           fromBotId: bot.id,
           fromThreadId: orphanThreadId,
@@ -4557,10 +4524,6 @@ describe("harness HTTP API", () => {
       expect((await api("DELETE", `/api/groups/${scratchRoomId}/tasks/${orphanThreadId}`)).status).toBe(200);
       expect(storedMessageCount(orphanThreadId)).toBe(0);
 
-      // The room's own agentsHeaders call selected the fixture provider. Restore the unavailable one.
-      expect((await api("PATCH", `/api/bots/${bot.id}`, {
-        modelSelection: { instanceId: "ghost", model: "unavailable-fixture" },
-      })).status).toBe(200);
       const orphanRun = await api("POST", `/api/routines/${orphanRoutineId}/run`);
       expect(orphanRun.status).toBe(201);
       await expect.poll(async () => {
@@ -4977,13 +4940,19 @@ describe("bot memory API", () => {
       mkdirSync(memDir, { recursive: true });
       writeFileSync(join(memDir, "deploys.md"), "- deploy = pnpm ship\n");
       writeFileSync(join(memDir, "my notes.md"), "spaced");
-      writeFileSync(join(memDir, "notes.txt"), "not a topic");
+      writeFileSync(join(memDir, "notes.txt"), "text notes");
+      writeFileSync(join(memDir, "notes.log"), "other file");
       const listed = await api("GET", `/api/bots/${bot.id}/memory`);
       expect(listed.body.topics).toEqual([
         { name: "deploys.md", bytes: 21 },
         { name: "my notes.md", bytes: 6 },
+        { name: "notes.txt", bytes: 10 },
       ]);
 
+      const nested = "계획/Q&A (old).conflict-0123abcd.md";
+      mkdirSync(join(memDir, "계획"));
+      writeFileSync(join(memDir, nested), "review");
+      expect((await api("GET", `/api/bots/${bot.id}/memory/topics/${encodeURIComponent(nested)}`)).body).toEqual({ name: nested, text: "review" });
       const topic = await api("GET", `/api/bots/${bot.id}/memory/topics/deploys.md`);
       expect(topic.status).toBe(200);
       expect(topic.body).toEqual({ name: "deploys.md", text: "- deploy = pnpm ship\n" });
@@ -5648,13 +5617,15 @@ describe("startTurn presence boundary", () => {
     }
   });
 });
-// The shared rules must stay byte-identical for warm turns even when bot details change.
-describe("shared turn instructions", () => {
-  const BLOCK_START = "Never type or show passwords or keys.";
-  const BLOCK_END = "Use web_read for web pages.";
+// The retrieval-discipline block rides every turn, and the claude driver folds
+// --append-system-prompt into the warm-process argsKey. Two bots with
+// deliberately different turn state must therefore carry the same bytes here:
+// anything interpolated into the block costs a cold start on every send.
+describe("corpus search discipline instructions", () => {
+  const BLOCK_START = "When searching any corpus";
+  const BLOCK_END = "a true negative.";
 
-  const sharedBlock = (system: string): string => {
-    expect(system).not.toContain("When searching any corpus");
+  const corpusBlock = (system: string): string => {
     const start = system.indexOf(BLOCK_START);
     expect(start).toBeGreaterThan(-1);
     const end = system.indexOf(BLOCK_END, start);
@@ -5692,12 +5663,13 @@ describe("shared turn instructions", () => {
       const first = await systemForTurn(plain.id, "find the wire confirmation code");
       const second = await systemForTurn(decorated.id, "who is BANQUE GENEVOISE SA");
 
-      expect(sharedBlock(first)).toContain("Never push, merge, deploy or release without the user's permission.");
-      expect(sharedBlock(first)).toContain("Prove a fix by running it.");
+      expect(first).toContain("match case-insensitively");
+      expect(first).toContain("try another search strategy or tool class");
+      expect(first).toContain("Never state an unqualified absence");
       // the two prompts are genuinely different turns, so the comparison below
       // is not two copies of one string
       expect(second).not.toEqual(first);
-      expect(sharedBlock(second)).toBe(sharedBlock(first));
+      expect(corpusBlock(second)).toBe(corpusBlock(first));
     } finally {
       await api("DELETE", `/api/bots/${plain.id}`);
       await api("DELETE", `/api/bots/${decorated.id}`);
@@ -5735,7 +5707,7 @@ describe("shared turn instructions", () => {
       // second read of the 1:1 one
       expect(roomPrompt).toContain('a bot in the room "Corpus discipline room"');
       expect(roomPrompt).not.toEqual(direct);
-      expect(sharedBlock(roomPrompt)).toBe(sharedBlock(direct));
+      expect(corpusBlock(roomPrompt)).toBe(corpusBlock(direct));
     } finally {
       if (room) {
         await api("POST", `/api/groups/${room.id}/interrupt`, {}).catch(() => undefined);
@@ -5835,12 +5807,18 @@ describe("project folder in the system prompt", () => {
   it("says nothing when the bot is on its own private workspace", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {
+      // the chat opens the files it names from here before its first turn too
+      expect(bot.workspaceDir).toBe(join(home, ".orbit", "workspaces", bot.id));
       expect((await api("PATCH", `/api/bots/${bot.id}`, {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);
       // names no folder, so the resolver has nothing to pin either
       const system = await systemForTurn(bot.id, "summarize what we discussed yesterday");
       expect(system).not.toContain(FOLDER_START);
+      const listed = await api("GET", "/api/bots?messages=0");
+      const current = listed.body.bots.find((entry: { id: string }) => entry.id === bot.id);
+      expect(current.workspaceDir).toBe(join(home, ".orbit", "workspaces", bot.id));
+      expect(current.tasks[0].cwd).toBe(current.workspaceDir);
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`);
     }

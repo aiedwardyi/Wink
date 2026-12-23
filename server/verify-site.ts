@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { VERIFY_BRIDGE_ROUTES, VERIFY_GRANT_PREFIX, VERIFY_POLL_MAX_MS, VERIFY_RUN_STATES, verifyLoopbackUrl, type VerifyRunState } from "../electron/verify-protocol.mjs";
 import { decodeChunks } from "../electron/verify-replay.mjs";
-import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCardStatus, type VerifyCounts, type VerifyErrorCode, type VerifyResult, type VerifyToolReply } from "../shared/live-verify.ts";
+import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL, verifyCardStale, type VerifyCardData, type VerifyCardStatus, type VerifyCounts, type VerifyErrorCode, type VerifyResult, type VerifyToolReply } from "../shared/live-verify.ts";
 import type { autoVerdict } from "./auto-approve.ts";
 import { callerSnapshot } from "./comms-root.ts";
 import type { DecisionRow } from "./decision-log.ts";
@@ -320,7 +320,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     const reply: VerifyToolReply = { status, runId: run.runId, ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}), text: verifyReplyText(status, run.site, { result, errorCode, counts }) };
     const tryEpisode = run.tried ?? run.episode ?? (run.turnId || run.runId);
     // Past the 40-row cap only problemTotal is a reading (issueTotal counts rows verifyProblems drops); a blocked check, like a failed link HEAD, makes none.
-    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result && !result.counts.blocked ? result.problemTotal ?? (result.issueTotal > result.issues.length ? undefined : issues.length) : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
+    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result && !result.counts.blocked ? result.problemTotal ?? (result.issueTotal > result.issues.length ? undefined : issues.length) : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root, ...issues?.[0] ? { issue: issues[0].rule } : {} });
     if (run.held && !run.messageId && !counts?.completed && !issues?.length) {
       if (run.recording) void Promise.resolve(run.stream).finally(() => { if (runs.get(run.runId) === run) runs.delete(run.runId); });
       drop(run);
@@ -423,6 +423,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     const captured = scoped ? callerSnapshot(scoped.botId, scoped.threadId) : null;
     if (!scoped) return json(res, 403, { error: "unknown sender" });
     if (!captured) return json(res, 409, { error: "This turn has ended, so it can't run Live Verify." });
+    if (turnRegistry.get(captured.turnId)?.limited) return json(res, 403, { error: `${VERIFY_TOOL} is unavailable in peer turns.` });
     // A request body that ends normally closes req too; only a dropped connection cancels.
     const caller = new AbortController();
     req.once("aborted", () => caller.abort());

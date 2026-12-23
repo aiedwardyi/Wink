@@ -151,6 +151,12 @@ describe("arrivalChatForRoutinePatch", () => {
     expect(arrivalChatForRoutinePatch(frame("closed-thread", card("completed")), withCard("open", "waiting"))).toBeNull();
   });
 
+  it("stays quiet for a hidden room wake", () => {
+    const wake = card("completed");
+    const message = { ...wake, routineRun: { ...wake.routineRun, wake: true } };
+    expect(arrivalChatForRoutinePatch(frame("room-thread", message), withCard())).toBeNull();
+  });
+
   it("stays quiet before hydration, on replayed, imported, and older rows", () => {
     expect(arrivalChatForRoutinePatch(frame("closed-thread", card("completed")), { ...withCard(), hydrated: false })).toBeNull();
     expect(arrivalChatForRoutinePatch({ ...frame("closed-thread", card("completed")), replayed: true }, withCard())).toBeNull();

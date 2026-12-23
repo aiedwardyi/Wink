@@ -1,6 +1,14 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
+
+/** Git that Wink put beside one that is somebody else's or does not answer. It comes first on PATH, or the broken one would win. */
+export function ownGitDirs(env = process.env) {
+  const programs = join(env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs");
+  let names = [];
+  try { names = readdirSync(programs).filter((name) => name.startsWith("Git-wink-")); } catch { /* no such folder yet */ }
+  return names.map((name) => join(programs, name, "cmd"));
+}
 
 /** Windows equivalents of knownDirs. A GUI app inherits the user PATH at
  * launch, but only at launch: a CLI installed while the app is running is
@@ -22,6 +30,7 @@ export function windowsKnownDirs(env = process.env) {
     join(appData, "npm"), // npm -g shims: claude, codex
     join(env.ProgramFiles ?? "C:\\Program Files", "nodejs"), // Node installer: runs those shims
     join(env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"), // Git for Windows (winget Git.Git)
+    join(localAppData, "Programs", "Git", "cmd"), // Git for one user, with no administrator question
     join(localAppData, "Programs", "muse"), // Meta Muse native launcher
     join(localAppData, "Programs", "OpenAI", "Codex", "bin"), // Codex standalone installer
     join(home, ".grok", "bin"), // x.ai installer
@@ -35,20 +44,24 @@ export function windowsKnownDirs(env = process.env) {
   ];
 }
 
-/** `path` plus every known install dir that exists right now, appended so the inherited order still wins. */
+/** `path` plus every known install dir that exists right now, appended so the inherited order still wins; only Wink's own Git comes first. */
 export function withKnownWindowsDirs(path, env = process.env) {
-  const parts = path.split(";").filter(Boolean);
+  const parts = [...ownGitDirs(env), ...path.split(";").filter(Boolean)];
   const seen = new Set(parts.map((dir) => dir.toLowerCase()));
   for (const dir of windowsKnownDirs(env)) if (!seen.has(dir.toLowerCase()) && existsSync(dir)) parts.push(dir);
   return parts.join(";");
 }
 
-export function isFile(p) {
+function fileStat(p) {
   try {
-    return statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
+    return statSync(p, { throwIfNoEntry: false });
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isFile(p) {
+  return fileStat(p)?.isFile() ?? false;
 }
 
 /** PATHEXT-aware `which`. A path-ish cli is probed where it points. */
@@ -84,7 +97,7 @@ export function windowsNode(near, whichWin) {
 
 /** npm/pnpm .cmd shims all spell their target as "%dp0%\..." (or
  * "%~dp0\..."). Whatever of those exists on disk is what the shim runs. */
-export function parseCmdShim(shim, nodeExe) {
+export function parseCmdShim(shim, nodeExe, onMissing) {
   let text;
   try {
     text = readFileSync(shim, "utf8");
@@ -92,22 +105,31 @@ export function parseCmdShim(shim, nodeExe) {
     return null;
   }
   const dir = dirname(shim);
-  const powershellScript = text.match(/[-/]File\s+"(?:%~dp0|%dp0%?)([^"\r\n]+\.ps1)"/i)?.[1];
+  let missing;
+  const powershellScript = text.match(/(?:-File|\/File)\s+"%~?dp0([^"\r\n]+\.ps1)"/i)?.[1];
   if (powershellScript) {
     const script = join(dir, powershellScript);
     const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    if (isFile(script) && isFile(powershell)) {
+    const stat = fileStat(script);
+    if (stat?.isFile() && isFile(powershell)) {
       return { command: powershell, args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] };
     }
+    if (stat === undefined) missing = script;
   }
   const targets = [...text.matchAll(/"%~?dp0%?\\?([^"]+)"/g)]
-    .map((m) => join(dir, m[1]))
-    .filter((p) => isFile(p) && basename(p).toLowerCase() !== "node.exe");
+    .flatMap((m) => {
+      const file = join(dir, m[1]);
+      if (basename(file).toLowerCase() === "node.exe") return [];
+      const stat = fileStat(file);
+      if (stat === undefined && /^node_modules[\\/].+\.(?:[cm]?js|exe)$/i.test(m[1]) && /^[ \t]+%\*/.test(text.slice(m.index + m[0].length))) missing = file;
+      return stat?.isFile() ? [file] : [];
+    });
   const script = targets.find((p) => /\.[cm]?js$/i.test(p));
   if (script) {
     const node = nodeExe(dir);
     if (node) return { command: node, args: [script] };
   }
   const exe = targets.find((p) => extname(p).toLowerCase() === ".exe");
+  if (!script && !exe && missing) onMissing?.(missing);
   return exe ? { command: exe, args: [] } : null;
 }

@@ -1,6 +1,7 @@
+import type { ModelSelection } from "../../server/contracts.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
-import { replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
+import { currentPinnedModel, replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 type ModelLabelSource = { driverKind?: string; models: { options: readonly { id: string; label: string }[] } };
@@ -9,10 +10,12 @@ export function catalogModelLabel(
   instance: ModelLabelSource | undefined,
   model: string,
 ): string {
+  const kind = instance?.driverKind;
+  if (kind === "claudeAgent") model = currentPinnedModel(kind, model);
   const label = instance?.models.options.find((option) => option.id === model)?.label;
-  if (label !== undefined || instance?.driverKind !== "codex") return label ?? model;
-  const current = savedModel("codex", model);
-  return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel("codex", current) ?? model;
+  if (label !== undefined || !instance || (kind !== "codex" && kind !== "museAgent")) return label ?? model;
+  const current = savedModel(kind, model);
+  return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel(kind, current) ?? model;
 }
 
 /** Antigravity catalog labels carry the throttle tier in parens
@@ -40,6 +43,17 @@ export function modelChipText(
   return displayedChipEffort(input.instance, input.model, input.effort)
     ? stripTierParen(raw)
     : raw;
+}
+
+export function queuedModelLabel(
+  saved: ModelSelection | undefined,
+  picked: ModelSelection,
+  instances: readonly (ModelLabelSource & { instanceId: string; displayName: string })[],
+  t: Translate,
+) {
+  if (!saved || (saved.instanceId === picked.instanceId && saved.model === picked.model)) return;
+  const instance = instances.find(item => item.instanceId === saved.instanceId);
+  return modelChipText({ instance, model: saved.model, effort: saved.effort }, t);
 }
 
 type CatalogRef =

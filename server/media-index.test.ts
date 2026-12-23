@@ -122,6 +122,14 @@ describe("media index", () => {
     expect(await media(threadId, first.v)).toMatchObject({ name: ["b.pdf", "a.pdf"] });
   });
 
+  it("lists no local file a teammate's bot named in a hosted group", async () => {
+    const text = "[plan.pdf](C:\\w\\plan.pdf) and ![chart](https://example.com/chart.png)";
+    const own = { id: "b1", at: START, role: "bot", kind: "text", text, author: { kind: "bot", id: "bot-1", name: "Bot" } } satisfies Message;
+    const theirs = { ...own, id: "b2", at: START + HOUR, author: { ...own.author, owner: "p1" } } satisfies Message;
+    const index = await buildMediaIndex("t1", [own, theirs], "room-1");
+    expect(index.ids.map((id, n) => [id, index.kind[n]])).toEqual([["b2", "u"], ["b1", "l"]]);
+  });
+
   it("lists a hosted group's room files with its own, at the room's own addresses", async () => {
     const store = new Store(selection);
     const bot = store.createBot({}, { seedMessages: false });

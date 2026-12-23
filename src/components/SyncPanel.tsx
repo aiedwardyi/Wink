@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
+import { serverWords } from "@/lib/server-error-text";
 import { trackFeature } from "@/lib/usage-stats";
 import { AccountRow } from "./AccountRow";
 
@@ -57,7 +58,7 @@ function statusLabel(status: SyncStatus["status"], t: ReturnType<typeof useI18n>
 }
 
 // api() drops the status, so a build without the Google route shows up as the server's "no route" error
-const missingRoute = (cause: unknown) => cause instanceof Error && /^(no route|404\b)/.test(cause.message);
+const missingRoute = (cause: unknown) => cause instanceof Error && /^(no route|404\b)/.test(serverWords(cause));
 
 export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email: string | null) => void; rowOnly?: boolean }) {
   const { t } = useI18n();
@@ -181,6 +182,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
   let main: Action | undefined;
   const quiets: Action[] = [];
   const account: Action[] = [];
+  const desktop = Boolean(window.ogb);
   let ready = false;
 
   if (signingIn && google) {
@@ -223,7 +225,10 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
         : t("settings.sync.syncingNoProgress");
       account.push(signOutAction);
     } else if (google.state === "up-to-date") {
-      line = t("settings.sync.upToDateAs", { email });
+      const syncEmail = google.boundEmail || email;
+      line = !syncEmail || (desktop && syncEmail === email)
+        ? t("settings.sync.upToDate")
+        : t("settings.sync.upToDateAs", { email: syncEmail });
       account.push(signOutAction);
     } else if (google.state === "offline") {
       line = t("settings.sync.offline");
@@ -248,7 +253,6 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
 
   const shown = notice || (ready ? line : loadError);
   const off = !signingIn && (folderView ? folder?.configured === false : state === "signed-out");
-  const desktop = Boolean(window.ogb);
   const row = ready && desktop && (account.length > 0 || accountError) ? (
     <AccountRow email={google?.email ?? ""} actions={account} error={accountError} busy={busy} className="mb-4" />
   ) : null;

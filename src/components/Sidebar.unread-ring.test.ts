@@ -2,6 +2,7 @@
 // An unread chat shows its new reply count on the avatar; rows never glow on
 // arrival, only the controls that hide rows do.
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
@@ -9,6 +10,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resetArrivalGlow } from "@/lib/arrival-glow";
+import { messageVisible } from "@/lib/room-transcript";
+import { collapsedUnreadCount } from "@/lib/unread";
+import type { Message } from "@/state/store";
 import { I18nProvider } from "@/lib/i18n";
 import { SIDEBAR_COLLAPSED_KEY, SIDEBAR_COLLAPSED_SECTIONS_KEY } from "@/lib/sidebar-preferences";
 import { StoreProvider, useStore } from "@/state/store";
@@ -118,6 +122,77 @@ const replyFrame = (threadId: string, message: unknown) => ({ kind: "message", t
 const botText = (id: string, at: number) => ({ id, role: "bot", kind: "text", text: `reply ${id}`, at });
 const unreadBadge = (host: HTMLElement, id: string) =>
   host.querySelector(`[data-sidebar-row-id="${id}"] [data-sidebar-unread-count]`)?.textContent ?? null;
+
+function groupWakeFixture() {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../server/index.ts"), "utf8");
+  const start = source.indexOf("function routineRunFallbackText(");
+  const end = source.indexOf('startupTiming.mark("boot.routines")', start);
+  const messages: Message[] = [{ ...botText("earlier", 1), role: "bot", kind: "text" }];
+  const group = { ...room("marketing"), name: "Marketing", messages, unread: false, readAt: 2 };
+  const speaker = { id: "open", name: "Atlas", color: "blue" };
+  const store = {
+    routineRunRow: (_thread: string, id: string) => messages.find(m => m.routineRun?.runId === id),
+    appendMessage: (_thread: string, row: Message) => {
+      const message = { ...row, id: "card", at: 3 };
+      messages.push(message);
+      return message;
+    },
+    findLast: (_thread: string, test: (message: Message) => boolean) => messages.findLast(test),
+    patchRow: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(messages.find(m => m.id === id)!, patch),
+    patchGroup: (_id: string, patch: Partial<typeof group>) => Object.assign(group, patch),
+  };
+  const project = new Function("store", "routineSourceOwner", "routineRunCard", "profileSyncSettings",
+    stripTypeScriptTypes(source.slice(start, end)) + "\nreturn syncRoutineRunToSource;")(
+      store, () => ({ group, bot: speaker, threadId: group.threadId }),
+      (run: { id: string }) => ({ ...run, runId: run.id }), { deviceId: "fixture" },
+    );
+  const deliver = (status: string, wake = true) => project({ id: "run", routineName: "Check in", status, wake });
+  return { group, deliver };
+}
+
+describe("group wake delivery", () => {
+  it.each([false, true])("keeps silent wakes quiet and badges visible replies (imported %s)", async (imported) => {
+    const { group, deliver } = groupWakeFixture();
+    deliver("running");
+    deliver("completed");
+    group.messages.push({ id: "tool", at: 4, role: "bot", kind: "activity", tool: { name: "use_tool", ok: true } });
+    expect(group.messages.map(m => messageVisible(m, false))).toEqual([true, false, false]);
+    expect.soft(group.unread).toBe(false);
+    const snapshot = imported ? { ...group, unread: true } : group;
+    const view = await mountSidebar({ bots: [bot("open")], groups: [snapshot] });
+    try {
+      await act(async () => view.dispatch()({ type: "select", id: "open" }));
+      const row = () => rowControl(view.host, group.id).row?.textContent;
+      expect.soft(row()).toContain("reply earlier");
+      expect.soft(unreadBadge(view.host, group.id)).toBeNull();
+      expect.soft(collapsedUnreadCount([], [snapshot], "open")).toBe(0);
+      const claim = { kind: "group", group: { ...group, messages: undefined, unread: true } };
+      if (imported) await sendFrame(claim);
+      const reply = { ...replyFrame(group.threadId, { ...botText("visible", 5), from: { botId: "open", name: "Atlas" } }), imported };
+      await sendFrame(reply);
+      if (imported) await sendFrame({ ...reply, kind: "message.patch" });
+      else await sendFrame(claim);
+      expect(row()).toContain("reply visible");
+      expect(unreadBadge(view.host, group.id)).toBe("1");
+      await act(async () => (rowControl(view.host, group.id).control as HTMLElement).click());
+      expect(unreadBadge(view.host, group.id)).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("preserves an existing unread and still marks ordinary routine cards unread", () => {
+    const { group, deliver } = groupWakeFixture();
+    deliver("completed");
+    expect(group.unread).toBe(false);
+    group.unread = true;
+    deliver("failed");
+    expect(group.unread).toBe(true);
+    const ordinary = groupWakeFixture();
+    ordinary.deliver("completed", false);
+    expect(ordinary.group.unread).toBe(true);
+  });
+});
 const endGlow = (el: Element) =>
   act(async () => {
     el.dispatchEvent(new Event("animationend", { bubbles: true }));
@@ -382,6 +457,12 @@ describe("Sidebar unread count", () => {
       const margin = Number(gutter.match(/margin-block:\s*(-?[\d.]+)px/)?.[1] ?? 0);
       expect(padding + 2).toBeGreaterThanOrEqual(8);
       expect(padding + margin).toBe(0);
+      // A partially scrolled row must not paint in the profile's focus ring.
+      const profile = "+ [data-sidebar-footer] [data-sidebar-profile-row]";
+      expect(host.querySelector(`[data-sidebar-list] ${profile} button`)).not.toBeNull();
+      const focused = css.split(`[data-sidebar-list]:has(${profile} :focus-visible)`)[1]?.split("}")[0] ?? "";
+      expect(focused).toContain("margin-block-end: -2px");
+      expect(focused).toContain("padding-block-end: 2px");
     } finally {
       await unmount();
     }

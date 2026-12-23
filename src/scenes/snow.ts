@@ -1,7 +1,7 @@
 // Snow: flakes fall behind the chat while Wink works, a puff on send, a gust
 // on reply, then time slows to a frozen still with caps on the bubbles and the
 // chat box. Falling stops after 30 s even if the turn runs on.
-import type { SceneApi, SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const FALL_CAP_MS = 30000;
 const FLAKE_AREA = 4300;
@@ -93,7 +93,7 @@ function create(api: SceneApi) {
   const canvas = document.createElement("canvas");
   api.layer.append(canvas);
   const g = canvas.getContext("2d")!;
-  const main = api.layer.parentElement;
+  let main = api.layer.parentElement;
   let W = 0;
   let H = 0;
   let dpr = 1;
@@ -312,15 +312,29 @@ function create(api: SceneApi) {
         api.after(60, () => caps(true));
       }
     },
+    leave: () => sizes.disconnect(),
+    enter(working) {
+      main = api.layer.parentElement;
+      scaleTarget = 0;
+      settleAt = -1;
+      gust = 0;
+      if (!working) {
+        scale = 0;
+        density = densityTarget = Math.min(density, 0.55);
+        for (const f of flakes) Object.assign(f, { alpha: 1, ix: 0, iy: 0 });
+      }
+      sizes.observe(api.layer);
+      return true;
+    },
     dispose() {
       sizes.disconnect();
       caps(false);
       main?.removeAttribute("data-snow-still");
       canvas.remove();
     },
-  } satisfies ReturnType<SceneModule["create"]>;
+  } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
 // The longest runner, so it also rests while the window is in the background.
-const snow: SceneModule = { pauseOnBlur: true, create };
+const snow: ChatSceneModule = { pauseOnBlur: true, create };
 export default snow;

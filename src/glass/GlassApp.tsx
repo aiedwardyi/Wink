@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { I18nProvider } from "@/lib/i18n";
 import { neighborId, swipeChatIds } from "@/lib/phone-swipe";
-import { sidebarOrderFor } from "@/lib/sidebar-order";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { speaker } from "@/lib/tts";
 import { StoreProvider, useStore } from "@/state/store";
@@ -43,7 +42,7 @@ function Glasses() {
   const deckTimer = useRef(0);
 
   const bot = state.bots.find((candidate) => candidate.id === state.selectedId) ?? state.bots.find((candidate) => !candidate.hidden);
-  const ids = swipeChatIds(state.bots, [], sidebarOrderFor(state, loadSidebarOrder()), bot?.id);
+  const ids = swipeChatIds(state.bots, [], loadSidebarOrder(), bot?.id);
   const models = useGlassModels(bot);
 
   useEffect(() => {

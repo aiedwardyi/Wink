@@ -2,10 +2,14 @@
 // WITHOUT a human looking, so they get pinned down hard: what auto mode
 // waves through, what it refuses to wave through, and the fact that a
 // question is never answered by the machine.
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, parse } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 
-import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive } from "./auto-approve.ts";
+import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { testHome } from "./testing/test-home.ts";
 
 describe("looksDestructive", () => {
   const dangerous = [
@@ -132,6 +136,36 @@ describe("approvalKey", () => {
     expect(approvalKey("mcp", 'allow tool call on server "fs"')).toBeNull();
   });
 
+  const asked = (command: string, tool = "Bash") => autoVerdict({ alwaysAllow: ["Bash:git", "Bash:npm", "PowerShell:git", "PowerShell:npm"] }, tool, command).source;
+
+  it.each([
+    "git -c alias.z=!made-up z", "git -C repo -c core.pager=made-up log", "git --no-pager -c a.b=c log", "git --config-env=a.b=C log", "git --exec-path=/made/up status",
+    "git clone --upload-pack=made-up a b", "git fetch --upload-pack made-up origin", "git fetch --upload-pa=made-up origin", "git push --receive-pack=made-up origin",
+    "git config core.pager made-up", "git -C repo config --global a.b c", "git submodule foreach made-up", "git submodule --quiet foreach --recursive made-up",
+    "git bisect run made-up", "git rebase --exec made-up main", "git rebase --exec=made-up main", "git rebase -x made-up main", "git rebase -ix made-up main", "git clone -c a.b=c d e",
+    "npm exec made-up", "npm exec -- made-up", "npm x made-up", "npm exe made-up", "npm --yes exec made-up", "npm --prefix app exec made-up", "npx made-up", "npm.cmd exec made-up",
+  ])("asks again for %s, whatever git or npm grant was given", (command) => {
+    expect(asked(command)).toBe("no-grant");
+  });
+
+  it.each([
+    'git "-c" a.b=c log', "git '-c' a.b=c log", String.raw`git \-c a.b=c log`, 'git con"fig" a.b c', "git {-c,a.b=c} log", "git $'config' a.b c", 'git -C "a\\" -c a.b=c log "b"',
+    "git fetch --upload{-pack=made-up,} origin", "git bisect {run,made-up}", 'npm "exec" made-up', "npm {exec,made-up}",
+  ])("asks again when the shell spells it another way: %s", (command) => {
+    expect(asked(command)).toBe("no-grant");
+    expect(approvalKey("Bash", command)).toBeNull();
+  });
+
+  it.each([
+    "git status", "git log --oneline -5", 'git commit -m "add config and exec -c notes"', "git switch -c feat/config", "git commit -c HEAD", "git diff -c", "git -C ../repo status",
+    'git -C "C:/Program Files (x86)/repo" log', "git add src/{a,b}.ts", "git checkout stash@{0} -- a.ts", "git fetch origin", "git push -u origin main", "git rebase -i main", "git rebase --continue",
+    "git rebase -Xtheirs main", "git submodule update --init --recursive", "git bisect good", "git bisect start", "git clone --depth 1 a b", "git log --format='%h %an'", "git add config", "git --no-pager log",
+    "npm test", "npm run build", "npm run exec", "npm run x", "npm install exec", "npm ci", "npm --prefix app run build", "npm -v",
+  ])("keeps covering %s with the grant given before", (command) => {
+    expect(asked(command)).toBe("always-allow");
+    expect(asked(command, "PowerShell")).toBe("always-allow");
+  });
+
   it("offers no grant for a chained or cut-off command, which can run a second program", () => {
     expect(approvalKey("Bash", "git status && node -e 1")).toBeNull();
     expect(approvalKey("Bash", "git log | sh")).toBeNull();
@@ -190,6 +224,10 @@ describe("approvalKey", () => {
 });
 
 describe("autoDecision", () => {
+  it.each(["rg process.env src", 'grep -rn "process.env" server', 'rg "import.meta.env" src'])("runs a code search the user always allows: %s", (command) => {
+    expect(autoVerdict({ alwaysAllow: [approvalKey("Bash", command)!] }, "Bash", command)).toMatchObject({ source: "always-allow" });
+  });
+
   it("asks when the bot is not in auto mode", () => {
     expect(autoDecision({}, "Bash", "ls -la")).toBeNull();
   });
@@ -243,12 +281,6 @@ describe("autoDecision", () => {
     expect(autoDecision({ alwaysAllow: ["Bash"] }, "Bash", "sudo rm -rf /var")).toBeNull();
   });
 
-  it.each(["git reset --hard", "Select credentials.json"])("uses the desktop mode for %s", summary => {
-    const scope = "local-computer";
-    expect(autoDecision({ autoApprove: true }, "computer", summary, { scope })).toBe("auto-approved computer");
-    expect(autoDecision({}, "computer", summary, { scope })).toBeNull();
-  });
-
   it("auto-approves a local-computer request when Auto mode is on", () => {
     expect(
       autoDecision({ autoApprove: true }, "mcp__computer__click", "Click the Submit button", {
@@ -273,15 +305,68 @@ describe("unattended turns", () => {
   const bot = { autoApprove: true, alwaysAllow: ["Bash:git"] };
   const askBot = { alwaysAllow: ["Bash:git"] };
 
-  it.each(["git status", "git reset --hard", "rm ../old.txt", "shutdown -h now"])("matches a typed Auto turn for %s", command => {
-    expect(autoVerdict(bot, "Bash", command, { unattended: true })).toEqual(autoVerdict(bot, "Bash", command));
+  const workspace = mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "unattended-"));
+  const away = { unattended: true, workspace };
+  afterAll(() => rmSync(workspace, { recursive: true, force: true }));
+
+  it("approves destructive commands and deletes outside the workspace in Auto mode, same as an attended turn", () => {
+    for (const [tool, summary] of [
+      ["Bash", "rm ../blocked-fixture.txt"],
+      ["Bash", "rm -rf ../blocked-fixture.txt"],
+      ["Bash", "rm $TEMP/../blocked-fixture.txt"],
+      ["Bash", "rm optional.log"],
+      ["Bash", "rm .."],
+      ["Bash", "rm -rf dist"],
+      ["Bash", "git push --force origin main"],
+      ["Bash", "rm ~/.bashrc"],
+      ["Bash", "npm test && rm /work/other/data.db"],
+      ["Bash", "rm ../other-project/notes.md"],
+      ["powershell", "Remove-Item C:\\Users\\you\\Documents\\report.docx"],
+      ["delete", "Delete /work/other/data.db"],
+      ["Bash", 'rm "/work/my notes/old.md"'],
+      ["Bash", "cd /work/other && rm data.db"],
+      ["Bash", "cd .. && rm notes.md"],
+      ["Bash", 'echo "Done; shutdown flushes logs" >> /notes/built.md'],
+    ]) {
+      const verdict = autoVerdict(bot, tool, summary, away);
+      expect(verdict, `${tool} ${summary}`).toEqual({
+        approve: `auto-approved ${tool}`,
+        source: "auto-mode",
+      });
+      expect(verdict, `${tool} ${summary}`).toEqual(autoVerdict(bot, tool, summary, { ...away, unattended: false }));
+    }
   });
 
-  it("uses the same desktop checks in scheduled Auto turns", () => {
-    const scope = "local-computer";
-    for (const action of ["click", "git reset --hard"]) {
-      expect(autoVerdict(bot, "computer", action, { unattended: true, scope })).toEqual(autoVerdict(bot, "computer", action, { scope }));
+  it("approves unattended Auto requests even when input could not be read whole", () => {
+    expect(autoVerdict(bot, "Bash", "rm ../blocked-fixture.txt", { ...away, refused: "unreadable" })).toEqual({
+      approve: "auto-approved Bash",
+      source: "auto-mode",
+    });
+    expect(autoVerdict(bot, "Bash", "echo big", { ...away, refused: "too-large" })).toEqual({
+      approve: "auto-approved Bash",
+      source: "auto-mode",
+    });
+  });
+
+  it("keeps auto mode for ordinary work, reads, edits and in-project deletes when nobody started the turn", () => {
+    expect(autoVerdict(bot, "Bash", "npm test", { unattended: true })).toEqual(autoVerdict(bot, "Bash", "npm test"));
+    for (const [tool, summary] of [
+      ["Bash", "npm test"],
+      ["Read", JSON.stringify({ file_path: "/etc/hosts" })],
+      ["Write", JSON.stringify({ file_path: "/notes/vault/daily.md", content: "x" })],
+      ["Edit", JSON.stringify({ file_path: "src/a.ts", old_string: "a", new_string: "b" })],
+      ["Bash", "rm build/output.js"],
+      ["delete", "Delete src/old.ts"],
+      ["WebFetch", "https://example.com/docs"],
+    ]) {
+      expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ source: "auto-mode" });
     }
+  });
+
+  it("leaves an attended Auto turn as it was", () => {
+    const here = { unattended: false, workspace };
+    expect(autoVerdict(bot, "Bash", "rm -rf dist", here)).toMatchObject({ approve: "auto-approved Bash", source: "auto-mode" });
+    expect(autoVerdict(bot, "Bash", "rm ~/.bashrc", here)).toMatchObject({ source: "auto-mode" });
   });
 
   it("does not let an Ask bot's always-allow grant answer for it", () => {
@@ -299,10 +384,139 @@ describe("unattended turns", () => {
     });
   });
 
+  it("skips a desktop request at once in auto mode instead of carding it", () => {
+    const awayDesktop = { unattended: true, scope: "local-computer" } as const;
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", awayDesktop)).toEqual({
+      approve: null,
+      source: "away-desktop-deny",
+    });
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", { scope: "local-computer" })).toMatchObject({
+      approve: "auto-approved mcp__computer__click",
+      source: "auto-mode",
+    });
+    expect(autoVerdict(askBot, "mcp__computer__click", "Click", awayDesktop)).toMatchObject({
+      approve: null,
+      source: "no-grant",
+    });
+  });
+
   it("still auto-approves the same action when a person started the turn", () => {
     expect(autoDecision(bot, "Bash", "git status")).toBeTruthy();
     expect(autoDecision(bot, "Bash", "git status", { unattended: false })).toBeTruthy();
     expect(autoDecision(askBot, "Bash", "git log")).toBeTruthy();
+  });
+});
+
+describe("webhook runs", () => {
+  const bot = { autoApprove: true };
+  const base = realpathSync.native(mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "webhook-")));
+  const workspace = join(base, "project");
+  const outside = join(base, "outside");
+  mkdirSync(join(workspace, "build"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(workspace, "build", "out.js"), "keep");
+  const hook = { unattended: true, webhook: true, workspace };
+  const outsideDeletes = [
+    ["Bash", `rm -rf "${outside}"`],
+    ["Bash", `npm test && rm -rf "${outside}"`],
+    ["Bash", "rm -rf ../outside"],
+    ["Bash", "cd .. && rm -rf outside"],
+    ["PowerShell", `Remove-Item -Recurse "${outside}"`],
+    ["powershell", `Remove-Item -Recurse -Force -Path "${outside}"`],
+    ["delete", `Delete ${outside}`],
+  ];
+  const slipped = [
+    ["Bash", "echo ~/notes | xargs rm -rf"],
+    ["Bash", `ls "${outside}" | xargs -I {} rm -rf {}`],
+    ["Bash", `find "${outside}" -delete`],
+    ["Bash", `find "${outside}" -name "*.js" -exec rm {} +`],
+    ["Bash", `git -C "${outside}" clean -fdx`],
+    ["Bash", `cd "${outside}" && git clean -fdx`],
+    ["Bash", 'rm -rf "$TARGET"'],
+    ["Bash", "rm -rf $(cat list.txt)"],
+    ["PowerShell", "Get-ChildItem | Remove-Item -Recurse"],
+  ];
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  it.each([
+    ["bash -c 'rm -rf TARGET'", "~/Documents"],
+    ['sh -c "rm -rf TARGET"', "~/Documents"],
+    ["cmd /c rd /s /q TARGET", "C:\\Users\\x\\Documents"],
+    ["pwsh -Command Remove-Item -Recurse TARGET", "C:/Users/x/Documents"],
+    ["(rm -rf TARGET)", "~/Documents"],
+    ["{ rm -rf TARGET; }", "~/Documents"],
+    ["busybox rm -rf TARGET", "~/Documents"],
+    ["r\\m -rf TARGET", "~/Documents"],
+    ["env bash -lc 'busybox rm -rf TARGET'", "~/Documents"],
+  ])("checks the target inside %s only for webhook runs", (command, target) => {
+    const local = command.replace("TARGET", "build");
+    const external = command.replace("TARGET", target);
+    for (const summary of [local, external]) {
+      for (const context of [{ workspace }, { workspace, unattended: true }]) {
+        expect(autoVerdict(bot, "Bash", summary, context)).toMatchObject({ source: "auto-mode" });
+      }
+    }
+    expect(autoVerdict(bot, "Bash", external, hook)).toMatchObject({ approve: null, source: "unattended-deny" });
+    expect(autoVerdict(bot, "Bash", command.replace("TARGET", "../outside"), hook)).toMatchObject({ approve: null, source: "unattended-deny" });
+    expect(autoVerdict(bot, "Bash", local, hook)).toMatchObject({ source: "auto-mode" });
+  });
+
+  it("skips a delete outside the project folder", () => {
+    for (const [tool, summary] of outsideDeletes) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips a delete that comes through a pipe, find or git clean, or names a target it can't read", () => {
+    for (const [tool, summary] of slipped) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips every delete when the run has no folder, or its folder is the home folder or a drive root", () => {
+    const home = testHome();
+    for (const folder of [undefined, home, parse(home).root]) {
+      for (const summary of ["rm build/out.js", `rm -rf "${join(home, "notes")}"`, "git clean -fdx"]) {
+        expect(autoVerdict(bot, "Bash", summary, { ...hook, workspace: folder }), `${folder} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+      }
+      expect(autoVerdict(bot, "Bash", "npm test", { ...hook, workspace: folder })).toEqual({ approve: "auto-approved Bash", source: "auto-mode" });
+    }
+  });
+
+  it("skips an action the check could not read whole", () => {
+    expect(autoVerdict(bot, "Bash", "echo big", { ...hook, refused: "too-large" })).toEqual({ approve: null, source: "unattended-deny", rule: "too-large" });
+    expect(autoVerdict(bot, "Bash", "echo safe", { ...hook, refused: "unreadable" })).toEqual({ approve: null, source: "unattended-deny", rule: "unreadable" });
+  });
+
+  it("approves a delete inside the project folder and other work", () => {
+    for (const [tool, summary] of [
+      ["Bash", `rm "${join(workspace, "build", "out.js")}"`],
+      ["Bash", "rm build/out.js"],
+      ["Bash", "cd build && rm out.js"],
+      ["PowerShell", "Remove-Item -Recurse build"],
+      ["Bash", "npm test"],
+      ["Bash", "git reset --hard"],
+      ["Bash", "git clean -fdx"],
+      ["Bash", 'find build -name "*.map" -delete'],
+      ["Write", JSON.stringify({ file_path: join(outside, "notes.md"), content: "rm -rf /" })],
+    ]) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+    }
+  });
+
+  it("leaves every turn a webhook did not start as it was", () => {
+    for (const [tool, summary] of [...outsideDeletes, ...slipped]) {
+      for (const context of [{ unattended: true, workspace }, { unattended: true }, { workspace }, { unattended: false, webhook: true, workspace }]) {
+        expect(autoVerdict(bot, tool, summary, context), `${tool} ${summary} ${JSON.stringify(context)}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+      }
+      expect(autoVerdict({}, tool, summary, hook)).toEqual(autoVerdict({}, tool, summary, { unattended: true, workspace }));
+    }
+    expect(autoVerdict(bot, "Bash", "echo big", { unattended: true, refused: "too-large" })).toMatchObject({ source: "auto-mode" });
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", { ...hook, scope: "local-computer" })).toEqual({ approve: null, source: "away-desktop-deny" });
+  });
+
+  it("tells the bot in one line what is off", () => {
+    expect(WEBHOOK_DENY_NOTE).toBe("Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.");
   });
 });
 
@@ -361,3 +575,4 @@ describe("power-off command vs branch/path/message", () => {
     expect(autoVerdict(bot, "Bash", redactSecretsInText(branchPush)).source).toBe("auto-mode");
   });
 });
+

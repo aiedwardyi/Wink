@@ -10,6 +10,7 @@ import { z } from "zod";
 import { createDevicePresence } from "./device-presence.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
 import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
+import { githubStartKey } from "./routine-github.ts";
 import { seatKey } from "./rooms/seat-key.ts";
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { waitForExit } from "./testing/cleanup.ts";
@@ -126,6 +127,63 @@ async function devices(port: number, token: string): Promise<string[]> {
   }
 }
 
+it("serves newly connected PCs only to the signed-in desktop and drops them on sign-out", async () => {
+  const { home } = makeHome();
+  const port = await freePort();
+  const setup = join(home, "directory.mjs");
+  writeFileSync(setup, `
+    globalThis.fetch = async url => url === "https://relay.link.invalid/v1/pcs"
+      ? Response.json([{ label: "aaaaaaaaaaaaaaaa", name: "peer" }])
+      : new Response(null, { status: 404 });
+  `);
+  const token = await start(home, port, { WINK_TEAM_RELAY: "link.invalid", ORBIT_REMOTE_HOST: "peer.tail1234.ts.net" }, setup);
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const account = "/api/internal/google-account";
+  const idToken = "e." + Buffer.from(JSON.stringify({ sub: "first", iat: Date.now() / 1000 })).toString("base64url") + ".s";
+  const session = { sub: "first", email: "test@example.invalid", refreshToken: "unused", idToken };
+  expect((await call(port, "PUT", account, headers, session)).status).toBe(200);
+  const list = async (host = "127.0.0.1") => {
+    const reply = await call(port, "GET", "/api/devices", { ...headers, host });
+    expect(reply.status).toBe(200);
+    return JSON.parse(reply.body).devices;
+  };
+  const before = await list();
+  expect(await list()).toContainEqual(expect.objectContaining({ name: "peer", directory: true, offline: false }));
+  expect(await list("peer.tail1234.ts.net")).toEqual(before);
+  expect((await call(port, "DELETE", account, headers)).status).toBe(200);
+  expect(await list()).toEqual(before);
+}, 60_000);
+
+it("tells the other PCs what it starts on GitHub and waits with what one of them already starts", async () => {
+  const { home, sync } = makeHome();
+  const settings = join(home, "data/profile-sync.json");
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), botMap: { fixture: "shared-bot" } }));
+  const port = await freePort();
+  const setup = join(home, "github.mjs");
+  writeFileSync(setup, `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    childProcess.execFile = new Proxy(childProcess.execFile, { apply: (run, self, args) => args[0] === "gh"
+      ? setImmediate(args.at(-1), null, "HTTP/2.0 200 OK\\r\\ndate: " + new Date().toUTCString() + "\\r\\n\\r\\n" + JSON.stringify({ login: "me" }))
+      : Reflect.apply(run, self, args) });
+    syncBuiltinESMExports();
+  `);
+  const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const { fixture } = JSON.parse(readFileSync(settings, "utf8")).botMap;
+  const key = (event: "opened" | "checks") => githubStartKey(fixture, { repo: "org/app", event });
+  writeDeviceRecord(sync, { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", prStarts: { [key("opened")]: 1 } }, Date.now());
+  for (const event of ["opened", "checks"]) {
+    const reply = await call(port, "POST", "/api/routines", headers, { name: event, prompt: "Review it.", botId: "fixture", schedule: { type: "github", repo: "org/app", event } });
+    expect(reply.status).toBe(201);
+  }
+  const own = () => Object.keys(JSON.parse(readFileSync(join(sync, "devices/home.json"), "utf8")).prStarts ?? {}).sort();
+  await expect.poll(own, { timeout: 40_000, interval: 250 }).toEqual([key("opened"), key("checks")].sort());
+  const { routines } = JSON.parse((await call(port, "GET", "/api/routines", headers)).body);
+  expect(Object.fromEntries(routines.map((routine: { name: string; enabled: boolean; githubError?: string }) => [routine.name, [routine.enabled, routine.githubError]])))
+    .toEqual({ opened: [true, "elsewhere"], checks: [true, undefined] });
+}, 90_000);
+
 describe("DELETE /api/devices/:id", () => {
   it("leaves the synced device record untouched during 65 seconds of idle load sampling", async () => {
     const { home, sync } = makeHome();
@@ -173,13 +231,23 @@ describe("DELETE /api/devices/:id", () => {
     expect(await devices(port, token)).toEqual(["home"]);
   }, 120_000);
 
+  it("keeps the generic refusal when this PC has a host but cannot write its record", async () => {
+    const { home, sync } = makeHome();
+    mkdirSync(join(sync, "devices", "home.json"));
+    const port = await freePort();
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" });
+    expect(await devices(port, token)).toContain("old");
+    const reply = await call(port, "DELETE", "/api/devices/old", { authorization: `Bearer ${token}` });
+    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-record" });
+  }, 120_000);
+
   it("never publishes a rejected removal when this PC later has a record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();
     const token = await start(home, port, {});
     const auth = { authorization: `Bearer ${token}` };
     const reply = await call(port, "DELETE", "/api/devices/old", auth);
-    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-record" });
+    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-host" });
     expect(await devices(port, token)).toEqual(["old", "work"]);
 
     writeDeviceRecord(sync, { deviceId: "home", name: "Home", host: "home.tail1234.ts.net" }, Date.now());
@@ -351,7 +419,11 @@ describe("GET /api/devices", () => {
     expect((await call(port, "GET", "/api/devices?load=1")).status).toBe(401);
     const empty = await call(port, "GET", "/api/devices?load=1", auth);
     expect(empty.status).toBe(200);
-    expect(empty.body).toBe((await call(port, "GET", "/api/devices", auth)).body);
+    const measured = { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) };
+    // This PC has no record in the folder yet: its own numbers come beside the list, and no peer's do.
+    const unlisted = await call(port, "GET", "/api/devices", auth);
+    expect(unlisted.body).not.toContain('"ownLoad"');
+    expect(JSON.parse(empty.body)).toEqual({ ...JSON.parse(unlisted.body), ownLoad: measured });
     publish("home", now);
     const roster = await call(port, "GET", "/api/devices", auth);
     expect(roster.status).toBe(200);

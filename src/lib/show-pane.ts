@@ -4,6 +4,7 @@ import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
+import { joinedRoomIdOf } from "./team-rooms";
 import { trackScreen } from "./usage-stats";
 
 export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
@@ -69,8 +70,11 @@ let timeline: string | null = null;
 let tools: string | null = null;
 let terminal: string | null = null;
 let folders: string | null = null;
-/** The thread whose People covers its pane tab; a tab opening there or a chat switch lifts it. */
-let people: string | null = null;
+// Activity is a session pick only. Older builds discard all saved tabs on an unknown name.
+const activityPicks = new Set<string>();
+let groupTab: { threadId: string; tab: "people" | "activity" } | null = null;
+let workerFocus: { threadId: string; workerId?: string; seq: number } | null = null;
+let workerFocusSeq = 0;
 const last = new Map<string, ShowItem>();
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
@@ -162,6 +166,39 @@ export function closeTab(threadId: string, key: string, next: PaneEntry | null) 
   } else if (was === key) openEntry(threadId, "tools");
   emit();
 }
+
+/** Closes every tab in this chat except `key`, keeping `key` open and selected. */
+export function closeOtherTabs(threadId: string, key: string) {
+  const tabs = paneTabs(threadId);
+  const keep = tabs.find((entry) => tabKey(entry) === key);
+  if (!keep) return;
+  const was = onTab(threadId);
+  const open = paneOpen(threadId) || checking === threadId;
+  const covered = groupTab?.threadId === threadId || activityPicks.has(threadId);
+  keepTabs(threadId, [keep]);
+  if (showing?.threadId === threadId && tabKey(showing) !== key) showing = null;
+  if (checking === threadId && key !== "check") checking = null;
+  if (keep !== "check" && keep !== "terminal") pick(threadId, keep);
+  if (open && (was !== key || covered)) openEntry(threadId, keep === "check" ? "tools" : keep);
+  emit();
+}
+
+/** Closes every tab in this chat, handing an open pane to the tool list. */
+export function closeAllTabs(threadId: string) {
+  const tabs = paneTabs(threadId);
+  const was = onTab(threadId);
+  if (!tabs.length && !was) return;
+  keepTabs(threadId, []);
+  if (showing?.threadId === threadId) showing = null;
+  if (checking === threadId) checking = null;
+  if (was) {
+    if (groupTab?.threadId === threadId || activityPicks.has(threadId)) {
+      tools = threadId;
+      media = mapping = working = timeline = terminal = folders = null;
+    } else openEntry(threadId, "tools");
+  }
+  emit();
+}
 const picked = new Map<string, PaneTab | "folders">();
 
 function picks(): Record<string, PaneTab> {
@@ -194,33 +231,53 @@ const PANE_SCREENS = { file: "pane-files", map: "pane-code", media: "pane-media"
 /** A tab came to the front, by click, key, link or restore; Workers and Terminal count in their own views. */
 const fronted = (tab: keyof typeof PANE_SCREENS) => trackScreen(PANE_SCREENS[tab]);
 
-/** A tab opening in this chat lifts its People cover, so the tab it opens shows. */
-function clearPeople(threadId: string): boolean {
-  if (people !== threadId) return false;
-  people = null;
+// Group tabs cover the open tool until another tab opens.
+function clearGroupTab(threadId: string): boolean {
+  activityPicks.delete(threadId);
+  if (groupTab?.threadId !== threadId) return false;
+  groupTab = null;
   return true;
 }
 
-/** A group's People covers its open tab until another tab opens or the chat changes. */
-export function showPeople(threadId: string) {
-  if (people === threadId) return;
-  people = threadId;
+export function showGroupTab(threadId: string, tab: "people" | "activity") {
+  if (groupTab?.threadId === threadId && groupTab.tab === tab) return;
+  if (tab === "activity") activityPicks.add(threadId);
+  else activityPicks.delete(threadId);
+  workerFocus = null;
+  groupTab = { threadId, tab };
   emit();
 }
 
-/** The thread whose People covers its pane tab, if any. */
-export const peopleThread = () => people;
+/** Opens this group's side pane straight on the Members tab. */
+export function openGroupPeople(threadId: string) {
+  if (!paneOpen(threadId)) openWorkers(threadId);
+  showGroupTab(threadId, "people");
+}
 
-/** The thread whose People covers its pane tab, if any. */
-export function usePeopleThread(): string | null {
-  return useSyncExternalStore(subscribe, () => people, () => null);
+export const groupTabThread = () => groupTab?.threadId;
+export const groupTabKind = (threadId: string) => (groupTab?.threadId === threadId ? groupTab.tab : undefined);
+
+export function useGroupTab(threadId?: string) {
+  return useSyncExternalStore(
+    subscribe,
+    () => !threadId ? undefined
+      : activityPicks.has(threadId) ? "activity"
+      : groupTab?.threadId === threadId ? groupTab.tab
+      : working === threadId ? "people"
+      : undefined,
+    () => undefined,
+  );
+}
+
+export function useWorkerFocus(threadId?: string) {
+  return useSyncExternalStore(subscribe, () => (threadId && workerFocus?.threadId === threadId ? workerFocus : undefined), () => undefined);
 }
 
 /** False when this exact file was already on the Show tab, so nothing changed. */
 function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
   const added = addTab(next.threadId, next);
-  const lifted = clearPeople(next.threadId);
+  const lifted = clearGroupTab(next.threadId);
   if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && showing?.threadId === next.threadId && showing.path === next.path && showing.src === next.src) {
     if (added || lifted) emit();
     return false;
@@ -239,22 +296,22 @@ function openItem(next: ShowItem): boolean {
   return true;
 }
 
-const textViews = new Map<string, () => void>();
-const textKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
+const fileViews = new Map<string, () => void>();
+const viewKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
 
 /** A mounted preview can be reopened from Code or chat even while another tab is in front. */
-export function watchText(item: ShowItem, refresh: () => void) {
-  const key = textKey(item);
-  textViews.set(key, refresh);
+export function watchFile(item: ShowItem, refresh: () => void) {
+  const key = viewKey(item);
+  fileViews.set(key, refresh);
   return () => {
-    if (textViews.get(key) === refresh) textViews.delete(key);
+    if (fileViews.get(key) === refresh) fileViews.delete(key);
   };
 }
 
 /** A file click refreshes its preview and pulses it if already showing. Tab selection does neither. */
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
-  if (explicit && next.kind === "text") textViews.get(textKey(next))?.();
+  if (explicit) fileViews.get(viewKey(next))?.();
   if (openItem(next) || !explicit || prefersReducedMotion()) return;
   pulses++;
   emit();
@@ -266,7 +323,7 @@ export function usePanePulse(): number {
 
 function openMedia(threadId: string) {
   addTab(threadId, "media");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (media === threadId) { if (lifted) emit(); return; }
   fronted("media");
   media = threadId;
@@ -289,7 +346,7 @@ export function showMedia(threadId: string) {
 /** Fronts the Check tab; the checker itself lives in verify-watch. */
 export function showCheck(threadId: string) {
   addTab(threadId, "check");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (checking === threadId) { if (lifted) emit(); return; }
   fronted("check");
   checking = threadId;
@@ -306,12 +363,12 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
-type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null; folders: string | null };
+type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null; folders: string | null; groupTab: { threadId: string; tab: "people" | "activity" } | null };
 let parked: PaneAt | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
-  const was = { showing, media, checking, mapping, working, timeline, tools, terminal, folders };
+  const was = { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab };
   closeShow();
   parked = was;
 }
@@ -321,7 +378,7 @@ export function unparkShow(threadId?: string): boolean {
   const was = parked;
   parked = null;
   if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools, was.terminal, was.folders].includes(threadId)) return false;
-  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders } = was);
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab } = was);
   emit();
   return true;
 }
@@ -331,7 +388,7 @@ export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
 /** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
 export function paneHop(threadId: string): PaneHop | null {
   if (!paneOpen(threadId) && checking !== threadId) return null;
-  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders }, terminalTab: paneTabs(threadId).includes("terminal") };
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab }, terminalTab: paneTabs(threadId).includes("terminal") };
 }
 
 /** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
@@ -350,7 +407,7 @@ export function endPaneHop(hop: PaneHop) {
 
 export function closeShow() {
   parked = null;
-  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && !people) return;
+  if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && !groupTab) return;
   showing = null;
   media = null;
   checking = null;
@@ -360,7 +417,8 @@ export function closeShow() {
   tools = null;
   terminal = null;
   folders = null;
-  people = null;
+  groupTab = null;
+  workerFocus = null;
   emit();
 }
 
@@ -373,9 +431,11 @@ export function usePaneOpen(threadId: string): boolean {
   return useSyncExternalStore(subscribe, () => paneOpen(threadId), () => false);
 }
 
-/** The header button: shuts this chat's pane, or opens Workers while the chat lists any, else the tab last open in it, else the tool list. Only a bot chat has a `map` and a Workers tab; a room's runs on each person's own PC. */
-export function togglePane(threadId: string, map?: "idle" | "live", workers?: "listed" | "tab") {
+type PaneWorkers = "listed" | "tab" | "activity";
+
+export function togglePane(threadId: string, map?: "idle" | "live", workers?: PaneWorkers) {
   if (paneOpen(threadId)) return closeShow();
+  if (workers === "activity" && !picked.has(threadId)) activityPicks.add(threadId);
   openEntry(threadId, nextTab(threadId, map, workers));
 }
 
@@ -400,7 +460,7 @@ export function followPane(threadId: string, map: boolean, check: boolean) {
 
 function openEntry(threadId: string, tab: PaneEntry | "tools") {
   if (tab === "tools") openTools(threadId);
-  else if (tab === "workers") openWorkers(threadId);
+  else if (tab === "workers") openWorkers(threadId, activityPicks.has(threadId));
   else if (tab === "map") openMap(threadId);
   else if (tab === "timeline") openTimeline(threadId);
   else if (tab === "folders") openFolders(threadId);
@@ -411,22 +471,30 @@ function openEntry(threadId: string, tab: PaneEntry | "tools") {
 }
 
 /** Whether the header button would open this chat's pane on Media, or on the tool list a click from it. */
-export function paneLeadsToMedia(threadId: string, map?: "idle" | "live", workers?: "listed" | "tab") {
+export function paneLeadsToMedia(threadId: string, map?: "idle" | "live", workers?: PaneWorkers) {
   const tab = nextTab(threadId, map, workers);
   return tab === "media" || tab === "tools";
 }
 
-function nextTab(threadId: string, map?: "idle" | "live", workers?: "listed" | "tab", check = false): PaneEntry | "tools" {
-  if (workers === "listed") return "workers";
+function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers, check = false): PaneEntry | "tools" {
+  if (workers === "listed" || activityPicks.has(threadId)) return "workers";
   // Terminal opens only when asked: a pane coming back on it would start a shell and take the cursor.
   const usable = (entry: PaneEntry) => typeof entry !== "string" || entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
   const tab = picked.get(threadId) ?? picks()[threadId];
-  return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
+  const next = (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable);
+  if (next || !joinedRoomIdOf(threadId)) return next ?? "tools";
+  activityPicks.add(threadId);
+  return "workers";
 }
 
 function openTools(threadId: string) {
-  const lifted = clearPeople(threadId);
+  // a joined group has no tool list of its own: its pane rests on Activity
+  if (joinedRoomIdOf(threadId)) {
+    activityPicks.add(threadId);
+    return openWorkers(threadId, true);
+  }
+  const lifted = clearGroupTab(threadId);
   if (tools === threadId) { if (lifted) emit(); return; }
   tools = threadId;
   leaveFile(threadId);
@@ -461,7 +529,7 @@ export function useCheckThread(): string | null {
 
 function openMap(threadId: string) {
   addTab(threadId, "map");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (mapping === threadId) { if (lifted) emit(); return; }
   fronted("map");
   mapping = threadId;
@@ -485,18 +553,12 @@ export function useMapThread(): string | null {
   return useSyncExternalStore(subscribe, () => mapping, () => null);
 }
 
-let workerChild: string | null = null;
-
-export function useWorkerChild(threadId?: string) {
-  return useSyncExternalStore(subscribe, () => working === threadId ? workerChild : null, () => null);
-}
-
-function openWorkers(threadId: string, child: string | null = null) {
-  const changed = child !== workerChild;
-  workerChild = child;
+function openWorkers(threadId: string, activity = false, workerId?: string) {
   addTab(threadId, "workers");
-  const lifted = clearPeople(threadId);
-  if (working === threadId) { if (changed || lifted) emit(); return; }
+  const lifted = !activity && clearGroupTab(threadId);
+  if (activity) groupTab = { threadId, tab: "activity" };
+  else workerFocus = { threadId, workerId, seq: ++workerFocusSeq };
+  if (working === threadId) { if (lifted || !activity) emit(); return; }
   working = threadId;
   leaveFile(threadId);
   checking = null;
@@ -509,9 +571,9 @@ function openWorkers(threadId: string, child: string | null = null) {
   emit();
 }
 
-export function showWorkers(threadId: string, child?: string) {
+export function showWorkers(threadId: string, workerId?: string) {
   pick(threadId, "workers");
-  openWorkers(threadId, child);
+  openWorkers(threadId, false, workerId);
 }
 
 /** The thread whose pane is on the Workers tab. */
@@ -521,7 +583,7 @@ export function useWorkersThread(): string | null {
 
 function openTimeline(threadId: string) {
   addTab(threadId, "timeline");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (timeline === threadId) { if (lifted) emit(); return; }
   fronted("timeline");
   timeline = threadId;
@@ -548,7 +610,7 @@ export function useTimelineThread(): string | null {
 
 function openFolders(threadId: string) {
   addTab(threadId, "folders");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (folders === threadId) { if (lifted) emit(); return; }
   folders = threadId;
   leaveFile(threadId);
@@ -575,7 +637,7 @@ export function useFoldersThread(): string | null {
 /** Fronts the Terminal tab; the shell itself lives in App, so it runs on with the tab closed. */
 export function showTerminal(threadId: string) {
   addTab(threadId, "terminal");
-  const lifted = clearPeople(threadId);
+  const lifted = clearGroupTab(threadId);
   if (terminal === threadId) { if (lifted) emit(); return; }
   terminal = threadId;
   leaveFile(threadId);

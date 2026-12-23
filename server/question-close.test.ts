@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { AskHold } from "./ask-hold.ts";
@@ -235,5 +237,18 @@ describe("stale question taps", () => {
     expect(h.ask("Ship it?", true, room.threadId, "Ship it.")).toMatchObject({ body: { closed: true } });
     expect(await call(routes.patchCard, room.id, card.id, { answered: "Yes" })).toMatchObject({ status: 409 });
     expect(await call(routes.patchCard, room.id, card.id, { dismissed: true })).toMatchObject({ status: 200 });
+  });
+});
+
+describe("default report and question rules", () => {
+  it.each(["ALWAYS_REPLY_INSTRUCTIONS", "DETAILED_REPLY_INSTRUCTIONS"])("includes both rules in %s", (name) => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const start = source.indexOf("const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =");
+    const constants = source.slice(start, source.indexOf("const CORPUS_SEARCH_INSTRUCTIONS =", start));
+    const prompt = runInNewContext(`${constants}\n${name}`) as string;
+    expect(prompt).toContain("every finished deliverable and every item waiting on the user");
+    expect(prompt).toContain("picture or clickable link");
+    expect(prompt).toContain("skipped, cut, left for them to do by hand, or failed");
+    expect(prompt).toContain("If the user answers an open card in their own words, close the card.");
   });
 });

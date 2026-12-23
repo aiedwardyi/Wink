@@ -17,6 +17,7 @@ import { lateTick } from "./pc-wake.ts";
 import { PROFILE_SYNC_WORKSPACE_FILE, readSyncOperations } from "./profile-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { THREAD_SYNC_V2_CUTOVER_FILE } from "./thread-sync-v2-gate.ts";
+import { SYNC_RELAY_FILE } from "./thread-sync-v2.ts";
 
 export const GOOGLE_BINDING_FILE = "google-binding.json";
 export const GOOGLE_MIRROR_DIR = "google-drive";
@@ -32,7 +33,7 @@ const PASS_MS = 30_000;
 const REPUBLISH_MS = 1_000;
 const FULL_MS = 5 * 60_000;
 const FULL_MAX_MS = 30 * 60_000;
-const OPERATION_FILE = /^changes\/\d+-(.+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.section-created-\d+(?=\.json$))?\.(?:json|notes|paths|pin|style|trash|archive|rank|room)$/;
+const OPERATION_FILE = /^changes\/\d+-(.+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.(?:section-created-\d+|pick-[0-9a-f]{32})(?=\.json$))?\.(?:json|notes|paths|pin|style|trash|archive|room|photo)$/;
 
 type GoogleSyncState = "unavailable" | "signed-out" | "ready" | "joining" | "syncing" | "up-to-date" | "offline" | "drive-full" | "needs-sign-in" | "blocked" | "other-account" | "folder" | "error";
 export interface GoogleSyncStatus {
@@ -145,6 +146,8 @@ function workspaceId(bytes: Buffer): string | null {
 }
 
 const peerHead = (path: string, ids: DriveOwnIds) => path.startsWith("threads-v2") && path.endsWith("/head.json") && drivePathRule(path, ids) === "peer" ? [path.split("/")[2]] : [];
+/** The chat of updates another PC handed on; its head may have come long before. */
+const peerRelay = (path: string) => path.startsWith("threads-v2") && SYNC_RELAY_FILE.test(path.split("/")[4]) ? [path.split("/")[2]] : [];
 const peerMemory = (path: string, ids: DriveOwnIds) => path.startsWith("memory-v2") && drivePathRule(path, ids) === "peer" ? [path.split("/")[1]] : [];
 const blocksJoin = (path: string) => path === PROFILE_SYNC_WORKSPACE_FILE || path.startsWith("changes/") || path.startsWith("devices/");
 
@@ -179,6 +182,9 @@ export function createGoogleSync(options: Options) {
   // Peer files the open-or-wake catch-up still lacks; null until its first listing.
   let behind: ReadonlySet<string> | null = null;
   const pulling = new Map<string, number>();
+  const lacks = (threadId: string) => behind !== null && [...behind].some((path) => path.startsWith("threads-v2") && path.split("/")[2] === threadId);
+  // Chats this pass brought handed-on updates for; one pull reads those and the head, once the pass lacks no file of the chat.
+  const handedOn = new Set<string>();
   const rateLimit = { strikes: 0 };
 
   const mirrorPath = () => {
@@ -375,6 +381,18 @@ export function createGoogleSync(options: Options) {
     binding = { kind: "ok", binding: ready };
   }
 
+  function pull(threadId: string): void {
+    handedOn.delete(threadId);
+    const pulled = options.pull?.(threadId);
+    if (!pulled || !chatFirst) return;
+    pulling.set(threadId, (pulling.get(threadId) ?? 0) + 1);
+    void pulled.finally(() => {
+      const left = (pulling.get(threadId) ?? 1) - 1;
+      if (left) pulling.set(threadId, left);
+      else pulling.delete(threadId);
+    });
+  }
+
   async function pass(bound: GoogleBinding, quiet: boolean): Promise<number> {
     const owner = { issuer: ISSUER, sub: bound.owner.sub } as const;
     let summary: DriveMirrorSummary;
@@ -395,7 +413,11 @@ export function createGoogleSync(options: Options) {
         owner, mirrorPath: bound.mirrorPath, statePath, ownIds: ids, client, now, uploads, hashes, rateLimit, chatFirst, bulk: bound.phase === "ready",
         kindsPath: join(dataDir, GOOGLE_KINDS_FILE), allowKindRescan: quiet && bound.phase === "ready" && !busy,
         openThread: chatFirst ? options.openThread?.() : null,
-        behind: (paths) => { behind = paths; },
+        behind: (paths, landed) => {
+          behind = paths;
+          const threadId = landed?.split("/")[2];
+          if (threadId && handedOn.has(threadId) && !lacks(threadId)) pull(threadId);
+        },
         listed: (files) => {
           listed = true;
           syncHold.feed(bound.mirrorPath, runnable() ? files : null, ids);
@@ -405,18 +427,12 @@ export function createGoogleSync(options: Options) {
           if (path.startsWith("devices/")) options.device?.(join(bound.mirrorPath, path));
           if (bound.phase !== "ready") return;
           for (const botSyncId of peerMemory(path, ids)) options.memory?.(botSyncId);
-          for (const threadId of peerHead(path, ids)) {
-            const pulled = options.pull?.(threadId);
-            if (!pulled || !chatFirst) continue;
-            pulling.set(threadId, (pulling.get(threadId) ?? 0) + 1);
-            void pulled.finally(() => {
-              const left = (pulling.get(threadId) ?? 1) - 1;
-              if (left) pulling.set(threadId, left);
-              else pulling.delete(threadId);
-            });
-          }
+          for (const threadId of peerRelay(path)) handedOn.add(threadId);
+          for (const threadId of peerHead(path, ids)) if (!handedOn.has(threadId)) pull(threadId);
         },
-      }).syncOnce();
+      }).syncOnce().finally(() => {
+        for (const threadId of handedOn) pull(threadId);
+      });
       if (!listed) syncHold.google(bound.mirrorPath);
     } catch (error) {
       if (!listed) syncHold.google(bound.mirrorPath);
@@ -558,10 +574,13 @@ export function createGoogleSync(options: Options) {
     catchingUp(threadId: string): boolean | null {
       if (pulling.has(threadId) && runnable()) return true;
       if (!catchUp()) return false;
-      return behind && [...behind].some((path) => path.startsWith("threads-v2") && path.split("/")[2] === threadId);
+      return handedOn.has(threadId) || behind && lacks(threadId);
     },
     /** False while this PC's copy of that PC's presence record may be stale. */
     deviceKnown: (deviceId: string) => !catchUp() || (behind !== null && !behind.has(`devices/${deviceId}.json`)),
+    /** The account the Google mirror at folder belongs to; undefined for a folder Drive sync does not keep. */
+    mirrorOwner: (folder: string | null) =>
+      binding.kind === "ok" && folder !== null && samePath(folder, binding.binding.mirrorPath) ? binding.binding.owner.sub : undefined,
     /** The mirror a join is filling, before the engines point at it. */
     joinMirror: () => runnable()?.phase === "joining" ? mirrorPath() : null,
     held: (botId: string) => binding.kind === "ok" && binding.binding.heldBots.includes(botId),

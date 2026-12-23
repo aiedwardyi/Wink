@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { newerRelease } from "../../shared/release-order";
 import { clipFacts } from "./testing/whats-new-clips";
-import { tilesOnly, unseenRelease, WHATS_NEW, type WhatsNewEntry } from "./whats-new";
+import { RELEASE_NOTES, tilesOnly, unseenRelease, WHATS_NEW, type WhatsNewEntry } from "./whats-new";
 
 describe("unseen release notes", () => {
   it("shows the notes a skipped release carried", () => {
@@ -77,27 +77,27 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.335", "1.0.335")).toBeNull();
   });
 
-  it("shows 1.0.336 once whether 1.0.335 was seen or skipped", () => {
-    expect(unseenRelease("1.0.336", "1.0.335")).toBe("1.0.336");
-    expect(unseenRelease("1.0.336", "1.0.334")).toBe("1.0.336");
-    expect(unseenRelease("1.0.336", "1.0.336")).toBeNull();
+  it("shows the 1.0.344 card once after the releases without a card", () => {
+    expect(unseenRelease("1.0.343", "1.0.335")).toBeNull();
+    expect(unseenRelease("1.0.344", "1.0.335")).toBe("1.0.344");
+    expect(unseenRelease("1.0.344", "1.0.343")).toBe("1.0.344");
+    expect(unseenRelease("1.0.344", "1.0.344")).toBeNull();
   });
 
-  it("shows 1.0.337 once whether 1.0.336 was seen or skipped", () => {
-    expect(unseenRelease("1.0.337", "1.0.336")).toBe("1.0.337");
-    expect(unseenRelease("1.0.337", "1.0.335")).toBe("1.0.337");
-    expect(unseenRelease("1.0.337", "1.0.337")).toBeNull();
+  it("shows the 1.0.347 Gemini Helium card once on upgrade from 1.0.346 or 1.0.344", () => {
+    expect(unseenRelease("1.0.347", "1.0.346")).toBe("1.0.347");
+    expect(unseenRelease("1.0.347", "1.0.344")).toBe("1.0.347");
+    expect(unseenRelease("1.0.347", "1.0.347")).toBeNull();
   });
 
-  it("shows 1.0.338 once whether 1.0.337 was seen or skipped", () => {
-    expect(unseenRelease("1.0.338", "1.0.337")).toBe("1.0.338");
-    expect(unseenRelease("1.0.338", "1.0.335")).toBe("1.0.338");
-    expect(unseenRelease("1.0.338", "1.0.338")).toBeNull();
-  });
-
-  it("shows the 1.0.338 tiles on 1.0.339 to whoever skipped 1.0.338, and to nobody twice", () => {
-    expect(unseenRelease("1.0.339", "1.0.335")).toBe("1.0.338");
-    expect(unseenRelease("1.0.339", "1.0.338")).toBeNull();
+  it("leaves 1.0.348 and 1.0.349 quiet and shows Event Horizon once in 1.0.350", () => {
+    for (const quiet of ["1.0.348", "1.0.349"]) {
+      expect(RELEASE_NOTES[quiet]).toMatchObject({ tile: "none" });
+      expect(unseenRelease(quiet, "1.0.346")).toBe("1.0.347");
+      expect(unseenRelease(quiet, "1.0.347")).toBeNull();
+    }
+    for (const seen of ["1.0.347", "1.0.348", "1.0.349"]) expect(unseenRelease("1.0.350", seen)).toBe("1.0.350");
+    expect(unseenRelease("1.0.350", "1.0.350")).toBeNull();
   });
 });
 
@@ -150,31 +150,20 @@ describe("what's new tiles", () => {
     });
   });
 
-  it("carries the 1.0.335 tiles into 1.0.336 with only the heading changed", () => {
-    expect(WHATS_NEW["1.0.336"]).toEqual({
-      ...WHATS_NEW["1.0.335"],
-      title: { en: "New in Wink 1.0.336", ko: "Wink 1.0.336 새 기능" },
-    });
-  });
-
-  it("carries the 1.0.336 tiles into 1.0.337 with only the heading changed", () => {
-    expect(WHATS_NEW["1.0.337"]).toEqual({
-      ...WHATS_NEW["1.0.336"],
-      title: { en: "New in Wink 1.0.337", ko: "Wink 1.0.337 새 기능" },
-    });
-  });
-
-  it("carries the 1.0.337 tiles into 1.0.338 with only the heading changed", () => {
-    expect(WHATS_NEW["1.0.338"]).toEqual({
-      ...WHATS_NEW["1.0.337"],
-      title: { en: "New in Wink 1.0.338", ko: "Wink 1.0.338 새 기능" },
-    });
-  });
-
   it("describes the new dial design and picker colors in 1.0.332", () => {
     const picker = WHATS_NEW["1.0.332"].tiles[1]!;
     expect(picker.title).toEqual({ en: "Model picker", ko: "모델 선택" });
     expect(picker.line).toEqual({ en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." });
+  });
+
+  it("introduces Gemini Helium in 1.0.347 with dark and light clips and opens the model picker", () => {
+    const entry = WHATS_NEW["1.0.347"];
+    expect(entry.tiles).toHaveLength(1);
+    const tile = entry.tiles[0]!;
+    expect(tile.title).toEqual({ en: "Gemini Helium is here", ko: "Gemini Helium 추가" });
+    expect(tile.clip).toContain("1.0.347-helium.mp4");
+    expect(tile.lightClip).toContain("1.0.347-helium-light.mp4");
+    expect("show" in tile && tile.show).toBe("models");
   });
 
   it("ships every tile after 1.0.278 as a moving clip with a Show me that opens the feature", () => {

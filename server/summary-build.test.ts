@@ -715,11 +715,7 @@ describe("summary build after settle", () => {
     expect(calls[0]!.signal?.aborted).toBe(failure === "cap");
     expect(appended).toHaveLength(1);
     expect(appended[0]!.compaction.previousCompactionId).toBe("saved");
-    if (failure === "provider") {
-      expect(appended[0]!.compaction.coveredThroughId).toBe("large");
-      expect(appended[0]!.compaction.summary).toContain("keep TIDE-32");
-      expect(appended[0]!.compaction.summary).toContain("Conversation excerpts");
-    } else expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
+    expect(appended[0]!.compaction.coveredThroughId).not.toBe("large");
     await build.settle("t", claudeSend, 90_000, () => true);
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(appended).toHaveLength(1);
@@ -911,7 +907,7 @@ describe("summary build after settle", () => {
     expect((await sendPrepares("t", "next")).summarize).not.toHaveBeenCalled();
   });
 
-  it("builds from the repaired long thread in the same settle", async () => {
+  it("builds in the same settle that finds the fallback too large to repair", async () => {
     const generateText = vi.fn(async () => "SUMMARY\nbuilt");
     const threads = new Map<string, Message[]>();
     const appended: ContextCompactionV1[] = [];
@@ -964,9 +960,9 @@ describe("summary build after settle", () => {
     await repair.idle();
     await build.idle();
 
-    expect(generateText.mock.calls.length).toBeGreaterThan(4);
-    expect(appended).toHaveLength(2);
-    expect(appended[1]!.previousCompactionId).toBe("row-0");
+    expect(generateText).toHaveBeenCalledOnce();
+    expect(appended).toHaveLength(1);
+    expect(appended[0]!.previousCompactionId).toBe("fallback");
     expect(isFallbackSummary(appended[0]!.summary)).toBe(false);
     build.dispose();
     repair.dispose();
@@ -1408,7 +1404,7 @@ describe("summary build after settle", () => {
     expect(appended).toEqual([]);
   });
 
-  it("cap aborts the build and the send falls back inline", async () => {
+  it("cap aborts a stalled build and the send runs a fresh inline summary", async () => {
     const { calls, generateText } = deferred();
     const { threads, appended, state, build, sendPrepares } = setup(generateText);
     threads.set("t", overBudgetThread("a"));
@@ -1424,14 +1420,15 @@ describe("summary build after settle", () => {
     expect(waited).toBe(90_000);
     expect(calls[0]!.signal?.aborted).toBe(true);
     expect(appended).toEqual([]);
-    // The wait used the whole 90 s summary deadline: no second call, today's deterministic fallback at once.
+    // After a stalled build aborts, the send still gets a fresh inline summary call.
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: 90_000 };
     const summarize = inlineSummarizer(instance, waited);
-    expect(summarize).toBeUndefined();
+    expect(summarize).toBeTypeOf("function");
     const { prepared } = await sendPrepares("t", "send", { summarize });
-    expect(instance.generateText).not.toHaveBeenCalled();
+    expect(instance.generateText).toHaveBeenCalledTimes(1);
+    expect(instance.generateText).toHaveBeenCalledWith(expect.any(String));
     expect(prepared.status).toBe("ready");
-    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(true);
+    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(false);
 
     calls[0]!.resolve("SUMMARY\nlate");
     await build.idle();
@@ -1928,23 +1925,23 @@ describe("inline summarizer after a build wait", () => {
     expect(await build.settle("t", claudeSend, 90_000, () => true)).toBe(0);
   });
 
-  it("budget used up means no summarize call and the fallback path", async () => {
+  it("a full wait still runs a fresh inline summary call", async () => {
     const { threads, sendPrepares } = setup();
     threads.set("t", overBudgetThread("a"));
     threads.get("t")!.push(message("send", "next question"));
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: 90_000 };
 
     const summarize = inlineSummarizer(instance, 90_000);
-    expect(summarize).toBeUndefined();
-    expect(inlineSummarizer(instance, 120_000)).toBeUndefined();
+    expect(summarize).toBeTypeOf("function");
+    expect(inlineSummarizer(instance, 120_000)).toBeTypeOf("function");
     const { prepared } = await sendPrepares("t", "send", { summarize });
 
-    expect(instance.generateText).not.toHaveBeenCalled();
+    expect(instance.generateText).toHaveBeenCalledWith(expect.any(String));
     expect(prepared.status).toBe("ready");
-    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(true);
+    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(false);
   });
 
-  it("a build that fails partway leaves the inline call the remainder", async () => {
+  it("a build that fails partway leaves the inline call its full timeout", async () => {
     const { calls, generateText } = deferred();
     const { threads, appended, state, build } = setup(generateText);
     threads.set("t", overBudgetThread("a"));
@@ -1962,21 +1959,21 @@ describe("inline summarizer after a build wait", () => {
     expect(appended).toEqual([]);
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: 90_000 };
     await inlineSummarizer(instance, waited)!("prompt");
-    expect(instance.generateText).toHaveBeenCalledWith("prompt", { timeoutMs: 60_000 });
+    expect(instance.generateText).toHaveBeenCalledWith("prompt");
   });
 
-  it("under 60 s left after a build wait makes no call and lands the fallback", async () => {
+  it("waiting past 30 s still runs a fresh inline summary call", async () => {
     const { threads, sendPrepares } = setup();
     threads.set("t", overBudgetThread("a"));
     threads.get("t")!.push(message("send", "next question"));
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: 90_000 };
 
     const summarize = inlineSummarizer(instance, 30_001);
-    expect(summarize).toBeUndefined();
+    expect(summarize).toBeTypeOf("function");
     const { prepared } = await sendPrepares("t", "send", { summarize });
 
-    expect(instance.generateText).not.toHaveBeenCalled();
-    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(true);
+    expect(instance.generateText).toHaveBeenCalledWith(expect.any(String));
+    expect(prepared.status === "ready" && isFallbackSummary(prepared.compaction!.summary)).toBe(false);
   });
 
   it("no wait means today's call with no timeout override", async () => {
@@ -1999,10 +1996,11 @@ describe("inline summarizer after a build wait", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("an undeclared deadline leaves nothing to debit after a wait", async () => {
+  it("an undeclared deadline still calls generateText after a wait", async () => {
     const instance = { generateText: vi.fn(async () => "SUMMARY\nsecond"), textTimeoutMs: undefined };
-    expect(inlineSummarizer(instance, 50_000)).toBeUndefined();
+    await inlineSummarizer(instance, 50_000)!("prompt");
     await inlineSummarizer(instance, 0)!("prompt");
+    expect(instance.generateText).toHaveBeenCalledTimes(2);
     expect(instance.generateText).toHaveBeenCalledWith("prompt");
   });
 });
@@ -2012,7 +2010,7 @@ describe("summary build wiring", () => {
 
   it("builds first in the main fold, settles before prepare, and disposes on shutdown", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
-    expect(index).toContain("const sessionResumes = planSummaryGrace(graceInputs).safe;");
+    expect(index).toContain("const sessionResumes = !webhook && planSummaryGrace(graceInputs).safe;");
     expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
     expect(index).toContain("const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");
@@ -2037,7 +2035,7 @@ describe("summary build wiring", () => {
   it("the 1:1 compact log reports the deadline the inline call gets", () => {
     const send = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs, ownsSend),")[1]!;
     expect(send.slice(0, send.indexOf("}, record),"))).toContain("deadlineMs: inlineDeadlineMs(instance, waitedMs),");
-    expect(inlineDeadlineMs({ textTimeoutMs: 90_000 }, 30_000)).toBe(60_000);
+    expect(inlineDeadlineMs({ textTimeoutMs: 90_000 }, 30_000)).toBe(90_000);
     expect(inlineDeadlineMs({ textTimeoutMs: 90_000 }, 0)).toBe(90_000);
     expect(inlineDeadlineMs({ textTimeoutMs: undefined }, 30_000)).toBeNull();
   });

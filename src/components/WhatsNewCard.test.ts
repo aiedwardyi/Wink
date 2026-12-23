@@ -6,38 +6,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale } from "@/lib/i18n";
-import { applySkin } from "@/lib/skins";
 import { FORUM_SELECTION } from "@/lib/board";
 import { closeShow, useMapThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { readSkin } from "@/lib/skins";
 import { WHATS_NEW } from "@/lib/whats-new";
 import * as usageStats from "@/lib/usage-stats";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import { newerRelease } from "../../shared/release-order";
-import type { SceneModule } from "@/scenes/scene-host";
-
-type Run = { frames: number; stopped: boolean };
-const { runs, scene } = vi.hoisted(() => {
-  const runs: Run[] = [];
-  const scene: SceneModule = {
-    pauseOnBlur: false,
-    create: (api) => {
-      const run = { frames: 0, stopped: false };
-      runs.push(run);
-      return {
-        frame: () => ((run.frames += 1), true),
-        event: (event) => {
-          if (event.name === "loop") {
-            api.after(60_000, () => (run.frames += 1));
-            api.wake();
-          }
-        },
-        dispose: () => void (run.stopped = true),
-      };
-    },
-  };
-  return { runs, scene };
-});
-vi.mock("./ChatScene", async (original) => ({ ...(await original<typeof import("./ChatScene")>()), loadScene: async () => scene }));
+import { SkinPicker } from "./SkinPicker";
 
 const api = vi.fn((..._args: unknown[]) => Promise.resolve({ ok: true }));
 const dispatch = vi.fn();
@@ -54,9 +30,6 @@ vi.stubGlobal(
     }
     observe(node: Element) {
       this.node = node;
-      if (node.matches("[data-mini-thread]")) {
-        this.see([{ target: node, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
-      }
     }
     disconnect() {}
   },
@@ -246,6 +219,7 @@ describe("whats new card", () => {
     ["1.0.263", "Gemini 4 Carbon + Hydrogen are here"],
     ["1.0.331", "GPT-6.3 Astra"],
     ["1.0.332", "Model picker"],
+    ["1.0.347", "Gemini Helium is here"],
   ])("opens the model picker from Show me in %s", (release, title) => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);
@@ -433,6 +407,39 @@ describe("whats new card", () => {
   });
 
   it.each([
+    ["en", "Event Horizon", "Light swirls around a black hole in your chat.", "Show me"],
+    ["ko", "사건의 지평선", "대화창에서 빛이 블랙홀 주위를 맴돌아요.", "바로 보기"],
+  ] as const)("shows only Event Horizon in 1.0.350 in %s", (locale, title, line, action) => {
+    applyLocale(locale);
+    render("1.0.350");
+    expect(host.querySelectorAll(".whats-new-tile")).toHaveLength(1);
+    expect(host.querySelector(".whats-new-tile-title")?.textContent).toBe(title);
+    expect(host.querySelector(".whats-new-line")?.textContent).toBe(line);
+    seeAll();
+    expect(host.querySelector("video")?.getAttribute("src")).toContain("1.0.350-event-horizon.mp4");
+    expect(host.querySelector(".whats-new-show")?.textContent).toBe(action);
+  });
+
+  it("matches the Glass Waves preview width and timing with one Event Horizon clip for both modes", () => {
+    expect(WHATS_NEW["1.0.350"]).toBeDefined();
+    const tile = WHATS_NEW["1.0.350"].tiles[0];
+    expect(tile.lightClip).toBeUndefined();
+    expect(clipFacts(join(".", tile.clip))).toEqual(clipFacts(join(".", WHATS_NEW["1.0.331"].tiles[0].clip)));
+  });
+
+  it("reveals Event Horizon from Show me without switching themes", () => {
+    const active = readSkin();
+    render("1.0.350");
+    expect(button("Show me")).toBeDefined();
+    act(() => button("Show me").click());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["event-horizon"] });
+    act(() => root.render(createElement(SkinPicker, { reveal: dispatch.mock.calls[0][0].skins })));
+    expect(readSkin()).toBe(active);
+    expect(host.querySelector('[data-skin-tile="event-horizon"]')?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it.each([
     ["en", "Astra theme", "Model picker"],
     ["ko", "Astra 테마", "모델 선택"],
   ] as const)("shows the 1.0.332 tiles in %s with their own dark and light clips", (locale, themes, models) => {
@@ -452,6 +459,30 @@ describe("whats new card", () => {
     const { tile, text } = showMe("1.0.332", "Astra theme");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["astra"] });
     expect(tile.textContent).toBe(text);
+  });
+
+  it.each(["en", "ko"] as const)("shows Alt + right click alone in 1.0.344 in %s", (locale) => {
+    applyLocale(locale);
+    const { tiles } = WHATS_NEW["1.0.344"];
+    render("1.0.344");
+    const cards = [...host.querySelectorAll(".whats-new-tile")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0].querySelector(".whats-new-tile-title")?.textContent).toBe(tiles[0].title[locale]);
+    expect(cards[0].querySelector(".whats-new-line")?.textContent).toBe(tiles[0].line[locale]);
+    expect(tiles[0].line[locale]).toContain("Windows");
+  });
+
+  it("opens Settings > Shortcuts from the question box tile, and offers it in the Windows app alone", () => {
+    render("1.0.344");
+    expect(button("Show me")).toBeUndefined();
+    Object.assign(window, { ogb: { platform: "win32" } });
+    try {
+      const { tile, text } = showMe("1.0.344", "Alt + right click, and just ask");
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "shortcuts", shortcut: "shortcuts.pointAsk" });
+      expect(tile.textContent).toBe(text);
+    } finally {
+      delete window.ogb;
+    }
   });
 
   it("opens Settings > Themes at the four new themes from its Show me", () => {
@@ -580,174 +611,6 @@ describe("whats new card", () => {
     for (const name of ["사무라이 잉크", "나이트 레인", "워프", "서킷"]) expect(entry.tiles[0].line.ko).toContain(name);
   });
 
-  it.each([
-    ["en", "lagoon", "Lagoon moves while your bot works. It costs 0 tokens."],
-    ["en", "snow", "Snow moves while your bot works. It costs 0 tokens."],
-    ["en", "neon-grid", "Neon Grid moves while your bot works. It costs 0 tokens."],
-    ["en", "samurai-ink", "Samurai Ink moves while your bot works. It costs 0 tokens."],
-    ["en", "night-rain", "Night Rain moves while your bot works. It costs 0 tokens."],
-    ["en", "warp", "Warp moves while your bot works. It costs 0 tokens."],
-    ["en", "circuit", "Circuit moves while your bot works. It costs 0 tokens."],
-    ["en", "glass-waves", "Glass Waves moves while your bot works. It costs 0 tokens."],
-    ["ko", "lagoon", "라군 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "snow", "스노우 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "neon-grid", "네온 그리드 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "samurai-ink", "사무라이 잉크 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "night-rain", "나이트 레인 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "warp", "워프 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "circuit", "서킷 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-    ["ko", "glass-waves", "글라스 웨이브 테마는 봇이 일하는 동안 움직여요. 토큰 사용량은 0이에요."],
-  ] as const)("shows an animated theme as one row in %s (%s), closed by its X", (locale, theme, line) => {
-    applyLocale(locale);
-    act(() => root.render(createElement(WhatsNewCard, { theme, closing: false, onClose })));
-    const row = host.querySelector(".whats-new-dock > .whats-new")!;
-    expect(row.textContent).toBe(line);
-    expect(row.getAttribute("aria-label")).toBe(line);
-    expect(row.querySelectorAll(".whats-new-tile, .whats-new-foot, .whats-new-done")).toHaveLength(0);
-    expect(row.querySelectorAll("button")).toHaveLength(1);
-    act(() => row.querySelector<HTMLButtonElement>(".whats-new-x")!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(api).not.toHaveBeenCalled();
-  });
-
-  it("starts the theme row with the miniature of the picked theme", () => {
-    act(() => applySkin("lagoon-night"));
-    act(() => root.render(createElement(WhatsNewCard, { theme: "lagoon", closing: false, onClose })));
-    const mini = host.querySelector(".whats-new-head")!.firstElementChild!;
-    expect(mini.className).toBe("whats-new-mini");
-    expect(mini.nextElementSibling?.tagName).toBe("P");
-    expect(mini.querySelector('[data-skin="lagoon-night"][aria-hidden="true"]')).not.toBeNull();
-    expect(mini.querySelector("[data-mini-scene]")).toBeNull();
-    expect(host.querySelector(".whats-new")!.textContent).toBe("Lagoon moves while your bot works. It costs 0 tokens.");
-    act(() => applySkin("precision"));
-    expect(mini.querySelector('[data-skin="lagoon"]')).not.toBeNull();
-  });
-
-  describe("theme preview", () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-      runs.length = 0;
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-      document.documentElement.removeAttribute("data-orbit-idle");
-    });
-
-    const renderTheme = (theme: "lagoon" | "snow", close: () => void = onClose) =>
-      act(() => root.render(createElement(WhatsNewCard, { theme, closing: false, onClose: close })));
-    const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
-    const moving = () => host.querySelector("[data-mini-scene]");
-
-    it.each(["lagoon", "snow"] as const)("moves %s for three seconds on screen, then restores the exact still without replay", async (theme) => {
-      act(() => applySkin(theme));
-      renderTheme(theme);
-      const mini = host.querySelector(".whats-new-mini")!;
-      const still = mini.innerHTML;
-      await advance(5000);
-      expect(moving()).toBeNull();
-      scrollIntoView();
-      expect(moving()).not.toBeNull();
-      await advance(100);
-      expect(runs).toHaveLength(1);
-      expect(runs[0].frames).toBeGreaterThan(0);
-      await advance(2899);
-      expect(moving()).not.toBeNull();
-      await advance(1);
-      expect(mini.innerHTML).toBe(still);
-      expect(runs[0].stopped).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-      const frames = runs[0].frames;
-      act(() => mini.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
-      scrollIntoView();
-      await advance(60_000);
-      expect(runs).toHaveLength(1);
-      expect(runs[0].frames).toBe(frames);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it.each(["X", "chat switch"])("cancels the preview timer and scene on %s inside three seconds", async (action) => {
-      renderTheme("lagoon", () => root.render(null));
-      scrollIntoView();
-      await advance(100);
-      expect(runs).toHaveLength(1);
-      expect(runs[0].frames).toBeGreaterThan(0);
-      act(() => {
-        if (action === "X") host.querySelector<HTMLButtonElement>(".whats-new-x")!.click();
-        else root.render(null);
-      });
-      expect(runs[0].stopped).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-      const frames = runs[0].frames;
-      await advance(60_000);
-      expect(runs[0].frames).toBe(frames);
-    });
-
-    it.each([0, 16])("cancels a deferred scene start when unmounted at %i ms", async (ms) => {
-      renderTheme("lagoon");
-      scrollIntoView();
-      act(() => vi.advanceTimersByTime(ms));
-      act(() => root.render(null));
-      expect(vi.getTimerCount()).toBe(0);
-      await advance(100);
-      expect(runs).toHaveLength(0);
-    });
-
-    it("gives a replacement theme its own three seconds", async () => {
-      renderTheme("lagoon");
-      scrollIntoView();
-      await advance(3000);
-      expect(moving()).toBeNull();
-      renderTheme("snow");
-      expect(moving()?.getAttribute("data-mini-scene")).toBe("snow");
-      await advance(1000);
-      renderTheme("snow");
-      await advance(2000);
-      expect(moving()).toBeNull();
-      expect(runs).toHaveLength(2);
-      expect(runs.every((run) => run.stopped)).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("rests while hidden and never restarts after the original three seconds", async () => {
-      renderTheme("snow");
-      scrollIntoView();
-      await advance(100);
-      expect(runs[0].frames).toBeGreaterThan(0);
-      await act(async () => document.documentElement.setAttribute("data-orbit-idle", "hidden"));
-      const frames = runs[0].frames;
-      await advance(1000);
-      expect(runs[0].frames).toBe(frames);
-      await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
-      await advance(100);
-      expect(runs[0].frames).toBeGreaterThan(frames);
-      await advance(1800);
-      expect(runs[0].stopped).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-      await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
-      scrollIntoView();
-      await advance(5000);
-      expect(moving()).toBeNull();
-      expect(runs).toHaveLength(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("keeps the existing still under reduced motion", async () => {
-      vi.spyOn(window, "matchMedia").mockImplementation(
-        (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
-      );
-      renderTheme("snow");
-      const mini = host.querySelector(".whats-new-mini")!;
-      const still = mini.innerHTML;
-      scrollIntoView();
-      await advance(5000);
-      expect(mini.innerHTML).toBe(still);
-      expect(runs).toHaveLength(0);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-  });
-
   it("holds a still frame while the app is idle or motion is reduced", async () => {
     const frames = () => [...host.querySelectorAll(".whats-new-frame")].map((frame) => frame.firstElementChild?.tagName);
     render(RELEASE);
@@ -781,12 +644,14 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps previews through 1.0.331 under 11 MiB and the full set under 13 MiB", () => {
+  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB, through 1.0.349 under 14 MiB and the full set under 15 MiB", () => {
     const dir = "src/assets/whats-new";
     const files = readdirSync(dir);
     const bytes = (names: string[]) => names.reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.331")))).toBeLessThan(11 * 1024 * 1024);
-    expect(bytes(files)).toBeLessThan(13 * 1024 * 1024);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.343")))).toBeLessThan(13 * 1024 * 1024);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.349")))).toBeLessThan(14 * 1024 * 1024);
+    expect(bytes(files)).toBeLessThan(15 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

@@ -24,6 +24,7 @@
   --default-transition-timing-function: var(--ease-standard);
   --animate-panel-in: panel-in var(--motion-moderate) var(--ease-entrance);
   --animate-panel-slide: panel-slide var(--motion-large) var(--ease-standard);
+  --animate-bar-sweep: bar-sweep 1.6s ease-in-out infinite;
   --animate-pop-in: pop-in var(--motion-moderate) var(--ease-entrance);
   --animate-fade-in: fade-in var(--motion-moderate) var(--ease-entrance);
   --animate-tip-in: tip-in var(--motion-fast) var(--ease-entrance);
@@ -40,6 +41,10 @@
 }
 @keyframes panel-out {
   to { transform: translateX(var(--panel-dx, 28px)); opacity: 0; }
+}
+@keyframes bar-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
 }
 @keyframes pop-in {
   from { transform: scale(0.96) translateY(6px); opacity: 0; }
@@ -180,6 +185,12 @@
   }
   :where(button, [role="button"]):not(:disabled):active {
     scale: 0.97;
+  }
+  /* The dip pulls the ends of a wide row out from under the pointer, and a press let go there would do nothing: the row stays pressable to its full width. */
+  [data-row-button]:active::after {
+    content: "";
+    position: absolute;
+    inset: -1px -2%;
   }
 }
 

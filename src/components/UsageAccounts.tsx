@@ -9,11 +9,10 @@ import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { scrollsAnchor } from "@/lib/use-hold-menu";
 import { usePresence } from "@/lib/use-presence";
-import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { MENU_CLASS } from "./MessageMenu";
 import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
 
 const PRESS = "transition-transform motion-reduce:transition-none";
-const FIELD_MAX_HEIGHT = 288;
 
 export function EditableAccountName({ account, revision, editable, emailName }: { account: UsageBoardAccount; revision: number; editable: boolean; emailName?: string }) {
   const { t } = useI18n();
@@ -40,24 +39,21 @@ export function EditableAccountName({ account, revision, editable, emailName }: 
 }
 
 /** Shared radio menu for account inspection and settings fields. */
-export function AccountPicker({ accounts, viewedId, select, label, field = false, className, triggerClassName, children, ...data }: {
+export function AccountPicker({ accounts, viewedId, select, label, field = false, className, triggerClassName }: {
   accounts: { id: string; name: string; main?: boolean; icon?: ReactNode }[];
   viewedId: string;
-  select: (id: string) => void;
+  select?: (id: string) => void;
   label?: string;
   field?: boolean;
   className?: string;
   triggerClassName?: string;
-  children?: ReactNode;
-  [key: `data-${string}`]: string | boolean;
 }) {
   const { t } = useI18n();
   const id = useId();
-  const valueId = field ? `${id}-value` : undefined;
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [placement, setPlacement] = useState({ top: 0, left: 0, width: 248, maxHeight: FIELD_MAX_HEIGHT });
+  const [placement, setPlacement] = useState({ top: 0, left: 0, width: 248, maxHeight: 288 });
   const [height, setHeight] = useState(0);
   const presence = usePresence(open);
   const viewed = accounts.find((account) => account.id === viewedId) ?? accounts[0]!;
@@ -70,8 +66,8 @@ export function AccountPicker({ accounts, viewedId, select, label, field = false
       const width = Math.min(Math.max(rect.width, window.matchMedia?.("(pointer: coarse)").matches ? 304 : 248), window.innerWidth - 16);
       const below = window.innerHeight - rect.bottom - 12;
       const above = rect.top - 12;
-      const up = below < Math.min(menu.current.scrollHeight, FIELD_MAX_HEIGHT) && above > below;
-      const maxHeight = Math.max(0, Math.min(FIELD_MAX_HEIGHT, up ? above : below));
+      const up = below < Math.min(menu.current.scrollHeight, 200) && above > below;
+      const maxHeight = Math.max(0, Math.min(288, up ? above : below));
       setPlacement({ top: up ? rect.top - Math.min(menu.current.scrollHeight, maxHeight) - 4 : rect.bottom + 4,
         left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)), width, maxHeight });
       return;
@@ -118,19 +114,27 @@ export function AccountPicker({ accounts, viewedId, select, label, field = false
     className={cn(MENU_CLASS, field ? "z-[60] origin-top-right overflow-y-auto" : "absolute -left-1.5 top-full z-10 mt-1 max-h-72 w-[248px] origin-top-left overflow-y-auto [@media(pointer:coarse)]:w-[304px]")}
     onBlur={(event) => { if (event.relatedTarget && event.relatedTarget !== trigger.current && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={(event) => {
-      if (event.key === "Tab") return field ? close() : setOpen(false);
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); return close(); }
-      if (event.key === "Enter") {
-        if (!field) return;
+      if (event.key === "Tab") { if (field) close(); else setOpen(false); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+      if (field && event.key === "Enter") {
+        event.preventDefault();
         event.stopPropagation();
+        if (document.activeElement instanceof HTMLButtonElement && menu.current?.contains(document.activeElement)) document.activeElement.click();
       }
-      menuKeyDown(menu, event);
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      }
     }}>
     {accounts.map((item) => <button key={item.id} type="button" role="menuitemradio" tabIndex={-1}
       aria-label={item.main ? `${item.name} ${t("accounts.main")}` : undefined}
-      aria-checked={item.id === viewed?.id} onClick={() => {
+      aria-disabled={!select || undefined} aria-checked={item.id === viewed?.id} onClick={() => {
         if (field && !open) return;
-        if (!field || item.id !== viewed?.id) select(item.id);
+        if (!field || item.id !== viewed?.id) select?.(item.id);
         // A pick that moves focus (Usage focuses the account it brings into view) keeps it there.
         if (menu.current?.contains(document.activeElement)) close(); else setOpen(false);
       }}
@@ -146,21 +150,19 @@ export function AccountPicker({ accounts, viewedId, select, label, field = false
     // The menu sits inside: a press that scaled it too read as a double flicker before the close.
     <div className={cn("relative flex min-w-0 items-center", !field && "-ml-1.5 rounded-[3px] [corner-shape:bevel] pl-1.5 hover:bg-raised-hover has-[>button:active]:bg-raised-hover", PRESS,
       !presence.mounted && "has-[>button:active]:scale-[0.97]", !field && open && "bg-raised-hover", className)}>
-      <button {...data} ref={trigger} type="button" disabled={!viewed} aria-label={label ?? t("accounts.choose", { account: viewed?.name ?? "" })}
-        aria-describedby={valueId}
+      <button ref={trigger} type="button" disabled={!viewed} aria-label={label ?? t("accounts.choose", { account: viewed?.name ?? "" })}
+        aria-describedby={field ? `${id}-value` : undefined}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}
         onKeyDown={(event) => {
           if (field && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); setOpen(true); }
         }}
         className={cn("flex h-7 min-w-0 items-center gap-1.5 pr-1.5 text-[13px] font-medium text-ink [@media(pointer:coarse)]:h-11",
           field && "h-auto w-full justify-between rounded-lg bg-control px-2 py-1.5 font-normal", triggerClassName)}>
-        {children ? <span id={valueId} className="contents">{children}</span> : <>
-          {viewed?.icon && <span aria-hidden="true" className="shrink-0">{viewed.icon}</span>}
-          <span id={valueId} data-account-name={field ? undefined : ""} data-hero-name={field ? undefined : ""} className="min-w-0 truncate">{viewed?.name}</span>
-          <ChevronDown size={12} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
-        </>}
+        {viewed?.icon && <span aria-hidden="true" className="shrink-0">{viewed.icon}</span>}
+        <span id={field ? `${id}-value` : undefined} data-account-name={field ? undefined : ""} data-hero-name={field ? undefined : ""} className="min-w-0 truncate">{viewed?.name}</span>
+        <ChevronDown size={12} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
-      {field ? popup && createPortal(popup, document.fullscreenElement ?? document.body) : popup}
+      {field ? popup && createPortal(popup, document.body) : popup}
     </div>
   );
 }

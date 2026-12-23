@@ -70,6 +70,8 @@ const room = (messages: Message[], hasMore: boolean) =>
   ({
     id: "g",
     threadId: "thread-g",
+    replying: [],
+    replyDrafts: [],
     name: "Room",
     memberIds: [],
     defaultResponder: { kind: "everyone" },
@@ -213,6 +215,41 @@ it("sends a choice from a detached room search result and shows the accepted ans
   expect(posts).toEqual([expect.objectContaining({ threadId: group.threadId, cardId: ask.id, text: "Yes, swap", answered: "Yes, swap" })]);
   expect(host.querySelector('[data-ask-user-record="answered"]')).toBeTruthy();
   expect(store.state.groups[0]!.messages.some(m => m.id === ask.id)).toBe(false);
+});
+
+it("sends a choice from a detached bot search result once with cardId and shows it picked", async () => {
+  const thread = rows(0, 1000);
+  const ask: Message = { id: "m5", parentId: "m4", at: 5, role: "bot", kind: "options",
+    card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  thread[5] = ask;
+  const chat = bot(thread.slice(-200), true);
+  pagedServer(chat.threadId, thread, { bots: [chat], groups: [] });
+  const served = fetch;
+  const posts: object[] = [];
+  const pending: Array<(response: Response) => void> = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url !== "/api/bots/a/messages" || init?.method !== "POST") return served(url, init);
+    posts.push(JSON.parse(String(init.body)));
+    return new Promise<Response>((resolve) => { pending.push(resolve); });
+  });
+  try {
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 999;"));
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: chat.threadId, messageId: ask.id }));
+    await vi.waitFor(() => expect(button(host, "Yes, swap")).toBeDefined());
+    const yes = button(host, "Yes, swap")!;
+    const no = button(host, "No")!;
+    await act(async () => {
+      yes.click();
+      no.click();
+    });
+    expect(posts).toEqual([expect.objectContaining({ threadId: chat.threadId, cardId: ask.id, text: "Yes, swap", answered: "Yes, swap" })]);
+    expect(host.querySelector('[data-ask-user-record="answered"]')).toBeTruthy();
+    await act(async () => pending.shift()!(Response.json({ error: "server failed" }, { status: 500 })));
+    await vi.waitFor(() => expect(button(host, "Yes, swap")).toBeDefined());
+  } finally {
+    await act(async () => { while (pending.length) pending.shift()!(Response.json({ ok: true })); });
+  }
 });
 
 function editFixture() {
@@ -480,32 +517,38 @@ describe("paged transcripts", () => {
   });
 
   it.each(["chat", "room"] as const)("keeps current %s workers and final evidence during a detached search jump", async (view) => {
-    const history = [row(0), workerLaunch("old-launch", 1), { ...row(2), id: "old-hit" }];
-    const current = [row(100), workerDone("final", 101), workerLaunch("current", 102, "CURRENT", "bbbbbbbb-1")];
+    const engine = (row: Message) => ({ ...row, text: row.text?.replaceAll("| script", "| Grok") });
+    const history = [row(0), engine(workerLaunch("old-launch", 1)), { ...row(2), id: "old-hit" }];
+    const current = [row(100), workerLaunch("script", 100, "CHECK", "cccccccc-1"), workerDone("final", 101), workerLaunch("current", 102, "CURRENT", "bbbbbbbb-1")].map(row => row.id === "script" ? row : engine(row));
     const threadId = view === "chat" ? "thread-a" : "thread-g";
+    const chat = view === "chat";
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/bots?messages=200") return Response.json({ bots: view === "chat" ? [bot(current, true)] : [], groups: view === "room" ? [room(current, true)] : [], computerControl: {} });
+      if (url === "/api/bots?messages=200") return Response.json({ bots: [bot(chat ? current : [], chat)], groups: chat ? [] : [{ ...room(current, true), memberIds: ["a"] }], computerControl: {} });
       if (url.includes("around=old-hit")) return Response.json({ messages: history, hasMore: false });
-      if (url.endsWith("/terminal?panes=1")) return Response.json({ panes: ["aaaaaaaa-1", "bbbbbbbb-1"].map((sessionId) => ({ sessionId, main: false })) });
+      if (url.endsWith("/terminal?panes=1")) return Response.json({ panes: ["aaaaaaaa-1", "bbbbbbbb-1", "cccccccc-1"].map((sessionId) => ({ sessionId, main: false })) });
       return new Promise<Response>(() => {});
     }));
     const host = await mount(view);
-    await vi.waitFor(() => expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(2));
+    await vi.waitFor(() => expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(3));
     await act(async () => store.dispatch({ type: "focusMessage", threadId, messageId: "old-hit" }));
     await vi.waitFor(() => expect(host.querySelector('[data-mid="old-hit"]')).not.toBeNull());
     expect(host.querySelector("[data-worker-run] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("done");
     const strip = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
     expect(strip.closest("[class*='@container/chathead']")).not.toBeNull();
-    // JOB's launch is only on the jumped page. Chat still lists it: one live pane starts with its pane id. A room has no roster.
-    const chat = view === "chat";
+    // JOB's launch is only on the jumped page. Chat still lists it: one live pane starts with its pane id. A room lists active workers under their bot in Members.
     expect(strip.getAttribute("aria-label")).toBe(chat
       ? "1 working, 0 waiting, 0 failed, 1 done. Show workers"
       : "1 working, 0 waiting, 0 failed, 0 done. Show workers");
     await act(async () => strip.click());
-    await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-worker-list] li")).not.toBeNull());
-    expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(
-      chat ? ["CURRENTscriptWorking", "JOBscriptDone"] : ["CURRENTscriptWorking"],
-    );
+    if (chat) {
+      await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-worker-list] li")).not.toBeNull());
+      expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(["CURRENTGrokWorking", "JOBGrokDone"]);
+    } else {
+      await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-people-list] [data-member-worker]")).not.toBeNull());
+      const memberBot = document.querySelector('[data-side-panel] [data-people-list] li[data-room-bot="a"]')!;
+      expect(memberBot.nextElementSibling?.getAttribute("data-member-worker")).toBe("bbbbbbbb-1");
+      expect(Array.from(document.querySelectorAll("[data-side-panel] [data-people-list] [data-member-worker]")).map((li) => li.textContent)).toEqual(["CURRENTGrokWorking"]);
+    }
     await act(async () => host.querySelector<HTMLButtonElement>("[data-worker-run] > button")!.click());
     expect(host.textContent).toContain("UNIQUE_REPORT_final");
   });
@@ -768,6 +811,69 @@ describe("paged transcripts", () => {
     expect(mounted()).toBe(240);
     expect(host.querySelector('[data-mid="m140"]')).not.toBeNull();
     expect(scroller.scrollTop).toBe(500);
+  });
+
+  /** A phone chat read back until its newest rows are unmounted, each row 100px high. */
+  async function readBackOnPhone(view: "chat" | "room") {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+    const thread = Array.from({ length: 500 }, (_, i) => chained(i));
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    pagedServer(threadId, thread, view === "chat" ? { bots: [bot(thread, false)], groups: [] } : { bots: [], groups: [room(thread, false)] });
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.textContent).toContain("row 499;"));
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const rowsOf = () => [...scroller.querySelectorAll("[data-mid]")];
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => rowsOf().length * 100 });
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return { top: 0, bottom: 400, height: 400 } as DOMRect;
+      const index = this.parentElement?.hasAttribute("data-mid") ? rowsOf().indexOf(this.parentElement) : -1;
+      if (index < 0) return box.call(this);
+      const top = index * 100 - scroller.scrollTop;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    });
+    const newest = () => scroller.querySelector<HTMLElement>('[data-mid="m499"]');
+    for (let i = 0; i < 12 && newest(); i++) {
+      scroller.scrollTop = 0;
+      await act(async () => scroller.dispatchEvent(new Event("scroll")));
+      await act(async () => button(host, "Show earlier messages")?.click());
+    }
+    expect(newest()).toBeNull();
+    /** Scrolls down to this far above the last mounted row; the row mounted below it before the scroll event was over. */
+    const swipeTo = async (left: number) => {
+      const last = rowsOf().at(-1)!;
+      let next: HTMLElement | null = null;
+      await act(async () => {
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - left - 1;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      await act(async () => {
+        scroller.scrollTop++;
+        scroller.dispatchEvent(new Event("scroll"));
+        next = last.nextElementSibling as HTMLElement | null;
+      });
+      return next as HTMLElement | null;
+    };
+    return { scroller, swipeTo };
+  }
+
+  it.each(["chat", "room"] as const)("mounts newer %s rows screens ahead of a quick swipe down, before the swipe moves on", async (view) => {
+    const { swipeTo } = await readBackOnPhone(view);
+    expect((await swipeTo(2400))?.getAttribute("data-mid")).toMatch(/^m\d+$/);
+  });
+
+  it.each(["chat", "room"] as const)("brings %s rows back at the height they had, without drawing the whole list", async (view) => {
+    const { scroller, swipeTo } = await readBackOnPhone(view);
+    const drawnAtOnce: boolean[] = [];
+    const watch = new MutationObserver(() => drawnAtOnce.push(scroller.hasAttribute("data-compact-transcript")));
+    watch.observe(scroller, { attributes: true, attributeFilter: ["data-compact-transcript"] });
+    const last = [...scroller.querySelectorAll("[data-mid]")].at(-1)!;
+    await swipeTo(0);
+    watch.disconnect();
+    expect(drawnAtOnce).toEqual([]);
+    const back = last.nextElementSibling!.lastElementChild as HTMLElement;
+    expect(back.style.containIntrinsicBlockSize || back.style.getPropertyValue("contain-intrinsic-block-size")).toBe("auto 100px");
   });
 
   it("pages back to a search hit older than every loaded page", async () => {
@@ -1228,6 +1334,41 @@ describe("paged transcripts", () => {
     await snapshot([bot(thread.slice(-200), true)]);
     await vi.waitFor(() => expect(host.querySelector('[data-mid="m280"]')).not.toBeNull());
     expect(store.state.bots[0]!.messages).toHaveLength(200);
+  });
+
+  /** Rows of 10 px in a window of 100 px, so a row has a place on screen. */
+  const layOut = (host: HTMLElement) => {
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => host.querySelectorAll("[data-mid]").length * 10 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 100 });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === scroller) return box(0, 100);
+      const at = [...host.querySelectorAll("[data-mid]")].findIndex((row) => row === this);
+      return at < 0 ? box(0, 0) : box(at * 10 - scroller.scrollTop, 10);
+    });
+    return { scroller, place: (id: string) => host.querySelector(`[data-mid="${id}"]`)?.getBoundingClientRect().top };
+  };
+
+  it.each([["opened scrollback", 2], ["a plain tail", 0]])("holds the row being read, not the first one mounted, when a snapshot drops older rows: %s", async (_, pages) => {
+    const thread = rows(0, 780);
+    const calls = pagedServer("thread-a", thread, { bots: [bot(thread.slice(400, 600), true)], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 599;"));
+    for (let i = 0; i < pages; i++) await act(async () => button(host, "Show earlier messages")!.click());
+    if (pages) await vi.waitFor(() => expect(store.state.bots[0]!.messages).toHaveLength(400));
+    const { scroller, place } = layOut(host);
+    await act(async () => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true })); });
+    await act(async () => {
+      scroller.scrollTop += place("m585")! + 4;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(place("m585")).toBe(-4);
+    await snapshot([bot(thread.slice(-200), true)]);
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(host.querySelector('[data-mid="m580"]')).not.toBeNull();
+    expect(place("m585")).toBe(-4);
+    expect(calls.filter((call) => call.includes("around="))).toEqual([]);
   });
 
   it("refetches an open jump window after a snapshot so its reactions stay", async () => {

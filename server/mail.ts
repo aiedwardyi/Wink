@@ -3,6 +3,7 @@ import { postRefusalNotice, type NoticeStore } from "./comms-notice.ts";
 import { reserve, type ReserveResult } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 import type { MailRead } from "./mail-types.ts";
+import { webhookWork } from "./webhook-work.ts";
 import { paneNoteWaiting, type WakeAdmission } from "./pane-wake.ts";
 import { findDelegationReceipt, receiptSnapshot } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
@@ -31,11 +32,11 @@ export function registerReplyWake(row: Message): void {
   if (row.comm?.mailKey) replyWakeKeys.add(row.comm.mailKey);
 }
 
-export function unreadMail(store: MailStore, threadId: string): Message[] {
+export function unreadMail(store: MailStore, threadId: string, snapshot?: Message[]): Message[] {
   const bot = store.botByThread(threadId);
   const task = bot && store.taskByThread(bot.id, threadId);
   if (task && !task.mailUnread?.length) return [];
-  const rows = store.activePath(threadId);
+  const rows = snapshot ?? store.activePath(threadId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const ids = task?.mailUnread ?? (store.groupByThread(threadId) ? rows.filter((row) => row.comm?.mailKey && row.comm.peer === "reply").map((row) => row.id) : []);
   return ids.flatMap((id) => {
@@ -51,12 +52,12 @@ const frame = (store: MailStore, row: Message, text: string) => peerMessagePromp
 );
 const tokens = (text: string) => Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 3)) + 6;
 
-export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0): MailPart[] {
+export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[], webhook = false): MailPart[] {
   const budget = Math.floor(contextWindow * 0.5);
   let left = Math.max(0, budget - Math.floor(budget * 0.35) - usedTokens);
   const parts: MailPart[] = [];
-  for (const row of unreadMail(store, threadId)) {
-    if (paneIds.includes(row.id)) continue;
+  for (const row of unreadMail(store, threadId, snapshot)) {
+    if (paneIds.includes(row.id) || (row.comm?.wake && webhookWork(row) !== webhook)) continue;
     const offset = row.comm?.read?.upto ?? 0;
     const part = (row.comm?.read?.part ?? 0) + 1;
     const remainder = row.text!.slice(offset);
@@ -89,8 +90,14 @@ export function markMailRead(store: MailStore, threadId: string, parts: readonly
   for (const part of parts) {
     const row = store.row(threadId, part.id);
     if (!row?.comm?.mailKey || row.comm.peer !== "reply") continue;
+    const read = row.comm.read;
+    if (read?.state === "read" && (read.upto ?? row.text?.length ?? 0) >= part.upto) continue;
     replyWakeKeys.delete(row.comm.mailKey);
-    store.patchRow(threadId, row.id, { comm: { ...row.comm, read: { state: "read", via, turnId, upto: part.upto, part: part.part, at: Date.now() } } });
+    // A tool may already have fetched the tail, which still needs a clean turn end.
+    const next: MailRead = read?.state === "handed" && read.turnId === turnId && read.requestId && (read.handedUpto ?? 0) > part.upto
+      ? { ...read, via: "tool", upto: part.upto, part: part.part }
+      : { state: "read", via, turnId, upto: part.upto, part: part.part, at: Date.now() };
+    store.patchRow(threadId, row.id, { comm: { ...row.comm, read: next } });
   }
 }
 
@@ -98,12 +105,33 @@ export function markPaneMailRead(store: MailStore, threadId: string, ids: readon
   markMailRead(store, threadId, ids.flatMap((id) => store.row(threadId, id) ?? []).map((row) => ({ id: row.id, upto: row.text?.length ?? 0 })), turnId, via);
 }
 
-export function markSteeredMail(store: MailStore, threadId: string, noteId: string | undefined, turnId: string): void {
-  if (!noteId) return;
-  const rows = store.activePath(threadId);
-  const end = rows.findIndex((row) => row.id === noteId);
-  const ids = rows.slice(0, end + 1).filter((row) => row.comm?.wake && !row.comm.read).map((row) => row.id);
-  markPaneMailRead(store, threadId, ids, turnId, "steer");
+export function handFoldedMail(store: MailStore, threadId: string, parts: MailPart[], paneIds: string[], turnId: string) {
+  const held = new Map<string, MailRead | undefined>();
+  const hand = (id: string, upto?: number) => {
+    const row = store.row(threadId, id);
+    if (!row?.comm?.mailKey || row.comm.peer !== "reply") return;
+    const read = row.comm.read;
+    const handedUpto = upto ?? row.text?.length ?? 0;
+    if (read?.state === "handed" || read && (read.upto ?? handedUpto) >= handedUpto) return;
+    held.set(id, read);
+    store.patchRow(threadId, id, { comm: { ...row.comm, read: { state: "handed", via: "fold", turnId, upto: read?.upto, part: read?.part, handedUpto, at: Date.now() } } });
+  };
+  for (const part of parts) hand(part.id, part.upto);
+  for (const id of paneIds) hand(id);
+  return (accepted: boolean) => {
+    if (accepted) {
+      markMailRead(store, threadId, parts, turnId);
+      markPaneMailRead(store, threadId, paneIds, turnId, "fold");
+    } else {
+      for (const [id, previous] of held) {
+        const row = store.row(threadId, id);
+        const read = row?.comm?.read;
+        if (read?.state === "handed" && read.turnId === turnId && read.via === "fold") {
+          store.patchRow(threadId, id, { comm: { ...row!.comm!, read: previous } });
+        }
+      }
+    }
+  };
 }
 
 export function handMail(store: MailStore, threadId: string, taskId: string, turnId: string, requestId: string, handedUpto?: number): void {
@@ -173,7 +201,7 @@ function pickReplyWake(store: MailStore, threadId: string): WakeAdmission | Refu
     if (rootId && tried.has(rootId)) continue;
     if (rootId) tried.add(rootId);
     const credit = reserve(rootId, "wake");
-    if (credit.ok) return { rootId: credit.reservation.rootId, reservation: credit.reservation };
+    if (credit.ok) return { rootId: credit.reservation.rootId, reservation: credit.reservation, ...(webhookWork(row) && { webhook: true }) };
     refused.push({ row, rootId, reason: credit.reason });
   }
   return refused;

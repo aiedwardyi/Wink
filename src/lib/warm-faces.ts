@@ -1,18 +1,16 @@
-// A system face's first layout stalls the press that meets it, so the ones a first session hits are laid out once, hidden, at idle.
-const FACES: [className: string, text: string][] = [
-  ["font-mono text-[11px]", "ABCD"],
-  ["text-[16px]", "↵"],
-  ["text-[12.5px] font-medium", "한국어"],
+// The first encounter with a system face can stall a press. Shape the samples without forcing page layout.
+const FACES: [font: string, text: string, mono?: boolean][] = [
+  ["11px", "ABCD", true],
+  ["16px", "↵"],
+  ["500 12.5px", "한국어"],
 ];
 
-/** One per idle slot; each lays out its face's text offscreen and removes it in the same task. */
-export const faceWarms = FACES.map(([className, text]) => async () => {
-  const span = document.createElement("span");
-  span.className = className;
-  span.textContent = text;
-  span.setAttribute("aria-hidden", "true");
-  span.style.cssText = "position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;white-space:nowrap";
-  document.body.append(span);
-  void span.offsetWidth;
-  span.remove();
+/** One face per idle slot. A detached canvas uses the current theme's fonts without inserting a probe in the chat. */
+export const faceWarms = FACES.map(([font, text, mono]) => async () => {
+  const context = document.createElement("canvas").getContext("2d");
+  if (!context) return;
+  const style = getComputedStyle(document.body);
+  const family = mono ? style.getPropertyValue("--font-mono").trim() || "monospace" : style.fontFamily;
+  context.font = `${font} ${family}`;
+  context.measureText(text);
 });

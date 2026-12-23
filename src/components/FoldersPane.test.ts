@@ -4,6 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderEntry } from "../../shared/folders-pane";
 import { useFileDrop } from "@/lib/use-file-drop";
+import { folderRowDrop } from "@/lib/folder-row-drop";
+import { applyLocale } from "@/lib/i18n";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
+import * as pane from "@/lib/verify-watch";
 import { FoldersPane } from "./FoldersPane";
 
 const DAY = Date.UTC(2026, 11, 1);
@@ -93,6 +97,54 @@ async function dropFile(target: Element, file: File) {
 }
 
 describe("Folders tab", () => {
+  it.each([["en", "Add to chat"], ["ko", "채팅에 추가"]] as const)("adds only files through this chat's drop handler on phones (%s)", async (locale, label) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PHONE_QUERY }));
+    applyLocale(locale);
+    const close = vi.spyOn(pane, "closePane");
+    const accept = vi.fn(() => true);
+    const other = vi.fn(() => true);
+    const discard = folderRowDrop(host, "other", vi.fn(), other);
+    const stop = folderRowDrop(host, "b1", vi.fn(), accept);
+    try {
+      await show();
+      expect(host.querySelectorAll(".folders-add")).toHaveLength(3);
+      expect(row("2_제출서류").querySelector(".folders-add")).toBeNull();
+      await click(part(row("2_제출서류"), ".folders-expander"));
+      await flush();
+      const add = part<HTMLButtonElement>(row("2_제출서류/BRIEF.pdf"), ".folders-add");
+      expect(add.title).toBe(label);
+      expect(add.getAttribute("aria-label")).toContain("BRIEF.pdf");
+      expect(add.nextElementSibling?.matches(".folders-more")).toBe(true);
+      accept.mockReturnValueOnce(false);
+      await click(add);
+      expect(close).not.toHaveBeenCalled();
+      expect(part(host, ".folders-notice").textContent).toBeTruthy();
+      await click(add);
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ path: "2_제출서류/BRIEF.pdf" }));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      expect(posts).toEqual([]);
+
+      stop();
+      await click(part(row("요약.xlsx"), ".folders-add"));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      expect(part(host, ".folders-notice").textContent).toBeTruthy();
+    } finally {
+      stop();
+      discard();
+      close.mockRestore();
+      applyLocale("en");
+    }
+  });
+
+  it("keeps drag and the original options button on desktop", async () => {
+    await show();
+    expect(host.querySelector(".folders-add")).toBeNull();
+    expect(part(row("Brief.pdf"), ".folders-name").getAttribute("draggable")).toBe("true");
+    expect(row("Brief.pdf").querySelectorAll(".folders-more")).toHaveLength(1);
+  });
+
   it("lists folders first in number order, sorts by column, and shows the pin, the row menu and the Recycle Bin count", async () => {
     await show();
     expect(paths().slice(0, 3)).toEqual(["1_원본 자료", "2_제출서류", "10_기타"]);
@@ -124,7 +176,7 @@ describe("Folders tab", () => {
     expect(drop.defaultPrevented).toBe(true);
     expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(false);
     expect(document.body.textContent).toContain("Copy to 1_원본 자료?");
-    expect(document.body.textContent).toContain("The original stays where it is. Nothing goes to chat or AI search.");
+    expect(part(document.body, ".folders-message").textContent).toBe("The original stays where it is.");
     await click(button("Copy here"));
     await flush();
     const head = Number(/&head=(\d+)$/.exec(posts[0].route)?.[1]);

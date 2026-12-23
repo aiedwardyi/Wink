@@ -5,20 +5,24 @@
 import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./ChatView";
 import { CodexAstraUpdateNotice } from "./EngineSetup";
 import { ChatGuide } from "./ChatGuide";
+import { askEndLine } from "../../shared/ask-end";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
-import { bubbleBodyClass, bubbleContentClass, CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
+import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
 import { PromptBanner } from "./PromptBanner";
+import { VerdictCard } from "./VerdictCard";
 import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
 import { isVoiceLine } from "../../shared/live-call";
+import { fromTeammate } from "../../shared/room-routing";
 import {
   api,
   useStore,
+  useStreamSelect,
   useStoreDispatch,
   openNotificationTarget,
   type Bot,
@@ -27,10 +31,13 @@ import {
   type Message,
 } from "@/state/store";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
-import { BotAvatar, RoomBotAvatar } from "./Avatar";
+import { useOwnerAsks } from "./OwnerAsk";
+import { PlayButton, PlayBar } from "./PlayBar";
+import { readingFor } from "@/lib/tts/reading";
+import { botFace, BotAvatar, RoomBotAvatar, roomBotFace } from "./Avatar";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
-import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
+import { DockedPresence, MessageBoundary, TurnPresence, replySlot, roomTurnDriver, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
@@ -42,7 +49,9 @@ import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
-import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
+import { mainRows, mainSpeakerId, worksInGroup } from "@/lib/group-speakers";
+import { hostActivity, localActivity } from "@/lib/activity-pages";
+import { helperJobs, roomAway, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -62,26 +71,25 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { shownState, workerRuns } from "@/lib/worker-runs";
+import { rosterLabels, shownWorkers, workerRuns } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { FileAttachmentRows } from "./FileAttachmentRow";
-import { RoomFileRows, RoomLineTranslation, RoomTranslateButton, RoomTranslationText, roomPictures } from "./TeamRoomRow";
+import { HostFileRows, RoomFileRows, RoomLineTranslation, RoomTranslateButton, RoomTranslationText, roomPictures } from "./TeamRoomRow";
 import { GroupCallButton, GroupCallOverlay } from "./GroupCallView";
 import { ReactionBar, ReactionChips } from "./Reactions";
 import { MessageMenu, SelectionMenu, contextClickKind, endSelectMode, isTouchPrimary, messageMenuProps, type MessageMenuRequest } from "./MessageMenu";
 import { ApprovalCard } from "./ApprovalCard";
 import { RoomTitle } from "./RoomTitle";
-import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomNotice } from "./RoomNotice";
 import { RoomPicture } from "./RoomPicture";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { GroupArchiveBar } from "./GroupArchiveBar";
-import { PersonLabel, RoomJoinLine, RoomSpeaker, RoomWindow } from "./GroupPeople";
+import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
-import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { answerOwnerAsk, groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomLessons, roomNoticeText, roomOwnerAsks, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage } from "@/lib/shown-message";
@@ -90,23 +98,27 @@ import { useTranslationAvailable } from "@/lib/room-translate";
 import { ActivityRun } from "./ActivityRun";
 import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
-import { takeNoteHome } from "@/lib/notes-home";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { copyNumbered, selectedText } from "@/lib/selected-text";
+import { trackButton } from "@/lib/usage-stats";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
-import { inSendOrder, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
-import { picturedReplies, usePeopleThread } from "@/lib/show-pane";
+import { chatSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
+import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
-import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { roomStepClock, stepClock } from "@/lib/turn-origin";
+import { liveReply } from "@/lib/turn-stage";
 import { splitAttachedImages } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
 import {
@@ -144,6 +156,7 @@ export function RoomToolChip({
   const handleRetry = onRetry
     ? () => {
         if (retried) return;
+        if (!tool.folder) trackButton("retry", message.id);
         setRetried(true);
         onRetry({ onError: () => setRetried(false) });
       }
@@ -191,20 +204,28 @@ export function RoomToolChip({
   if (tool.name === CODEX_ASTRA_UPDATE) return <CodexAstraUpdateNotice instanceId={tool.updateInstanceId} />;
   if (tool.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
+  if (tool.name === `error: ${askEndLine("cancelled", message.from?.name ?? "")}`) return <ChatGuide notice text={t("askEnd.youStopped")} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;
   const setupId = accountId ?? (tool.setup || tool.signIn ? member?.modelSelection?.instanceId : undefined);
+  const turnInstanceId = tool.engineId ?? message.turnModel?.instanceId;
+  const driverKind = turnInstanceId
+    ? state.instances.find((instance) => instance.instanceId === turnInstanceId)?.driverKind ?? turnInstanceId
+    : undefined;
   return (
     <ErrorRow
       botId={member?.id ?? ""}
       botName={member?.name ?? message.from?.name}
       message={tool.name.slice(6).trim()}
+      receivedAt={message.at}
       onRetry={handleRetry}
       retryDisabled={retried}
       setupInstance={setupId ? state.instances.find((instance) => instance.instanceId === setupId) : undefined}
       bound={Boolean(accountId)}
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
+      otherPc={tool.otherPc}
+      driverKind={driverKind}
       signIn={tool.signIn}
       accountRefused={tool.accountRefused}
       identities={state.instances.map((instance) => instance.snapshot.account)}
@@ -224,7 +245,7 @@ function ClusterLabel({ bot, teamBot, name, color }: { bot?: Bot; teamBot?: Team
         motionKey={0}
         animated={false}
       />
-      <RoomSpeaker name={name} />
+      <span data-room-speaker className="text-[11px] font-medium text-ink-secondary">{name}</span>
     </div>
   );
 }
@@ -250,6 +271,7 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 
 const NO_JOINS: RoomJoin[] = [];
 const NO_ONLINE: readonly string[] = [];
+const NO_ROWS: Message[] = [];
 
 export const Transcript = memo(function Transcript({
   group,
@@ -258,6 +280,9 @@ export const Transcript = memo(function Transcript({
   transcript,
   questionTranscript = transcript,
   streamingMessage: streamingRow,
+  streamBefore,
+  replying = NO_ROWS,
+  drafts = NO_ROWS,
   onLiveText,
   dock,
   onReply,
@@ -274,6 +299,11 @@ export const Transcript = memo(function Transcript({
   transcript: Message[];
   questionTranscript?: Message[];
   streamingMessage: Message | null;
+  streamBefore?: Message;
+  /** One row per bot answering side by side, without its text. */
+  replying?: Message[];
+  /** Replies that could not be saved. */
+  drafts?: Message[];
   /** Live reply text changed: GroupView keeps a following list at its end. */
   onLiveText?: () => void;
   dock: ReplyDock | null;
@@ -293,10 +323,15 @@ export const Transcript = memo(function Transcript({
   const showToolCalls = showToolCallsEnabled(state.config);
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
-  const messages = useMemo(() => peekRows(listed, shownRows), [listed, shownRows]);
+  const live = useLiveReplies(shownRows ? replying : NO_ROWS);
+  const messages = useMemo(() => {
+    const rows = peekRows(listed, shownRows);
+    return shownRows && (drafts.length || live.length) ? [...rows, ...drafts, ...live.filter((row) => !drafts.some((draft) => draft.id === row.id))] : rows;
+  }, [listed, shownRows, drafts, live]);
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, group.threadId);
   const replyKey = useReplyKeys(streamingMessage && replySlot(group.threadId, streamingMessage, transcript));
-  useEffect(() => onLiveText?.(), [streamingMessage?.text, onLiveText]);
+  const sideText = [...drafts, ...live].map((row) => row.text).join("\n");
+  useEffect(() => onLiveText?.(), [streamingMessage?.text, sideText, onLiveText]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
   const teamBotOf = (id?: string) => roomTeamBots(group).find((b) => b.id === id);
   const people = useMemo(() => {
@@ -310,11 +345,11 @@ export const Transcript = memo(function Transcript({
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
   const items = useMemo(
     () => groupActivityRuns(
-      streamingMessage ? [...messages, streamingMessage] : messages,
+      withStreamingMessage(messages, streamingMessage, streamBefore),
       terminal,
       (m) => workerAt.has(m.id) ? Boolean(workerAt.get(m.id)) : messageVisible(m, showToolCalls, showActivities),
     ),
-    [messages, streamingMessage, terminal, showToolCalls, showActivities, workerAt],
+    [messages, streamingMessage, streamBefore, terminal, showToolCalls, showActivities, workerAt],
   );
   const rows = useMemo(
     () => roomTranscriptRows(items, { showToolCalls, showActivities, workers: workerAt }),
@@ -334,11 +369,16 @@ export const Transcript = memo(function Transcript({
   const focus = state.focusMessage;
   const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
   const findCurrent = useFindCurrentId();
+  const pinnedQuestionId = useMemo(
+    () => pinnedQuestion({ messages: withAcceptedMessages(group.messages, state.acceptedSends?.[group.threadId]), pageHead: group.pageHead, hasMore: group.hasMore })?.id,
+    [group.messages, group.threadId, group.pageHead, group.hasMore, state.acceptedSends],
+  );
   const lastBotTextId = useMemo(
     () => transcript.findLast((entry) => entry.role === "bot" && entry.kind === "text" && !isVoiceLine(entry) && isShownMessage(entry))?.id,
     [transcript],
   );
-  const target = roomRetry(group.messages, members, group, group.threadId, group.busyBotId, { allowSetup: true });
+  const failed = group.messages.at(-1)?.from?.botId;
+  const target = roomRetry(group.messages, members, group, group.threadId, worksInGroup(group, failed) ? failed : null, { allowSetup: true });
   const onRetryFor = (messageId: string) =>
     target && !readOnly && messageId === target.messageId
       ? (callbacks?: { onError?: () => void }) => {
@@ -370,11 +410,12 @@ export const Transcript = memo(function Transcript({
           ? item.message.kind === "activity" && itemMatchesFind(item, findCurrent)
           : itemMatchesFind(item, findCurrent);
         if (!visible && !found) return null;
+        const settled = i < items.length - 1 ? "" : undefined;
         if (item.kind !== "message") {
           const first = item.messages[0];
           const forceOpen = found || item.messages.some((step) => step.id === focusedId);
           return (
-            <div key={item.id} className="contents" data-run={item.id} {...logLine(skin === "logfile", first.at, item.messages)}>
+            <div key={item.id} className="contents" data-run={item.id} data-settled={settled} {...logLine(skin === "logfile", first.at, item.messages)}>
               {newDay && <DaySeparator at={first.at} />}
               {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
               {first.from && cluster && (
@@ -412,8 +453,7 @@ export const Transcript = memo(function Transcript({
         const user = m.role === "user";
         const person = user && m.author?.kind === "person" ? m.author : null;
         const mine = user && !person;
-        const side = mine ? "user" : user ? "peer" : "bot";
-        const streaming = m === streamingMessage;
+        const streaming = m === streamingMessage || live.includes(m);
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
         const worker = workerAt.get(m.id);
@@ -424,12 +464,17 @@ export const Transcript = memo(function Transcript({
         const said = shownAnswer(m);
         const attachedImages = user && said ? splitAttachedImages(said) : null;
         const folded = mine && !unfolded.has(m.id) && userTextFolds(attachedImages?.display ?? said);
+        const speaker = memberOf(m.from?.botId);
+        const guest = !speaker && m.from && teamBotOf(m.from.botId);
+        const reading = readingFor(m, group.threadId, m.from?.name ?? m.author?.name ?? speaker?.name ?? group.name,
+          speaker ? botFace(speaker) : guest ? roomBotFace(guest) : undefined, streaming || docked?.live);
         const menuTarget =
           m.kind === "text" && (m.text || m.roomFiles?.length) && !m.placeholder && !readOnly
             ? {
               threadId: group.threadId,
               message: m,
               copyText: attachedImages?.display ?? said,
+              reading,
               user: mine,
               pinned: roomBase ? group.notice?.entryId === m.roomEntryId : group.pinnedMessageId === m.id,
               canPin: (!roomBase || Boolean(m.roomEntryId)) && (user || (!streaming && !docked?.live)),
@@ -450,7 +495,7 @@ export const Transcript = memo(function Transcript({
         const translateText = user ? copyText : markdownText;
         const translateId = !roomBase ? undefined : user ? (person ? m.roomEntryId : undefined) : `m-${m.id}`;
         // the room's pinned folder, else its shared desk, else the writer's own
-        const botFolder = (group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd) ?? memberOf(m.from?.botId)?.cwd;
+        const botFolder = (group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd) ?? memberOf(m.from?.botId)?.cwd ?? memberOf(m.from?.botId)?.workspaceDir;
         const routineOwner = m.kind === "routine.run" ? memberOf(m.from?.botId) : undefined;
         const routineExecutionThreadId = m.routineRun?.executionThreadId;
         const routineTarget = routineOwner && hasRoutineExecutionTask(routineOwner.tasks, routineExecutionThreadId)
@@ -481,7 +526,7 @@ export const Transcript = memo(function Transcript({
                 message={m}
                 transcript={questionTranscript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
-                pinned={pinnedQuestion(group)?.id === m.id}
+                pinned={pinnedQuestionId === m.id}
                 onPick={readOnly ? undefined : (answer) => dispatch({
                   type: "answerGroupCard", groupId: group.id, messageId: m.id, answer,
                   view: { threadId: group.threadId, messages: questionTranscript },
@@ -524,16 +569,16 @@ export const Transcript = memo(function Transcript({
             </div>
           ) : m.kind === "text" && (m.text || m.roomFiles?.length) ? (
             <div
-              data-orbit-message={side}
+              data-orbit-message={user ? "user" : "bot"}
               className={cn("group flex w-full flex-col outline-none", mine ? "animate-msg-in items-end" : "items-start")}
               tabIndex={-1}
               {...messageMenuProps(menuTarget, onMessageMenu)}
             >
-              <RoomLineTranslation base={roomBase ?? ""} entryId={translateId} text={translateText} canTranslate={canTranslate && !streaming}>{(translation) => (
+              <RoomLineTranslation base={roomBase ?? ""} entryId={streaming ? undefined : translateId} text={translateText} canTranslate={canTranslate}>{(translation) => (
               <div
                 data-orbit-message-body
                 data-strip={m.reactions?.length ? "" : undefined}
-                className={bubbleBodyClass(user, !readOnly)}
+                className={cn("relative w-fit max-w-[min(42rem,78%)]", !readOnly && "pb-8")}
               >
                 {mine && !readOnly && (
                   <div
@@ -557,7 +602,10 @@ export const Transcript = memo(function Transcript({
                 {!choicesOnly && (
                 <div
                   data-orbit-message-content
-                  className={bubbleContentClass(side)}
+                  className={cn(
+                    "w-fit max-w-full rounded-2xl px-4 py-2.5 text-[15px] leading-relaxed break-words",
+                    user ? cn("whitespace-pre-wrap text-ink", mine ? "bg-bubble-user" : "bg-card") : "bg-card text-ink",
+                  )}
                 >
                   {m.replyToId && <RoomReplyQuote group={group} replyToId={m.replyToId} transcript={transcript} fallbackName={members.length === 1 ? members[0].name : undefined} />}
                   {user ? (
@@ -570,15 +618,17 @@ export const Transcript = memo(function Transcript({
                         <LinkedText text={translateText} />
                         {translation && <RoomTranslationText translation={translation} markdown={false} />}
                       </div>
-                      {attachedImages && <FileAttachmentRows files={attachedImages.files} threadId={group.threadId} className={cn(attachedImages.display && "mt-2")} />}
+                      {attachedImages && (roomBase
+                        ? <HostFileRows base={roomBase} files={attachedImages.files} message={m} threadId={group.threadId} className={cn(attachedImages.display && "mt-2")} />
+                        : <FileAttachmentRows files={attachedImages.files} threadId={group.threadId} className={cn(attachedImages.display && "mt-2")} />)}
                       {roomBase && m.roomFiles && <RoomFileRows base={roomBase} files={m.roomFiles} threadId={group.threadId} className={cn(m.text && "mt-2")} />}
                       {(folded || unfolded.has(m.id)) && <FoldToggle expanded={!folded} onToggle={() => toggleFold(m.id)} />}
                     </>
                   ) : markdownText.trim() || (roomBase && m.roomFiles) ? (
                     <MessageBoundary fallbackText={markdownText}>
                       {roomBase && m.roomFiles && <AttachedImageGallery pictures={roomPictures(roomBase, m.roomFiles)} className="justify-start" />}
-                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} reply />}
-                      {translation && <RoomTranslationText translation={translation} markdown />}
+                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} localLinks={!fromTeammate(m.author)} roomLinks={fromTeammate(m.author) ? m.roomLinks : undefined} roomBase={roomBase ?? undefined} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} reply />}
+                      {translation && <RoomTranslationText translation={translation} markdown threadId={group.threadId} roomLinks={m.roomLinks} roomBase={roomBase ?? undefined} />}
                       {roomBase && m.roomFiles && <RoomFileRows base={roomBase} files={m.roomFiles} threadId={group.threadId} className={cn(m.text && "mt-2")} />}
                     </MessageBoundary>
                   ) : null}
@@ -592,6 +642,7 @@ export const Transcript = memo(function Transcript({
                   >
                     <ReactionBar threadId={group.threadId} message={m} />
                     <CopyButton text={copyText} className="opacity-100" />
+                    <PlayButton item={reading} />
                     <button
                       type="button"
                       onClick={() => onReply(m)}
@@ -620,8 +671,8 @@ export const Transcript = memo(function Transcript({
                   options={optionChoices.options}
                   question={optionChoices.question}
                   answeredText={answeredChoice}
-                  disabled={readOnly || (!answeredChoice && Boolean(group.busyBotId))}
-                  onPick={(option) => dispatch({ type: "sendGroup", groupId: group.id, text: option })}
+                  disabled={readOnly || (answeredChoice == null && worksInGroup(group, m.from?.botId))}
+                  onPick={(option) => dispatch({ type: "sendGroup", groupId: group.id, text: option, pickOf: m.id })}
                 />
               )}
               <div className="relative flex">
@@ -632,7 +683,7 @@ export const Transcript = memo(function Transcript({
           ) : null;
         if (!row) return null;
         return (
-          <div key={key} className="contents" data-mid={m.id} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
+          <div key={key} className="contents" data-mid={m.id} data-settled={settled} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {newDay && <DaySeparator at={m.at} />}
             {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
             {!user && m.from && cluster && (
@@ -640,6 +691,7 @@ export const Transcript = memo(function Transcript({
             )}
             {person && cluster && <PersonLabel name={person.name} />}
             {row}
+            {m.verdict && <VerdictCard {...m.verdict} />}
           </div>
         );
       })}
@@ -1005,7 +1057,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
   const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, workerPermissions: undefined, hasMore: false } : live), [archive, live]);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1069,7 +1121,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     () => group.memberIds.map((id) => state.bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b)),
     [group.memberIds, state.bots],
   );
-  const speaker = members.find((b) => b.id === group.busyBotId);
+  const mainId = mainSpeakerId(group);
+  const speaker = members.find((b) => b.id === mainId);
   const recoveryPacket = roomRecoveryPacket(group);
   const recoveryBot = recoveryPacket
     ? members.find((b) => b.id === recoveryPacket.botId) ?? members[0]
@@ -1079,7 +1132,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // Mascot stays while a member works. Live reply text is a transcript row
   // the settled reply takes over, with the mascot docked under it.
   const lastGroupMessage = group.messages.at(-1);
-  const toolInFlight = lastGroupMessage?.kind === "activity" && lastGroupMessage.tool?.ok === undefined;
+  const turnRows = useMemo(() => (mainId ? mainRows(group.messages) : group.messages), [mainId, group.messages]);
+  const lastTurnRow = turnRows.at(-1);
+  const toolInFlight = lastTurnRow?.kind === "activity" && lastTurnRow.tool?.ok === undefined;
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
@@ -1089,18 +1144,19 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const showActivities = showToolCalls || flatTools;
   const speakerEngine = state.instances.find((instance) => instance.instanceId === speaker?.modelSelection?.instanceId);
   const turn = useThreadTurn(group.threadId, lastGroupMessage?.id);
-  const { label: activityLabel, noReply, responding } = useRoomTurnStage(group.threadId, group.messages, turn, showActivities, speakerEngine?.driverKind, speaker?.activity === "no-signal");
+  const { label: activityLabel, noReply, responding } = useRoomTurnStage(group.threadId, turnRows, turn, showActivities, speakerEngine?.driverKind, speaker?.activity === "no-signal");
   const accepted = state.acceptedSends[group.threadId];
   const pending = accepted?.find((send) => send.kind === "thinking");
   const starting = !group.dm && !speaker && Boolean(pending);
-  const waiting = starting || (!turn.ended && turnPresenceWaiting({
+  const mainWaiting = starting || (!turn.ended && turnPresenceWaiting({
     busy: Boolean(speaker),
     turnActive: turn.signal !== undefined,
     activity: speaker?.activity,
-    lastMessage: group.messages.at(-1),
+    lastMessage: lastTurnRow,
     speakerBotId: speaker?.id,
     accepted,
   }));
+  const waiting = mainWaiting || Boolean(group.replying?.length);
   const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
     id: `stream:${group.threadId}:${lastGroupMessage?.id ?? ""}`,
     parentId: lastGroupMessage?.id,
@@ -1120,21 +1176,28 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a sent line shows at once, as in a 1:1 chat, while the server still holds it
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
-  const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
+  const ordered = useMemo(() => {
+    // a line that waits for the link draws below the turn, with the held ones
+    const rows = withAcceptedMessages(group.messages, accepted?.filter((entry) => !entry.waiting));
+    return hosted ? { messages: rows, streamBefore: undefined } : chatSendOrder(rows, undefined, turn.replyTurnId);
+  }, [hosted, group.messages, accepted, turn.replyTurnId]);
+  const messages = ordered.messages;
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
+  const shown = useMemo(() => (jump.messages && !hosted ? chatSendOrder(jump.messages).messages : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // A choice sent from a search result lands in the live tail, outside the displayed page.
   const questionTranscript = useMemo(() => {
     if (!jump.messages) return shown;
     const linked = messages.filter(message => message.answersCard);
     return linked.length ? [...shown, ...linked] : shown;
   }, [jump.messages, shown, messages]);
-  // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => heldWorkerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
-  const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
+  const panes = state.terminalThreads?.[group.threadId];
+  const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : null, [state.terminalThreads, panes]);
+  const paneLabels = useMemo(() => rosterLabels(panes), [panes]);
+  const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
+  const picture = roomPictureUrl(groupPictureBase(group), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.workerPermissions]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]), livePanes) : workers, [group.messages, jump.messages, workers, group.workerPermissions, livePanes]);
   const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
     terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, showToolCalls, showActivities),
   }), [flatTools, showToolCalls, showActivities]);
@@ -1196,7 +1259,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
   // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
-  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t) as Message[] : windowedMessages), [hosted, windowedMessages, group, t]);
+  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t, locale) as Message[] : windowedMessages), [hosted, windowedMessages, group, t, locale]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1213,20 +1276,32 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const listedStreaming = liveTail ? streamingMessage : null;
   let tail: Message | null = listedStreaming;
   for (let i = windowedMessages.length - 1; liveTail && !tail && i >= 0; i--) {
-    if (messageVisible(windowedMessages[i], showToolCalls, showActivities)) tail = windowedMessages[i];
+    if (!(speaker && windowedMessages[i].roomReplyId) && messageVisible(windowedMessages[i], showToolCalls, showActivities)) tail = windowedMessages[i];
   }
   const tailSlot = tail?.role === "bot" && tail.kind === "text" && !isVoiceLine(tail) ? replySlot(group.threadId, tail, shown) : null;
-  const docked = useReplyDock(listedStreaming && waiting && !starting ? tailSlot : null, tailSlot, waiting);
-  const dockSlot = docked?.slot;
-  const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
-  const room = group.room && "teamBots" in group.room ? group.room : undefined;
+  // The working line counts from the latest step; `since` stays the turn's own start.
+  const stepSince = useMemo(() => stepClock(turnOrigin, group.threadId), [turnOrigin, group.threadId]);
+  const room = group.room && "people" in group.room ? group.room : undefined;
   const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
-    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
+    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ id: work.id, bot, since: roomStepClock(group.hosted?.roomId, work) }] : [];
   });
+  const replying = useMemo(() => (group.replying ?? []).map(({ id, since: at, slot }): Message => {
+    const bot = members.find((candidate) => candidate.id === id);
+    return { id: slot, role: "bot", kind: "text", text: "", at, placeholder: true, from: bot && { botId: bot.id, name: bot.name, color: bot.color } };
+  }), [group.replying, members]);
+  const silent = useStreamSelect((stream) => replying.flatMap(({ id }) => liveReply(stream, id) ? [] : id).join());
+  // side by side, every bot at work shows as a teammate sees it
+  const several = Number(mainWaiting) + (group.replying?.length ?? 0) + teamWorking.length > 1;
+  const replyWorking = (group.replying ?? []).flatMap((work) => {
+    const bot = (several || work.beside || silent.split(",").includes(work.slot)) && members.find((candidate) => candidate.id === work.id);
+    return bot ? [{ id: work.id, bot, since: stepClock(turnOrigin, work.slot, work.since) }] : [];
+  });
+  const docked = useReplyDock(listedStreaming && mainWaiting && !starting && !several ? tailSlot : null, tailSlot, waiting);
+  const dockSlot = docked?.slot;
+  const dockLive = docked?.live ?? false;
   const hostName = state.config?.profile?.name ?? "";
-  const busyBotId = group.busyBotId;
   const online = room ? room.online ?? NO_ONLINE : undefined;
   const { messages: history, pageHead, hasMore } = group;
   const readWaitingIds = useMemo(() => {
@@ -1239,41 +1314,55 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       return ids;
     };
   }, [history, pageHead, hasMore]);
-  const waitingIds = usePeopleThread() === group.threadId ? readWaitingIds() : undefined;
-  const working = useMemo(() => [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])], [busyBotId, since, room?.working]);
+  const waitingIds = useGroupTab(group.threadId) === "people" ? readWaitingIds() : undefined;
+  const working = useMemo(() => [...(mainId ? [{ id: mainId, since }] : []), ...(group.replying ?? []), ...(room?.working ?? [])], [group.replying, mainId, since, room?.working]);
   const queuedIds = group.waitingBotIds;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
+    hostSeats: room?.hostSeats,
+    removed: room?.removed,
     me: { id: "host", host: true },
     working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
   }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
+  const away = useMemo(() => roomAway({
+    bots: [...members, ...(room?.teamBots ?? [])], people: room?.people ?? [], host: hostName, hostSeats: room?.hostSeats, me: { id: "host", host: true }, online, answers: group.defaultResponder, heard: history.at(-1)?.at,
+  }, () => hostActivity(group.threadId, history, hostName).lines), [members, room?.teamBots, room?.people, room?.hostSeats, hostName, online, group.defaultResponder, group.threadId, history]);
   const offline = useOfflineJobs(group);
   const helpers = useHelperReceipts(group.helpers, group.threadId);
-  const readJobs = useCallback((): GroupJobsInput => {
-    return {
-      ...readMembers(),
-      lines: hostJobLines(group.messages, hostName),
-      offline,
-      helpers,
-    };
-  }, [group, hostName, readMembers, offline, helpers]);
+  const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: [...members, ...(room?.teamBots ?? [])], people: room?.people ?? [], host: hostName, me: { id: "host", host: true }, online }) : undefined, [helpers, members, room?.teamBots, room?.people, hostName, online]);
+  const readJobs = useCallback((): GroupJobsInput => ({ ...localActivity(group, readMembers(), activityLabel), offline, helpers }), [group, readMembers, activityLabel, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
+  const photoBase = group.hosted ? roomPhotoBase(group.hosted.roomId) : undefined;
+  const myPhoto = state.config?.profile?.avatarUrl;
+  const ownerAsks = useOwnerAsks({
+    asks: roomOwnerAsks(group), lessons: roomLessons(group), group: groupName, picture, bots: members, localBot: (botId) => botId,
+    photo: (personId) => {
+      const version = room?.people.find((person) => person.id === personId)?.photo;
+      return photoBase && version ? `${photoBase}/${personId}?v=${version}` : undefined;
+    },
+    answer: (askId, answer) => answerOwnerAsk(hostRoomBase(group.hosted!.roomId), askId, answer),
+  });
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    activeIds: working.map(bot => bot.id), waitingIds, queuedIds,
-    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
-  }), [working, waitingIds, queuedIds, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
+    activeIds: working.map(bot => bot.id), waitingIds, queuedIds, photos: { base: photoBase, mine: myPhoto },
+    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, hostSeats: room?.hostSeats, removed: room?.removed, online, directory: state.bots, instances: state.instances, t,
+  }), [working, waitingIds, queuedIds, photoBase, myPhoto, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, room?.hostSeats, room?.removed, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
+  const mentionRef = useRef<((peer: { id: string; name: string }) => void) | null>(null);
+  const peopleTarget = useMemo(() => ({ kind: "host" as const, groupId: group.id }), [group.id]);
+  const onMention = useCallback((peer: { id: string; name: string }) => { mentionRef.current?.(peer); }, []);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
+  const dockDriver = roomTurnDriver(dockSpeaker, state.instances);
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
+    driverKind: dockDriver,
     label: activityLabel,
-    since: noReply ? undefined : since,
+    since: noReply ? undefined : stepSince,
     quiet: noReply?.quiet,
     wrap: Boolean(noReply),
     avatar: (
@@ -1286,7 +1375,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         trackPointer={false}
       />
     ),
-  } : null, [dockSlot, dockLive, activityLabel, since, noReply, dockSpeaker, group.name, toolInFlight]);
+  } : null, [dockSlot, dockLive, dockDriver, activityLabel, stepSince, noReply, dockSpeaker, group.name, toolInFlight]);
 
   // the window holding a focus target commits before useFocusMessage scrolls
   const appliedFocus = useRef<number | null>(null);
@@ -1374,7 +1463,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     // a growing composer shrinks the viewport; re-pin before paint
     if (scrollRef.current) observer.observe(scrollRef.current);
     return () => observer.disconnect();
-  }, [measure, setupPending]);
+    // as in ChatView: a new observer for each task
+  }, [measure, setupPending, transcriptKey]);
 
   // A plain tail too short to scroll pages older rows in until it fills or the thread runs out.
   // A widening window still to commit is not short of rows.
@@ -1474,7 +1564,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   return (
     <MediaViewerProvider threadId={group.threadId} messages={shown}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={waiting || teamWorking.length > 0} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       {!preview && <GroupCallOverlay group={group} members={members} />}
       <div
         className={cn(
@@ -1489,11 +1579,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
-          <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity, peopleTarget: group.dm ? undefined : peopleTarget, onMention: group.dm || archive || setupPending ? undefined : onMention }} />
         </div>
       </div>
 
+      {!preview && <PlayBar />}
       {findOpen && (
         <ChatFindBar
           key={find.findSeed?.nonce ?? "browse"}
@@ -1529,7 +1619,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       <ReconnectingCue />
 
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
-      {arcadeBanner && <PromptBanner key={transcriptKey} transcriptKey={`group:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />}
+      {arcadeBanner && <PromptBanner key={transcriptKey} transcriptKey={`group:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} working={waiting && !hidden} />}
       <div
         ref={scrollRef}
         data-orbit-transcript
@@ -1538,8 +1628,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         style={{ overflowAnchor: follow ? "none" : "auto" }}
         onWheel={(e) => {
-          if (e.deltaY < 0) breakFollow();
-          else {
+          if (e.deltaY < 0) {
+            if (wheelLeavesBottom(e.currentTarget, e.nativeEvent)) breakFollow();
+          } else {
             advanceLater(e.deltaY > 0);
             resumeFollow(atEnd());
           }
@@ -1581,12 +1672,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposer();
         }}
+        onCopy={copyNumbered}
         onContextMenu={(e) => {
           // rows above open their own menu; this catches a selection in the gaps
           if (e.defaultPrevented || isTouchPrimary() || !(e.target instanceof Element)) return;
           if (contextClickKind(e.target, e.clientX, e.clientY) !== "selection") return;
           e.preventDefault();
-          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: window.getSelection()?.toString() ?? "" });
+          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() });
         }}
       >
         {preview && messages.length === 0 ? null : setupPending ? (
@@ -1630,7 +1722,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             <div ref={olderRow} className="flex justify-center pt-2">
               <button
                 onClick={showEarlier}
-                className="rounded-full border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
+                className={cn(CARD_BUTTON, "border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink")}
               >
                 {t("room.showOlder")}
               </button>
@@ -1644,6 +1736,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             transcript={shown}
             questionTranscript={questionTranscript}
             streamingMessage={listedStreaming}
+            streamBefore={ordered.streamBefore}
+            replying={liveTail ? replying : undefined}
+            drafts={liveTail ? group.replyDrafts : undefined}
             onLiveText={followTail}
             dock={dock}
             onReply={selectReply}
@@ -1656,49 +1751,51 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             <div className="flex justify-center">
               <button
                 onClick={showLater}
-                className="rounded-full border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
+                className={cn(CARD_BUTTON, "border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink")}
               >
                 {t("room.retryLater")}
               </button>
             </div>
           )}
-          {(speaker || waiting) && !jump.messages && (
+          <div ref={setHeldSlot} className="contents" />
+          {(speaker || (waiting && !replying.length)) && !jump.messages && (
             <TurnPresence
+              driverKind={roomTurnDriver(presenceSpeaker, state.instances)}
               avatar={
                 <RoomBotAvatar
                   bot={presenceSpeaker ?? { name: group.name, color: DEFAULT_MAUS_COLOR }}
-                  state={toolInFlight ? "working" : "thinking"}
+                  state={toolInFlight && !several ? "working" : "thinking"}
                   size={36}
                   forward={false}
                   lookAround={1}
                   trackPointer={false}
                 />
               }
-              visible={waiting && !dockLive}
+              visible={mainWaiting && !dockLive}
               docked={dockLive}
-              label={activityLabel}
+              label={presenceSpeaker && several ? t("teamRoom.botWorking", { name: presenceSpeaker.name }) : activityLabel}
               instant={responding}
-              quiet={noReply?.quiet}
-              wrap={Boolean(noReply)}
-              since={noReply ? undefined : since}
+              quiet={!several && noReply?.quiet}
+              wrap={!several && Boolean(noReply)}
+              since={noReply && !several ? undefined : stepSince}
             />
           )}
-          {!jump.messages && teamWorking.map(({ id, since: started, bot }) => (
+          {!jump.messages && [...replyWorking, ...teamWorking].map(({ id, since: started, bot }) => (
             <TurnPresence
               key={id}
+              driverKind={roomTurnDriver(bot, state.instances)}
               avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
               visible
               label={t("teamRoom.botWorking", { name: bot.name })}
               since={started}
             />
           ))}
-          <div ref={setHeldSlot} className="contents" />
         </div>
         )}
       </div>
 
       {shownMenu?.kind === "message" ? (
-        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onTakeHome={group.dm ? undefined : (message) => void takeNoteHome(dispatch, group.id, message.id)} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
+        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
       ) : shownMenu ? (
         <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} text={shownMenu.text} closing={menuClosing} onClose={() => setMenu(null)} />
       ) : null}
@@ -1728,6 +1825,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             group={group}
             members={members}
             composerRef={composerInputRef}
+            mentionRef={mentionRef}
             onSend={() => {
               jumpToLatest();
               sceneSend.current?.();
@@ -1739,13 +1837,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             onConsumeReply={consumeReply}
             onRestoreReply={restoreReply}
             heldSlot={heldSlot}
+            away={away}
+            ownerAsks={ownerAsks.pins}
           />
-          <RoomWindow name={group.name} />
         </>
       )}
       </ChatPeekPart>
       </div>
       </div>
+      {ownerAsks.dialog}
     </main>
     </MediaViewerProvider>
   );

@@ -21,6 +21,10 @@
 // a new conversation is named for the account in FAKE_AGY_ACCOUNT_FILE (read on every call),
 // and resuming one another account started fails the way the API refused it on 11-22
 // (init, user_input, error_message, result ERROR "Corrupted thought signature.") on any model.
+// FAKE_AGY_CALLS, when set, gets one JSON line per usage, text or turn run: its HOME, and whether it opened Google's sign-in page.
+// FAKE_AGY_AUTH_FILE, with it, is reread on every run: "unified" finds a sign-in only as the unified token beside its
+// session marker under HOME, "dead" never finds one, "touched" neither, rewriting the token file as it fails, "offline" neither, with the network down. Finding none, the run
+// logs what agy 1.6.2's print mode logs as it opens the page, waits FAKE_AGY_PAGE_MS, then exits 1.
 // Deterministic, no network.
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
@@ -29,6 +33,7 @@ import { join } from "node:path";
 import { taggedReply } from "./tagged-reply.ts";
 
 const argv = process.argv.slice(2);
+const home = process.env.HOME || process.env.USERPROFILE || "";
 if (argv[0] === "models") {
   const file = process.env.FAKE_AGY_MODELS_FILE;
   if (file && existsSync(file)) {
@@ -43,12 +48,38 @@ if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
 if (process.env.FAKE_AGY_READY_FILE) {
   writeFileSync(process.env.FAKE_AGY_READY_FILE, "ready");
 }
-if (argv.includes("--version")) {
+if (argv.includes("--version") || argv.includes("/usage")) {
   if (process.env.FAKE_AGY_DUMP) {
     writeFileSync(process.env.FAKE_AGY_DUMP, JSON.stringify({ argv, env: process.env }, null, 2));
   }
+}
+if (argv.includes("--version")) {
   console.log("1.1.12");
   process.exit(0);
+}
+
+if (process.env.FAKE_AGY_CALLS && argv[0] !== "login") {
+  const auth = process.env.FAKE_AGY_AUTH_FILE ? readFileSync(process.env.FAKE_AGY_AUTH_FILE, "utf8") : "ok";
+  const cli = join(home, ".gemini", "antigravity-cli");
+  const token = join(cli, "antigravity-oauth-token-unified");
+  const page = ["dead", "touched", "offline"].includes(auth) || (auth === "unified" && !(existsSync(token) && existsSync(`${token}-session`)));
+  appendFileSync(process.env.FAKE_AGY_CALLS, `${JSON.stringify({ home, page })}\n`);
+  if (page) {
+    if (auth === "touched" && existsSync(token)) writeFileSync(token, readFileSync(token, "utf8") + ".");
+    const now = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    const day = two(now.getMonth() + 1) + two(now.getDate());
+    const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two);
+    const line = (text: string) => `I${day} ${time.join(":")}.000001 261 printmode.go:1] ${text}\n`;
+    mkdirSync(join(cli, "log"), { recursive: true });
+    const work = line("Workspace: " + process.cwd());
+    writeFileSync(join(cli, "log", `cli-${now.getFullYear()}${day}_${time.join("")}-${process.pid}.log`),
+      (auth === "offline" ? line("token refresh: dial tcp: lookup oauth2.googleapis.com: no such host") : "") +
+      work + line("Print mode: silent auth failed") + line("Print mode: triggering interactive OAuth"));
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_AGY_PAGE_MS ?? 0)));
+    process.stderr.write("Error: authentication required. Run 'agy' to log in.\n");
+    process.exit(1);
+  }
 }
 
 // `-p /usage`: FAKE_AGY_USAGE_MODE_FILE names a file holding the mode, read on every call so a test can switch
@@ -140,9 +171,14 @@ if (inputFormat === "stream-json") {
   prompt = argv[printIdx + 1];
 }
 
-if (process.env.FAKE_AGY_DUMP) {
+if (process.env.FAKE_TURN_LOG) appendFileSync(process.env.FAKE_TURN_LOG, JSON.stringify(prompt) + "\n");
+// A background --version probe can overwrite the last invocation dump.
+if (process.env.FAKE_AGY_PROMPT_LOG && prompt) appendFileSync(process.env.FAKE_AGY_PROMPT_LOG, JSON.stringify(prompt) + "\n");
+// The same for argv: FAKE_AGY_TURN_DUMP holds the last turn, and no probe writes it.
+for (const file of [process.env.FAKE_AGY_DUMP, process.env.FAKE_AGY_TURN_DUMP]) {
+  if (!file) continue;
   writeFileSync(
-    process.env.FAKE_AGY_DUMP,
+    file,
     JSON.stringify(
       {
         argv,
@@ -162,11 +198,14 @@ const delayMs = Number(process.env.FAKE_AGY_DELAY_MS ?? 0);
 if (Number.isFinite(delayMs) && delayMs > 0) {
   await new Promise((resolve) => setTimeout(resolve, delayMs));
 }
+const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
 // Held open until the test creates this file, so overlapping turns are observable.
+if (process.env.FAKE_AGY_BEFORE_HOLD && prompt && process.env.FAKE_AGY_HOLD_FILE && !existsSync(process.env.FAKE_AGY_HOLD_FILE)) {
+  for (const line of JSON.parse(process.env.FAKE_AGY_BEFORE_HOLD)) out(line);
+}
 while (process.env.FAKE_AGY_HOLD_FILE && !existsSync(process.env.FAKE_AGY_HOLD_FILE)) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
-const home = process.env.HOME || process.env.USERPROFILE || "";
 if (process.env.FAKE_AGY_MCP_DUMP) {
   let config = "null";
   try {
@@ -190,7 +229,6 @@ if (process.env.FAKE_AGY_WRITE_HOME === "1" && prompt) {
   appendFileSync(join(gemini, "trustedFolders.json"), `${process.cwd()}\n`);
 }
 
-const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
 const resumed = argv.includes("--conversation") ? argv[argv.indexOf("--conversation") + 1] : undefined;
 const store = process.env.FAKE_AGY_CONVERSATIONS_DIR;

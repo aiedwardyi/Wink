@@ -84,8 +84,8 @@ describe("termResultLine", () => {
   });
 
   it("takes its words from the catalogs", () => {
-    expect(Object.values(TERM_STEP_WORD).map((key) => en[key])).toEqual(["Running…", "Done", "Failed"]);
-    expect(Object.values(TERM_STEP_WORD).map((key) => ko[key])).toEqual(["실행 중…", "완료", "실패"]);
+    expect(Object.values(TERM_STEP_WORD).map((key) => en[key])).toEqual(["Running…", "Done", "Didn't finish"]);
+    expect(Object.values(TERM_STEP_WORD).map((key) => ko[key])).toEqual(["실행 중…", "완료", "끝나지 않음"]);
   });
 });
 

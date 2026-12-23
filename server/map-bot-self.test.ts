@@ -768,3 +768,33 @@ it("drops a linked worktree's row when its branch is merged from the main checko
   await map.until(data => data.workers.length === 0);
   map.close();
 });
+
+it("shows the files of the task that asks, and none for another bot's chat", async () => {
+  const first = repo().root, second = repo().root;
+  for (const root of [first, second]) writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+  const chats: Record<string, Message[]> = { t1: [edited([join(first, "file.ts")])], t2: [edited([join(second, "file.ts")])], stranger: [edited([join(first, "file.ts")])] };
+  // SAFETY: the worker map reads only these five store members.
+  const store = {
+    bot: () => ({ id: "bot", name: "Teacher", threadId: "t1" }),
+    taskByThread: (_bot: string, task: string) => task === "stranger" ? undefined : { cwd: task === "t1" ? first : second },
+    loaded: () => true, messagesFor: (task: string) => chats[task], onChange: () => () => {},
+  } as unknown as Store;
+  const feature = createWorkerMap(store, () => null);
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
+  });
+  servers.push(server);
+  const at = `http://127.0.0.1:${await listenLocal(server)}`;
+  const seen = async (query: string): Promise<MapSnapshot> => {
+    const abort = new AbortController();
+    const { value } = await (await fetch(`${at}/live${query}`, { signal: abort.signal })).body!.getReader().read();
+    abort.abort();
+    return JSON.parse(new TextDecoder().decode(value).slice(6));
+  };
+  const one = await seen(""), two = await seen("?thread=t2");
+  expect([one.folder, two.folder]).toEqual([first, second]);
+  expect(two.workers).toHaveLength(1);
+  expect(two.workers[0]!.id).not.toBe(one.workers[0]!.id);
+  expect((await seen("?thread=stranger")).workers).toEqual([]);
+});

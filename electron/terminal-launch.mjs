@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync as defaultExistsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join as joinPath } from "node:path";
+import { existsSync as defaultExistsSync, mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { basename as basenamePath, join as joinPath } from "node:path";
 import { translate } from "./i18n.mjs";
 import { userPathLines } from "./user-path.mjs";
 
@@ -106,7 +106,16 @@ const CLAUDE_PATH = "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ";
 
 function signInEnv(driverKind, platform) {
   if (driverKind === "antigravityAgent") return platform === "win32" ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : "AGY_CLI_DISABLE_AUTO_UPDATE=true ";
+  if (driverKind === "museAgent") return platform === "win32" ? "$env:MUSE_NO_AUTO_UPDATE='1'; " : "";
   return platform === "win32" && driverKind === "claudeAgent" ? CLAUDE_PATH : "";
+}
+
+/** What Terminal types to install: the script itself, or a call that runs it from a file when the login shell (fish) can't read it. */
+function macInstallCommand(script, { shell = userInfo().shell, tempDir = tmpdir() } = {}) {
+  if (!shell || /\/(?:ba|da|k|z)?sh$/.test(shell)) return script;
+  const file = joinPath(tempDir, `wink-install-${randomUUID()}.zsh`);
+  writeFileSync(file, `rm -f -- "$0"\n${script}\n`, { mode: 0o600 });
+  return `/bin/zsh '${file.replaceAll("'", "'\\''")}' && exit`;
 }
 
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
@@ -135,7 +144,7 @@ const installSession = [
   "end installSession",
 ];
 
-export function createMacInstallLauncher(run = execFile) {
+export function createMacInstallLauncher(run = execFile, deps = {}) {
   const tabs = new Map();
   const retire = (id, tab) => {
     tabs.delete(id);
@@ -183,7 +192,7 @@ export function createMacInstallLauncher(run = execFile) {
       "set installTTY to tty of terminalTab",
       'if installTTY is "" then error "Terminal tab has no tty"',
       "set sessionMarker to my installSession(installTTY)",
-      `do script ${JSON.stringify(buildInstallScript(install, "darwin", failureFile))} in terminalTab`,
+      `do script ${JSON.stringify(macInstallCommand(buildInstallScript(install, "darwin", failureFile), deps))} in terminalTab`,
       ...sizeMacTerminal,
       'return installTTY & "|" & sessionMarker',
       "end tell",
@@ -213,8 +222,13 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
 // the window runs under -NoExit, where a plain `exit` only leaves the script, so this ends the process.
 const CLOSE_WINDOW = "[System.Environment]::Exit(0)";
 
-export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform, failureFile) {
+// A failed download can blame DNS when writing the download ran out of space.
+const diskError = "ENOSPC|no space left on device|not enough space on the disk|disk is full|디스크 공간이 부족";
+const downloadError = "[Nn]etwork|DNS|dns|네트워크";
+
+export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform, failureFile, doneFile) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
+  const driveFull = translate(locale, "install.driveFull");
   if (platform === "win32") {
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
     const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : driverKind === "claudeAgent" ? CLAUDE_PATH : "";
@@ -239,7 +253,25 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
         REFRESH_PATH,
         "}",
       ] : []),
-      `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
+      "$winkOutput = & {",
+      "$ErrorActionPreference='Continue'",
+      `powershell.exe -NoProfile -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
+      "} *>&1 | ForEach-Object {",
+      `if ($_ -is [System.Management.Automation.ErrorRecord] -or $_ -match '${diskError}|${downloadError}') { $_ } else { Write-Host $_ }`,
+      "}",
+      "if ($LASTEXITCODE -ne 0) {",
+      `$full = $winkOutput -match '${diskError}'`,
+      `if (-not $full -and ($winkOutput -match '${downloadError}')) {`,
+      "foreach ($dir in $HOME, $env:LOCALAPPDATA, $env:TEMP) {",
+      "if ($dir -match '^([A-Za-z]):') {",
+      "$free = (Get-PSDrive -Name $Matches[1] -ErrorAction SilentlyContinue).Free",
+      "if ($null -ne $free -and $free -lt 1GB) { $full = $true; break }",
+      "}",
+      "}",
+      "}",
+      `if ($full) { Write-Host "${driveFull}"; return }`,
+      "}",
+      "foreach ($line in $winkOutput) { if ($line -is [System.Management.Automation.ErrorRecord]) { [Console]::Error.WriteLine($line.ToString()) } else { Write-Host $line } }",
       `if ($LASTEXITCODE -ne 0) { Write-Host "${translate(locale, "install.failed")}"; return }`,
       ...userPathLines(driverKind, locale),
       REFRESH_PATH,
@@ -247,10 +279,35 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
         `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`,
         "if ($LASTEXITCODE -ne 0) { return }",
       ] : []),
+      // Only a successful install can signal before the window closes.
+      ...(doneFile ? [`New-Item -ItemType File -Path '${doneFile.replaceAll("'", "''")}' -ErrorAction SilentlyContinue | Out-Null`] : []),
       CLOSE_WINDOW,
     ].join("\n");
   }
-  const steps = `(\nset -o pipefail\n${command}\n)${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""}`;
+  const install = [
+    "(",
+    "wink_install() {",
+    `local output result line disk='${diskError}' network='${downloadError}'`,
+    "set -o pipefail",
+    "output=$( (",
+    command,
+    ') 2>&1 | while IFS= read -r line || [ -n "$line" ]; do',
+    `  if [[ "$line" =~ $disk || "$line" =~ $network ]]; then printf '%s\\n' "$line"; else printf '%s\\n' "$line" >&3; fi`,
+    "done )",
+    "result=$?",
+    'if [ "$result" -ne 0 ] && [ -n "$output" ]; then',
+    '  if [[ "$output" =~ $disk ]] ||',
+    `    [ -n "$(df -Pk "$HOME" "\${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR>1 && $4 ~ /^[0-9]+$/ && $4 < 1048576 { print $4 }')" ]; then`,
+    `    output='${driveFull}'`,
+    "  fi",
+    "fi",
+    `[ -z "$output" ] || printf '%s\\n' "$output"`,
+    'return "$result"',
+    "}",
+    "wink_install 3>&1",
+    ")",
+  ].join("\n");
+  const steps = `${install}${signIn ? ` && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : ""}`;
   // Ctrl+C can skip the interactive shell's trailing commands. Catch it in
   // the foreground job without changing the user's shell traps.
   const attempt = failureFile ? [
@@ -261,6 +318,66 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
     ")",
   ].join("\n") : steps;
   return `echo '${installingLine(driverKind, locale)}'\n${attempt} && exit`;
+}
+
+// A hidden PowerShell holds the visible window's process handle so early closes reach Wink too.
+const installWindow = [
+  "param([switch]$Install)",
+  "if (-not $Install) {",
+  `$window = Start-Process -PassThru -ErrorAction Stop -FilePath "$PSHOME\\powershell.exe" -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -NoExit -File "' + $PSCommandPath + '" -Install')`,
+  "[Console]::Write('1')",
+  "$window.WaitForExit()",
+  "return",
+  "}",
+  "",
+].join("\n");
+
+function launchInstallWindow(file, run) {
+  return new Promise((resolve) => {
+    const child = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { windowsHide: true });
+    const closed = new Promise((done) => child.once("close", done));
+    child.once("error", () => resolve(null));
+    child.stdout.once("data", (chunk) => {
+      if (chunk.toString() !== "1") return;
+      child.unref?.();
+      resolve({ closed });
+    });
+    closed.then(() => resolve(null));
+  });
+}
+
+// Bound directory watching even if a failed install leaves the window open indefinitely.
+const DONE_WATCH_MS = 600000;
+
+function watchDoneFile(dir, doneFile, onDone, closed) {
+  const name = basenamePath(doneFile);
+  let settled = false;
+  let watcher;
+  let timer;
+  const stop = () => {
+    clearTimeout(timer);
+    watcher?.close();
+    watcher = undefined;
+  };
+  const fire = () => {
+    if (settled) return;
+    settled = true;
+    stop();
+    try { rmSync(doneFile, { force: true }); } catch { /* PowerShell can still have the marker open. */ }
+    onDone();
+  };
+  closed.then(fire);
+  try {
+    watcher = watch(dir, (_event, filename) => { if (filename === name) fire(); });
+  } catch {
+    // The window is already open and its process still signals when it closes.
+    return;
+  }
+  watcher.unref?.();
+  watcher.on("error", stop);
+  timer = setTimeout(stop, DONE_WATCH_MS);
+  timer.unref?.();
+  if (defaultExistsSync(doneFile)) queueMicrotask(fire);
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {
@@ -275,14 +392,21 @@ export async function openInstallTerminal(install, platform = process.platform, 
     const dir = deps.tempDir ?? joinPath(tmpdir(), "wink-install");
     mkdirSync(dir, { recursive: true });
     const file = joinPath(dir, `install-${randomUUID()}.ps1`);
-    writeFileSync(file, `\ufeffRemove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue\n${buildInstallScript({ ...install, needsGit }, platform)}`);
+    const doneFile = deps.onDone ? joinPath(dir, `install-${randomUUID()}.done`) : undefined;
+    writeFileSync(file, `\ufeff${doneFile ? installWindow : ""}Remove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue\n${buildInstallScript({ ...install, needsGit }, platform, undefined, doneFile)}`);
+    if (doneFile) {
+      const window = await launchInstallWindow(file, run).catch(() => null);
+      if (!window) rmSync(file, { force: true });
+      else watchDoneFile(dir, doneFile, deps.onDone, window.closed);
+      return Boolean(window);
+    }
     // start can spawn and still refuse (line too long, missing program); only its exit code says a window opened.
     const opened = await launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", file], { windowsHide: true }, run, true);
     if (!opened) rmSync(file, { force: true });
     return opened;
   }
   if (platform === "darwin") {
-    return openMacTerminal(buildInstallScript(install, platform), run);
+    return openMacTerminal(macInstallCommand(buildInstallScript(install, platform), deps), run);
   }
   return false;
 }

@@ -6,12 +6,21 @@ import os from "node:os";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import { statsEventSchema } from "../shared/usage-stats.ts";
-import { installCrashStats, statsUrl } from "./usage-stats.mjs";
+import { installCrashStats, statsLaunchSource, statsUrl } from "./usage-stats.mjs";
 
 const scratch = process.env.ORBIT_SCRATCH ?? path.join(os.tmpdir(), "wink-STATS-APP");
 fs.mkdirSync(scratch, { recursive: true });
 const source = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 const RELAY = "https://stats.example/v1/stats";
+
+test("launch source keeps update and login launches distinct from a person opening the app", () => {
+  const login = { getLoginItemSettings: () => ({ wasOpenedAtLogin: true }) };
+  assert.equal(statsLaunchSource(["--updated", "--force-run"], login), "update-restart");
+  assert.equal(statsLaunchSource([], login), "autostart");
+  assert.equal(statsLaunchSource(["--autostart"], {}), "autostart");
+  assert.equal(statsLaunchSource(["--background"], {}), "background");
+  assert.equal(statsLaunchSource(["private"], {}), "user");
+});
 
 test("a build with no stats address sends nowhere", () => {
   for (const read of [() => { throw new Error("ENOENT"); }, () => JSON.parse("{"), () => null, () => ({}), () => ({ statsUrl: 4 }), () => ({ dsn: RELAY })]) assert.equal(statsUrl(read), "");

@@ -4,26 +4,31 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ConnectionError } from "@/lib/error-text";
-import { I18nProvider } from "@/lib/i18n";
-import { setCanWork, setJoinedCanWork, type JoinedView } from "@/lib/team-rooms";
+import { I18nProvider, translate } from "@/lib/i18n";
+import { shareHostBot, shareMyBot, type JoinedView } from "@/lib/team-rooms";
 import { createBotPatchQueue } from "@/state/bot-patch-queue";
 import type { Bot, BotAnnouncement, Group } from "@/state/store";
 
-const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn(), phone: false }));
+const mock = vi.hoisted(() => ({ bots: [] as unknown[], groups: [] as Group[], joined: undefined as JoinedView | undefined, dispatch: vi.fn(), phone: false }));
 vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mock.phone }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots }, dispatch: mock.dispatch }),
+  useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots, groups: mock.groups, instances: [] }, dispatch: mock.dispatch, refreshInstances: () => Promise.resolve() }),
+  useStoreDispatch: () => mock.dispatch,
+}));
+vi.mock("@/lib/joined-rooms", async (original) => ({
+  ...await original<typeof import("@/lib/joined-rooms")>(),
+  useActiveJoinedRoom: () => mock.joined,
 }));
 vi.mock("@/lib/team-rooms", async (original) => ({
   ...await original<typeof import("@/lib/team-rooms")>(),
-  setCanWork: vi.fn(async () => ({ ok: true })),
-  setJoinedCanWork: vi.fn(async () => ({})),
+  shareHostBot: vi.fn(async () => ({ ok: true })),
+  shareMyBot: vi.fn(async () => ({})),
   shareGroup: vi.fn(() => new Promise(() => {})),
   inviteToRoom: vi.fn(() => new Promise(() => {})),
 }));
 
-import { HostPeople, JoinedPeople } from "./RoomDetailsPeople";
+import { buildPeopleRoster, PeoplePage } from "./WorkerRows";
 
 const bot = (id: string, extra: Partial<Bot>) => ({ id, name: id, ...extra }) as Bot;
 const ask = bot("ask", { autoApprove: false, computer: "cloud" });
@@ -31,14 +36,15 @@ const askLocal = bot("ask-local", { computer: "local" });
 const auto = bot("auto", { autoApprove: true, computer: "local" });
 const elsewhere = bot("elsewhere", { autoApprove: false });
 
-const hosted = (memberIds: string[], works = false): Group => ({
+const hosted = (memberIds: string[], shared: string[] = []): Group => ({
   id: "g1", threadId: "gt1", name: "Studio", memberIds, defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [],
   hosted: { roomId: "r1" },
-  room: { name: "Studio", people: [{ id: "p2", name: "Mina", works }], joins: [], teamBots: [{ id: "t1", name: "Pete", color: "teal", owner: "p2" }] },
+  room: { name: "Studio", people: [{ id: "p2", name: "Mina" }], shared, joins: [], teamBots: [{ id: "t1", name: "Pete", color: "teal", owner: "p2" }] },
 });
-const joined = (botIds: string[], works: string[] = []): JoinedView => ({
-  roomId: "r2", status: "joined", link: "live", me: { id: "me", name: "Me" }, works,
-  state: { roomName: "Team", host: "Edward", people: [{ id: "me", name: "Me" }, { id: "p2", name: "Mina" }] },
+const joined = (botIds: string[], shared: string[] = []): JoinedView => ({
+  roomId: "r2", status: "joined", link: "live", me: { id: "me", name: "Me" },
+  state: { roomName: "Team", host: "Edward", people: [{ id: "me", name: "Me" }, { id: "p2", name: "Mina" }], workers: [],
+    teamBots: botIds.map((botId, index) => ({ id: `h${index}`, name: botId, color: "teal", owner: "me", shared: shared.includes(botId) })) },
   myBots: botIds.map((botId, index) => ({ id: `h${index}`, botId })),
 });
 
@@ -47,15 +53,30 @@ let host: HTMLDivElement;
 const render = async (element: ReturnType<typeof createElement>) => {
   await act(async () => root.render(createElement(I18nProvider, null, element)));
 };
-const flipMina = async () => {
-  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Mina can make bots work"]')!;
-  await act(async () => toggle.click());
-  return toggle;
+const more = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="More actions for ${name}"]`)!;
+/** The Share with everyone item of a bot's menu, and whether it is ticked. */
+const shareItem = async (name: string) => {
+  await act(async () => more(name).click());
+  const item = document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [role="menuitemcheckbox"][data-menu-action="share"]')!;
+  return { item, on: item.getAttribute("aria-checked") === "true" };
+};
+const unshare = async (name: string) => {
+  const { item, on } = await shareItem(name);
+  expect(on).toBe(true);
+  await act(async () => item.click());
 };
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const tap = async (label: string) => {
   const button = [...dialog()!.querySelectorAll("button")].find((each) => each.textContent === label)!;
   await act(async () => button.click());
+};
+/** Taps the item, then Share on its question. */
+const shareBot = async (name: string) => {
+  const { item, on } = await shareItem(name);
+  expect(on).toBe(false);
+  await act(async () => item.click());
+  expect(dialog()?.textContent).toContain(`Share ${name} with everyone in `);
+  await tap("Share");
 };
 const updates = () => mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot");
 const modes = () => updates().map(({ onError: _, ...action }) => action);
@@ -74,85 +95,111 @@ afterEach(async () => {
 });
 
 const panels = {
-  hosted: (ids: string[], on = false) => createElement(HostPeople, { group: hosted(ids, on) }),
-  joined: (ids: string[], on = false) => createElement(JoinedPeople, { room: joined(ids, on ? ["p2"] : []) }),
+  hosted: (ids: string[], shared: string[] = []) => {
+    const group = hosted(ids, shared);
+    mock.groups = [group];
+    const room = group.room && "people" in group.room ? group.room : undefined;
+    const roster = buildPeopleRoster({
+      name: group.name,
+      directory: mock.bots as Bot[],
+      instances: [],
+      t: (key, vars) => translate("en", key, vars),
+      room: { bots: [...ids.map((id) => ({ id, name: id, color: "blue" })), ...(room?.teamBots ?? [])], people: room?.people ?? [], host: "Me", me: { id: "host", host: true }, working: [] },
+    });
+    return createElement(PeoplePage, { roster, target: { kind: "host", groupId: group.id }, maximized: false });
+  },
+  joined: (ids: string[], shared: string[] = []) => {
+    const room = joined(ids, shared);
+    mock.joined = room;
+    const roster = buildPeopleRoster({
+      name: room.state?.roomName ?? "",
+      directory: mock.bots as Bot[],
+      instances: [],
+      t: (key, vars) => translate("en", key, vars),
+      room: { bots: room.state?.teamBots ?? [], people: room.state?.people ?? [], host: room.state?.host ?? "", me: room.me, working: [], live: true },
+    });
+    return createElement(PeoplePage, { roster, target: { kind: "joined", roomId: room.roomId }, maximized: false });
+  },
 };
 
 for (const [where, panel] of Object.entries(panels)) {
-  it(`${where}: turning Can make bots work on asks to switch my Ask bots there, and the tap makes exactly them Auto`, async () => {
-    await render(panel(["ask", "ask-local", "auto"]));
-    await flipMina();
+  const save = () => vi.mocked(where === "hosted" ? shareHostBot : shareMyBot);
+  const target = (id: string) => (where === "hosted" ? ["r1", id] : ["r2", "h0"]);
+
+  it(`${where}: sharing a bot on Ask then asks to switch that bot, and the tap makes only it Auto`, async () => {
+    await render(panel(["ask-local", "ask", "auto"]));
+    await shareBot("ask-local");
+    expect(save().mock.lastCall).toEqual([...target("ask-local"), true]);
     expect(dialog()?.textContent).toContain("Let your bots work while you're away?");
     expect(dialog()?.textContent).toContain("Not now");
     expect(modes()).toEqual([]);
     await tap("Set to Auto");
-    expect(modes()).toEqual([
-      { type: "updateBot", botId: "ask", patch: { autoApprove: true } },
-      { type: "updateBot", botId: "ask-local", patch: { autoApprove: true, acknowledgeLocalAuto: true } },
-    ]);
+    expect(modes()).toEqual([{ type: "updateBot", botId: "ask-local", patch: { autoApprove: true, acknowledgeLocalAuto: true } }]);
     expect(dialog()).toBeNull();
   });
 
-  it(`${where}: Not now and Escape close it and change no mode`, async () => {
+  it(`${where}: Not now and Escape on the share question share nothing`, async () => {
+    save().mockClear();
     await render(panel(["ask"]));
-    await flipMina();
+    for (const leave of [() => tap("Not now"), () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))]) {
+      const { item } = await shareItem("ask");
+      await act(async () => item.click());
+      expect(dialog()?.textContent).toContain("They can use ask like you do. It can look in your chat with it to answer them.");
+      await leave();
+      expect(dialog()).toBeNull();
+    }
+    expect(save()).not.toHaveBeenCalled();
+    expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: Not now and Escape on the Auto question change no mode`, async () => {
+    await render(panel(["ask"]));
+    await shareBot("ask");
     await tap("Not now");
     expect(dialog()).toBeNull();
-    await render(panel(["ask"], true));
-    await render(panel(["ask"]));
-    await flipMina();
+    await shareBot("ask");
     expect(dialog()).not.toBeNull();
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(dialog()).toBeNull();
     expect(modes()).toEqual([]);
   });
 
-  it(`${where}: no popup when my bots there are all Auto, or only other bots are on Ask`, async () => {
-    await render(panel(["auto"]));
-    await flipMina();
+  it(`${where}: no Auto question when the shared bot is on Auto, though another is on Ask`, async () => {
+    await render(panel(["auto", "ask"]));
+    await shareBot("auto");
     expect(dialog()).toBeNull();
     expect(modes()).toEqual([]);
   });
 
-  it(`${where}: turning it off asks nothing and changes no mode`, async () => {
-    await render(panel(["ask"], true));
-    await flipMina();
-    expect(vi.mocked(where === "hosted" ? setCanWork : setJoinedCanWork).mock.lastCall).toEqual([where === "hosted" ? "r1" : "r2", "p2", false]);
+  it(`${where}: turning it off is one tap, no question`, async () => {
+    await render(panel(["ask"], ["ask"]));
+    await unshare("ask");
+    expect(save().mock.lastCall).toEqual([...target("ask"), false]);
     expect(dialog()).toBeNull();
     expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: a save the host refuses says so and asks nothing more`, async () => {
+    save().mockRejectedValueOnce(new Error("save failed"));
+    await render(panel(["ask"]));
+    await shareBot("ask");
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(dialog()).toBeNull();
+    expect((await shareItem("ask")).on).toBe(false);
   });
 }
-
-it("joined: no popup when the switch goes back off before On is saved", async () => {
-  let saved!: () => void;
-  vi.mocked(setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({}))));
-  await render(panels.joined(["ask"]));
-  await flipMina();
-  await flipMina();
-  await act(async () => saved());
-  expect(dialog()).toBeNull();
-  expect(modes()).toEqual([]);
-});
-
-it("joined: Not now leaves the switch on", async () => {
-  await render(panels.joined(["ask"]));
-  const toggle = await flipMina();
-  await tap("Not now");
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-});
 
 it("phone: the info icon toggles one short line; desktop shows it as the hover tip", async () => {
   const line = "Bots with Approval set to Ask skip steps that need your OK while you're away. Auto lets them finish. It changes the bot everywhere.";
   const info = () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
   await render(panels.joined(["ask", "auto"]));
-  await flipMina();
+  await shareBot("ask");
   expect(info().getAttribute("title")).toBe(line);
   expect(dialog()?.textContent).not.toContain(line);
   await tap("Not now");
   mock.phone = true;
-  await render(panels.joined(["ask", "auto"], true));
   await render(panels.joined(["ask", "auto"]));
-  await flipMina();
+  await shareBot("ask");
   expect(info().hasAttribute("title")).toBe(false);
   expect(info().getAttribute("aria-expanded")).toBe("false");
   expect(dialog()?.textContent).not.toContain(line);
@@ -166,7 +213,7 @@ it("phone: the info icon toggles one short line; desktop shows it as the hover t
 it.each(["desktop", "phone"])("%s: shows what local Auto can do before its one confirmation", async (device) => {
   mock.phone = device === "phone";
   await render(panels.joined(["ask-local"]));
-  await flipMina();
+  await shareBot("ask-local");
   const info = dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
   if (mock.phone) await act(async () => info.click());
   const tip = mock.phone ? dialog()!.querySelector("[data-ask-bots-info]")?.textContent : info.title;
@@ -181,20 +228,21 @@ it.each(["desktop", "phone"])("%s: shows what local Auto can do before its one c
 
 for (const [where, panel] of Object.entries(panels)) {
   it(`${where}: a bot that left the group while the popup was open is not switched`, async () => {
-    await render(panel(["ask", "ask-local"]));
-    await flipMina();
-    await render(panel(["ask-local"], true));
+    await render(panel(["ask-local", "ask"]));
+    await shareBot("ask");
+    mock.bots = [askLocal];
+    await render(panel(["ask-local"]));
     await tap("Set to Auto");
-    expect(modes().map((action) => action.botId)).toEqual(["ask-local"]);
+    expect(modes()).toEqual([]);
   });
 
-  it(`${where}: no popup when my bots went Auto while On was saving`, async () => {
+  it(`${where}: no popup when my bot went Auto while On was saving`, async () => {
     let saved!: () => void;
-    vi.mocked(where === "hosted" ? setCanWork : setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({ ok: true }))));
+    vi.mocked(where === "hosted" ? shareHostBot : shareMyBot).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({ ok: true }))));
     await render(panel(["ask"]));
-    await flipMina();
+    await shareBot("ask");
     mock.bots = [{ ...ask, autoApprove: true }];
-    await render(panel(["ask"], true));
+    await render(panel(["ask"], ["ask"]));
     await act(async () => saved());
     expect(dialog()).toBeNull();
     expect(modes()).toEqual([]);
@@ -202,9 +250,9 @@ for (const [where, panel] of Object.entries(panels)) {
 
   it(`${where}: Set to Auto with no Ask bots left closes and changes nothing`, async () => {
     await render(panel(["ask"]));
-    await flipMina();
+    await shareBot("ask");
     mock.bots = [{ ...ask, autoApprove: true }];
-    await render(panel(["ask"], true));
+    await render(panel(["ask"], ["ask"]));
     await tap("Set to Auto");
     expect(dialog()).toBeNull();
     expect(modes()).toEqual([]);
@@ -213,21 +261,19 @@ for (const [where, panel] of Object.entries(panels)) {
 
 it("joined: a stale On response never opens the popup once the switch is back off", async () => {
   let saved!: () => void;
-  vi.mocked(setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({}))));
+  vi.mocked(shareMyBot).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({}))));
   await render(panels.joined(["ask"]));
-  await flipMina();
-  await flipMina();
-  vi.mocked(setJoinedCanWork).mockRejectedValueOnce(new Error("save failed"));
-  const toggle = await flipMina();
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await shareBot("ask");
+  await render(panels.joined(["ask"], ["ask"]));
+  await unshare("ask");
   await act(async () => saved());
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(dialog()).toBeNull();
+  expect(modes()).toEqual([]);
 });
 
 it("the info line says Auto changes the bot everywhere", async () => {
   await render(panels.joined(["ask"]));
-  await flipMina();
+  await shareBot("ask");
   expect(dialog()!.querySelector('button[aria-label="What Auto changes"]')!.getAttribute("title")).toContain("It changes the bot everywhere.");
 });
 
@@ -242,8 +288,8 @@ it("a failed Auto save names the bot still on Ask in the error banner", async ()
     onAuthoritative: () => {},
     onError: () => {},
   });
-  await render(panels.joined(["ask", "ask-local"]));
-  await flipMina();
+  await render(panels.joined(["ask-local", "ask"]));
+  await shareBot("ask-local");
   await tap("Set to Auto");
   const sent = updates();
   for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
@@ -265,13 +311,13 @@ for (const [where, panel] of Object.entries(panels)) {
       onAuthoritative: () => {},
       onError: () => {},
     });
-    await render(panel(["ask", "ask-local"]));
-    await flipMina();
+    await render(panel(["ask-local", "ask"]));
+    await shareBot("ask-local");
     await tap("Set to Auto");
     const sent = updates();
     for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
     await act(async () => void (await Promise.all(sent.map((action) => queue.flush(action.botId)))));
-    await render(panel(["ask", "ask-local"], true));
+    await render(panel(["ask-local", "ask"], ["ask-local"]));
     expect(dialog()).toBeNull();
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't set ask-local to Auto.");
     queue.dispose();
@@ -290,33 +336,33 @@ for (const [where, panel] of Object.entries(panels)) {
       onAuthoritative: () => {},
       onError: () => {},
     });
-    await render(panel(["ask", "ask-local"]));
-    await flipMina();
+    await render(panel(["ask-local", "ask"]));
+    await shareBot("ask-local");
     await tap("Set to Auto");
     const sent = updates();
     for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
     await act(async () => void (await Promise.all(sent.map((action) => queue.flush(action.botId)))));
     queue.dispose();
-    await render(panel(["ask", "ask-local"], true));
+    await render(panel(["ask-local", "ask"], ["ask-local"]));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't set ask-local to Auto.");
   };
 
-  it(`${where}: switching Can make bots work off clears the line naming the bot left on Ask`, async () => {
+  it(`${where}: sharing off clears the line naming the bot left on Ask`, async () => {
     await failAuto();
-    await flipMina();
+    await unshare("ask-local");
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it(`${where}: a Set to Auto that works on the next try leaves no line saying a bot is on Ask`, async () => {
     await failAuto();
-    await flipMina();
-    await render(panel(["ask", "ask-local"]));
+    await unshare("ask-local");
+    await render(panel(["ask-local", "ask"]));
     mock.dispatch.mockClear();
-    await flipMina();
+    await shareBot("ask-local");
     await tap("Set to Auto");
-    expect(modes().map((action) => action.botId)).toEqual(["ask", "ask-local"]);
-    mock.bots = [{ ...ask, autoApprove: true }, { ...askLocal, autoApprove: true }, auto, elsewhere];
-    await render(panel(["ask", "ask-local"], true));
+    expect(modes().map((action) => action.botId)).toEqual(["ask-local"]);
+    mock.bots = [ask, { ...askLocal, autoApprove: true }, auto, elsewhere];
+    await render(panel(["ask-local", "ask"], ["ask-local"]));
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 }

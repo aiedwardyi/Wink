@@ -310,6 +310,18 @@ describe("relay presence", () => {
     expect(JSON.stringify(picked)).not.toContain("relayHost");
   });
 
+  it("tells the owner's PCs the members' labels, never a page, and drops a list that is not labels", () => {
+    const folder = freshDir();
+    writeDeviceRecord(folder, { ...rec("home"), relayHost: relay("home"), memberLabels: ["m".repeat(16)] }, NOW);
+    writeDeviceRecord(folder, { ...rec("work"), memberLabels: [] }, NOW);
+    const listed = listDevices(folder, "work", NOW);
+    expect(listed.map((pc) => pc.memberLabels)).toEqual([["m".repeat(16)], undefined]);
+    for (const base of [null, BASE]) expect(JSON.stringify(pickerDevices(listed, base))).not.toMatch(/memberLabels|mmmm/);
+    const path = join(folder, DEVICE_DIR, "home.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), memberLabels: ["Not a label"] }));
+    expect(listDevices(folder, "work", NOW)[0]).toMatchObject({ deviceId: "home", memberLabels: undefined });
+  });
+
   it("keeps the tailnet picker exactly as before", () => {
     const folder = freshDir();
     writeDeviceRecord(folder, { ...rec("home"), relayHost: relay("home") }, NOW);

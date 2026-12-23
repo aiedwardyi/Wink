@@ -5,6 +5,7 @@ import { DATA_DIR } from "./config.ts";
 import type { ModelSelection, RuntimeEvent } from "./contracts.ts";
 import { findDelegationReceipt, finishDelegatedTurn, pollDelegation, _resetPending, type DelegatedTurn } from "./delegations.ts";
 import { EventBus } from "./harness/bus.ts";
+import { hasPeerWatch } from "./peer-takeover.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
 import { ownTurnReply } from "./turn-reply.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -128,12 +129,23 @@ describe("ask_bot past its wait", () => {
     expect(replyRows()).toEqual([]);
   });
 
+  it("ends a failed dispatch before adoption without collecting the next turn", async () => {
+    const asked = ask(async (onDispatchError) => {
+      onDispatchError("provider unavailable");
+    });
+    const watching = hasPeerWatch(peer.threadId);
+    bus.publish({ ...text("Unrelated answer."), turnId: "t2" });
+    bus.publish({ ...completed(), turnId: "t2" });
+    expect(await asked).toEqual({ text: "(couldn't start that bot: provider unavailable)", replied: false });
+    expect(watching).toBe(false);
+    expect(watched).toBeUndefined();
+  });
+
   it("fails an adopted ask whose dispatch fails after start resolved", async () => {
     let dispatchError: (message: string) => void = () => {};
     const asked = ask(async (onDispatchError) => {
       dispatchError = onDispatchError;
     });
-    dispatchError("still preparing");
     expect((await asked).taskId).toBe("ask-task-1");
     expect(await poll(0)).toEqual({ code: 200, body: { status: "running", toBotName: "Pokkey" } });
 

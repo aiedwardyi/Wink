@@ -1,5 +1,8 @@
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +14,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    openAsBlob: vi.fn(actual.openAsBlob),
     realpathSync: vi.fn(actual.realpathSync),
     statSync: vi.fn(actual.statSync),
     readFileSync: vi.fn(actual.readFileSync),
@@ -38,6 +42,133 @@ const keys: CredentialConfig = {
   customKeys: { "api.acme.dev": { name: "Acme", header: "x-acme-key", prefix: "Token ", key: KEY } },
 };
 const reply = (body: string, init: ResponseInit = { status: 200 }) => vi.fn<typeof fetch>(async () => new Response(body, init));
+
+describe("call_api file uploads", () => {
+  async function uploadToLoopback(path: string, receive: RequestListener) {
+    const server = createServer(receive);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing port");
+      return await callApi(request({
+        credentialId: "custom:api.acme.dev", method: "POST", url: "https://api.acme.dev/up", file: { path },
+      }), keys, [root], (_, init) => fetch(`http://127.0.0.1:${address.port}/up`, init));
+    } finally {
+      await server[Symbol.asyncDispose]();
+    }
+  }
+
+  it("streams a 5 MiB archive unchanged to a loopback server", async () => {
+    const path = join(root, "code.tar.gz");
+    const bytes = randomBytes(5 * 1024 * 1024);
+    writeFileSync(path, bytes);
+    const result = await uploadToLoopback(path, (req, res) => {
+      const hash = createHash("sha256");
+      req.on("data", chunk => hash.update(chunk));
+      req.on("end", () => res.end(JSON.stringify({
+        sha256: hash.digest("hex"), length: req.headers["content-length"], type: req.headers["content-type"],
+        authorized: req.headers["x-acme-key"] === `Token ${KEY}`,
+      })));
+    });
+    expect(result).toEqual({ status: 200, text: "HTTP 200\n" + JSON.stringify({
+      sha256: createHash("sha256").update(bytes).digest("hex"), length: String(bytes.length),
+      type: "application/gzip", authorized: true,
+    }) });
+  });
+
+  it.each([
+    ["tgz", "application/gzip"], ["ZIP", "application/zip"], ["wav", "audio/wav"],
+    ["bin", "application/octet-stream"], ["gz", "text/plain", "text/plain"],
+    ["zip", "application/custom", "text/plain", "application/custom"],
+  ])("sets the length and chooses the type for .%s as %s", async (ext, expected, header?: string, content_type?: string) => {
+    const path = join(root, `upload.${ext}`);
+    writeFileSync(path, "abc");
+    const headers = { "Content-Length": "9", ...(header && { "Content-Type": header }) };
+    const fetchMock = reply("");
+    await callApi(request({ method: "PUT", headers, file: { path, content_type } }), keys, [root], fetchMock);
+    const init = fetchMock.mock.calls[0]![1]!;
+    expect(init.body).toBeInstanceOf(Blob);
+    expect(init.headers).toBeInstanceOf(Headers);
+    expect((init.headers as Headers).get("content-type")).toBe(expected);
+    expect((init.headers as Headers).get("content-length")).toBe("3");
+  });
+
+  it.each([{ body: null }, { body: "text" }, { form: {} }])("rejects file with %j in the schema and broker", async extra => {
+    const input = { ...request({ method: "POST" }), file: { path: join(root, "archive") }, ...extra };
+    expect(callApiRequestSchema.safeParse(input).success).toBe(false);
+    const fetchMock = reply("");
+    await expect(callApi(input, keys, [root], fetchMock)).rejects.toMatchObject({ status: 400 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["outside", 403], ["network", 403], ["relative", 400], ["missing", 404],
+    ["folder", 400], ["unreadable", 400], ["GET", 400],
+  ] as const)("sends nothing for a file that is %s", async (kind, status) => {
+    const local = join(root, "upload.zip");
+    if (kind !== "missing") writeFileSync(local, "bytes");
+    const path = kind === "network" ? "//server/share/file" : kind === "relative" ? "upload.zip" : kind === "folder" ? root : local;
+    const roots = kind === "outside" ? [join(root, "allowed")] : [root];
+    if (kind === "unreadable") vi.mocked(fs.openAsBlob).mockRejectedValueOnce(new Error(`EACCES ${KEY}`));
+    const fetchMock = reply("");
+    await expect(callApi(request({ method: kind === "GET" ? "GET" : "POST", file: { path } }), keys, roots, fetchMock))
+      .rejects.toMatchObject({ status, message: expect.stringMatching(/^[^.!?\n]+\.$/) });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps file uploads on the key's HTTPS host and never follows redirects", async () => {
+    const path = join(root, "code.tgz");
+    writeFileSync(path, "bytes");
+    const input = request({ method: "POST", credentialId: "custom:api.acme.dev", url: "https://api.acme.dev/up", file: { path } });
+    const fetchMock = reply("");
+    for (const url of ["http://api.acme.dev/up", "https://other.test/up", "https://api.acme.dev:8443/up"]) {
+      await expect(callApi({ ...input, url }, keys, [root], fetchMock)).rejects.toMatchObject({ status: url.startsWith("https:") ? 403 : 400 });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    const visits: string[] = [];
+    await expect(uploadToLoopback(path, (req, res) => {
+      visits.push(req.url!);
+      req.resume();
+      res.writeHead(307, { location: "/elsewhere" }).end();
+    })).rejects.toThrow("Wink did not follow the upload redirect.");
+    expect(visits).toEqual(["/up"]);
+  });
+
+  it("redacts the saved key from file upload results and errors", async () => {
+    const path = join(root, "code.tgz");
+    writeFileSync(path, "bytes");
+    const input = request({ method: "POST", file: { path } });
+    const key = "private-test-value";
+    const config = { xai: { key } };
+    await expect(callApi(input, config, [root], reply(key))).resolves.toMatchObject({ text: "HTTP 200\n[key]" });
+    await expect(callApi(input, config, [root], async () => { throw new Error(key); })).rejects.toThrow(/^\[key\]$/);
+    await expect(callApi(input, config, [root], reply(key, { headers: { "content-type": "application/octet-stream" } })))
+      .rejects.toThrow("echoed the key");
+  });
+
+  it("allows 280 seconds for uploads and 60 for other calls", async () => {
+    const path = join(root, "code.zip");
+    writeFileSync(path, "bytes");
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout(ms / 10_000));
+    const hang: typeof fetch = (_, init) => new Promise((_, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+    try {
+      for (const [fields, seconds] of [
+        [{ file: { path } }, 280], [{ form: { files: [{ field: "file", path }] } }, 280],
+        [{ form: { fields: { name: "a" }, files: [] } }, 60], [{ body: "hello" }, 60], [{}, 60],
+      ] as const) {
+        await expect(callApi(request({ method: "POST", ...fields }), keys, [root], hang))
+          .rejects.toMatchObject({ status: 504, message: `request timed out after ${seconds}s` });
+        expect(timer).toHaveBeenLastCalledWith(seconds * 1000);
+      }
+    } finally {
+      timer.mockRestore();
+    }
+  });
+});
 
 describe("call_api", () => {
   it("sends multipart bytes and fields with a boundary and keeps the key in its header", async () => {

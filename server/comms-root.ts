@@ -46,7 +46,9 @@ function liveRoot(rootId: string | null | undefined): string | null {
   return rootId;
 }
 
-export function rootForStart(threadId: string, start: RootStart): string | null {
+/** `botId` in a group: bots there work side by side, so each keeps its own last request and never the chat's. */
+export function rootForStart(threadId: string, start: RootStart, botId?: string): string | null {
+  const last = botId ? `${threadId} ${botId}` : threadId;
   let rootId: string | null;
   if (start.kind === "human" || start.kind === "scheduled") {
     const now = Date.now();
@@ -60,29 +62,32 @@ export function rootForStart(threadId: string, start: RootStart): string | null 
     for (const [thread, id] of threads) if (!id || !roots.has(id)) threads.delete(thread);
     const key = start.kind === "human" ? start.messageKey : `fire:${start.fireKey}`;
     if (start.kind === "scheduled" && !messages.has(key)) {
-      const recent = (fires.get(threadId) ?? []).filter((at) => now - at < FIRE_WINDOW);
-      if (recent.length >= FIRE_ROOTS) return rootForStart(threadId, { kind: "inherit-thread" });
-      fires.set(threadId, [...recent, now]);
+      // A helper's report never uses up what an alarm or routine has.
+      const count = start.fireKey.startsWith("pane:") ? `pane:${threadId}` : threadId;
+      const recent = (fires.get(count) ?? []).filter((at) => now - at < FIRE_WINDOW);
+      if (recent.length >= FIRE_ROOTS) return rootForStart(threadId, { kind: "inherit-thread" }, botId);
+      fires.set(count, [...recent, now]);
     }
     rootId = messages.get(key) ?? randomUUID();
     messages.set(key, rootId);
     roots.set(rootId, now);
     if (!homes.has(rootId)) homes.set(rootId, threadId);
   } else {
-    rootId = liveRoot(start.kind === "inherit" ? start.rootId : threads.get(threadId));
+    rootId = liveRoot(start.kind === "inherit" ? start.rootId : threads.get(last));
   }
-  threads.set(threadId, rootId);
+  threads.set(last, rootId);
   return rootId;
 }
 
-export function adoptHumanRoot(threadId: string, messageKey: string): string {
-  const rootId = rootForStart(threadId, { kind: "human", messageKey })!;
-  turnRegistry.adoptRoot(threadId, rootId);
+/** `taker`: the group bot whose running turn took the line, and where that turn runs. */
+export function adoptHumanRoot(threadId: string, messageKey: string, taker?: { botId: string; slot: string }): string {
+  const rootId = rootForStart(threadId, { kind: "human", messageKey }, taker?.botId)!;
+  turnRegistry.adoptRoot(taker?.slot ?? threadId, rootId);
   return rootId;
 }
 
 export function callerSnapshot(botId: string, threadId: string): CallerSnapshot | null {
-  const turn = turnRegistry.current(threadId);
+  const turn = turnRegistry.current(threadId, botId);
   if (!turn || turn.botId !== botId) return null;
   return { botId, threadId, turnId: turn.turnId, rootId: liveRoot(turn.rootId), depth: turn.depth };
 }

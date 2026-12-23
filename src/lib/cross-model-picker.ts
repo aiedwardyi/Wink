@@ -1,8 +1,7 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
-import { isRetiredEngineKind, needsPaidPlan, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
-import { currentModel } from "../../shared/replaced-models.ts";
-import { accountReady } from "./accounts.ts";
+import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { currentModel, currentPinnedModel } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
@@ -17,12 +16,12 @@ const ENGINES = [
 ] as const;
 
 const MODELS = new Map<string, string[]>(Object.entries({
-  claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+  claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
-  museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"],
+  museAgent: ["muse-ember-1.1"],
 }));
-const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
+const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
 export const PICKER_MODEL_IDS: readonly string[] = [
@@ -39,15 +38,8 @@ export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
     .map((instance) => instance.pickerSnapshot ? { ...instance, snapshot: instance.pickerSnapshot, models: instance.pickerModels ?? instance.models } : instance);
 }
 
-/** A chat answers from another Claude account when Main has no paid plan. */
-function withPaidPlan(instance: InstanceInfo, accounts: InstanceInfo[]): InstanceInfo {
-  const paid = needsPaidPlan(instance.snapshot) &&
-    accounts.some((row) => row.accountOf === instance.instanceId && accountReady(row) && !needsPaidPlan(row.snapshot));
-  return paid ? { ...instance, snapshot: { ...instance.snapshot, reason: undefined } } : instance;
-}
-
-export function pickerRows(accounts: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
-  const instances = pickerInstances(accounts).map((instance) => withPaidPlan(instance, accounts));
+export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
+  instances = pickerInstances(instances);
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
     .map((instance) => ({ instance, label })));
@@ -75,17 +67,11 @@ export function pickerRows(accounts: InstanceInfo[], current: ModelSelection, pr
       return true;
     });
     let cells: PickerCell[];
-    if (instance.models.nativeCatalog === "thread") {
-      cells = instance.models.options.map(option => ({ label: option.label, options: [option] }));
-    } else if (instance.driverKind === "antigravityAgent") {
+    if (instance.driverKind === "antigravityAgent") {
       const grouped = new Map<string, { label: string; options: ModelOption[] }>();
       for (const [id, familyLabel] of GEMINI_4) grouped.set(id, { label: familyLabel, options: [] });
       for (const option of catalog) {
         const match = option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/);
-        if (instance.models.nativeCatalog) {
-          grouped.get(match?.[1] ?? option.id)?.options.push(option);
-          continue;
-        }
         if (!match) continue;
         const family = match[1]!;
         if (RETIRED_PICKER_MODEL_IDS.includes(family) || currentModel("antigravityAgent", option.id) !== option.id) continue;
@@ -103,6 +89,7 @@ export function pickerRows(accounts: InstanceInfo[], current: ModelSelection, pr
     }
     for (const selection of [current, preview]) {
       if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
+      if (currentPinnedModel(instance.driverKind, selection.model) !== selection.model) continue;
       const option = instance.models.options.find((option) => option.id === selection.model) ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
       const variants = family ? catalog.filter((model) => model.id.replace(/-(xhigh|high|medium|low)$/, "") === family) : [];
@@ -124,9 +111,6 @@ export function pickerModels(rows: PickerRow[]) {
 export type PickerEffort = { id: string; label: string; model?: string; effort?: ModelSelection["effort"] };
 
 export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] {
-  if (row.instance.models.nativeCatalog && cell.options.length === 1) {
-    return (cell.options[0]?.effortLevels ?? []).map(effort => ({ id: effort, label: effort, effort }));
-  }
   if (row.instance.driverKind === "antigravityAgent") {
     if (cell.options.length < 2) return [];
     return ["low", "medium", "high", "xhigh"].flatMap((tier) => cell.options
@@ -142,14 +126,10 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
   if (!instance) return selection;
-  if (instance.models.nativeCatalog) {
-    const { effort, ...rest } = selection;
-    const options = instance.models.options.find(option => option.id === selection.model);
-    return effort && options?.effortLevels?.includes(effort) ? selection : rest;
-  }
+  const model = currentPinnedModel(instance.driverKind, selection.model);
   const effort = currentModelEffort(instance.driverKind, selection.effort)
-    ?? defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
-  return effort === selection.effort ? selection : { ...selection, effort };
+    ?? defaultModelEffort(instance.driverKind, model, instance.capabilities?.effortLevels);
+  return model === selection.model && effort === selection.effort ? selection : { ...selection, model, effort };
 }
 
 export function selectPickerEffort(current: ModelSelection, option: PickerEffort): ModelSelection {
@@ -161,7 +141,6 @@ export function selectPickerEffort(current: ModelSelection, option: PickerEffort
 export function selectPickerModel(instance: InstanceInfo, model: string, previous: ModelSelection): ModelSelection {
   if (previous.instanceId === instance.instanceId && previous.model === model) return withPickerEffort(instance, previous);
   const next: ModelSelection = { instanceId: instance.instanceId, model, mode: "pinned" };
-  if (instance.models.nativeCatalog) return withPickerEffort(instance, { ...next, effort: previous.effort });
   // Keep the effort when the target engine supports it, even across engines:
   // changing effort keeps the model list, so jumping models must keep the
   // effort instead of snapping the plane back to the edge. The check is

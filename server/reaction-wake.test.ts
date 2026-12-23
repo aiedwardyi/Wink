@@ -126,9 +126,9 @@ describe("reaction wake", () => {
     expect(turn("after")).not.toContain(THUMBS_DOWN_LINE);
   });
 
-  it("keeps reaction wakes out of a group's notes chat", () => {
+  it("gives a group's notes chat the base guidance: the system prompt reads the wake's own check", () => {
     const { store, bot, threadId } = chat({ notes: true });
-    expect(readFileSync(new URL("./index.ts", import.meta.url), "utf8")).not.toContain("reactionSystemGuidance(");
+    expect(readFileSync(new URL("./index.ts", import.meta.url), "utf8")).toContain("reactionSystemGuidance(wakesOnThumbsDown(bot, threadId, notOwnerChats()))");
     expect(wakesOnThumbsDown(store.bot(bot.id)!, threadId, new Set())).toBe(false);
   });
 

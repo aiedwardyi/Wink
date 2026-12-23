@@ -10,6 +10,7 @@ import { anchored, DREAMED_FILE, DREAMED_HEAD, dreamedEntry, dreamedKeys, dreame
 import { agreed, dreamPrompt, parseDream, planDream, type DreamJudges, type Flag, type JudgeOut } from "./dream-judge.ts";
 import { decisionSpan, type NoteGenerator } from "./memory-pass.ts";
 import type { DreamAsks, DryNotes } from "./dream-live.ts";
+import { lessonNote } from "../shared/lesson-note.ts";
 import { pickStamp } from "./picks.ts";
 import { loadedMemory, memoryFileRaw, rawRevision, readMemoryFile, saveMemoryFile, workspaceDir } from "./workspace.ts";
 
@@ -143,7 +144,7 @@ function alone(lines: string[], at: number): boolean {
   return after === undefined || !/^\s/.test(after);
 }
 
-/** MEMORY.md's top-level bullets outside code and the Auto Notes decisions, each with the date its Auto Notes stamp gives. */
+/** MEMORY.md's top-level bullets outside code and the Auto Notes decisions, each with the date its Auto Notes stamp gives; a line kept from a teammate is never tidied. */
 export function noteLines(raw: string): NoteLine[] {
   const lines = raw.split("\n").map((line) => line.replace(/\r$/, ""));
   const span = decisionSpan(lines);
@@ -157,7 +158,7 @@ export function noteLines(raw: string): NoteLine[] {
     if (fenced) return [];
     // a heading or a label (**Name**, Name:, - Name:): what the bullets after it belong to
     if (/^\S/.test(text) && (!BULLET.test(text) || /:\s*$/.test(text))) section = at;
-    if (!BULLET.test(text) || (span && at > span[0] && at < span[1])) return [];
+    if (!BULLET.test(text) || lessonNote(text) || (span && at > span[0] && at < span[1])) return [];
     const note: NoteLine = { at, text, section, alone: alone(lines, at) };
     const date = STAMP.exec(text)?.[1];
     if (date) note.date = date;

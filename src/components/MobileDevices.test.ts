@@ -148,6 +148,19 @@ describe("Devices on a phone", () => {
     expect(button("Open")).toBeDefined();
   });
 
+  it("asks for CPU and memory only while a PC it lists is online", async () => {
+    const asked = () => request.mock.calls.filter(([path]) => path === "/api/devices?load=1").length;
+    const away = { ...devices[1]!, offline: true };
+    roster = [devices[0]!, away];
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(40_000); });
+    expect(asked()).toBe(0);
+    roster = devices;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(asked()).toBe(1);
+    expect(view.querySelector("[data-your-pcs]")?.textContent).not.toContain("Studio");
+  });
+
   it("requires confirmation before removing a signed-in device", async () => {
     await render();
     const removed = () => request.mock.calls.filter(([path]) => path === "/api/phone/devices/p1");

@@ -8,12 +8,12 @@ import { effectiveDefaultResponder, groupResponseHint } from "@/lib/group-routin
 import { useI18n } from "@/lib/i18n";
 import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
-import { api, useStoreDispatch, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
+import { api, useStoreDispatch, type Group, type GroupDefaultResponder } from "@/state/store";
 
 import { DETAILS_INPUT, DETAILS_ROW, DetailsLabel } from "./BotDetailsRows";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { ROW_BUTTON } from "./SettingsPrimitives";
-import { BotAvatar } from "./Avatar";
+import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { AccountPicker } from "./UsageAccounts";
 
 /** The PATCH goes straight to the server: it checks the path, and a refused folder must not stick locally. */
@@ -97,9 +97,10 @@ export function RoomFolderRow({ group }: { group: Group }) {
 
 const responderValue = (responder: GroupDefaultResponder) => (responder.kind === "member" ? `member:${responder.botId}` : responder.kind);
 
-export function WhoAnswersRow({ group, bots }: { group: Group; bots: Bot[] }) {
+export function WhoAnswersRow({ group, bots }: { group: Pick<Group, "defaultResponder" | "dm"> & { id?: string }; bots: (RoomBotLook & { id: string })[] }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
+  const groupId = group.id;
   const pick = (value: string): GroupDefaultResponder =>
     value === "everyone" || value === "mentions" ? { kind: value } : { kind: "member", botId: value.slice("member:".length) };
   return (
@@ -108,11 +109,12 @@ export function WhoAnswersRow({ group, bots }: { group: Group; bots: Bot[] }) {
         <DetailsLabel label={t("room.whoAnswersTitle")} />
         <div data-who-answers className="min-w-0 max-w-[60%]">
           <AccountPicker field label={t("room.whoAnswersTitle")}
+            triggerClassName="text-left [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-11 [&_.truncate]:whitespace-normal [&_.truncate]:break-words"
             viewedId={responderValue(effectiveDefaultResponder(group, bots))}
-            select={(value) => dispatch({ type: "patchGroup", groupId: group.id, patch: { defaultResponder: pick(value) } })}
+            select={groupId ? (value) => dispatch({ type: "patchGroup", groupId, patch: { defaultResponder: pick(value) } }) : undefined}
             accounts={[
               { id: "everyone", name: t("room.everyoneResponds"), icon: <Users size={16} /> },
-              ...bots.map((bot) => ({ id: `member:${bot.id}`, name: bot.name, icon: <BotAvatar bot={bot} size={20} /> })),
+              ...bots.map((bot) => ({ id: `member:${bot.id}`, name: bot.name, icon: <RoomBotAvatar bot={bot} size={20} /> })),
               { id: "mentions", name: t("room.onlyMentionedMembers"), icon: <AtSign size={16} /> },
             ]} />
         </div>

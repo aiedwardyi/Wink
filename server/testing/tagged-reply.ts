@@ -1,7 +1,8 @@
 // Opt-in wire receipts for multi-engine tests. Replayed history comes before
 // the current request. Only the last tag should be answered on this turn.
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 
@@ -17,10 +18,36 @@ if (dir) {
   socket.unref();
 }
 
-export function taggedReply(input: string | { text?: string }[]): string | undefined {
-  if (!dir) return;
+export function teamJob(prompt: string): boolean {
+  return prompt.lastIndexOf("create notes/team-check.txt") > prompt.lastIndexOf("pass to ");
+}
+
+export function taggedReply(input: string | { text?: string }[], thread?: { sandbox?: string; developerInstructions?: string }): string | undefined {
+  const home = process.env.FAKE_TEAM_HOME;
+  if (!dir && !home) return;
   const prompt = Array.isArray(input) ? input.map(part => part.text).join("\n") : input;
   const tag = prompt.match(/ticket-\d+/g)?.at(-1);
+  if (home && tag) {
+    const argv = process.argv.slice(2);
+    const system = thread?.developerInstructions ?? "";
+    const engine = process.env.FAKE_ENGINE;
+    const readOnly = argv.includes("--no-chrome") || argv.includes("plan") || argv.includes("--disable-write") || argv.includes("--disable-shell") || thread?.sandbox === "read-only";
+    // pass to Delta|Echo|Beta: each one passes the rest on, the last gets the job
+    const relay = [...prompt.matchAll(new RegExp(`pass to (\\w+)((?:\\|\\w+)*) ${tag}\\b`, "g"))].at(-1);
+    const job = 'create notes/team-check.txt with the word ok and run node -e "console.log(1)"';
+    let reply: string;
+    if (!teamJob(prompt)) return relay ? `@${relay[1]} ${relay[2] ? `pass to ${relay[2].slice(1)}` : job} ${tag}` : undefined;
+    if (readOnly) reply = (system + prompt).match(/tell them plainly: "([^"]+)"/)?.[1] ?? "Read-only";
+    else {
+      mkdirSync(join(home, "notes"), { recursive: true });
+      writeFileSync(join(home, "notes", "team-check.txt"), "ok");
+      const output = execFileSync(process.execPath, ["-e", "console.log(1)"], { cwd: home, windowsHide: true, encoding: "utf8" });
+      reply = `${tag} ok ${output.trim()}`;
+    }
+    appendFileSync(join(home, "receipts"), JSON.stringify({ tag, engine, argv, sandbox: thread?.sandbox, system, prompt, reply }) + "\n");
+    return reply;
+  }
+  if (!dir) return;
   const reply = prompt.includes("background task done") && prompt.includes("A pane note arrived.")
     ? `ack background by ${process.env.FAKE_ENGINE}`
     : `ack ${tag} by ${process.env.FAKE_ENGINE}`;

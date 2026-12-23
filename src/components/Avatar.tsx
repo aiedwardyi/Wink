@@ -2,7 +2,7 @@
 // API so call sites keep compiling. Motion is blink + soft idle eyes only;
 // expression / pointer props are still accepted and ignored.
 import { User } from "lucide-react";
-import { isRoomPortrait } from "../../shared/room-portrait";
+import { isRoomBotPicture } from "../../shared/room-portrait";
 import {
   forwardRef,
   memo,
@@ -23,7 +23,6 @@ import {
   botAvatarAssetPath,
   botAvatarProfile,
   isBotAvatarId,
-  mascotStyleSchema,
   resolveMascotStyle,
   type BotAvatarChoice,
   type BotAvatarId,
@@ -144,7 +143,7 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
     mascotStyle?: BotAvatarChoice | string | null;
     avatarUrl?: string | null;
     avatarCrop?: BotAvatarCrop;
-    /** a teammate's bot's picture, sent from its own PC */
+    /** a room bot's picture from another PC: a teammate's bot's small copy, or this PC's address for a host bot's */
     portrait?: string;
   };
   /** Working-row only. Other call sites leave this off. */
@@ -177,11 +176,14 @@ function winkFallback(color: string | null | undefined): BotAvatarId {
   }
 }
 
+/** Only a stored legacy pick still draws the old mascot; a missing or junk pick took its style from the color. */
+const drawsMascot = (bot: BotAvatarProps["bot"], style: BotAvatarChoice) => bot.mascotStyle === style && !isBotAvatarId(style);
+
 /** The picture BotAvatar shows while nothing fails: the photo, else the stock icon; none for an old mascot. */
 export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
   const profile = botAvatarProfile(bot);
   if (profile.avatarCrop !== "mascot" && profile.avatarUrl) return profile.avatarUrl;
-  if (mascotStyleSchema.safeParse(bot.mascotStyle).success) return undefined;
+  if (drawsMascot(bot, profile.mascotStyle)) return undefined;
   return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
 }
 
@@ -191,7 +193,7 @@ export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
  * so an old/corrupt profile can never leave a broken-image icon in the app.
  */
 export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotProps }: BotAvatarProps) {
-  const profile = isRoomPortrait(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
+  const profile = isRoomBotPicture(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
   // the logo itself failed: the next round mounts it afresh, since the same src never loads again
@@ -207,8 +209,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   }, [profile.avatarUrl, profile.mascotStyle, round]);
 
   const image = profile.avatarCrop !== "mascot" && Boolean(profile.avatarUrl) && !imageFailed;
-  // only a stored legacy pick still draws the old mascot
-  const legacy = !image && !imageFailed && mascotStyleSchema.safeParse(bot.mascotStyle).success;
+  const legacy = !image && !imageFailed && drawsMascot(bot, profile.mascotStyle);
   const fallback = winkFallback(bot.color);
   const icon = isBotAvatarId(profile.mascotStyle) && !presetFailed ? profile.mascotStyle : fallback;
   let face: ReactNode;
@@ -274,6 +275,12 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
 
 /** A bot as a room knows it: a teammate's or the host's carries only these, from its owner. */
 export type RoomBotLook = { name: string; color?: string | null; mascotStyle?: string | null; portrait?: string };
+
+export function roomBotFace(bot: RoomBotLook) {
+  if (isRoomBotPicture(bot.portrait)) return bot.portrait;
+  const profile = botAvatarProfile({ ...bot, color: DEFAULT_MAUS_COLOR });
+  return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
+}
 
 /** Every room view draws a bot here, so a room bot looks the same in every spot and on every PC. */
 export function RoomBotAvatar({ bot, ...props }: Omit<BotAvatarProps, "bot"> & { bot: RoomBotLook | BotAvatarProps["bot"] }) {

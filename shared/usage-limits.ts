@@ -27,3 +27,26 @@ export function modelLimitReached(
     return !id.startsWith("seven_day_") || model.includes(id.slice(10));
   }) === true;
 }
+
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+
+export function retryAtFromText(text: string, now: number): number | null {
+  const at = /\btry again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?\s*(?:(\d{4}),?\s*)?)?(\d{1,2}):(\d{2})\s*([ap])\.?m\b/i.exec(text);
+  if (!at) return null;
+  const [, month, day, year, hour, minute, period] = at;
+  const hours = Number(hour) % 12 + (period.toLowerCase() === "p" ? 12 : 0);
+  const today = new Date(now);
+  if (!month) {
+    // A reset from the previous minute can arrive across midnight.
+    const minutes = hours * 60 + Number(minute);
+    const since = (today.getHours() * 60 + today.getMinutes() - minutes + 1440) % 1440;
+    if (since <= 1) return null;
+    const time = new Date(today.getFullYear(), today.getMonth(), today.getDate(), hours, Number(minute)).getTime();
+    return time < now ? time + 86_400_000 : time;
+  }
+  const index = MONTHS.indexOf(month.toLowerCase());
+  if (index < 0) return null;
+  const on = (y: number) => new Date(y, index, Number(day), hours, Number(minute)).getTime();
+  if (year) return on(Number(year));
+  return on(today.getFullYear()) < now - 86_400_000 ? on(today.getFullYear() + 1) : on(today.getFullYear());
+}

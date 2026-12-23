@@ -13,9 +13,11 @@ vi.mock("@/lib/usage-auto-refresh", async (importOriginal) => ({
 }));
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
+  // One dispatch, as the store has: a new one each render restarts a call's microphone.
+  const dispatch = (action: Action) => { mock.dispatched.push(action); };
   return {
     ...actual,
-    useStoreDispatch: () => (action: Action) => { mock.dispatched.push(action); },
+    useStoreDispatch: () => dispatch,
     useStore: () => ({
       state: {
         appSettingsOpen: mock.settingsOpen,
@@ -32,7 +34,7 @@ vi.mock("@/state/store", async (importOriginal) => {
           features: { showToolCalls: false },
         },
       },
-      dispatch: (action: Action) => { mock.dispatched.push(action); },
+      dispatch,
     }),
   };
 });
@@ -102,4 +104,24 @@ describe.each([["bot"], ["group"]] as const)("%s call Escape", (overlay) => {
     await escape();
     expect(currentCall()).toBeNull();
   });
+});
+
+it.each([
+  ["bot", "speech-not-authorized", true],
+  ["bot", "recognizer-unavailable", false],
+  ["group", "mic-not-authorized", true],
+  ["group", "helper-exited", false],
+] as const)("%s call blames permission only when permission is the reason (%s)", async (overlay, reason, permission) => {
+  let end: (info: { code: number; reason?: string }) => void = () => {};
+  Object.assign(window, { ogb: { onSpeechTranscript: () => () => {}, onSpeechEnd: (cb: typeof end) => { end = cb; return () => {}; }, speechStart: async () => {}, speechStop: async () => {} } });
+  try {
+    await mount(overlay, false);
+    await act(async () => end({ code: 1, reason }));
+    expect(document.body.textContent!.includes("Dictation needs Microphone + Speech Recognition access")).toBe(permission);
+    expect(document.body.textContent!.includes("Wink couldn't finish that. Try again.")).toBe(!permission);
+  } finally {
+    await act(async () => root?.unmount());
+    root = null;
+    Reflect.deleteProperty(window, "ogb");
+  }
 });

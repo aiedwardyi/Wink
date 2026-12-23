@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
 import { CODEX_ASTRA, earlierModels, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 import { codexRejectedAstra } from "../../shared/codex-astra.ts";
+import { isPlainAccountFile } from "../account-file.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
@@ -25,10 +26,7 @@ const textFailure = (label: string, message: unknown) => new Error(isSignOut(mes
 
 function textCatalog(env: Record<string, string | undefined>, model: string, cwd: string, account?: AccountContext): string {
   const path = join(account?.home ?? codexHome(env), "models_cache.json");
-  if (account) {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("Codex text model catalog unavailable");
-  }
+  if (account && !isPlainAccountFile(path)) throw new Error("Codex text model catalog unavailable");
   const cached = JSON.parse(readFileSync(path, "utf8"));
   const slugs = [model, ...earlierModels("codex", model)];
   if (model === PREVIOUS_CODEX_ASTRA.id) slugs.push(CODEX_ASTRA.id);

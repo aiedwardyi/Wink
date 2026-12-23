@@ -70,6 +70,8 @@ export function pathNames(path: string): string[] {
 
 interface Place {
   abs: string;
+  /** Where the path leads, as checked. Writes into the folder go here, so a link changed afterwards cannot redirect them. */
+  real: string;
   rel: string;
   names: string[];
 }
@@ -80,7 +82,7 @@ async function place(folder: Folder, path: string): Promise<Place> {
   // A link or junction counts where it leads.
   const real = await realpath(abs).catch(() => fail(404, "missing"));
   if (!kept(folder, real)) fail(403, "outside");
-  return { abs, rel: names.join("/"), names };
+  return { abs, real, rel: names.join("/"), names };
 }
 
 const isFolder = async (folder: Folder, path: string) => {
@@ -240,7 +242,7 @@ async function copy(folder: Folder, req: IncomingMessage, url: URL) {
     const head = Number(url.searchParams.get("head"));
     if (!Number.isInteger(head) || head < 2 || head > 4_000_000) fail(400, "bad body");
     const dest = await place(folder, url.searchParams.get("path") ?? "");
-    if (!(await stat(dest.abs)).isDirectory()) fail(400, "not a folder");
+    if (!(await stat(dest.real)).isDirectory()) fail(400, "not a folder");
     const parsed = manifestSchema.safeParse(parseJson((await body.take(head)).toString("utf8")));
     if (!parsed.success) fail(400, "bad body");
     const { name, dir, dirs, files } = parsed.data;
@@ -249,10 +251,10 @@ async function copy(folder: Folder, req: IncomingMessage, url: URL) {
     const length = req.headers["content-length"];
     if (length !== undefined && Number(length) !== head + files.reduce((sum, file) => sum + file.size, 0)) fail(400, "bad body");
     const free = async () => {
-      if ((await taken(dest.abs)).has(sameName(name))) fail(409, "exists");
+      if ((await taken(dest.real)).has(sameName(name))) fail(409, "exists");
     };
     await free();
-    const stage = join(dest.abs, `${STAGE}${randomUUID()}`);
+    const stage = join(dest.real, `${STAGE}${randomUUID()}`);
     await mkdir(stage);
     try {
       const top = join(stage, name);
@@ -266,7 +268,7 @@ async function copy(folder: Folder, req: IncomingMessage, url: URL) {
       }
       if (!(await body.ended())) fail(400, "bad body");
       await free();
-      await rename(top, join(dest.abs, name));
+      await rename(top, join(dest.real, name));
     } finally {
       await rm(stage, { recursive: true, force: true });
     }
@@ -282,12 +284,12 @@ async function move(folder: Folder, from: string, to: string) {
   const target = await place(folder, to);
   const name = source.names.at(-1);
   if (name === undefined) fail(400, "root");
-  if (!(await stat(target.abs)).isDirectory()) fail(400, "not a folder");
-  const [sourceReal, targetReal, parentReal] = await Promise.all([realpath(source.abs), realpath(target.abs), realpath(dirname(source.abs))]);
+  if (!(await stat(target.real)).isDirectory()) fail(400, "not a folder");
+  const [sourceReal, targetReal, parentReal] = await Promise.all([realpath(source.abs), target.real, realpath(dirname(source.abs))]);
   if (same(parentReal, targetReal)) fail(409, "same");
   if (within(source.abs, target.abs) || within(sourceReal, targetReal)) fail(409, "inside");
-  if ((await taken(target.abs)).has(sameName(name))) fail(409, "exists");
-  await rename(source.abs, join(target.abs, name));
+  if ((await taken(target.real)).has(sameName(name))) fail(409, "exists");
+  await rename(source.abs, join(target.real, name));
   return { from: source.rel, path: [...target.names, name].join("/") };
 }
 
@@ -381,8 +383,8 @@ async function restore(folder: Folder, botId: string, id: string) {
   if (name === undefined) fail(400, "bad path");
   if (!(await isFolder(folder, parentOf(record.path)))) fail(409, "gone");
   const parent = await place(folder, parentOf(record.path));
-  if ((await taken(parent.abs)).has(sameName(name))) fail(409, "exists");
-  await moveFile(join(keep(botId), "bin", record.id), join(parent.abs, name));
+  if ((await taken(parent.real)).has(sameName(name))) fail(409, "exists");
+  await moveFile(join(keep(botId), "bin", record.id), join(parent.real, name));
   await saveBin(botId, (await loadBin(botId)).filter((item) => item.id !== record.id));
   return { path: record.path };
 }

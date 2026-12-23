@@ -1,7 +1,9 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, commit, reserve, ROOT_TURNS, rootForStart } from "./comms-root.ts";
 import { recordDelegationReceipt } from "./delegation-ledger.ts";
-import { handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, toolMailResult, unreadMail, claimReplyWake } from "./mail.ts";
+import { handFoldedMail, handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, toolMailResult, unreadMail, claimReplyWake } from "./mail.ts";
+import { recoverHandedMail } from "./mail-index.ts";
+import { bootRowsNow } from "./testing/boot-rows.ts";
 import { PaneWakeScheduler } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 
@@ -16,6 +18,29 @@ afterEach(() => vi.useRealTimers());
 function reply(text: string, taskId = "task", threadId = bot.threadId) {
   return store.appendMessage(threadId, { role: "bot", kind: "activity", text, comm: { groupId: "dm", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply", taskId, mailKey: `${taskId}:reply:${threadId}`, state: "done" } });
 }
+
+it("releases only the abandoned fold the boot worker found", () => {
+  const { threadId } = bot;
+  const first = reply("first", "first");
+  const second = reply("second", "second");
+  handFoldedMail(store, threadId, mailForTurn(store, threadId), [], "abandoned");
+  const found = bootRowsNow().handed;
+  const comm = store.row(threadId, second.id)!.comm!;
+  store.patchRow(threadId, second.id, { comm: { ...comm, read: { ...comm.read!, turnId: "peer" } } });
+  recoverHandedMail(store, found, Date.now() + 1);
+  expect(mailForTurn(store, threadId).map(part => part.id)).toEqual([first.id]);
+});
+
+it("keeps the furthest room mail acknowledgment when a shorter prompt starts last", () => {
+  const row = reply("x".repeat(10500));
+  const small = mailForTurn(store, bot.threadId, [], 10000);
+  const large = mailForTurn(store, bot.threadId);
+  expect(small[0].upto).toBeLessThan(large[0].upto);
+  markMailRead(store, bot.threadId, large, "first");
+  markMailRead(store, bot.threadId, small, "last");
+  expect(store.row(bot.threadId, row.id)?.comm?.read).toMatchObject({ turnId: "first", upto: 10500 });
+  expect(unreadMail(store, bot.threadId)).toEqual([]);
+});
 
 it("keeps unread replies across user boundaries and duplicate publication", () => {
   store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "u0" });

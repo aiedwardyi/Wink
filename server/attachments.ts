@@ -1,6 +1,7 @@
 // Uploaded images and documents become files every CLI engine can open by path.
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { DATA_DIR } from "./config.ts";
@@ -86,7 +87,10 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
         if (name === undefined) {
           resolve(saveImage(bytes, mime));
         } else {
-          resolve(saveDocument(bytes, name));
+          ensureAttachmentsDir();
+          const path = join(ATTACHMENTS_DIR, `${randomUUID()}${ext}`);
+          writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+          resolve({ path, name, mime: "application/octet-stream", bytes: received });
         }
       } catch (error) {
         reject(error);
@@ -97,15 +101,6 @@ export async function receiveAttachment(req: IncomingMessage): Promise<SavedAtta
       if (!req.readableEnded) fail(400, "upload aborted");
     });
   });
-}
-
-/** The stored name is ours; the sender's name is display metadata and gives only the extension. */
-export function saveDocument(bytes: Buffer, name: string): SavedAttachment & { name: string } {
-  ensureAttachmentsDir();
-  const ext = /^\.[a-z0-9]{1,12}$/i.exec(extname(name))?.[0] ?? "";
-  const path = join(ATTACHMENTS_DIR, `${randomUUID()}${ext}`);
-  writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
-  return { path, name, mime: "application/octet-stream", bytes: bytes.byteLength };
 }
 
 /** Persist one image and return its path. The UUID filename means the name
@@ -136,11 +131,10 @@ export function sniffImageMime(bytes: Buffer): string | null {
 }
 
 // Reject network paths before fs access, which can block on a share.
-export function resolveLocalFile(path: string, roots: readonly string[] | "any-local", kind = "file"): { path: string; size: number } {
+export function resolveLocalFile(path: string, roots: readonly string[], kind = "file"): { path: string; size: number } {
   const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
-  const folders = roots === "any-local" ? "local folders" : roots.join(", ") || "none set";
-  const outside = roots === "any-local" ? "Choose a local image file"
-    : `${path}: ${kind} must be inside your project or workspace folder (${folders}); save it there first`;
+  const folders = roots.join(", ") || "none set";
+  const outside = `${path}: ${kind} must be inside your project or workspace folder (${folders}); save it there first`;
   const missing = `${path}: file not found`;
   if (/^[\\/]{2}/.test(path)) throw fail(403, outside);
   if (!isAbsolute(path)) throw fail(400, `${path}: path must be absolute, inside ${folders}`);
@@ -151,7 +145,7 @@ export function resolveLocalFile(path: string, roots: readonly string[] | "any-l
     throw fail(404, missing);
   }
   if (/^[\\/]{2}/.test(real)) throw fail(403, outside);
-  if (roots !== "any-local" && !roots.some((root) => under(root, real) !== null)) throw fail(403, outside);
+  if (!roots.some((root) => under(root, real) !== null)) throw fail(403, outside);
   let size: number;
   try {
     const stat = statSync(real);
@@ -175,17 +169,33 @@ function under(root: string, real: string): string | null {
   }
 }
 
+const isPublic = (path: string) => path.split(/[\\/]/).every((part) => !part.startsWith(".") && part.toLowerCase() !== "appdata");
+const publicIn = (root: string, real: string) => {
+  const fromRoot = under(root, real);
+  return fromRoot !== null && isPublic(fromRoot);
+};
+
 /** A host file a room may copy: an upload, or a project file outside dot folders, AppData and Wink's data. */
 export function sharableLocalFile(path: string, roots: readonly string[]): { path: string; size: number } {
   const file = resolveLocalFile(path, [ATTACHMENTS_DIR, ...roots]);
   if (under(ATTACHMENTS_DIR, file.path) !== null) return file;
-  const allowed = under(DATA_DIR, file.path) === null && roots.some((root) =>
-    under(root, file.path)?.split(/[\\/]/).every((part) => !part.startsWith(".") && part.toLowerCase() !== "appdata"));
+  const allowed = under(DATA_DIR, file.path) === null && roots.some((root) => publicIn(root, file.path));
   if (!allowed) throw Object.assign(new Error(`${path}: private files can't be shared`), { status: 403 });
   return file;
 }
 
-export function importLocalImage(path: string, roots: readonly string[] | "any-local"): SavedAttachment & { name: string } {
+/** A file the message box took, from anywhere sharableLocalFile does not call private. Awaited: it may lie on a slow network drive. */
+export async function pickedLocalFile(path: string, roots: readonly string[], uploads = ATTACHMENTS_DIR): Promise<string> {
+  const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
+  if (!isAbsolute(path) || /^[\\/]{2}[.?][\\/]/.test(path)) throw fail(400, `${path}: path must be absolute`);
+  const real = await realpath(path).catch(() => { throw fail(404, `${path}: file not found`); });
+  const allowed = [ATTACHMENTS_DIR, uploads].some((root) => publicIn(root, real)) ||
+    (under(DATA_DIR, real) === null && (isPublic(real) || roots.some((root) => publicIn(root, real))));
+  if (!allowed) throw fail(403, `${path}: private files can't be shared`);
+  return real;
+}
+
+export function importLocalImage(path: string, roots: readonly string[]): SavedAttachment & { name: string } {
   const { path: real, size } = resolveLocalFile(path, roots, "image");
   const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
   if (size === 0) throw fail(400, "empty image");

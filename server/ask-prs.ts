@@ -2,9 +2,10 @@
 import { z } from "zod";
 
 import { redactSecretsInText } from "../shared/redact.ts";
-import { ghRun, type MapGh } from "./map-pr.ts";
+import { checkState, ghRun, type MapGh } from "./map-pr.ts";
 import type { Message } from "./store.ts";
-import type { TaskAsk } from "./task-asks.ts";
+import { closedAsk, partsLeft, type TaskAsk } from "./task-asks.ts";
+import type { PrChecks } from "./tries-prs.ts";
 import { NOT_FOUND, UNLANDED_REFRESH_MS } from "./unlanded.ts";
 
 const PR_URL = /(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#][^\s;,+]*)?/gi;
@@ -15,9 +16,21 @@ const SHA = /\b[0-9a-f]{7,40}\b/gi;
 const NOT_REPO = /not a git repository/i;
 const REASON_MAX = 120;
 const viewSchema = z.object({ state: z.enum(["OPEN", "MERGED", "CLOSED"]), mergedAt: z.string().nullish() });
+// Read apart from the state, so checks gh words differently never hold an ask open.
+const checksSchema = z.object({
+  headRefOid: z.string(),
+  statusCheckRollup: z.array(z.object({ name: z.string().optional(), context: z.string().optional(), workflowName: z.string().nullish(), status: z.string().optional(), conclusion: z.string().nullish(), state: z.string().optional(), detailsUrl: z.string().nullish(), targetUrl: z.string().nullish() })),
+  url: z.string().optional(),
+});
+// A run stopped before it ended, or waiting on a person, says nothing about the code.
+const NO_READING = /^(?:CANCELLED|ACTION_REQUIRED|STALE)$/;
+const HOLDERS_KEPT = 500;
 
 type Pr = { repo?: string; number: number };
-type Check = { at: number; state: "merged" | "open" | "missing" | "failed"; reason?: string; mergedAt?: number };
+/** seen: this look's head commit and checks, given once to each bot and chat whose ask resolves to this PR */
+type Check = { at: number; state: "merged" | "open" | "missing" | "failed"; reason?: string; mergedAt?: number; seen?: Omit<PrChecks, "botId" | "threadId"> & { to: Set<string> } };
+type Holder = { botId: string; threadId: string; pr: Pr; at: number };
+type Resolved = { key?: string; last?: Check };
 export type MergedPr = Pr & { mergedAt?: number };
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -77,24 +90,30 @@ export function createKnownRepos(deps: { discover: (botId: string) => Promise<st
   };
 }
 
-/** The asks with these ids, if still building, marked done. */
+/** The asks with these ids, if still building, closed as a bot's done would close them: done, parked with their parked parts, or kept while a part is owed. */
 export function withClosed(asks: readonly TaskAsk[] | undefined, ids: readonly string[], now: number): TaskAsk[] {
-  return (asks ?? []).map((ask) => ids.includes(ask.id) && ask.status === "building" ? { ...ask, status: "done" as const, changedAt: now } : ask);
+  return (asks ?? []).map((ask) => ids.includes(ask.id) && ask.status === "building" ? closedAsk(ask, now) ?? ask : ask);
 }
 
 /** What a ref says beyond its PRs, SHAs and "merged": a step not done yet, or "". */
-export function stepLeft(ref: string | undefined): string {
+function stepLeft(ref: string | undefined): string {
   const words = oneLine(ref ?? "").replace(PR_URL, " ").replace(REPO_PR, " ").replace(PR_REF, " ").replace(SHA, " ").replace(/\b(?:merged|and)\b/gi, " ");
   return words.split(/[;,+]/).map((part) => oneLine(part).replace(/^[\s:.-]+|[\s:.-]+$/g, "")).filter((part) => /\p{L}/u.test(part)).join("; ");
 }
 
-/** The line a turn carries once an ask's PRs all merged: closed, or kept building with the step its ref still names. */
-export function closedAskLine(ask: TaskAsk): string {
+/** A step the ref names or a part not settled yet, either of which keeps a merged ask building; "" when none. */
+export function leftOf(ask: TaskAsk, now: number): string {
+  return [stepLeft(ask.ref), ...partsLeft(ask, now)].filter(Boolean).join("; ");
+}
+
+/** The line a turn carries once an ask's PRs all merged: closed, parked with its parked parts, or kept building with the step or part still owed. */
+export function closedAskLine(ask: TaskAsk, now: number): string {
   const ref = oneLine(ask.ref ?? "");
   const prs = refPrs(ref).map((pr) => pr.repo ? `${pr.repo}#${pr.number}` : `PR ${pr.number}`).join(" and ");
-  const step = stepLeft(ref);
-  return step
-    ? `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}. Close it once that step is done.]`
+  const step = leftOf(ask, now);
+  if (step) return `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}. Close it once that step is done.]`;
+  return closedAsk(ask, now)?.status === "open"
+    ? `[Wink parked ${ask.id} "${oneLine(ask.ask)}" until its parked parts come back: ${prs} merged. Its ref was "${ref}".]`
     : `[Wink closed ${ask.id} "${oneLine(ask.ask)}": ${prs} merged. Its ref was "${ref}".]`;
 }
 
@@ -105,6 +124,8 @@ export interface AskPrsDeps {
   repos?: (botId: string) => readonly string[] | undefined;
   gh?: MapGh;
   now?: () => number;
+  /** each look at a PR's head commit and checks, for its tries: given once to each bot and chat whose ask resolves to that PR */
+  checks?: (seen: PrChecks) => void;
 }
 
 export function createAskPrs(deps: AskPrsDeps) {
@@ -119,56 +140,107 @@ export function createAskPrs(deps: AskPrsDeps) {
   const pending = new Map<string, { turnId: string; changed: Map<string, number | undefined> }>();
   const noted = new Map<string, string>();
   const told = new Map<string, string>();
+  // each bot and chat whose ask names a PR, as the ask names it, so every one of them gets that PR's checks
+  const holders = new Map<string, Holder>();
 
-  async function check(key: string, number: number, repo: string | undefined, dir: string | undefined, botId: string): Promise<void> {
+  async function check(key: string, number: number, repo: string | undefined, dir: string | undefined, botId: string, threadId: string): Promise<void> {
     let result: Check;
+    const previous = checked.get(key);
     try {
-      const view = viewSchema.parse(JSON.parse(await gh(dir ?? process.cwd(), ["pr", "view", String(number), ...repo ? ["--repo", repo] : [], "--json", "state,mergedAt"])));
-      const mergedAt = Date.parse(view.mergedAt ?? "");
-      result = { at: now(), state: view.state === "MERGED" ? "merged" : "open" };
+      const view = async (fields: string): Promise<unknown> => JSON.parse(await gh(dir ?? process.cwd(), ["pr", "view", String(number), ...repo ? ["--repo", repo] : [], "--json", fields]));
+      let raw: unknown;
+      try {
+        raw = await view(deps.checks ? "state,mergedAt,url,headRefOid,statusCheckRollup" : "state,mergedAt");
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        // A sign-in that may not read checks still learns whether the PR merged; this look saves no tries.
+        if (!deps.checks || NOT_FOUND.test(text) || NOT_REPO.test(text)) throw error;
+        raw = await view("state,mergedAt");
+      }
+      const parsed = viewSchema.parse(raw), seen = deps.checks && checksSchema.safeParse(raw).data;
+      const mergedAt = Date.parse(parsed.mergedAt ?? "");
+      result = { at: now(), state: parsed.state === "MERGED" ? "merged" : "open" };
       if (Number.isFinite(mergedAt)) result.mergedAt = mergedAt;
+      if (seen) {
+        const named = seen.url ? refPrs(seen.url)[0]?.repo : undefined;
+        result.seen = {
+          pr: `${named ?? repo ?? dir ?? ""}#${number}`, head: seen.headRefOid, to: new Set(),
+          checks: seen.statusCheckRollup.map(each => {
+            const value = each.state ?? (each.status === "COMPLETED" ? each.conclusion ?? "" : "");
+            const url = each.detailsUrl || each.targetUrl;
+            return { name: each.name ?? each.context ?? "", ...each.workflowName ? { workflow: each.workflowName } : {}, state: NO_READING.test(value) ? "skip" as const : checkState(each), ...url ? { url } : {} };
+          }),
+        };
+      }
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
       result = NOT_FOUND.test(text) ? { at: now(), state: "missing" } : { at: now(), state: "failed", reason: clip(redactSecretsInText(text)) };
       if (!repo && dir && NOT_REPO.test(text)) {
         notRepo.add(dir);
-        await Promise.all((deps.repos?.(botId) ?? []).map((known) => look(`${known}|${number}`, number, known, undefined, botId, true).running));
+        await Promise.all((deps.repos?.(botId) ?? []).map((known) => look(`${known}|${number}`, number, known, undefined, botId, threadId, true).running));
       }
     }
     checked.set(key, result);
+    if (!result.seen) return;
+    // holders that asked since the last look get it now; the rest when they next ask
+    for (const [id, holder] of holders) {
+      if (holder.pr.number !== number || previous && holder.at < previous.at) continue;
+      const placedAt = resolve(holder.botId, holder.threadId, deps.repoDir(holder.botId, holder.threadId), holder.pr, false);
+      if (placedAt.key === key) give(id, holder, placedAt.last);
+    }
   }
 
-  function look(key: string, number: number, repo: string | undefined, dir: string | undefined, botId: string, start: boolean) {
+  function give(id: string, holder: Holder, last: Check | undefined) {
+    if (!deps.checks || !last?.seen || last.seen.to.has(id)) return;
+    last.seen.to.add(id);
+    const { pr, head, checks } = last.seen;
+    deps.checks({ botId: holder.botId, threadId: holder.threadId, pr, head, checks });
+  }
+
+  function look(key: string, number: number, repo: string | undefined, dir: string | undefined, botId: string, threadId: string, start: boolean) {
     const last = checked.get(key);
     if (start && !running.has(key) && last?.state !== "merged" && (!last || now() - last.at >= UNLANDED_REFRESH_MS)) {
-      running.set(key, check(key, number, repo, dir, botId).finally(() => running.delete(key)));
+      running.set(key, check(key, number, repo, dir, botId, threadId).finally(() => running.delete(key)));
     }
     return { last, running: running.get(key) };
   }
 
-  /** One PR's state: the folder's repo for a bare "PR n", else the one known repo that holds it. undefined while unchecked. */
-  function placed(botId: string, dir: string | undefined, pr: Pr, start: boolean): Check | undefined {
+  /** One PR's state, and this bot and chat take its last checks once: see resolve. */
+  function placed(botId: string, threadId: string, dir: string | undefined, pr: Pr, start: boolean): Check | undefined {
+    const id = JSON.stringify([botId, threadId, pr.repo ?? "", pr.number]), holder = { botId, threadId, pr, at: now() };
+    holders.delete(id);
+    holders.set(id, holder);
+    if (holders.size > HOLDERS_KEPT) holders.delete(holders.keys().next().value!);
+    const { key, last } = resolve(botId, threadId, dir, pr, start);
+    if (key) give(id, holder, last);
+    return last;
+  }
+
+  /** One PR's state: the folder's repo for a bare "PR n", else the one known repo that holds it. undefined while unchecked. key: the look it resolved to, if only one. */
+  function resolve(botId: string, threadId: string, dir: string | undefined, pr: Pr, start: boolean): Resolved {
     if (pr.repo) {
-      const last = look(`${pr.repo}|${pr.number}`, pr.number, pr.repo, undefined, botId, start).last;
-      return last?.state === "missing" ? { at: 0, state: "failed", reason: `${pr.repo}#${pr.number} not found` } : last;
+      const key = `${pr.repo}|${pr.number}`, last = look(key, pr.number, pr.repo, undefined, botId, threadId, start).last;
+      return last?.state === "missing" ? { last: { at: 0, state: "failed", reason: `${pr.repo}#${pr.number} not found` } } : { key, last };
     }
     if (dir && !notRepo.has(dir)) {
-      const local = look(`${dir}|${pr.number}`, pr.number, undefined, dir, botId, start).last;
-      if (!notRepo.has(dir)) return local;
+      const key = `${dir}|${pr.number}`, local = look(key, pr.number, undefined, dir, botId, threadId, start).last;
+      if (!notRepo.has(dir)) return { key, last: local };
     }
     const repos = deps.repos ? deps.repos(botId) : [];
-    if (!repos) return undefined;
+    if (!repos) return {};
     if (!repos.length) {
-      return { at: 0, state: "failed", reason: dir ? `${dir} is not a git repo and no repo it works in is known yet` : `no folder or known repo to look PR ${pr.number} up in` };
+      return { last: { at: 0, state: "failed", reason: dir ? `${dir} is not a git repo and no repo it works in is known yet` : `no folder or known repo to look PR ${pr.number} up in` } };
     }
-    const found = repos.map((repo) => ({ repo, last: look(`${repo}|${pr.number}`, pr.number, repo, undefined, botId, start).last }));
+    const found = repos.map((repo) => ({ repo, last: look(`${repo}|${pr.number}`, pr.number, repo, undefined, botId, threadId, start).last }));
     const failed = found.filter(({ last }) => last?.state === "failed");
-    if (failed.length) return { at: 0, state: "failed", reason: failed.map(({ repo, last }) => `${repo}: ${last!.reason}`).join("; ") };
-    if (found.some(({ last }) => !last)) return undefined;
+    if (failed.length) return { last: { at: 0, state: "failed", reason: failed.map(({ repo, last }) => `${repo}: ${last!.reason}`).join("; ") } };
+    if (found.some(({ last }) => !last)) return {};
     const held = found.filter(({ last }) => last!.state !== "missing");
-    if (held.length > 1 && held.some(({ last }) => last!.state === "merged")) return { at: 0, state: "failed", reason: `PR ${pr.number} is in ${held.map(({ repo }) => repo).join(" and ")}` };
-    if (!held.length) return { at: 0, state: "failed", reason: `PR ${pr.number} is in none of ${repos.join(", ")}` };
-    return held[0]!.last;
+    if (held.length > 1 && held.some(({ last }) => last!.state === "merged")) return { last: { at: 0, state: "failed", reason: `PR ${pr.number} is in ${held.map(({ repo }) => repo).join(" and ")}` } };
+    if (!held.length) return { last: { at: 0, state: "failed", reason: `PR ${pr.number} is in none of ${repos.join(", ")}` } };
+    // more than one repo holds it: no look is this PR's, so none gives its checks
+    if (held.length > 1) return { last: held[0]!.last };
+    return { key: `${held[0]!.repo}|${pr.number}`, last: held[0]!.last };
   }
 
   function verdicts(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined, start: boolean) {
@@ -176,7 +248,7 @@ export function createAskPrs(deps: AskPrsDeps) {
     return (asks ?? []).flatMap((ask) => {
       const prs = ask.status === "building" ? refPrs(ask.ref) : [];
       if (!prs.length) return [];
-      const each = prs.map((pr) => placed(botId, dir, pr, start));
+      const each = prs.map((pr) => placed(botId, threadId, dir, pr, start));
       const failed = each.filter((last) => last?.state === "failed");
       if (failed.length) return [{ ask, merged: false, reason: failed.map((last) => last!.reason).join("; ") }];
       return [{ ask, merged: each.every((last) => last?.state === "merged"), reason: "" }];
@@ -195,19 +267,21 @@ export function createAskPrs(deps: AskPrsDeps) {
   return {
     /** Ids of building asks whose PRs the last checks found all merged and whose ref names no step left; starts checks for the rest. */
     take(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined): string[] {
-      const merged = verdicts(botId, threadId, asks, true).filter((verdict) => verdict.merged && !stepLeft(verdict.ask.ref)).map(({ ask }) => ask);
+      const at = now();
+      const merged = verdicts(botId, threadId, asks, true).filter((verdict) => verdict.merged && !leftOf(verdict.ask, at)).map(({ ask }) => ask);
       taken.set(threadId, new Map(merged.map((ask) => [ask.id, ask.changedAt])));
       return merged.map((ask) => ask.id);
     },
     /** Lines for building asks whose PRs all merged but whose ref names a step left; "" when unchanged since the last, unless full. No I/O. */
     stepNote(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined, full = false): string {
-      const kept = verdicts(botId, threadId, asks, false).filter((verdict) => verdict.merged && stepLeft(verdict.ask.ref));
-      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask)).join("\n"), full);
+      const at = now();
+      const kept = verdicts(botId, threadId, asks, false).filter((verdict) => verdict.merged && leftOf(verdict.ask, at));
+      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask, at)).join("\n"), full);
     },
     /** Each PR the ask's ref names with when it merged, whatever the ask's status: undefined while one is unchecked, null once one is open, gone or failed. start begins the checks still owed. */
     merged(botId: string, threadId: string, ask: TaskAsk, start = false): MergedPr[] | null | undefined {
       const dir = deps.repoDir(botId, threadId);
-      const each = refPrs(ask.ref).map((pr) => ({ pr, last: placed(botId, dir, pr, start) }));
+      const each = refPrs(ask.ref).map((pr) => ({ pr, last: placed(botId, threadId, dir, pr, start) }));
       if (!each.length || each.some(({ last }) => last && last.state !== "merged")) return null;
       if (each.some(({ last }) => !last)) return undefined;
       return each.map(({ pr, last }) => {
@@ -225,14 +299,14 @@ export function createAskPrs(deps: AskPrsDeps) {
       return once(noted, threadId, line, full);
     },
     /** The asks this dispatched turn shows closed. */
-    closing(threadId: string, turnId: string, ids: readonly string[]): void {
-      pending.set(threadId, { turnId, changed: new Map(ids.map((id) => [id, taken.get(threadId)?.get(id)])) });
+    closing(threadId: string, turnId: string, ids: readonly string[], slot = threadId): void {
+      pending.set(slot, { turnId, changed: new Map(ids.map((id) => [id, taken.get(threadId)?.get(id)])) });
     },
     /** Ids to save as done once the turn that showed them ends; none unless it landed. With asks, only those still building and unchanged since take(). */
-    landed(threadId: string, turnId: string, landed: boolean, asks?: readonly TaskAsk[]): string[] {
-      const turn = pending.get(threadId);
+    landed(threadId: string, turnId: string, landed: boolean, asks?: readonly TaskAsk[], slot = threadId): string[] {
+      const turn = pending.get(slot);
       if (turn?.turnId !== turnId) return [];
-      pending.delete(threadId);
+      pending.delete(slot);
       if (!landed) {
         noted.delete(threadId);
         told.delete(threadId);

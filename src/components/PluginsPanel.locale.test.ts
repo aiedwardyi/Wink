@@ -82,7 +82,7 @@ describe("PluginsPanel Korean connected apps", () => {
     expect(tablist?.getAttribute("aria-label")).toBe("연결 앱 보기");
 
     const body = host.textContent ?? "";
-    expect(body).toContain("일시적으로");
+    expect(body).toContain("지금은 연결 앱을 쓸 수 없어요. Wink를 다시 시작한 뒤 다시 해 보세요.");
     expect(body).not.toContain("Connected apps view");
     expect(body).not.toContain("temporarily unavailable");
   });

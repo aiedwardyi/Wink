@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { ApprovalCard } from "./ApprovalCard";
-import { spokenApprovalPrompt, type Pending } from "./PendingApproval";
+import { PendingApprovalPanel, pendingApprovals, spokenApprovalPrompt, type Pending } from "./PendingApproval";
 import type { Message } from "@/state/store";
 
 const routineRequest = {
@@ -25,6 +25,75 @@ const createRoutineOperation = {
   },
 };
 
+describe("the whole command", () => {
+  const ask = (card: Partial<NonNullable<Message["card"]>>): Message => ({
+    id: "ask", role: "bot", kind: "options", at: 1,
+    card: { title: "Approval needed", subtitle: "git status", options: ["Allow", "Deny"], requestId: "r1", tool: "Bash", ...card },
+  });
+  const boxes = (message: Message) => [
+    renderToStaticMarkup(createElement(ApprovalCard, { message })),
+    renderToStaticMarkup(createElement(PendingApprovalPanel, { pending: pendingApprovals([message])[0]!, count: 1, index: 0 })),
+  ];
+
+  it("is in both boxes, to its last word", () => {
+    const full = `git status ${"--short ".repeat(70)}; made-up-tail`;
+    for (const box of boxes(ask({ subtitle: full.slice(0, 200), full }))) expect(box).toContain("made-up-tail");
+  });
+
+  it("says in the box how many characters are not shown", () => {
+    for (const box of boxes(ask({ full: "x".repeat(20_000), fullHidden: 5_000 }))) expect(box).toContain("5,000 more characters are not shown.");
+  });
+
+  it("draws the line about them between the two ends, with the blanks among them", () => {
+    const [head, tail] = ["a".repeat(10_000), `${"z".repeat(9_980)}; made-up-tail`];
+    for (const box of boxes(ask({ full: head + tail, fullHidden: 5_000, fullCut: { at: 10_000, lines: 4_000, spaces: 300 } }))) {
+      const [before, after] = box.split("5,000 more characters are not shown.");
+      expect(before).toContain(head);
+      expect(before).not.toContain("z".repeat(100));
+      expect(after).toMatch(/4,000 line breaks.*300 blank spaces.*z{9980}; made-up-tail/s);
+    }
+  });
+
+  it.each([
+    ["spaces", " ".repeat(300), "300 blank spaces"],
+    ["line breaks", "\n".repeat(40), "40 line breaks"],
+    ["line breaks with spaces between", " \n".repeat(40), "40 line breaks"],
+    ["blanks that are not spaces", "\u3164".repeat(300), "300 blank spaces"],
+  ])("names a long run of %s and keeps what follows beside it", (_kind, run, words) => {
+    for (const box of boxes(ask({ full: `git status${run}; made-up-tail` }))) {
+      expect(box).toContain(words);
+      expect(box).not.toContain(run);
+      expect(box).toContain("; made-up-tail");
+    }
+  });
+
+  it("leaves an ordinary command's own spacing alone", () => {
+    const full = "for f in a b; do\n    echo $f\n\n    ls\ndone";
+    for (const box of boxes(ask({ full }))) {
+      expect(box).toContain(full);
+      expect(box).not.toContain("data-blank-run");
+    }
+  });
+
+  it("draws a card saved before as it was", () => {
+    const subtitle = `git status${" ".repeat(300)}; made-up-tail`;
+    for (const box of boxes(ask({ subtitle }))) {
+      expect(box).toContain(subtitle);
+      expect(box).not.toContain("data-blank-run");
+    }
+  });
+
+  it("reads the short line aloud and says how much more is on screen", () => {
+    const full = `git status ${"--short ".repeat(70)}`;
+    const [long] = pendingApprovals([ask({ subtitle: full.slice(0, 200), full })]);
+    expect(spokenApprovalPrompt(long!, "Mochi")).toContain(`${full.length - 200} more characters are on screen`);
+    const [cut] = pendingApprovals([ask({ subtitle: full.slice(0, 200), full, fullHidden: 5_000 })]);
+    expect(spokenApprovalPrompt(cut!, "Mochi")).toContain(` ${full.length - 200} more characters are on screen`);
+    const [short] = pendingApprovals([ask({ full: "git status" })]);
+    expect(spokenApprovalPrompt(short!, "Mochi")).toBe("Mochi wants to Bash. git status. Should I allow it?");
+  });
+});
+
 describe("ApprovalCard routine proposals", () => {
   it("describes a chat-created routine as scheduling rather than a raw tool call", () => {
     const message: Message = {
@@ -45,6 +114,15 @@ describe("ApprovalCard routine proposals", () => {
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
     expect(markup).toContain("Wants to schedule a routine");
     expect(markup).toContain("Weekdays at 09:00");
+  });
+
+  it.each([["opened", 0], ["checks", 1], ["comment", 1]] as const)("says what this PC's own GitHub account starts in a card for %s", (event, lines) => {
+    const card = {
+      title: "Confirm routine", subtitle: "On the next matching event", options: ["Confirm", "Cancel"], requestId: "routine-request", tool: "schedule_routine",
+      routineRequest: { ...routineRequest, operation: { ...createRoutineOperation, routine: { ...createRoutineOperation.routine, schedule: { type: "github" as const, repo: "org/app", event } } } },
+    };
+    const markup = renderToStaticMarkup(createElement(ApprovalCard, { message: { id: "card", role: "bot", kind: "options", at: 1, card } }));
+    expect(markup.split("GitHub account don&#x27;t start it")).toHaveLength(lines + 1);
   });
 
   it("records the exact routine action after confirmation", () => {

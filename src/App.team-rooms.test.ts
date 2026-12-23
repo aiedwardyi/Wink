@@ -2,7 +2,7 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { showPane, showWorkers } from "@/lib/show-pane";
+import { closeShow, showPane, showWorkers } from "@/lib/show-pane";
 import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
 import * as paneTabs from "./components/PaneTabs";
@@ -175,6 +175,7 @@ const asked = (method: string, path: string) => calls.filter((call) => call.meth
 afterEach(async () => {
   vi.useRealTimers();
   if (root) await act(async () => root!.unmount());
+  closeShow();
   endSelectMode();
   host?.remove();
   root = null;
@@ -211,8 +212,8 @@ fragile("G3 a group lists a live helper launched in a member's chat", async () =
   expectBehavior("G3", [...groupList.querySelectorAll("li")].filter((item) => item.textContent?.includes("REVIEW")).length, 1, 0);
 });
 
-async function mountHost(messages: Message[] = [], hasMore = false) {
-  const groups = [{ ...teamRoom([], messages), memberIds: [nova.id], setupCompletedAt: 1, hasMore }];
+async function mountHost(messages: Message[] = [], hasMore = false, threadId?: string) {
+  const groups = [{ ...teamRoom([], messages), ...(threadId ? { threadId } : {}), memberIds: [nova.id], setupCompletedAt: 1, hasMore }];
   await boot({ groups, route: (call) => call.path === "/api/bots?messages=200" ? reply({ bots: [nova], groups }) : undefined });
   await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
   await act(async () => store.dispatch!({ type: "select", id: "g1" }));
@@ -246,7 +247,8 @@ it.each([160, 5000])("defers host approval scans until a pane reads the %i messa
 
   await act(async () => showWorkers(threadId));
   await act(async () => { await vi.dynamicImportSettled(); });
-  const jobs = () => [...document.querySelectorAll("[data-worker-list] [data-group-job]")].map(row => row.getAttribute("data-job-state"));
+  await click($("[data-pane-activity] > [role=tab]"));
+  const jobs = () => [...document.querySelectorAll("[data-activity-row]")].map(row => row.getAttribute("data-job-state"));
   expect(jobs()).toEqual(["waiting"]);
   expect(pastFirst()).toBe(size - 1);
   await click($("[data-pane-people] > [role=tab]"));
@@ -256,15 +258,19 @@ it.each([160, 5000])("defers host approval scans until a pane reads the %i messa
   expect(pastFirst()).toBe(size - 1);
   await patch(answered);
   expect(status()).toBe("working");
+  await click($("[data-pane-activity] > [role=tab]"));
   expect(jobs()).toEqual(["working"]);
+  await click($("[data-pane-people] > [role=tab]"));
+  const reopened = $("[data-people-list]")!;
   await patch(pending);
   await patch(pending);
   checks.mockClear();
   await sendFrame({ kind: "group", group: { id: "g1", busyBotId: nova.id, working: true } });
   expect(pastFirst()).toBe(0);
-  expect(status()).toBe("waiting");
+  expect(reopened.querySelector("[data-member=bot] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("waiting");
+  expect($("[data-people-list]")).toBe(reopened);
+  await click($("[data-pane-activity] > [role=tab]"));
   expect(jobs()).toEqual(["waiting"]);
-  expect($("[data-people-list]")).toBe(list);
 });
 
 it("keeps the current host question through a late cancellation, stale page and duplicate frames", async () => {
@@ -276,7 +282,7 @@ it("keeps the current host question through a late cancellation, stale page and 
   const card = { askUser: true as const, title: "Question", subtitle: "Confirm?", options: ["Yes", "No"] };
   const question: Message = { id: "question", role: "bot", kind: "options", at: ask.at + 2, from, card };
   const cancel: Message = { ...answer, id: "stop", at: ask.at + 3, roomEntryId: "e-stop", turnLineId: old.id, askEnd: "cancelled", text: "Stopped" };
-  const threadId = await mountHost([ask, answer, question], true);
+  const threadId = await mountHost([ask, answer, question], true, "host-question-thread");
   await sendFrame({ kind: "message", threadId, message: cancel });
   const page = (message: Message) => act(async () => store.dispatch!({ type: "olderMessages", threadId, before: ask.id, messages: [message], hasMore: false }));
   const ids = () => store.groups.find(group => group.threadId === threadId)?.messages.map(message => message.id);
@@ -296,10 +302,13 @@ it("keeps the current host question through a late cancellation, stale page and 
   expect(waiting()).not.toBeNull();
   expect($("[data-people-list]")).toBe(list);
 
-  await act(async () => showWorkers(threadId));
-  const rows = () => [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")].map(row => [row.dataset.groupJob, row.dataset.jobState]);
-  const current = [`current:${nova.id}`, "waiting"];
-  expect(rows()).toEqual([current]);
+  await click($("[data-pane-activity] > [role=tab]"));
+  const activeRows = () => [...document.querySelectorAll<HTMLElement>("[data-activity-row]")]
+    .filter(row => !["done", "failed", "cancelled"].includes(row.dataset.jobState ?? ""))
+    .map(row => [row.dataset.activityRow, row.dataset.jobState]);
+  const helperRows = () => [...document.querySelectorAll<HTMLElement>("[data-people-list] [data-group-job]")].map(row => [row.dataset.groupJob, row.dataset.jobState]);
+  const current = ["reply", "waiting"];
+  expect(activeRows()).toEqual([current]);
   await page(line("stale", author, "Late page"));
   expect(ids()).toEqual(["old", "current", "reply", "question", "stop"]);
   const stale = { id: "task", botId: nova.id, pc: "Home", state: "working", at: 10 };
@@ -307,13 +316,18 @@ it("keeps the current host question through a late cancellation, stale page and 
   const frame = { kind: "group", group: { id: "g1", helpers: [done, stale, done] } };
   await sendFrame(frame);
   await sendFrame(frame);
-  expect(rows()).toEqual([current, ["helper:task", "done"]]);
+  expect(activeRows()).toEqual([current]);
+  await act(async () => showWorkers(threadId));
+  // Finished helpers leave Members, and a replayed older working receipt cannot reopen them.
+  expect(helperRows()).toEqual([]);
   await update(true);
-  expect(rows()).toEqual([["helper:task", "done"]]);
+  expect(helperRows()).toEqual([]);
+  await click($("[data-pane-activity] > [role=tab]"));
+  expect(activeRows()).toEqual([]);
 });
 
 describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
-  it.each(["Workers", "People"])("reads history on the Workers schedule with %s visible", async (tab) => {
+  it("leaves activity history unread with Members visible", async () => {
     const history = vi.spyOn(groupJobs, side === "group" ? "hostJobLines" : "joinedJobLines");
     const roster = vi.spyOn(workerRows, "buildPeopleRoster");
     const source = vi.spyOn(workerRows, "useSharedWorkers");
@@ -338,11 +352,7 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
     await found(() => $("[data-mid=msg-159]"));
     const key = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true }));
     await act(async () => { key(); });
-    await found(() => $("[data-worker-list]"));
-    if (tab === "People") {
-      await click($("[data-pane-people] > [role=tab]"));
-      await found(() => $("[data-people-list]"));
-    }
+    await found(() => $("[data-people-list]"));
 
     const counts = () => [history.mock.calls.length, history.mock.calls.reduce((sum, [rows]) => sum + rows.length, 0)];
     const initialSource = source.mock.results.at(-1)?.value;
@@ -371,10 +381,8 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
         await found(() => $(`[data-mid=${note.id}]`));
       }
     }
-    expect({ packets, notes: counts() }).toEqual(side === "group"
-      ? { packets: [8, 1280], notes: [8, 1316] }
-      : { packets: [0, 0], notes: [8, 1316] });
-    if (side === "joined") expect({ publications, ...renders }).toEqual({ publications: 0, workers: 8, tabs: 8 });
+    expect({ packets, notes: counts() }).toEqual({ packets: [0, 0], notes: [0, 0] });
+    if (side === "joined") expect({ publications, ...renders }).toEqual({ publications: 0, workers: 0, tabs: 8 });
     expect(roster).not.toHaveBeenCalled();
     expect(renderPeople).not.toHaveBeenCalled();
   });
@@ -401,8 +409,7 @@ it.each(["host", "joined"])("keeps open %s People in sync with Workers across du
   await import("./components/ShowPane");
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })));
   await click($("[data-pane-people] > [role=tab]"));
-  const people = $("[data-people-list]")!;
-  const workers = $("[data-worker-list]")!;
+  let people = $("[data-people-list]")!;
 
   async function frame(ids: string[], changed: boolean) {
     renderPeople.mockClear();
@@ -411,9 +418,6 @@ it.each(["host", "joined"])("keeps open %s People in sync with Workers across du
     else await joinedFrame("r9");
 
     expect($("[data-people-list]")).toBe(people);
-    expect($("[data-worker-list]")).toBe(workers);
-    const live = [...workers.querySelectorAll("[data-group-job]")].map(row => [row.getAttribute("data-group-job"), row.getAttribute("data-job-state")]);
-    expect(live).toEqual([...new Set(ids)].map(id => [`live:${id}`, "working"]));
     const labels = [...people.querySelectorAll("[data-member=bot]")].map(row => [
       row.querySelector(".font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent,
     ]);
@@ -424,7 +428,17 @@ it.each(["host", "joined"])("keeps open %s People in sync with Workers across du
   await frame(["one", "one"], true);
   await frame(["one", "two"], true);
   await frame(["one", "two"], false);
-  await frame(["two", "one"], false);
+  await click($("[data-pane-activity] > [role=tab]"));
+  expect([...document.querySelectorAll("[data-activity-row]")].map(row => [row.getAttribute("data-activity-row"), row.getAttribute("data-job-state")]))
+    .toEqual([["live:one", "working"], ["live:two", "working"]]);
+  await click($("[data-pane-people] > [role=tab]"));
+  people = $("[data-people-list]")!;
+  renderPeople.mockClear();
+  working = ["two", "one"].map(id => ({ id, since: 1 }));
+  if (side === "host") await sendFrame({ kind: "group", group: { id: "g1", room: { ...room, working } } });
+  else await joinedFrame("r9");
+  expect($("[data-people-list]")).toBe(people);
+  expect(renderPeople).not.toHaveBeenCalled();
   await frame(["one", "two", "one"], false);
   await frame(["two", "two"], true);
   await frame(["two"], false);
@@ -501,41 +515,41 @@ it("shows unreachable bots in joined People and keeps their status current while
   } });
   await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
   await click(await found(() => $("main [data-show-pane-button]")));
-  const activeJob = await found(() => $('[data-group-job="live:captain"] [data-worker-state="working"]'));
-  expect(activeJob.textContent).toBe("Working");
+  await click(await found(() => $("[data-pane-activity] > [role=tab]")));
+  expect($('[data-activity-row="live:captain"]')?.textContent).toContain("Captain is working");
 
   link = "offline";
   await joinedFrame("r9");
   await vi.waitFor(() => expect($("main [role=status]")?.textContent).toBe("Unavailable. Ada is offline."));
   await click(await found(() => $("[data-pane-people] > [role=tab]")));
-  const list = await found(() => $("[data-people-list]"));
-  const statuses = () => [...list.querySelectorAll("[data-member=bot]")].map(row => {
+  const statuses = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => {
     const status = row.querySelector("[data-worker-state]");
     return [row.querySelector(".font-medium")?.textContent, status?.getAttribute("data-worker-state"), status?.textContent];
   });
-  const offline = [["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"], ["Local", "working", "Working"]];
+  const offline = [["Local", "working", "Working"], ["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"]];
   expect(statuses()).toEqual(offline);
 
   link = "live";
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual(["Captain", "Scout", "Local"].map(name => [name, "working", "Working"])));
+  await vi.waitFor(() => expect(statuses()).toEqual(["Local", "Captain", "Scout"].map(name => [name, "working", "Working"])));
 
   waiting = ["captain"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "waiting", "Needs someone"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "waiting", "Needs someone"]));
   waiting = [];
   active = false;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "ended", "Idle"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "ended", "Idle"]));
   active = true;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "working", "Working"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "working", "Working"]));
 
   online = ["p-mina"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual([["Captain", "working", "Working"], offline[1], ["Local", "working", "Working"]]));
-  const worker = $('[data-group-job="live:scout"] [data-worker-state="failed"]');
-  expect(worker?.textContent).toBe(offline[1]?.[2]);
+  await vi.waitFor(() => expect(statuses()).toEqual([["Local", "working", "Working"], ["Captain", "working", "Working"], offline[2]]));
+  await click($("[data-pane-activity] > [role=tab]"));
+  expect($('[data-activity-row="live:scout"]')?.textContent).toContain("Scout is offline");
+  await click($("[data-pane-people] > [role=tab]"));
 
   link = "offline";
   await joinedFrame("r9");
@@ -573,7 +587,7 @@ describe.each(["host", "joined"] as const)("Team room message menu on %s", (side
     await openRoom();
     for (const id of ["original", "own"]) {
       await menu(id);
-      expect([...document.querySelectorAll("[data-message-menu] [role=menuitem]:not([data-menu-expand])")].map((el) => el.textContent)).toEqual([...(side === "host" ? ["Pin as notice"] : []), "Reply", "Take notes home", "Copy"]);
+      expect([...document.querySelectorAll("[data-message-menu] [role=menuitem]:not([data-menu-expand])")].map((el) => el.textContent)).toEqual([...(side === "host" ? ["Pin as notice"] : []), "Reply", "Copy"]);
       await click($("[data-menu-copy]"));
     }
     expect(writeText.mock.calls).toEqual([["PR #1304 머지했어요"], ["Ready"]]);
@@ -599,10 +613,9 @@ describe.each(["host", "joined"] as const)("Team room message menu on %s", (side
   it("jumps to a loaded original and Escape closes the menu but keeps the quote", async () => {
     await openRoom();
     const original = $("[data-mid=original]")!;
-    const scrollIntoView = vi.fn();
-    Object.assign(original, { scrollIntoView });
     await click($('[data-mid=quoted] button[title="Jump to original message"]'));
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    expect(original.parentElement!.hasAttribute("data-landing")).toBe(true);
+    expect(document.activeElement).toBe(original);
     await menu();
     await click($("[data-menu-reply]"));
     await menu("own");
@@ -625,7 +638,7 @@ describe.each(["host", "joined"] as const)("Team room message menu on %s", (side
     await act(async () => vi.advanceTimersByTime(499));
     expect($("[data-message-menu]")).toBeNull();
     await act(async () => vi.advanceTimersByTime(1));
-    expect([...document.querySelectorAll("[data-message-menu] [role=menuitem]:not([data-menu-expand])")].map((el) => el.textContent)).toEqual([...(side === "host" ? ["공지로 등록"] : []), "답장", "내 노트로 가져가기", "복사", "텍스트 선택"]);
+    expect([...document.querySelectorAll("[data-message-menu] [role=menuitem]:not([data-menu-expand])")].map((el) => el.textContent)).toEqual([...(side === "host" ? ["공지로 등록"] : []), "답장", "복사", "텍스트 선택"]);
     await act(async () => { window.dispatchEvent(new Event("orbit:close-message-menu")); });
     expect($("[data-message-menu]")).toBeNull();
     await act(async () => { row.dispatchEvent(event); vi.advanceTimersByTime(500); });
@@ -657,12 +670,15 @@ describe("Team rooms for the host", () => {
     expect($("[data-joined-room-row]")?.textContent).toContain(owner ? "You: Sent from Work" : "Edward: Sent from Work");
     await type($("main textarea"), "@Ed");
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent?.trim())).toEqual(["EdwardPerson"]);
-    const details = await openDetails();
-    const people = [...details.querySelectorAll('[data-room-details-section="people"] li')].filter((row) => !row.querySelector("[data-group-invite]"));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    const list = await found(() => $("[data-people-list]"));
+    const people = [...list.querySelectorAll('[data-member="person"]')];
     expect(people).toHaveLength(2);
-    expect(details.querySelector('[data-room-details-section="people"] [data-group-invite]') !== null).toBe(owner);
-    expect(people[0]?.textContent).toContain("Edward");
-    expect(people[0]?.firstElementChild?.textContent).toBe("E");
+    expect(list.querySelector("[data-group-invite]") !== null).toBe(owner);
+    const edward = people.find((row) => row.textContent?.includes("Edward"))!;
+    expect(edward).toBeTruthy();
+    expect(edward.firstElementChild?.firstElementChild?.textContent).toBe("E");
   });
 
   it("reads joined lines only on an active room and clears the row on every client frame", async () => {
@@ -784,14 +800,14 @@ describe("Team rooms for the host", () => {
     expect($('aside [data-room-picture] img')).not.toBeNull();
   });
 
-  it("keeps the room picture, bell, side pane and notice after a bot joins", async () => {
+  it("keeps the room picture, side pane and notice after a bot joins", async () => {
     const original = line("original", { kind: "person", id: "p-mina", name: "Mina Park" }, "Standup at 10");
     const room = { ...teamRoom([], [original]), memberIds: ["nova"], picture: "P".repeat(24), notice: { entryId: "e-original", by: "host", at: 1, text: "Standup at 10" } };
     await boot({ groups: [room], route: (call) => call.method === "PATCH" ? reply({ group: room }) : undefined });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     const main = await found(() => $("main [data-room-notice]")?.closest("main"));
     expect(main.querySelector("[data-room-title] [data-room-picture] img")).not.toBeNull();
-    expect(button("Turn off alerts for this group")).toBeTruthy();
+    expect(button("Turn off alerts for this group")).toBeUndefined();
     expect(button("Side pane")).toBeTruthy();
     await act(async () => { main.querySelector("[data-mid=original] [data-orbit-message-content]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })); });
     await click(button("Unpin notice"));
@@ -818,9 +834,9 @@ describe("Team rooms for the host", () => {
     expect($('[data-team-room="host"]')).not.toBeNull();
     const main = $('[data-team-room="host"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
-    expect(main.querySelector("[data-team-room-transcript]")).not.toBeNull();
+    expect(main.querySelector("[data-room-transcript]")).toBeNull();
     const labels = [...main.querySelectorAll("button")].map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
+    expect(labels).toEqual(["Design team, Open group details", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Find in conversation|approve|hold|level/i);
   });
 
@@ -863,30 +879,30 @@ describe("Team rooms for the host", () => {
       },
     });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-    const dialog = (await openDetails()).querySelector<HTMLElement>('[data-room-details-section="people"]')!;
-    expect(dialog.querySelector("input, textarea")).toBeNull();
+    const dialog = await openDetails();
+    expect(dialog.querySelector('input:not([type="file"])')).toBeNull();
     expect(button("Invite")).toBeUndefined();
     await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(CODE));
     expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1);
     expect(dialog.textContent).toContain("Anyone with this code can join and read this chat, plus up to 200 messages from before it was shared.");
-    expect(dialog.textContent).toContain("No one yet.");
     await click(button("Copy"));
     expect(writeText).toHaveBeenCalledWith(CODE);
     expect($("[data-team-room-code]")!.textContent).toContain("Copied");
 
     people = [{ id: "p1", name: "Mina" }, { id: "p2", name: "Joon" }];
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g1", room: { name: "Design team", people, joins: [] } } }));
-    await vi.waitFor(() => expect(button("Remove Joon")).toBeTruthy());
-    expect(document.querySelectorAll("[data-team-room-code]")).toHaveLength(1);
-    expect($("[data-team-room-code]")!.textContent).toContain(CODE);
-    await click(button("Remove Mina"));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    await vi.waitFor(() => expect(button("More actions for Joon")).toBeTruthy());
+    await click(button("More actions for Mina"));
+    await click(await found(() => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')));
     await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-labelledby] button')].find((candidate) => candidate.textContent === "Remove")!);
     expect(asked("DELETE", "/api/rooms/r1/people/p1")).toHaveLength(1);
-    await vi.waitFor(() => expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(2));
-    expect(button("Remove Mina")).toBeUndefined();
-    expect(button("Remove Joon")).toBeTruthy();
-    expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(2);
-    expect($("[data-team-room-code]")!.textContent).toContain(code);
+    expect(button("More actions for Mina")).toBeUndefined();
+    expect(button("More actions for Joon")).toBeTruthy();
+    await click(button("Design team, Open group details")!);
+    await found(() => $("aside[data-room-details]"));
+    await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(code));
     await click(button("Copy"));
     expect(writeText).toHaveBeenLastCalledWith(code);
   });
@@ -897,11 +913,13 @@ describe("Team rooms for the host", () => {
       route: (call) => (call.method === "DELETE" ? reply({ error: "room store is busy" }, 500) : undefined),
     });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-    await openDetails();
-    await click(await found(() => button("Remove Mina")));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    await click(await found(() => button("More actions for Mina")));
+    await click(await found(() => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')));
     await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-labelledby] button')].find((candidate) => candidate.textContent === "Remove")!);
-    await vi.waitFor(() => expect($('[data-room-details] [role="alert"]')?.textContent).toBe("Wink couldn't finish that. Try again."));
-    expect(button("Remove Mina")).toBeTruthy();
+    await vi.waitFor(() => expect($('[data-people-list] [role="alert"]')?.textContent).toBe("Wink couldn't finish that. Try again."));
+    expect(button("More actions for Mina")).toBeTruthy();
   });
 
   it("offers to turn on Phone Access in one line, only once Invite is tapped", async () => {
@@ -1174,10 +1192,10 @@ describe("Team rooms for a teammate", () => {
     await vi.waitFor(() => expect(asked("POST", "/api/joined/rooms/r9/send")).toHaveLength(1));
     expect([...main().querySelectorAll("[data-team-room-line]")].map((row) => row.getAttribute("data-team-room-line"))).toEqual(["theirs", "mine"]);
     expect(main().querySelector("img")!.getAttribute("src")).toBe(`/api/joined/rooms/r9/files/${"F".repeat(24)}/preview`);
-    const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     await act(async () => main().querySelector<HTMLButtonElement>("[data-room-file]")!.click());
-    expect((saved.mock.contexts as HTMLAnchorElement[]).map((link) => link.getAttribute("href"))).toEqual([`/api/joined/rooms/r9/files/${"G".repeat(24)}`]);
-    saved.mockRestore();
+    await vi.waitFor(() => expect($(".show-frame-name")?.textContent).toBe("notes.pdf"));
+    await click($('button[aria-label="Close notes.pdf"]'));
+    await vi.waitFor(() => expect($(".show-frame-name")).toBeNull());
 
     view = joinedView("joined", "offline");
     await joinedFrame("r9");
@@ -1190,7 +1208,7 @@ describe("Team rooms for a teammate", () => {
     view = joinedView("removed", null);
     await joinedFrame("r9");
     await vi.waitFor(() => expect(phase()).toBe("removed"));
-    expect(status()).toBe("You were removed from this group.");
+    expect(status()).toBe("You're no longer in this group.");
     expect(button("Leave")).toBeUndefined();
 
     view = joinedView("joined", "live");
@@ -1220,15 +1238,20 @@ describe("Team rooms for a teammate", () => {
     const main = $('[data-team-room="joined"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     const labels = [...main.querySelectorAll("button")].filter((each) => !each.closest("[data-mid]")).map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
+    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Settings|Manage members|Find in conversation|approve|model/i);
     const details = await openDetails();
-    expect(details.textContent).toContain("Edward");
-    expect(details.textContent).toContain("You");
     expect(details.textContent).not.toMatch(/Nova|Invite|New bot/);
     expect(button("Remove")).toBeUndefined();
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    const list = await found(() => $("[data-people-list]"));
+    expect(list.textContent).toContain("Edward");
+    expect(list.textContent).toContain("You");
+    expect(list.textContent).not.toMatch(/Nova|Invite|New bot/);
+    expect(button("Remove")).toBeUndefined();
     await click(button("Change your name"));
-    const input = $<HTMLInputElement>("aside[data-room-details] input")!;
+    const input = $<HTMLInputElement>("[data-people-list] input")!;
     expect(document.activeElement).toBe(input);
     await joinedFrame("r9");
     expect(document.activeElement).toBe(input);
@@ -1249,23 +1272,99 @@ describe("Team rooms for a teammate", () => {
   });
 });
 
-describe("Group Workers tab", () => {
+describe("Group Activity tab", () => {
   const minute = Date.UTC(2026, 10, 11, 9, 0);
   const ben = { kind: "person" as const, id: "p-ben", name: "Ben" };
   const mochi = { id: "mochi", name: "Mochi", color: "pink", owner: "p-ben" };
 
-  async function openWorkers() {
-    // the sidebar folds for the pane, and happy-dom reports a canceled fold as unhandled
+  const rows = () => [...document.querySelectorAll<HTMLElement>("[data-activity-row]")];
+  const targets = () => rows().map((row) => row.dataset.target);
+  const tab = () => $("[data-pane-activity] > [role=tab]");
+  async function openActivity() {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
-    await click(await found(() => $("main [data-show-pane-button]")));
-    // ShowPane loads lazily on its first open
-    await vi.waitFor(() => expect($("[data-group-jobs] [data-group-job]")).not.toBeNull(), { timeout: 5_000 });
-    return [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
+    await click($("main [data-show-pane-button]"));
+    await found(tab);
+    expect($("[data-worker-list] li")).toBeNull();
+    expect(tab()?.textContent).toMatch(/^(Activity|활동)$/);
+    await click(tab());
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    return rows();
   }
 
-  const jobStates = () => [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")].map(row =>
-    [row.dataset.groupJob, row.dataset.jobState, row.dataset.jobTarget]);
+  const openWorkers = async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
+    if (!$("[data-side-panel]")) await click($("main [data-show-pane-button]"));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const membersTab = $("[data-pane-people] > [role=tab]");
+    if (membersTab && !$("[data-people-list]")) await click(membersTab);
+    await found(() => $("[data-people-list]"));
+    return [...document.querySelectorAll<HTMLElement>("[data-people-list] [data-group-job]")];
+  };
+
+  it("opens a group without helpers directly on Activity", async () => {
+    const group = { ...teamRoom(), id: "studio", threadId: "studio-chat", memberIds: [nova.id], setupCompletedAt: 1 };
+    await boot({ groups: [group] });
+    await act(async () => store.dispatch!({ type: "select", id: group.id }));
+    const workers = vi.spyOn(workerRows, "WorkerPage");
+    await click($("main [data-show-pane-button]"));
+    await found(tab);
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    expect(workers.mock.calls.every(([props]) => props.kept)).toBe(true);
+  });
+
+  it("keeps an Activity pick through close and chat switches without a Workers flash or a saved pick", async () => {
+    const helper: Message = { id: "h", role: "bot", kind: "launch", at: minute, text: "Launched Review\nLabel: Review\nSession: 33333333-0000-4000-8000-000000000003" };
+    const group = { ...teamRoom([], [helper]), id: "review", threadId: "review-chat", memberIds: [nova.id], setupCompletedAt: 1 };
+    await boot({ groups: [group] });
+    const select = (id: string) => act(async () => store.dispatch!({ type: "select", id }));
+    await select(group.id);
+    const toggle = () => click($("main [data-show-pane-button]"));
+    await toggle();
+    await found(tab);
+    expect($("[data-people-list] [data-member-worker]")?.textContent).toContain("Review");
+    await click(tab());
+    const workers = vi.spyOn(workerRows, "WorkerPage");
+    await toggle();
+    await toggle();
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    await select(nova.id);
+    expect(tab()).toBeNull();
+    await select(group.id);
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    expect(workers.mock.calls.filter(([props]) => props.source?.jobs)).toEqual([]);
+    for (const key of ["omb-pane-tabs", "omb-pane-tab"]) expect(localStorage.getItem(key) ?? "").not.toContain("activity");
+    await click($("[data-pane-people] > [role=tab]"));
+    await toggle();
+    await toggle();
+    expect(tab()?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("points each simultaneous reply at the shared question even after an earlier interrupted turn", async () => {
+    const bots = ["Nova", "Sage", "Rin"].map(name => ({ ...nova, name, id: name.toLowerCase(), threadId: name + "-thread" }));
+    const messages: Message[] = [
+      line("old", ben, "@Nova check a file"),
+      { id: "read", role: "bot", kind: "activity", from: { botId: "nova", name: "Nova", color: "blue" }, at: minute + 1, tool: { name: "Read", ok: true }, turnLineId: "old" },
+      { ...line("question", ben, "@Nova @Sage @Rin which cover is best?"), at: minute + 2 },
+    ];
+    const group = { ...teamRoom([ben], messages), memberIds: bots.map(bot => bot.id), busyBotId: "nova",
+      replying: bots.map(bot => ({ id: bot.id, since: minute + 3, slot: "room-reply-" + bot.id })) };
+    await boot({ groups: [group], route: call => call.path === "/api/bots?messages=200" ? reply({ bots, groups: [group] }) : undefined });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: group.id }));
+    const replies = await openActivity();
+    expect(targets()).toEqual(["question", "question", "question"]);
+    for (const [index, row] of replies.entries()) {
+      expect(row.textContent).toContain(bots[index]!.name + " is working for Ben");
+      await click(row);
+      expect($("[data-mid=question]")?.lastElementChild?.classList.contains("ring-2")).toBe(true);
+    }
+  });
+
+  const jobStates = () => [...document.querySelectorAll<HTMLElement>("[data-activity-row]")]
+    .filter(row => !["done", "failed", "cancelled"].includes(row.dataset.jobState ?? ""))
+    .map(row => [row.dataset.activityRow, row.dataset.jobState, row.dataset.target]);
 
   async function joinedWorkers() {
     const id = "joined-offline";
@@ -1299,16 +1398,15 @@ describe("Group Workers tab", () => {
     } });
     await act(async () => store.dispatch!({ type: "select", id: `joined:${id}` }));
     await found(() => $("[data-mid=answer]"));
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
-    await act(async () => { await vi.dynamicImportSettled(); });
-    expect($("[data-worker-list]")).toBeTruthy();
+    await openActivity();
+    expect($("[data-activity-list]")).toBeTruthy();
     return { id, me, bot, state, client, frame, status, link, ask, answer, rejoin: (person = me) => { sync = follow(person); } };
   }
 
   it("keeps disconnected group questions unreachable until a complete status arrives", async () => {
     const { id, bot, status, link, frame, answer, client } = await joinedWorkers();
-    const waiting = [["ask:review", "waiting", "ask"]];
-    const lost = [["ask:review", "unreachable", "ask"]];
+    const waiting = [["answer", "waiting", "answer"]];
+    const lost = [["answer", "unreachable", "answer"]];
     expect(jobStates()).toEqual(waiting);
     await link("offline");
     expect(jobStates()).toEqual(lost);
@@ -1344,7 +1442,7 @@ describe("Group Workers tab", () => {
     const { id, bot, status, link, frame, ask, answer, client } = await joinedWorkers();
     await link("offline");
     await link("live");
-    expect(jobStates()).toEqual([["ask:review", "unreachable", "ask"]]);
+    expect(jobStates()).toEqual([["answer", "unreachable", "answer"]]);
     await frame({ kind: "entry", entry: { ...ask, seq: 3, id: "more" } });
     await frame({ kind: "entry", entry: { ...answer, seq: 4, id: "done", turnRootId: "more" } });
     await joinedFrame(id);
@@ -1448,7 +1546,7 @@ describe("Group Workers tab", () => {
     await boot({ groups: [group], route: call => call.path === "/api/bots?messages=200" ? reply({ bots: [nova], groups: [group] }) : undefined });
     await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
     await act(async () => store.dispatch!({ type: "select", id: group.id }));
-    await openWorkers();
+    await openActivity();
     const active = [["live:peer", "working", undefined]];
     const lost = [["live:peer", "unreachable", undefined]];
     expect(jobStates()).toEqual(active);
@@ -1484,75 +1582,113 @@ describe("Group Workers tab", () => {
     expect(jobStates()).toEqual([]);
   });
 
-  const shown = (rows: HTMLElement[]) => rows.map((row) => [row.querySelector("span span")!.textContent, row.querySelector("[data-job-meta]")!.textContent!.replace(/ · \d+(m \d+)?s$/, ""), row.querySelector("[data-worker-state]")!.textContent]);
-
   async function jumpsTo(row: HTMLElement, id: string) {
-    const seen = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     await click(row);
-    expect((seen.mock.contexts as HTMLElement[]).map((el) => el.dataset.mid)).toContain(id);
-    seen.mockRestore();
+    expect(document.activeElement).toBe($(`[data-mid="${id}"]`));
+    expect($(`[data-mid="${id}"]`)?.classList.contains("ring-2")).toBe(true);
+    expect(row.getAttribute("aria-current")).toBe("true");
   }
 
-  describe("lists the workers on now, like a 1:1 chat", () => {
-    const jj = { kind: "person" as const, id: "p-jj", name: "JJ" };
-    const asks = (from: number, to: number): Message[] => Array.from({ length: to - from + 1 }, (_, i) => from + i).flatMap((n) => [
-      { ...line(`a${n}`, jj, `@Nova task ${n}`), at: minute + n * 60_000 },
-      { id: `r${n}`, role: "bot", kind: "text", text: `Done ${n}`, at: minute + n * 60_000 + 30_000, from: { botId: "nova", name: "Nova", color: "blue" }, replyToId: `a${n}`, roomEntryId: `e-r${n}` },
-    ]);
-    const crew = (messages: Message[]): Group => ({ ...teamRoom([{ id: "p-jj", name: "JJ" }], messages), memberIds: ["nova"], busyBotId: "nova", hasMore: true });
-    const rows = () => [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
+  describe.each(["local", "host", "joined"] as const)("%s activity", (side) => {
+    const novaBot = { kind: "bot" as const, id: "nova", name: "Nova" };
+    const bot = side === "local" ? novaBot : { kind: "bot" as const, ...mochi };
+    const turn = (n: number): Message[] => [
+      { ...line(`a${n}`, ben, `@${bot.name} task ${n}`), at: minute + n * 60_000 },
+      { id: `r${n}`, role: "bot", kind: "text", text: `@Ben **Report** ${n}`, at: minute + n * 60_000 + 30_000,
+        ...(side === "local" ? { from: { botId: bot.id, name: bot.name, color: "blue" as const } } : { author: bot }),
+        replyToId: `a${n}`, roomEntryId: `e-r${n}` },
+    ];
+    const older = Array.from({ length: 10 }, (_, i) => i).flatMap(turn);
+    const recent = [...[10, 11, 12].flatMap(turn), { ...line("quote", ben, "Thanks"), at: minute + 13 * 60_000, replyToId: "r10" }];
+    const view = { ...joinedView("joined", "live"), state: { roomName: "Design team", host: "Ada", people: [ben], teamBots: [mochi] } };
+    const first = ["r12", "r11", "r10"];
+    const all = [...first, ...Array.from({ length: 10 }, (_, i) => `r${9 - i}`)];
+    const open = async () => {
+      let live = recent;
+      const group: Group = { ...teamRoom([ben], recent), memberIds: side === "local" ? ["nova"] : [], hasMore: true, room: { name: "Design team", people: [ben], joins: [], teamBots: [mochi] } };
+      const groups = side === "joined" ? [] : [group];
+      await boot({ groups, route: ({ path }) => {
+        if (path === "/api/bots?messages=200") return reply({ bots: [nova], groups });
+        if (path === "/api/joined/rooms") return reply({ rooms: [view] });
+        if (path === "/api/joined/rooms/r9/older") return reply({ more: true });
+        if (path.startsWith("/api/joined/rooms/r9")) {
+          const expanded = path.includes("?limit=");
+          const feed = expanded ? [...older, ...live] : live;
+          return reply({ room: { ...view, entries: feed.map((row, i) => ({ ...row, seq: i + (expanded ? 1 : 21) })), hasMore: !expanded } });
+        }
+        if (path.includes("before=a10")) return reply({ messages: older, hasMore: false });
+        if (path.includes("around=r9")) return reply({ messages: [...older, ...live], hasMore: false });
+        return undefined;
+      } });
+      await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+      await act(async () => store.dispatch!({ type: "select", id: side === "joined" ? "joined:r9" : "g1" }));
+      await found(() => $("[data-mid=quote]"));
+      await openActivity();
+      expect(targets()).toEqual(first);
+      expect(rows()[0]!.textContent).toContain(`${bot.name} answered Ben`);
+      expect(rows()[0]!.textContent).toContain("Report 12");
+      expect(rows()[0]!.textContent).not.toMatch(/@|\*|PC|Done/);
+      return async () => {
+        live = [...live, ...turn(14)];
+        if (side === "joined") await joinedFrame("r9");
+        else for (const message of turn(14)) await sendFrame({ kind: "message", threadId: group.threadId, message });
+      };
+    };
 
-    it("shows shared Home rounds without exposing a private pane or a nonmember job", async () => {
-      const group = crew(asks(10, 12));
-      group.helpers = [
-        { id: "one", botId: "nova", pc: "Home", state: "done", at: minute },
-        { id: "two", botId: "nova", pc: "Home", state: "queued", at: minute + 1, after: "one" },
-        { id: "private", botId: "unrelated", pc: "Away", state: "working", at: minute },
-      ];
-      await boot({ groups: [group] });
-      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
-      const shared = (await openWorkers()).filter(row => row.dataset.groupJob?.startsWith("helper:"));
-      expect(shared.map(row => [row.dataset.groupJob, row.dataset.jobState])).toEqual([["helper:two", "queued"], ["helper:one", "done"]]);
-      for (const row of shared) {
-        expect(row.textContent).toContain("Nova");
-        expect(row.textContent).toContain("Home");
-        expect(row.querySelector("time")).not.toBeNull();
-        expect(row.closest("button")).toBeNull();
-        expect(row.textContent).not.toContain("No answer posted");
-      }
+    it.each(["row", "quote"])("keeps its three rows through a %s click, transcript paging and a margin press", async (source) => {
+      const arrive = await open();
+      await click(source === "row" ? rows()[2] : $('[data-mid=quote] button[title="Jump to original message"]'));
+      if (side === "local") expect($("[data-mid=r10]")?.lastElementChild?.classList.contains("ring-2")).toBe(true);
+      else expect(document.activeElement).toBe($("[data-mid=r10]"));
+      expect(targets()).toEqual(first);
+      const chat = $("[data-orbit-transcript]")!;
+      if (side === "joined") await act(async () => { chat.dispatchEvent(new Event("scroll")); });
+      else await act(async () => store.dispatch!({ type: "olderMessages", threadId: "g1-thread", before: "a10", messages: older, hasMore: false }));
+      expect($("[data-mid=r9]")).not.toBeNull();
+      await click(chat);
+      await act(async () => { chat.dispatchEvent(new WheelEvent("wheel", { deltaY: -50, bubbles: true })); });
+      expect(targets()).toEqual(first);
+      await arrive();
+      expect(targets()).toEqual(["r14", ...first]);
     });
 
-    it("never lists a finished ask as a worker", async () => {
-      await boot({ groups: [crew(asks(10, 12))] });
-      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
-      expect(shown(await openWorkers())).toEqual([["Nova", "On your PC", "Working"]]);
-    });
-
-    it("adds no rows when older asks page in, as a jump to the top of a short tail does", async () => {
-      await boot({ groups: [crew(asks(10, 12))] });
-      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
-      const before = shown(await openWorkers());
-      await act(async () => store.dispatch!({ type: "olderMessages", threadId: "g1-thread", before: "a10", messages: asks(0, 9), hasMore: false }));
-      await vi.waitFor(() => expect($("[data-mid=r9]")).not.toBeNull());
-      expect(shown(rows())).toEqual(before);
-    });
-
-    it("tells an idle group no bot is working now, not that none ever worked", async () => {
-      await boot({ groups: [{ ...crew(asks(10, 12)), busyBotId: undefined }] });
-      await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-      await vi.waitFor(() => expect($("[data-mid=r12]")).not.toBeNull());
-      const matchMedia = window.matchMedia.bind(window);
-      vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
-      await click(await found(() => $("main [data-show-pane-button]")));
-      await vi.waitFor(() => expect($("[data-side-panel]")?.textContent).toContain("No bots working in Design team right now."), { timeout: 5_000 });
-      expect($("[data-group-jobs] [data-group-job]")).toBeNull();
+    it("pages at its own end independently and lands on an answer outside the chat", async () => {
+      await open();
+      const list = $("[data-activity-list]")!;
+      Object.defineProperties(list, { scrollHeight: { value: 360 }, clientHeight: { value: 240 } });
+      list.scrollTop = 120;
+      await act(async () => { list.dispatchEvent(new Event("scroll")); });
+      expect(targets()).toEqual(all);
+      expect($("[data-mid=r9]")).toBeNull();
+      await click(rows()[3]);
+      expect(rows()[3]!.getAttribute("aria-current")).toBe("true");
+      expect(targets()).toEqual(all);
+      if (side === "local") expect($("[data-mid=r9]")?.lastElementChild?.classList.contains("ring-2")).toBe(true);
+      else expect(document.activeElement).toBe($("[data-mid=r9]"));
     });
   });
 
-  it("keeps the last confirmed Home finish and marks a disconnected job unknown on a joined PC", async () => {
+  it("shows shared Home rounds without exposing a private pane or a nonmember job", async () => {
+    const group: Group = {
+      ...teamRoom([ben], []), memberIds: ["nova"], busyBotId: "nova",
+      helpers: [
+        { id: "one", botId: "nova", pc: "Home", state: "done", at: minute },
+        { id: "two", botId: "nova", pc: "Home", state: "queued", at: minute + 1, after: "one" },
+        { id: "private", botId: "unrelated", pc: "Away", state: "working", at: minute },
+      ],
+    };
+    await boot({ groups: [group] });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    const shared = (await openWorkers()).filter(row => row.dataset.groupJob?.startsWith("helper:"));
+    expect(shared.map(row => [row.dataset.groupJob, row.dataset.jobState])).toEqual([["helper:two", "queued"]]);
+    expect(shared[0]!.closest("li")?.previousElementSibling?.getAttribute("data-room-bot")).toBe("nova");
+    expect(shared[0]!.textContent).toContain("two");
+    expect(shared[0]!.textContent).toContain("Home");
+    expect(shared[0]!.closest("button")).toBeNull();
+    expect(shared[0]!.textContent).not.toContain("No answer posted");
+  });
+
+  it("keeps the last confirmed Home finish out of Members and marks a disconnected active job unknown on a joined PC", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "offline", me: ben,
       state: { roomName: "Design team", host: "Ada", people: [ben], bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
@@ -1568,14 +1704,63 @@ describe("Group Workers tab", () => {
       return undefined;
     } });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
-    const rows = await openWorkers();
-    expect(rows.map(row => row.dataset.jobState)).toEqual(["unreachable", "done"]);
-    expect(rows[0]!.textContent).toContain("Unknown");
-    expect(rows[1]!.textContent).toContain("Pixel");
-    expect(rows[1]!.textContent).toContain("Home");
+    const helperRows = await openWorkers();
+    expect(helperRows.map(row => row.dataset.jobState)).toEqual(["unreachable"]);
+    expect(helperRows[0]!.closest("li")?.previousElementSibling?.getAttribute("data-room-bot")).toBe("pixel");
+    expect(helperRows[0]!.textContent).toContain("Unknown");
+    expect(helperRows[0]!.textContent).toContain("Home");
   });
 
-  it("opens on a joined PC from the header: a live row names bot, PC and status; a finished ask is not a row", async () => {
+  it("includes each posted answer once, including a post without an ask, files and pictures", async () => {
+    const posted = (id: string, text: string, rest: Partial<Message> = {}): Message => ({
+      id, text, role: "bot", kind: "text", at: minute, from: { botId: "nova", name: "Nova", color: "blue" }, ...rest,
+    });
+    const messages = [
+      line("ask", { kind: "host", id: "host", name: "Ada" }, "Check this"),
+      posted("progress", "Still going", { turnLineId: "ask" }),
+      posted("tool", "", { kind: "activity", tool: { name: "read" } }),
+      posted("answer", "```js\nalert(1)\n```\n@Ada **See** [the report](https://example.org).", { turnLineId: "ask", turnEnd: true }),
+      posted("picture", "", { kind: "screen", turnEnd: true, turnLineId: "ask" }),
+      posted("file", "", { roomFiles: [{ id: "doc", name: "Plan.pdf", bytes: 42, type: "application/pdf" }], roomEntryId: "doc" }),
+      posted("post", "Ready to go", { roomEntryId: "post" }),
+    ];
+    await boot({ groups: [{ ...teamRoom([], messages), memberIds: ["nova"] }] });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    const entries = await openActivity();
+    expect(targets()).toEqual(["post", "file", "picture", "answer"]);
+    expect(entries[0]!.textContent).toContain("Nova posted");
+    expect(entries[1]!.textContent).toContain("Plan.pdf");
+    expect(entries[2]!.querySelector(".activity-shot svg")).toBeTruthy();
+    expect(entries[2]!.textContent).not.toContain("Picture");
+    expect(entries[2]!.getAttribute("aria-label")).toContain("Picture");
+    expect(entries[3]!.textContent).toContain("Nova answered you");
+    expect(entries[3]!.textContent).toContain("See the report.");
+    expect(entries[3]!.textContent).not.toMatch(/alert|@|\*|https/);
+    entries[0]!.focus();
+    await act(async () => { entries[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement).toBe(entries[1]);
+  });
+
+  it("moves the live turn to the top of the answers and keeps its selection", async () => {
+    const from = { botId: "nova", name: "Nova", color: "blue" } as const;
+    const messages: Message[] = [line("ask", ben, "@Nova check this"), { id: "step", at: minute, role: "bot", kind: "activity", tool: { name: "read" }, from, turnLineId: "ask" }];
+    const group = { ...teamRoom([ben], messages), memberIds: [nova.id], busyBotId: nova.id };
+    await boot({ groups: [group], route: call => call.path === "/api/bots?messages=200" ? reply({ bots: [nova], groups: [group] }) : undefined });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    const [row] = await openActivity();
+    expect(row!.textContent).toContain("Nova is working for Ben");
+    expect(targets()).toEqual(["ask"]);
+    await click(row);
+    expect($("[data-mid=ask]")?.lastElementChild?.classList.contains("ring-2")).toBe(true);
+    const answer = { id: "end", at: minute + 1_000, role: "bot", kind: "text", text: "All set", from, turnLineId: "ask", turnEnd: true };
+    await sendFrame({ kind: "message", threadId: group.threadId, message: answer });
+    await sendFrame({ kind: "group", group: { ...group, busyBotId: null, messages: [...messages, answer] } });
+    expect(targets()).toEqual(["end"]);
+    expect(rows()[0]!.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("lists a local bot and a finished answer in a joined room", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
@@ -1593,15 +1778,15 @@ describe("Group Workers tab", () => {
     } });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
     await vi.waitFor(() => expect($("[data-mid=j3]")).not.toBeNull());
-    expect($("[data-group-jobs]")).toBeNull();
-    const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "On your PC", "Working"]]);
-    expect(rows[0]!.tagName).toBe("DIV");
+    expect($("[data-activity-list]")).toBeNull();
+    const rows = await openActivity();
+    expect(rows[0]!.textContent).toContain("Mochi is working");
+    expect(rows[1]!.textContent).toContain("Pixel answered Ada");
     expect($("[data-side-panel]")!.textContent).not.toMatch(/token|\$/i);
     expect($("[data-pane-tool=media]")).toBeNull();
   });
 
-  it("shows a joined PC the host bot waiting on a person, as the host sees it, and jumps to the ask", async () => {
+  it("shows a joined PC the host bot waiting on a person, as the host sees it, and jumps to its question", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [] },
@@ -1618,12 +1803,12 @@ describe("Group Workers tab", () => {
     } });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
     await vi.waitFor(() => expect($("[data-mid=j1]")).not.toBeNull());
-    const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Pixel", "for you · On Ada's PC", "Needs someone"]]);
-    await jumpsTo(rows[0]!, "j1");
+    const rows = await openActivity();
+    expect(rows[0]!.textContent).toContain("Pixel needs someone");
+    await jumpsTo(rows[0]!, "j2");
   });
 
-  it("opens on the host with a teammate's bot, for whom and on whose PC", async () => {
+  it("shows a teammate's live bot above its answer on the host", async () => {
     const ask = line("m1", { kind: "host", id: "host", name: "Ben" }, "@Mochi draft the notes");
     const answer = { ...line("m2", { kind: "bot", id: "mochi", name: "Mochi", owner: "p-ada" } as never, "Notes are up"), role: "bot" as const, replyToId: "m1", at: minute + 30_000 };
     const theirs = { ...line("m3", { kind: "person", id: "p-ada", name: "Ada" }, "@Mochi and the agenda"), at: minute + 60_000 };
@@ -1631,8 +1816,9 @@ describe("Group Workers tab", () => {
     await boot({ groups: [room] });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m3]")).not.toBeNull());
-    const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "On Ada's PC", "Working"]]);
+    const rows = await openActivity();
+    expect(rows[0]!.textContent).toContain("Mochi is working");
+    expect(rows[1]!.textContent).toContain("Mochi answered you");
   });
   // what a host bot is doing and how an ask ended, from a teammate's seat
   let rooms = 0;
@@ -1654,23 +1840,105 @@ describe("Group Workers tab", () => {
   const scout = { kind: "bot" as const, id: "scout", name: "Scout" };
   const presence = () => $(".turn-presence")?.textContent ?? "";
 
-  it("says on a joined PC whose ask a host bot works on and its step, in the chat line and the Workers row", async () => {
+  it.each(["empty", "request", "read", "unchanged"])("ends a joined jump when the older page fails or is missing (%s)", async failure => {
+    const view = feedbackView([{ id: scout.id, since: minute + 3000, askId: "missing" }]);
+    const base = "/api/joined/rooms/" + view.roomId;
+    const recent = { seq: 2, id: "recent", at: minute + 1000, author: mina, text: "A later note" };
+    const ask = { seq: 1, id: "missing", at: minute, author: mina, text: "@Scout the first photo?" };
+    let arrived = false;
+    await boot({ route: ({ path }) => {
+      if (path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (path === base + "/older") return failure === "request" ? reply({}, 500) : reply({ more: failure !== "empty" });
+      if (path.startsWith(base)) {
+        if (!arrived && path.includes("?limit=") && failure === "read") return reply({}, 500);
+        return reply({ room: { ...view, entries: arrived ? [ask, recent] : [recent], hasMore: !arrived } });
+      }
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:" + view.roomId }));
+    await found(() => $("[data-mid=recent]"));
+    const [row] = await openActivity();
+    expect(row?.dataset.target).toBe("missing");
+    await click(row);
+    expect(asked("POST", base + "/older")).toHaveLength(1);
+    arrived = true;
+    await joinedFrame(view.roomId);
+    await found(() => $("[data-mid=missing]"));
+    expect(document.activeElement).not.toBe($("[data-mid=missing]"));
+    expect($("[data-mid=missing]")?.classList.contains("ring-2")).toBe(false);
+  });
+
+  it("says on a joined PC whose ask a host bot works on and its step, in the chat line and the Activity row", async () => {
     await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 96_000, asker: "person:p-mina", step: "readingFile" }]), [{ seq: 1, id: "j1", at: minute, author: mina, text: "@Scout check the deploy logs" }]);
     await vi.waitFor(() => expect(presence()).toContain("Scout is working on Mina's ask · Reading a file"));
-    expect(shown(await openWorkers())).toEqual([["Scout", "for Mina · On Ada's PC · Reading a file", "Working"]]);
+    const [row] = await openActivity();
+    expect(row!.textContent).toContain("Scout is working for Mina");
+    expect(row!.textContent).toContain("Reading a file");
+    await jumpsTo(row!, "j1");
+  });
+
+  it("counts each bot on a joined PC from its latest step, its own bot's and the host's", async () => {
+    const view = feedbackView([{ id: "scout", since: Date.now() - 300_000, stepAt: Date.now() - 40_000 }]);
+    Object.assign(view, { myBots: [{ id: "mochi", botId: "local-mochi", working: true, since: Date.now() - 200_000 }] });
+    Object.assign(view.state, { teamBots: [mochi] });
+    const entries = [{ seq: 1, id: "j1", at: minute, author: mina, text: "@Scout @Mochi check the deploy logs" }];
+    await boot({ route: ({ path }) => {
+      if (path.startsWith("/api/bots?")) return reply({ bots: [nova], groups: [], computerControl: {} });
+      if (path === "/api/joined/rooms") return reply({ rooms: [view] });
+      return path === `/api/joined/rooms/${view.roomId}` ? reply({ room: { ...view, entries } }) : undefined;
+    } });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: `joined:${view.roomId}` }));
+    const seconds = () => Array.from(document.querySelectorAll(".turn-presence"), (row) => {
+      const [, m = "0", s] = row.textContent!.match(/(?:(\d+)m )?(\d+)s/) ?? [];
+      return Number(m) * 60 + Number(s);
+    });
+    await vi.waitFor(() => expect(seconds()).toHaveLength(2));
+    const near = (value: number | undefined, wanted: number) => expect(Math.abs(value! - wanted)).toBeLessThanOrEqual(3);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // the clocks redraw at once when the page is looked at again, a second later
+    const redraw = () => {
+      vi.setSystemTime(Date.now() + 1000);
+      return act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    };
+    near(seconds()[0], 200);
+    near(seconds()[1], 40);
+    await sendFrame({ kind: "room.step", roomId: view.roomId, id: "mochi", at: Date.now() - 20_000 });
+    await redraw();
+    near(seconds()[0], 20);
+    near(seconds()[1], 40);
+    await sendFrame({ kind: "room.step", roomId: view.roomId, id: "scout", at: Date.now() });
+    await redraw();
+    // a new step shows only its words for the first 3 seconds, then counts from there
+    expect(seconds()[1]).toBeNaN();
+    near(seconds()[0], 20);
+    for (let i = 0; i < 4; i++) await redraw();
+    near(seconds()[1], 5);
+    near(seconds()[0], 25);
+  });
+
+  it("uses the host's exact ask even when a later request names the same bot", async () => {
+    await joinedFeedback(feedbackView([{ id: "scout", since: Date.now(), asker: "person:p-mina", askId: "j1" }]), [
+      { seq: 1, id: "j1", at: minute, author: mina, text: "@Scout review the draft" },
+      { seq: 2, id: "j2", at: minute + 1_000, author: mina, text: "@Scout review the cover" },
+    ]);
+    const [row] = await openActivity();
+    await jumpsTo(row!, "j1");
   });
 
   it("says your ask, and the line alone before the first step", async () => {
     await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 2_000, asker: "person:p-ben" }]), [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy logs" }]);
     await vi.waitFor(() => expect(presence()).toContain("Scout is working on your ask…"));
-    expect(shown(await openWorkers())).toEqual([["Scout", "for you · On Ada's PC", "Working"]]);
+    expect((await openActivity())[0]!.textContent).toContain("Scout is working for you");
   });
 
   it("keeps today's working line from an older host that sends neither whose ask nor a step", async () => {
     await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 2_000 }]), [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy logs" }]);
     await vi.waitFor(() => expect(presence()).toContain("Scout is working…"));
     expect(presence()).not.toMatch(/undefined|ask/);
-    expect(shown(await openWorkers())).toEqual([["Scout", "On Ada's PC", "Working"]]);
+    const [row] = await openActivity();
+    expect(row!.textContent).toContain("Scout is working");
+    expect(row!.textContent).not.toMatch(/undefined|PC/);
+    await jumpsTo(row!, "j1");
   });
 
   it("names who stopped an ask and why one failed, on its line; an older host's line stands", async () => {
@@ -1690,7 +1958,7 @@ describe("Group Workers tab", () => {
       end("j12", 12, "j11", "Scout couldn't finish this.", "failed", "C:\\Users\\ada\\plan.md"),
     ]);
     const said = (id: string) => $(`[data-mid=${id}]`)!.textContent;
-    expect(said("j2")).toContain("Scout couldn't finish: it stopped responding. Ask again to retry.");
+    expect(said("j2")).toContain("Scout couldn't finish this: it stopped answering partway. You can ask again.");
     expect(said("j4")).toContain("Ada stopped this.");
     expect(said("j6")).toContain("You stopped this.");
     expect(said("j8")).toContain("Mina stopped this.");
@@ -1708,7 +1976,12 @@ describe("Group Workers tab", () => {
     ], "ko");
     await vi.waitFor(() => expect(presence()).toContain("Mina 님 요청으로 Scout 작업 중 · 명령 실행 중"));
     expect($("[data-mid=j2]")!.textContent).toContain("Ada 님이 멈췄어요.");
-    expect($("[data-mid=j4]")!.textContent).toContain("Scout 끝내지 못함: 시간이 다 됐어요. 다시 요청하면 다시 시도해요.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout 봇이 끝내지 못했어요. 시간이 다 됐어요. 다시 물어볼 수 있어요.");
+    const activity = await openActivity();
+    expect(activity[0]!.textContent).toContain("Mina 님 요청으로 작업 중");
+    expect(activity[1]!.textContent).toContain("끝내지 못함");
+    expect(activity[2]!.textContent).toContain("중지됨");
+    expect(targets().slice(1)).toEqual(["j3", "j1"]);
   });
 
   async function switchToEnglish() {
@@ -1730,7 +2003,7 @@ describe("Group Workers tab", () => {
     expect($("[data-mid=j4]")!.textContent).toContain("시간이 다 됐어요.");
     await switchToEnglish();
     expect($("[data-mid=j2]")!.textContent).toContain("Ada stopped this.");
-    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish this: it ran out of time. You can ask again.");
   });
 
   it("host shows an English stop line after switching from Korean to English", async () => {
@@ -1745,7 +2018,7 @@ describe("Group Workers tab", () => {
     expect($("[data-mid=m4]")!.textContent).toContain("시간이 다 됐어요.");
     await switchToEnglish();
     expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
-    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish this: it ran out of time. You can ask again.");
   });
 
   it("tells the host who stopped an ask in the host's own words", async () => {
@@ -1757,7 +2030,58 @@ describe("Group Workers tab", () => {
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m4]")).not.toBeNull());
     expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
-    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it couldn't start. Ask again to retry.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish this: it couldn't start. You can ask again.");
+  });
+
+  it("words a used-up AI plan failure in English and Korean with each reader's local reset time", async () => {
+    const resetAt = new Date(2026, 11, 21, 3, 0, 0, 0).getTime();
+    const enTime = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric" }).format(resetAt);
+    const koTime = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric" }).format(resetAt);
+    const end = (id: string, seq: number, ask: string, text: string, askWhy: string) => ({
+      seq, id, at: minute + seq * 1_000, author: scout, text, replyToId: ask, askEnd: "failed", askWhy,
+    });
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy" },
+      end("j2", 2, "j1", "Scout couldn't finish this.", `limit:${resetAt}`),
+      { seq: 3, id: "j3", at: minute + 3_000, author: mina, text: "@Scout try again" },
+      end("j4", 4, "j3", "Scout couldn't finish this.", "limit"),
+      { seq: 5, id: "j5", at: minute + 5_000, author: ben, text: "@Scout bad why" },
+      end("j6", 6, "j5", "Scout couldn't finish this.", "limit:not-a-time"),
+    ]);
+    expect($("[data-mid=j2]")!.textContent).toContain(`Scout can't reply right now: its AI plan is used up until ${enTime}.`);
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout can't reply right now: its AI plan is used up. Try again later.");
+    expect($("[data-mid=j6]")!.textContent).toContain("Scout couldn't finish this.");
+
+    const resetMount = async () => {
+      if (root) await act(async () => root!.unmount());
+      host?.remove();
+      root = null;
+      host = null;
+      localStorage.clear();
+    };
+    await resetMount();
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy" },
+      end("j2", 2, "j1", "Scout couldn't finish this.", `limit:${resetAt}`),
+      { seq: 3, id: "j3", at: minute + 3_000, author: mina, text: "@Scout try again" },
+      end("j4", 4, "j3", "Scout couldn't finish this.", "limit"),
+    ], "ko");
+    expect($("[data-mid=j2]")!.textContent).toContain(`Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. ${koTime}에 다시 쓸 수 있어요.`);
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. 나중에 다시 시도해 주세요.");
+
+    await resetMount();
+    const ask1 = line("m1", mina, "@Scout check the deploy");
+    const usedUp: Message = {
+      id: "m2", role: "bot", kind: "text", text: "Scout couldn't finish this.",
+      from: { botId: "nova", name: "Scout", color: "blue" }, replyToId: "m1",
+      askEnd: "failed", askWhy: `limit:${resetAt}`, at: minute + 1_000,
+    };
+    await boot({ groups: [{ ...teamRoom([{ id: "p-mina", name: "Mina" }], [ask1, usedUp]), memberIds: ["nova"] }], locale: "ko" });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await found(() => $("[data-mid=m2]"));
+    expect($("[data-mid=m2]")!.textContent).toContain(`Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. ${koTime}에 다시 쓸 수 있어요.`);
+    await switchToEnglish();
+    expect($("[data-mid=m2]")!.textContent).toContain(`Scout can't reply right now: its AI plan is used up until ${enTime}.`);
   });
 
   it("sorts a joined room's Lead first with its badge in People", async () => {

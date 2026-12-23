@@ -1,3 +1,4 @@
+import { ordered } from "../../shared/usage-order";
 import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "./phone-swipe";
@@ -17,10 +18,7 @@ export const reorderable = (label: string) => ({
   "data-usage-reorder": "", role: "group", tabIndex: 0, "aria-label": label, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
 });
 
-export function ordered<T>(items: T[], order: string[] = [], id: (item: T) => string): T[] {
-  const rank = new Map(order.map((key, index) => [key, index]));
-  return [...items].sort((a, b) => (rank.get(id(a)) ?? order.length) - (rank.get(id(b)) ?? order.length));
-}
+export { ordered };
 
 type Drag = {
   node: HTMLElement; items: HTMLElement[]; rects: DOMRect[]; from: number; to: number; key: string; y: number; dy: number; scrollTop: number; travel: Travel;

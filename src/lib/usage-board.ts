@@ -40,6 +40,7 @@ export type UsageBoardAccount = {
   // "complete": the report lists every window the plan enforces, so a missing session window means the plan has none.
   coverage: "complete" | "unknown";
   windows: UsageBoardWindow[];
+  poolWindows?: UsageBoardWindow[];
   observedAt: number | null;
   history: { fine: UsageBoardSample[]; coarse: UsageBoardSample[] };
   bots: UsageBoardBot[];

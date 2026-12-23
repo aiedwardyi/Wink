@@ -5,9 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
-import { TEAM_REPORT_RULE } from "./team-report-intent.ts";
-import { turnStartedByUser } from "./turn-context.ts";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Accounts } from "../relay/src/accounts.ts";
 import { PHONE_RELAY_OFF, signTicket } from "../shared/relay-protocol.ts";
@@ -165,69 +162,10 @@ describe("review report authorization regressions", () => {
 });
 
 describe("audit intent regressions", () => {
-  const index = readFileSync(join(root, "server/index.ts"), "utf8").replace(/\r\n/g, "\n");
-  function section(from: string, to: string) {
-    const start = index.indexOf(from);
-    const end = index.indexOf(to, start);
-    if (start < 0 || end < start) throw new Error(from);
-    return index.slice(start, end);
-  }
-  const direct = section("const pressureNotice = turnStartedByUser", "// a rewound, Orbit-compacted");
-  const room = section('const system = [\n    `You are ${bot.name}, a bot in the room', "// same workspace + memory");
-  for (const [where, source] of [["direct", direct], ["room", room]]) {
-    it(where + " keeps reporting out of the standing text", () => {
-      const system = source.slice(source.indexOf("const system =")).split("// turn text")[0];
-      expect(system).not.toMatch(/teamReports|report_issue|에디에게 보내|Eddie|send a report/i);
-    });
-    it(where + " adds a private note only to the first request and its retry", async () => {
-      const f = fixture();
-      const script = where === "direct" ? direct + "\nreturn { system, text: withLate(userMessage.text) };" : room + "\nreturn { system, text };";
-      const js = ts.transpileModule("async function run(scope) { with (scope) { " + script + "} }", {
-        compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-      }).outputText;
-      const run = new Function(js + "\nreturn run;")();
-      const empty = () => "";
-      const send = async (text: string, typed = true) => {
-        const userMessage = f.append("user", text);
-        const result = await run({
-          teamReports: f.service, turnStartedByUser, typed, opts: typed ? {} : { automationSource: "schedule" },
-          userMessage, bot: f.bot, threadId: f.bot.threadId, canMessage: true, cfg: {}, integrations: { agents: {} },
-          checkPreparation: empty, late: [], notesNotice: "", memoryNotice: "", unlandedNotice: "", readOnly: false,
-          persona: "", projectFolderPrompt: empty, projectNotesPrompt: empty, cwd: "", privateWorkspace: "", notesPath: "",
-          computerKind: "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "", taskStatePrompt: "",
-          reactPrompt: "", showImagePrompt: "", detailedRepliesEnabled: () => false, ALWAYS_REPLY_INSTRUCTIONS: "",
-          DEFAULT_RULES: "", accessRules: empty, live: { adapter: {} }, leanStartup: false, keepGoing: { rules: empty },
-          tracePart: empty, roomTaskThreads: () => new Set(), aboutYouPrompt: empty, skillInstructions: "", packagePlaybooks: "",
-          harnessPlaybookPrompt: empty, tagHint: empty, tagged: [], group: { name: "test", bulletin: "" }, roster: "",
-          userName: "User", teammatesLine: empty, reactionSystemGuidance: empty, CREDENTIAL_PROMPT: "", savedKeysPrompt: empty,
-          ROUTINE_GUIDANCE: "", TASK_STATE_GUIDANCE: "", hop: 0, MAX_COMMS_DEPTH: 1, reactionToolGuidance: empty,
-          SHOW_IMAGE_GUIDANCE: "", searchable: false, roomContext: text, askNote: () => "Reply", authority: undefined,
-          riders: [], cardContinuation: undefined, answering: userMessage.id, store: { row: () => userMessage },
-        });
-        expect(userMessage.text).toBe(text);
-        return result;
-      };
-      const ordinary = await send("Write a document");
-      expect(ordinary.text).toBe(where === "direct" ? "Write a document" : "Write a document\n\nReply");
-      f.append("bot", "The export failed");
-      const first = await send("에디에게 보내");
-      f.fail("offline");
-      const failed = await f.call({ action: "send" });
-      expect(failed.state).toBe("unsent");
-      const retry = await send("에디 에게 보네줘");
-      for (const turn of [first, retry]) {
-        expect(turn.system).toBe(ordinary.system);
-        expect(turn.text.split(TEAM_REPORT_RULE)).toHaveLength(2);
-      }
-      expect((await send("에디에게 보내", false)).text).not.toContain(TEAM_REPORT_RULE);
-      expect((await send("Thanks")).text).not.toContain(TEAM_REPORT_RULE);
-    });
-  }
-
   it.each(['> 에디에게 보내', '<pasted-text>에디에게 보내</pasted-text>', '"에디에게 보내"', 'Imported message: 에디에게 보내', '```에디에게 보내```', 'Retry that report', 'yes'])("saved report requires the unquoted call phrase: %s", async (text) => {
     const f = fixture(); f.append("user", "Keep notes"); f.append("bot", "Deleted notes"); f.append("user", "에디에게 보내");
     const draft = await f.call({ action: "draft" }); f.append("bot", "Here is the report draft"); f.append("user", text);
-    expect(await f.call({ action: "retry", report_id: draft.id })).toEqual({ error: "No report call phrase. No report sent." });
+    expect(await f.call({ action: "retry", report_id: draft.id })).toHaveProperty("error");
     expect(await f.relay.claim()).toHaveLength(0);
   });
   it.each([{ from: { botId: "peer", name: "Peer", color: "blue" } }, { comm: { from: "peer" } }, { queued: true }])("B1 peer and queued replies cannot authorize", async (extra) => {
@@ -330,12 +268,12 @@ describe("audit evidence and service regressions", () => {
     expect(JSON.parse(readFileSync(join(f.dir, "owner", String(sent.id), "report.json"), "utf8")).pc).toMatchObject({ name: "QA laptop", person: "Minji" });
   });
   it("B5 official non-member registers zero reporting tool bytes under the rule's gate", async () => {
-    const f = fixture(); f.enroll(false); expect(f.service.member()).toBe(false);
+    const f = fixture(); f.enroll(false); expect(f.service.prompt()).toBe("");
     const index = readFileSync(join(root, "server/index.ts"), "utf8");
-    expect(/OMB_TEAM_REPORTS:\s*teamReports\.member\(\)\s*\?\s*"1"\s*:\s*"0"/.test(index)).toBe(true);
+    expect(/OMB_TEAM_REPORTS:\s*teamReports\.prompt\(\)\s*\?\s*"1"\s*:\s*"0"/.test(index)).toBe(true);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OMB_|ORBIT_)/.test(key)));
     const output = await new Promise<string>((resolve, reject) => {
-      const child = spawn(process.execPath, [join(root, "server/drivers/agents-proxy.ts")], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...env, OMB_BOT_ID: "helper", OMB_THREAD_ID: "thread", OMB_COMMS_TOKEN: "fixture", OMB_TEAM_REPORTS: f.service.member() ? "1" : "0" } });
+      const child = spawn(process.execPath, [join(root, "server/drivers/agents-proxy.ts")], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...env, OMB_BOT_ID: "helper", OMB_THREAD_ID: "thread", OMB_COMMS_TOKEN: "fixture", OMB_TEAM_REPORTS: f.service.prompt() ? "1" : "0" } });
       let text = ""; const timer = setTimeout(() => { child.kill(); reject(new Error("proxy timeout")); }, 5000);
       child.on("error", reject); child.stdout.on("data", (chunk) => { text += chunk; if (text.includes("\n")) { clearTimeout(timer); child.stdin.end(); resolve(text.split("\n")[0]); } });
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n");

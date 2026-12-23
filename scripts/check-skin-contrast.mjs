@@ -163,6 +163,10 @@ const PAIRS = [
 const CODE_BLOCK_BG = "--color-inset";
 const SYNTAX_MIN = 4.5;
 const SYNTAX_SKINS = new Set(["atelier", "lagoon", "ledger", "vscode-dark"]);
+const registry = readFileSync(join(root, "src/lib/skins.ts"), "utf8");
+const readableIds = registry.match(/const READABLE_MESSAGE_SKIN_IDS\b[^;]*?(\[[^\]]+\])/);
+if (!readableIds) throw new Error("Missing readable message skins");
+const READABLE_SKINS = new Set(JSON.parse(readableIds[1]));
 
 function githubDarkDefaultPath() {
   const pnpm = join(root, "node_modules", ".pnpm");
@@ -211,9 +215,10 @@ function emittedForegrounds(theme) {
 function parseCssRemaps(source) {
   const bySkin = new Map();
   for (const [, selectors, token] of source.matchAll(
-    /([^{}]+)\{[^{}]*color:\s*var\((--color-syntax-[\w-]+)\)/gi,
+    /([^{}]+)\{[^{}]*color:\s*var\((--color-syntax-[\w-]+|--color-ink)\)/gi,
   )) {
     const skins = [...selectors.matchAll(/\[data-skin="([a-z0-9-]+)"\]/gi)].map((m) => m[1]);
+    if (selectors.includes("[data-readable-messages]")) skins.push(...READABLE_SKINS);
     const hexes = [
       ...selectors.matchAll(new RegExp("\\[style\\*=\"#([0-9a-fA-F]{6})\"", "gi")),
     ].map((m) => `#${m[1].toLowerCase()}`);
@@ -415,6 +420,8 @@ if (isDirectRun()) {
   const skins = parseSkins(css);
   const emitted = emittedForegrounds(loadGithubDarkDefault());
   const remaps = parseCssRemaps(css);
+  const diffRows = [...css.matchAll(/\.term-step \[data-term-row="(add|remove)"\]\s*\{\s*background:\s*color-mix\(in srgb, var\((--color-\w+)\) (\d+)%, var\(--color-app\)\)/g)];
+  if (diffRows.length !== 2) throw new Error("Missing readable Work Steps backgrounds");
   const stills = parseSceneStills(sceneCss);
   const backdrops = JSON.parse(readFileSync(join(root, "scripts/phone-backdrops.json"), "utf8"));
   // Midnight is shipped as a faithful copy of upstream, contrast gaps included;
@@ -428,6 +435,24 @@ if (isDirectRun()) {
     let measured = 0;
     const badgePairs = BADGE_PAIRS.map(([fg, bg, min]) => [badgeInk.get(id)?.get(bg) ?? fg, bg, min]);
     const pairs = [...PAIRS, ...badgePairs];
+    const minima = new Map();
+    if (READABLE_SKINS.has(id)) {
+      pairs.push(
+        [tokens["--color-reply"] ? "--color-reply" : "--color-ink", "--color-app", 7, "prose"],
+        [id === "terminal-dracula" ? "--color-ink" : "--color-accent-text", "--color-app", 7, "prose"],
+        ["--color-ink-secondary", "--color-app", 4.5, "steps"],
+        ["--color-danger", "--color-app", 4.5, "steps"],
+        ["--color-ink", CODE_BLOCK_BG, SYNTAX_MIN, "code"],
+      );
+      if (tokens["--color-step"]) pairs.push(["--color-step", "--color-app", 4.5, "steps"]);
+      for (const [, row, tint, percent] of diffRows) {
+        const { r, g, b } = flatten({ ...parseHex(tokens[tint]), a: Number(percent) / 100 }, parseHex(tokens["--color-app"]));
+        tokens[row] = "#" + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+        pairs.push(["--color-ink-secondary", row, 4.5, "steps"]);
+      }
+      const syntax = remaps.get(id);
+      for (const hex of emitted) pairs.push([syntax?.get(hex) ?? hex, CODE_BLOCK_BG, SYNTAX_MIN, "code"]);
+    }
     if (isLightSkin(tokens) || SYNTAX_SKINS.has(id)) {
       const skinRemaps = remaps.get(id) ?? new Map();
       for (const hex of emitted) {
@@ -440,17 +465,20 @@ if (isDirectRun()) {
       }
     }
     for (const pair of pairs) {
-      const [fg, bg, min] = pair;
+      const [fg, bg, min, group] = pair;
       // A pair we cannot measure is reported, never silently skipped: an
       // unmeasured pair used to be counted as a passing one.
-      if (!tokens[fg] || !tokens[bg]) {
-        missing.push(!tokens[fg] ? fg : bg);
+      const ink = fg.startsWith("#") ? fg : tokens[fg];
+      if (!ink || !tokens[bg]) {
+        missing.push(!ink ? fg : bg);
         continue;
       }
       measured++;
-      const ratio = contrast(tokens[fg], tokens[bg]);
+      const ratio = contrast(ink, tokens[bg]);
+      if (group) minima.set(group, Math.min(minima.get(group) ?? Infinity, ratio));
       if (ratio < min) problems.push({ fg, bg, ratio, min, badge: badgePairs.includes(pair) });
     }
+    if (minima.size) console.log(id, ...[...minima].map(([group, ratio]) => `${group} ${ratio.toFixed(2)}:1`));
     const iconProblems = sceneIconProblems(id, tokens, stills, sceneCss, backdrops);
     const advisory = ADVISORY.has(id);
     if (missing.length) {

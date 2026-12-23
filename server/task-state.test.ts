@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import fs, {
   chmodSync,
   existsSync,
@@ -13,13 +14,15 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join, sep } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import * as atomic from "./atomic.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
 import {
   assignTaskNextAction,
   deleteTaskResumePacket,
@@ -35,7 +38,7 @@ import {
   type TaskResumePacket,
 } from "./task-state.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
-import { fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { asksNudge, fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 const packet = (overrides: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1,
@@ -169,6 +172,33 @@ describe("task resume packets", () => {
     const kept = [{ id: "A1", ask: "Renew the domain", status: "open" as const, until: 1_800_000_000_000, shown: 1_700_000_000_000, at: 100, changedAt: 100 }];
     expect(writeTaskResumePacket(packet({ asks: kept }), { dir }).asks).toEqual(kept);
     expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual(kept);
+  });
+
+  it("keeps daily checks beside asks readable by 1.0.347, including through a staged save", () => {
+    const linked: TaskAsk = { id: "A1", ask: "Ship drafts", status: "building", ref: "PR #21", at: 100, changedAt: 120 };
+    const promise: TaskAsk = { ...linked, id: "A2", status: "open", kind: "promise", key: "a".repeat(64), shown: 140 };
+    const original = packet({ asks: [linked, promise], lastAskId: 2 });
+    writeTaskResumePacket(original, { dir });
+    const path = join(dir, "thread-1.json");
+    const before = readFileSync(path, "utf8");
+    const now = Date.now();
+    const checkedAt = { "A1:100": now, "A2:100": now };
+    writeTaskResumePacket({ ...original, checkedAt }, { dir });
+    const raw = readFileSync(path, "utf8");
+    expect(raw).toBe(before);
+    expect(z.array(taskAskSchema).parse(JSON.parse(raw).asks)).toEqual([linked, { ...linked, id: "A2", status: "open", shown: 140 }]);
+    expect(readdirSync(dir).sort()).toEqual(["thread-1.json", "thread-1.promises.json"]);
+    expect(readTaskResumePacket("thread-1", { dir })).toMatchObject({ checkedAt, asks: [linked, promise] });
+    const other = join(dir, "other");
+    fs.mkdirSync(other);
+    for (const file of ["thread-1.json", "thread-1.promises.json"]) fs.copyFileSync(join(dir, file), join(other, file));
+    const received = readTaskResumePacket("thread-1", { dir: other })!;
+    expect(asksNudge(received.asks, now, "ok", [], false, received.checkedAt)).toBe("");
+    expect(asksNudge(received.asks, now + 86_400_000, "ok", [], false, received.checkedAt)).toContain("[Wink quiet check");
+    stageTaskResumePacket({ ...original, nextAction: "Next" }, { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.checkedAt).toEqual(checkedAt);
+    writeTaskResumePacket(packet({ asks: [], lastAskId: 2 }), { dir });
+    expect(readTaskResumePacket("thread-1", { dir })?.checkedAt).toEqual(checkedAt);
   });
 
   it("keeps a promise's kind beside the record, so an older build still reads its goal and asks", () => {
@@ -444,6 +474,105 @@ describe("task resume packets", () => {
     writeTaskResumePacket(packet({ asks: [renamed, promise] }), { dir });
     expect(read()).toEqual([renamed, promise]);
     expect(readFileSync(marks, "utf8")).not.toContain(edited.matchKey);
+  });
+
+  it("keeps an ask's parts beside the record, so an older build still reads it, and drops them with the ask", () => {
+    const bundled: TaskAsk = { id: "A4", ask: "Card swipe: tall state + smooth release", status: "open", until: 1_800_000_000_000, at: 130, changedAt: 140, parts: [
+      { ask: "Card swipe: tall state", status: "open", until: 1_800_000_000_000, changedAt: 140 },
+      { ask: "smooth release", status: "done", ref: "PR #2394", changedAt: 140 },
+    ] };
+    expect(writeTaskResumePacket(packet({ asks: [...asks, bundled] }), { dir }).asks).toEqual([...asks, bundled]);
+    const raw = JSON.parse(readFileSync(join(dir, "thread-1.json"), "utf8"));
+    // dbaa3b1c0's reader: strict asks with no parts
+    expect(() => z.array(taskAskSchema.omit({ parts: true }).strict()).parse(raw.asks)).not.toThrow();
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([...asks, bundled]);
+    stageTaskResumePacket(packet({ asks: [...asks, bundled], nextAction: "Staged" }), { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify({ ...raw, nextAction: "Saved by an older build" }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeTaskResumePacket(packet({ asks: [{ ...bundled, id: "A5", at: 150 }] }), { dir });
+    expect(JSON.parse(readFileSync(join(dir, "thread-1.parts.json"), "utf8"))).toEqual({ A5: { at: 150, parts: bundled.parts } });
+    expect(deleteTaskResumePacket("thread-1", { dir })).toBe(true);
+    expect(existsSync(join(dir, "thread-1.parts.json"))).toBe(false);
+  });
+
+  it("keeps every ask's parts that parse when one entry does not, and keeps a damaged parts file aside before a save replaces it", () => {
+    const owed = (id: string, at: number, parts: TaskAsk["parts"]): TaskAsk => ({ id, ask: "Tall card + smooth release", status: "building", at, changedAt: at, parts });
+    const first = owed("A1", 130, [{ ask: "Tall card", status: "done", ref: "PR #2", changedAt: 140 }, { ask: "smooth release", status: "building", changedAt: 140 }]);
+    const second = owed("A2", 150, [{ ask: "Tall card", status: "building", changedAt: 160 }, { ask: "smooth release", status: "declined", changedAt: 160 }]);
+    const aside = (name: string) => readdirSync(dir).filter((item) => item.startsWith(`${name}.unreadable-`)).map((item) => readFileSync(join(dir, item), "utf8"));
+    writeTaskResumePacket(packet({ asks: [first, second] }), { dir });
+    const file = join(dir, "thread-1.parts.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // a later build's field on a part keeps the entry, its status and its ref
+    writeFileSync(file, JSON.stringify({ ...stored, A2: { ...stored.A2, parts: [{ ...stored.A2.parts[0], by: "later" }, stored.A2.parts[1]] } }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([first, second]);
+    expect(errors).not.toHaveBeenCalled();
+    const bad = JSON.stringify({ ...stored, A2: { ...stored.A2, parts: [{ ...stored.A2.parts[0], status: "shipped" }, stored.A2.parts[1]] } });
+    writeFileSync(file, bad);
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    expect(read.asks?.[0]).toEqual(first);
+    expect(read.asks?.[1]).not.toHaveProperty("parts");
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(aside("thread-1.parts.json")).toEqual([bad]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A1: stored.A1 });
+
+    writeTaskResumePacket(packet({ threadId: "thread-2", asks: [first, second] }), { dir });
+    const cutFile = join(dir, "thread-2.parts.json");
+    const cut = readFileSync(cutFile, "utf8").slice(0, -5);
+    writeFileSync(cutFile, cut);
+    errors.mockClear();
+    expect(readTaskResumePacket("thread-2", { dir })?.asks?.map((item) => item.parts)).toEqual([undefined, undefined]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket(packet({ threadId: "thread-2", asks: [first, second] }), { dir });
+    expect(aside("thread-2.parts.json")).toEqual([cut]);
+    expect(readTaskResumePacket("thread-2", { dir })?.asks).toEqual([first, second]);
+  });
+
+  it("keeps a damaged parts file's readable entries when the save that keeps it aside fails to write", () => {
+    const owed = (id: string, at: number): TaskAsk => ({ id, ask: "Tall card + smooth release", status: "building", at, changedAt: at, parts: [{ ask: "Tall card", status: "building", changedAt: at }, { ask: "smooth release", status: "building", changedAt: at }] });
+    const [first, second] = [owed("A1", 130), owed("A2", 150)];
+    writeTaskResumePacket(packet({ asks: [first, second] }), { dir });
+    const file = join(dir, "thread-1.parts.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const bad = JSON.stringify({ ...stored, A2: { ...stored.A2, parts: "shipped" } });
+    writeFileSync(file, bad);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    const real = atomic.writeFileAtomic;
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, ...rest) => {
+      if (String(path).endsWith(".parts.json")) throw new Error("disk full");
+      return real(path, ...rest);
+    });
+    expect(() => writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir })).toThrow("disk full");
+    write.mockRestore();
+    expect(readTaskResumePacket("thread-1", { dir })?.asks?.[0]).toEqual(first);
+    expect(readdirSync(dir).filter((item) => item.startsWith("thread-1.parts.json.unreadable-")).map((item) => readFileSync(join(dir, item), "utf8"))).toEqual([bad]);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A1: stored.A1 });
+  });
+
+  it("keeps every promise and key mark that parses when one does not, and keeps a damaged marks file aside before a save replaces it", () => {
+    const promise: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
+    const keyed: TaskAsk = { id: "A6", ask: "Can you ship it?", status: "open", key: "c".repeat(64), at: 140, changedAt: 140 };
+    writeTaskResumePacket(packet({ asks: [promise, keyed] }), { dir });
+    const file = join(dir, "thread-1.promises.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeFileSync(file, JSON.stringify({ ...stored, A6: { ...stored.A6, by: "later" } }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([promise, keyed]);
+    expect(errors).not.toHaveBeenCalled();
+    const bad = JSON.stringify({ ...stored, A6: { ...stored.A6, key: "not a key" } });
+    writeFileSync(file, bad);
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    const { key: _lost, ...plain } = keyed;
+    expect(read.asks).toEqual([promise, plain]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(readdirSync(dir).filter((item) => item.startsWith("thread-1.promises.json.unreadable-")).map((item) => readFileSync(join(dir, item), "utf8"))).toEqual([bad]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A5: stored.A5 });
   });
 
   it("keeps the saved record's promise and key marks until the record replacing it is on disk", () => {
@@ -862,6 +991,35 @@ describe("task state clipping", () => {
     expect(result).not.toHaveProperty("error");
     expect(result.kept).toEqual([{ ref: realpathSync(join(cwd, "brief.md")), label: "Brief" }]);
     expect(result.dropped).toEqual([outsideFile, join(cwd, "repro"), device, join(outside, "gone.md")]);
+  });
+
+  it("keeps a file from any folder on this PC for a bot on Auto, with or without a task folder", () => {
+    const elsewhere = join(outside, "notes.md");
+    const refs = ["brief.md", elsewhere, outside, "\\\\server\\share\\notes.md", join(outside, "gone.md"), `..${sep}outside${sep}notes.md`];
+    const artifacts = refs.map((ref) => ({ ref, label: "L" }));
+    const saved = groundTaskArtifacts(artifacts, cwd, true);
+    expect(saved.kept.map((item) => item.ref)).toEqual([realpathSync(join(cwd, "brief.md")), realpathSync(elsewhere)]);
+    expect(saved.dropped).toEqual(refs.slice(2));
+    expect(groundTaskArtifacts(artifacts, "", true).kept.map((item) => item.ref)).toEqual([realpathSync(elsewhere)]);
+    expect(taskStateNotice([], [refs[4]!], cwd, true)).toBe(`Dropped artifacts that are not files on this PC: ${refs[4]}.`);
+  });
+
+  it.each([[true, 200], [false, 400]])("saves a file without a task folder only for a bot on Auto (%s)", async (autoApprove, code) => {
+    const bot = { id: "bot-1", threadId: "thread-1", autoApprove };
+    const persistTaskPacket = vi.fn((saved: TaskResumePacket) => saved);
+    const routes = createInternalRoutes({
+      store: { bot: () => bot, conversationForBot: () => ({ bot }), taskByThread: () => undefined, groupTaskByThread: () => undefined, messagesFor: () => [] },
+      taskPacketForWrite: () => packet({ artifacts: [] }), persistTaskPacket, readOnlyTurn: () => false,
+    } as unknown as Parameters<typeof createInternalRoutes>[0]);
+    const ref = join(outside, "notes.md");
+    let status = 0;
+    const req = new EventEmitter() as IncomingMessage;
+    const pending = routes.taskState(req, { writeHead(value: number) { status = value; }, getHeader() {}, setHeader() {}, end() {} } as unknown as ServerResponse);
+    req.emit("data", JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, artifacts: [{ ref, label: "Notes" }] }));
+    req.emit("end");
+    await pending;
+    expect(status).toBe(code);
+    expect(persistTaskPacket.mock.calls.flatMap(([saved]) => saved.artifacts)).toEqual(autoApprove ? [{ ref: realpathSync(ref), label: "Notes" }] : []);
   });
 
   it("saves a mixed update and reports the clip and the drop in one line", () => {

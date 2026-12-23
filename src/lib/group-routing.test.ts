@@ -7,8 +7,9 @@ import { addTeamBot } from "../../server/rooms/team-bots";
 import { roomResponders, Store } from "../../server/store.ts";
 
 import { imageSupportForTargets } from "./composer-attachments";
+import { turnElsewhere } from "./turn-stage";
 import { roomLineSteers } from "./composer-busy";
-import { groupComposerHint, groupPresenceResponder, groupResponseHint, roomRespondersForComposer } from "./group-routing";
+import { groupComposerHint, groupPresencePrediction, groupPresenceResponder, groupResponseHint, roomRespondersForComposer } from "./group-routing";
 import { translate } from "./i18n";
 import { roomPeople, roomTeamBots } from "./team-rooms";
 
@@ -126,13 +127,21 @@ describe("the composer routes a room line as the server does", () => {
     expect(groupPresenceResponder({ sendId: "s1", text: "@Milind what about this?", replyToId: "old" }, group, members)).toEqual(members[1]);
   });
 
-  it("keeps the working indicator neutral while the first of several responders is busy elsewhere", () => {
+  it("only waits for another room and shows room work when private work ends", () => {
     const members = [{ id: "atlas", name: "Atlas", busy: true, workingThreadId: "atlas-thread" }, { id: "milind", name: "Milind" }];
     const group = {
       id: "crew", threadId: "crew-thread", name: "Crew", memberIds: members.map((member) => member.id),
       bulletin: "", defaultResponder: { kind: "everyone" } as const, unread: false, createdAt: 1, messages: [],
     };
-    expect(groupPresenceResponder({ sendId: "s1", text: "check the dates" }, group, members)).toBeUndefined();
+    const send = { sendId: "s1", text: "check the dates" };
+    expect(groupPresenceResponder(send, group, members)).toEqual(members[0]);
+    const other = { name: "Other", threadId: "other", busyBotId: "atlas" };
+    expect(groupPresencePrediction(send, group, members, [other])).toEqual({ waitForRoomSpeaker: true });
+    const bot = { ...members[0]!, threadId: "atlas-thread" };
+    expect(turnElsewhere(bot, [other])).toBeNull();
+    expect(turnElsewhere({ ...bot, busy: false }, [other])).toEqual({ kind: "room", name: "Other" });
+    const beside = { ...other, busyBotId: "birch", replying: [{ id: "atlas", since: 1, slot: "room-reply-r1" }] };
+    expect(turnElsewhere({ ...bot, busy: false }, [beside])).toEqual({ kind: "room", name: "Other" });
     expect(groupPresenceResponder({ sendId: "s1", text: "@Atlas check the dates" }, group, members)).toEqual(members[0]);
     const inRoom = [{ ...members[0]!, workingThreadId: "crew-thread" }, members[1]!];
     expect(groupPresenceResponder({ sendId: "s1", text: "check the dates" }, group, inRoom)).toEqual(inRoom[0]);

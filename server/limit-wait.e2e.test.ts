@@ -1,110 +1,9 @@
-import type { ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { assert, expect, it } from "vitest";
 import { z } from "zod";
 
-import { AccountService } from "./accounts.ts";
-import { parseCodexAccount } from "./drivers/codex-account.ts";
-import type { JsonObject } from "./schema.ts";
-import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
-import { freePortBlock } from "./testing/ports.ts";
-import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
-
-const hour = 3_600_000;
-const marker = "continue the saved fixture";
-const fixture = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/codex/rate-limits.json", import.meta.url), "utf8")).reply.rateLimits;
-const cli = (file: string) => fileURLToPath(new URL("./testing/" + file, import.meta.url));
-const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
-const until = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 35_000, interval: 100 });
-const botSchema = z.object({ id: z.string(), threadId: z.string(), modelSelection: z.object({ instanceId: z.string(), mode: z.string().optional() }) });
-const messageSchema = z.object({ role: z.string(), text: z.string().optional(), tool: z.object({ usageWait: z.object({ state: z.string() }).optional() }).optional() });
-let home: string;
-let child: ChildProcess | undefined;
-async function stop() {
-  if (child?.connected) child.send("shutdown");
-  await waitForExit(child);
-  child = undefined;
-}
-afterEach(async () => { await stop(); removeTestData(home); });
-
-async function chat(engine: "claude" | "codex", options: { weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean } = {}) {
-  const { weekly, tools = false, pinned = engine === "codex", spent } = options;
-  home = createFixtureHome("limit-chat-");
-  const dir = join(home, ".orbit");
-  const codex = join(home, ".codex");
-  const plan = join(home, "plan.json");
-  const clock = join(home, "clock");
-  const reset = Math.ceil((Date.now() + hour) / 1000);
-  mkdirSync(dir, { recursive: true });
-  mkdirSync(codex, { recursive: true });
-  const login = (sub: string, revision = 1) => {
-    const claims = Buffer.from(JSON.stringify({ sub, name: "fixture-" + sub, iat: revision })).toString("base64url");
-    writeFileSync(join(codex, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { id_token: "x." + claims + ".x" } }));
-  };
-  const usage = (usedPercent: number) => {
-    const week = { ...fixture.primary, usedPercent, resetsAt: reset + (usedPercent < 100 ? 604800 : 0) };
-    writeFileSync(plan, JSON.stringify({ ...fixture, primary: weekly ? week : { ...week, windowDurationMins: 300, usedPercent: 5 }, secondary: weekly ? null : week }));
-  };
-  login("original");
-  let main;
-  if (options.addedMain) {
-    const accounts = new AccountService(dir, () => ({ deskCodex: { driver: "codex" } }));
-    main = await accounts.add("deskCodex");
-    copyFileSync(join(codex, "auth.json"), join(main.home, "auth.json"));
-    await accounts.identify(main.id, parseCodexAccount({ account: { type: "chatgpt", email: "fixture@example.test" } }).identity);
-    await accounts.setDefault("deskCodex", main.id);
-  }
-  usage(engine === "codex" || spent ? 100 : 1);
-  writeFileSync(clock, "+0");
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ features: { memoryNotes: false }, instances: {
-    deskClaude: { driver: "claudeAgent", displayName: "Claude", config: { cli: cli("fake-claude-cli.ts"), permissionMode: "acceptEdits" },
-      environment: { CLAUDE_CONFIG_DIR: join(home, ".claude"), CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth",
-        FAKE_CLAUDE_MODE: "usage-limit-after-text", FAKE_CLAUDE_RESET_AT: String(reset) } },
-    deskCodex: { driver: "codex", displayName: "Codex", config: { cli: cli("fake-codex-app-server.ts") },
-      environment: { CODEX_HOME: codex, FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_PLAN: plan } },
-  } }));
-  const entry = join(home, "start.mjs");
-  writeFileSync(entry, 'process.on("message", m => { if (m === "shutdown") process.emit("SIGTERM") });\nawait import('
-    + JSON.stringify(new URL("./index.ts", import.meta.url).href) + ");");
-  let port: number;
-  const api = async (path: string, method = "GET", body?: JsonObject) => {
-    const res = await harnessFetch("http://127.0.0.1:" + port + "/api/" + path, {
-      method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body),
-    });
-    const result = await res.json();
-    if (!res.ok) throw new Error(path + " " + JSON.stringify(result));
-    return result;
-  };
-  const refresh = () => api("instances?refresh=1");
-  const boot = async () => {
-    port = await freePortBlock([0, 1]);
-    child = spawnHarness(process.execPath, ["--import", new URL("./testing/clock-hook.ts", import.meta.url).href, entry], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, OMB_DATA_DIR: dir, CLOCK_FILE: clock,
-        OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) },
-    });
-    let output = "";
-    child.stdout!.on("data", data => output += data);
-    child.stderr!.on("data", data => output += data);
-    await until(async () => expect(output).toContain("wink server on http:"));
-    await refresh();
-  };
-  await boot();
-  if (spent) await api("usage/refresh/deskCodex?fresh=1", "POST");
-  const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
-  const path = "bots/" + bot.id;
-  const modelSelection = { mode: pinned ? "pinned" : "automatic", ...(engine === "codex"
-    ? { instanceId: "deskCodex", model: main ? "gpt-fake-default" : "gpt-5.5" } : { instanceId: "deskClaude", model: "claude-opus-5-5" }) };
-  await api(path, "PATCH", { modelSelection, approvePeerComms: tools });
-  const current = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find(b => b.id === bot.id)!;
-  const rows = async () => z.object({ messages: z.array(messageSchema) }).parse(await api("threads/" + bot.threadId + "/messages")).messages;
-  const wait = async () => (await rows()).find(row => row.tool?.usageWait)?.tool?.usageWait?.state;
-  await api(path + "/messages", "POST", { text: marker, threadId: bot.threadId, actedAt: Date.now() });
-  return { current, rows, wait, login, boot, refresh, plan, usage, dir, main, advance: () => writeFileSync(clock, "+" + (hour + 60_000)),
-    turns: () => read(plan + ".turns").split("\n").filter(Boolean) };
-}
+import { marker, read, until, answer, asked, stop, chat } from "./testing/limit-wait-chat.ts";
 
 it.each([
   { scenario: "live replacement", swap: true, restart: false, weekly: false },
@@ -162,13 +61,119 @@ it.each([false, true])("Auto continues a partial Claude reply once on Codex Main
   expect(h.turns()[0]).toContain(marker);
   expect(h.turns()[0]).toContain("Work saved so far.");
   expect(h.turns()[0]).toContain("The previous turn was interrupted");
-  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
+  const rows = await h.rows();
+  expect(rows.filter(row => row.role === "user")).toMatchObject([{ turnModel: { instanceId: "deskClaude" } }]);
+  expect(rows.find(row => row.tool?.usageWait)?.turnModel?.instanceId).toBe("deskCodex");
   expect((await h.current()).modelSelection.mode).toBe("automatic");
 }, 60_000);
 
-it.each(["pinned Claude", "exhausted Codex"])("preserves the original wait with %s", async reason => {
-  const h = await chat("claude", { pinned: reason === "pinned Claude", spent: reason === "exhausted Codex" });
+it.each([false, true])("preserves the original wait with exhausted Codex (pinned: %s)", async pinned => {
+  const h = await chat("claude", { pinned, spent: true });
   await until(async () => expect(await h.wait()).toBe("waiting"));
   expect((await h.current()).modelSelection.instanceId).toBe("deskClaude");
   expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it.each([
+  { scenario: "available alternative", alternatives: 2, failAll: false, calls: 0 },
+  { scenario: "no alternative", alternatives: 0, failAll: false, calls: 1 },
+  { scenario: "two successive limits", alternatives: 2, failAll: true, calls: 1 },
+])("continues in Usage order then hands off once ($scenario)", async ({ alternatives, failAll, calls }) => {
+  const h = await chat("claude", { alternatives, failAll });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  const messages = await h.rows();
+  expect(messages.filter(row => row.role === "user")).toHaveLength(1);
+  expect(h.turns()).toHaveLength(calls);
+  expect((await h.current()).modelSelection).toMatchObject({ mode: "automatic", instanceId: calls ? "deskCodex" : "deskClaude" });
+  const prompts = h.profiles.map(slot => read(join(slot.home, "prompts")));
+  if (alternatives) {
+    expect(prompts.map(Boolean)).toEqual([true, failAll]);
+    expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[failAll ? 1 : 0].id);
+    expect(prompts[0]).not.toContain("after an engine switch");
+  }
+  for (const prompt of [...prompts.filter(Boolean), ...h.turns()]) {
+    expect(prompt.split(marker)).toHaveLength(2);
+    expect(prompt).toContain("Work saved so far.");
+  }
+  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toBe(calls ? "fixture@example.test" : "slot1@example.test");
+}, 60_000);
+
+it("resumes private work at reset with a group still queued", async () => {
+  const h = await chat("claude", { room: true, weekOnly: true, spent: true, resetReply: true });
+  try {
+    await until(async () => expect(await h.wait()).toBe("waiting"));
+    const bot = await h.current();
+    const { group } = z.object({ group: z.object({ id: z.string() }) }).parse(await h.api("groups", "POST", {
+      name: "Planning", memberIds: [bot.id], hosted: true,
+    }));
+    await h.api("groups/" + group.id + "/messages", "POST", { text: "@Fixture plan the changes" });
+    const queued = async () => expect(await h.api("bots")).toMatchObject({
+      groups: expect.arrayContaining([expect.objectContaining({ id: group.id, waitingBotIds: [bot.id] })]),
+    });
+    await until(queued);
+    answer(h.claude);
+    h.advance();
+    await until(async () => expect(await h.wait()).toBe("finished"));
+    expect((await h.rows()).filter(row => row.text === "hello from fake claude")).toHaveLength(1);
+    await queued();
+  } finally {
+    writeFileSync(join(h.claude, "review"), "");
+  }
+}, 75_000);
+
+it("moves a limited private chat to the next login while its room stays on the first", async () => {
+  const h = await chat("claude", { room: true, alternatives: 1 });
+  try {
+    await until(async () => expect(await h.wait()).toBe("finished"));
+    const next = read(join(h.profiles[0]!.home, "prompts"));
+    expect(next).toContain(marker);
+    expect(next).not.toContain("hold:review");
+    const { groups } = z.object({ groups: z.array(z.object({ busyBotId: z.string(), working: z.boolean() })) }).parse(await h.api("bots"));
+    expect(groups).toEqual([{ busyBotId: (await h.current()).id, working: true }]);
+    expect(read(join(h.claude, "prompts")).split("hold:review")).toHaveLength(2);
+  } finally {
+    writeFileSync(join(h.claude, "review"), "");
+  }
+}, 60_000);
+
+it("skips a reserved Claude login without a usage read or prompt", async () => {
+  const h = await chat("claude", { alternatives: 2, reserved: "claude:Slot1@example.test" });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect(read(join(h.profiles[0].home, "reads"))).toBe("");
+  expect(read(join(h.profiles[0].home, "prompts"))).toBe("");
+  expect(asked(h.profiles[1].home)).toBe(1);
+  expect(h.turns()).toHaveLength(0);
+}, 60_000);
+
+it("leaves Auto on Claude when Codex Main is reserved", async () => {
+  const h = await chat("claude", { reserved: "codex:fixture@example.test" });
+  await until(async () => expect(["waiting", "finished"]).toContain(await h.wait()));
+  expect(await h.wait()).toBe("waiting");
+  expect(h.turns()).toHaveLength(0);
+  expect(read(h.plan + ".reads")).toBe("");
+}, 60_000);
+
+it("checks Codex Main before sending any part of an Auto handoff", async () => {
+  const h = await chat("claude", { codexLimit: true });
+  assert(h.codexSlot);
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  expect((await h.current()).modelSelection).toMatchObject({ instanceId: "deskCodex", mode: "automatic" });
+  expect(h.turns()).toHaveLength(0);
+  expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskCodex).toBe(h.codexSlot.id);
+  const prompt = read(join(h.codexSlot.home, "plan.json.turns"));
+  expect(prompt).toContain(marker);
+  expect(prompt).toContain("Work saved so far.");
+  expect(prompt.trim().split("\n")).toHaveLength(1);
+  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
+}, 60_000);
+
+it("replays the original request when pinned Claude got no answer on its first turn", async () => {
+  const h = await chat("claude", { alternatives: 1, pinned: true, noReply: true });
+  await until(async () => expect(await h.wait()).toBe("finished"));
+  const prompt = read(join(h.profiles[0].home, "prompts"));
+  expect(prompt.split(marker)).toHaveLength(2);
+  expect(prompt.split("fixture-ref.txt")).toHaveLength(2);
+  expect(prompt).toContain("after an account change");
+  expect(h.turns()).toHaveLength(0);
+  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
 }, 60_000);

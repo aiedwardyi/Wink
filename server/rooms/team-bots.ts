@@ -4,9 +4,10 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import { botAvatarChoiceSchema } from "../../shared/bot-avatar.ts";
-import { isRoomPortrait, PORTRAIT_PREFIX } from "../../shared/room-portrait.ts";
+import { roomModel, type RoomModel } from "../../shared/room-model.ts";
 import { roomsDatabase, RoomError } from "./db.ts";
 import { checkedRoomName } from "./names.ts";
+import { validPortrait } from "./portrait.ts";
 
 export interface TeamBot {
   id: string;
@@ -15,6 +16,8 @@ export interface TeamBot {
   color: string;
   mascotStyle?: string;
   portrait?: string;
+  /** Its engine and model name, as its owner's PC sent them. */
+  model?: RoomModel;
 }
 
 const TEAM_BOTS_PER_PERSON = 5;
@@ -39,24 +42,38 @@ function db(): DatabaseSync {
     const columns = (database.prepare("PRAGMA table_info(room_bots)").all() as Array<{ name: string }>).map((column) => column.name);
     if (!columns.includes("mascot")) database.exec("ALTER TABLE room_bots ADD COLUMN mascot TEXT");
     if (!columns.includes("portrait")) database.exec("ALTER TABLE room_bots ADD COLUMN portrait TEXT");
+    if (!columns.includes("model")) database.exec("ALTER TABLE room_bots ADD COLUMN model TEXT");
     ready.add(database);
   }
   return database;
 }
 
-export function teamBots(roomId: string): TeamBot[] {
-  const rows = db().prepare("SELECT id, owner, name, color, mascot, portrait FROM room_bots WHERE room_id = ? ORDER BY at, rowid").all(roomId) as Array<Omit<TeamBot, "mascotStyle" | "portrait"> & { mascot: string | null; portrait: string | null }>;
-  return rows.map(({ mascot, portrait, ...bot }) => ({ ...bot, ...(mascot ? { mascotStyle: mascot } : {}), ...(portrait ? { portrait } : {}) }));
+/** `by` leaves out the bots added after that time. */
+export function teamBots(roomId: string, by = Number.MAX_SAFE_INTEGER): TeamBot[] {
+  const rows = db().prepare("SELECT id, owner, name, color, mascot, portrait, model FROM room_bots WHERE room_id = ? AND at <= ? ORDER BY at, rowid").all(roomId, by) as Array<Omit<TeamBot, "mascotStyle" | "portrait" | "model"> & { mascot: string | null; portrait: string | null; model: string | null }>;
+  return rows.map(({ mascot, portrait, model, ...bot }) => {
+    const shown = model ? savedModel(model) : undefined;
+    return { ...bot, ...(mascot ? { mascotStyle: mascot } : {}), ...(portrait ? { portrait } : {}), ...(shown ? { model: shown } : {}) };
+  });
 }
 
-/** Only a 64 px square WebP with no animation: anything else could be a tracker or a large file in disguise. */
-function validPortrait(value: unknown): value is string {
-  if (!isRoomPortrait(value)) return false;
-  const b = Buffer.from(value.slice(PORTRAIT_PREFIX.length), "base64");
-  if (b.length < 30 || b.toString("latin1", 0, 4) !== "RIFF" || b.readUInt32LE(4) !== b.length - 8 || b.toString("latin1", 8, 12) !== "WEBP") return false;
-  const kind = b.toString("latin1", 12, 16);
-  if (kind === "VP8 ") return !(b[20]! & 1) && b.toString("hex", 23, 26) === "9d012a" && b.readUInt16LE(26) === 64 && b.readUInt16LE(28) === 64;
-  return kind === "VP8X" && !(b[20]! & 2) && b.readUIntLE(24, 3) === 63 && b.readUIntLE(27, 3) === 63;
+function savedModel(text: string): RoomModel | undefined {
+  try {
+    return roomModel(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The owner's bot's engine and model name; none clears it, anything else is refused. False when nothing changed. */
+export function updateTeamBotModel(roomId: string, owner: string, id: string, value: unknown): boolean {
+  const bot = teamBots(roomId).find((each) => each.owner === owner && each.id === id);
+  if (!bot) throw new RoomError(404, "not found");
+  const model = value === undefined || value === null ? undefined : roomModel(value);
+  if (value !== undefined && value !== null && !model) throw new RoomError(400, "bad model");
+  if (bot.model?.kind === model?.kind && bot.model?.label === model?.label) return false;
+  db().prepare("UPDATE room_bots SET model = ? WHERE room_id = ? AND owner = ? AND id = ?").run(model ? JSON.stringify(model) : null, roomId, owner, id);
+  return true;
 }
 
 /** The owner's new picture and pick for their bot; false when nothing changed. */

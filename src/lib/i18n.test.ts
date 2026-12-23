@@ -24,7 +24,7 @@ it("writes product names in English in Korean copy", () => {
 
 it("keeps paired particles out of Korean lines", () => {
   const paired = (["approval.spoken", "approval.spokenRoutine"] as const).filter((key) => ko[key].includes("("));
-  const anyLine = Object.entries(ko).filter(([key, text]) => key !== "engines.stillWorking" && /\((?:이|가|을|를|은|는|와|과|으)\)/.test(text)).map(([key, text]) => `${key}: ${text}`);
+  const anyLine = Object.entries(ko).filter(([, text]) => /\((?:이|가|을|를|은|는|와|과|으)\)/.test(text)).map(([key, text]) => `${key}: ${text}`);
   expect(anyLine, "write Korean without paired particles like 이(가), 을(를) or (으)로: name the thing ({name} 파일을) or use {name}의").toEqual([]);
   expect(paired, "spoken lines are read aloud: write them without paired particles like 이(가) or 을(를)").toEqual([]);
 });
@@ -37,6 +37,12 @@ it("keeps paired particles out of first-run Korean lines", () => {
 it("keeps paired particles out of the chat error and activity lines", () => {
   const paired = (["errors.unfinished", "errors.cliMissing"] as const).filter((key) => /\([가-힣]{1,2}\)/.test(ko[key]));
   expect(paired, "write them without paired particles like 이(가), as in {bot}의 작업").toEqual([]);
+});
+
+it.each([["en", en], ["ko", ko]] as const)("names the Devices switch the way Settings does in groups (%s)", (_locale, words) => {
+  for (const key of ["teamRoom.phoneOff", "teamRoom.turnOnTitle"] as const) {
+    expect(words[key], `${key}: quote the switch by its label, settings.devices.reach`).toContain(`"${words["settings.devices.reach"]}"`);
+  }
 });
 
 it("speaks 해요 in the empty sidebar and the Devices tab", () => {
@@ -127,7 +133,7 @@ describe("catalogs", () => {
     expect.soft(ko["bot.keepGoing"]).toBe("에이전트 모드");
     expect.soft(en["bot.keepGoingHelp"]).toBe("On: keeps working 24/7.\nOff: answers, then waits for you.");
     expect.soft(ko["bot.keepGoingHelp"]).toBe("켜면 24시간 계속 일해요.\n끄면 답하고 기다려요.");
-    expect.soft(en["chat.keepGoingPaused"]).toBe("Agentic Mode paused: two tries made no progress");
+    expect.soft(en["chat.keepGoingPaused"]).toBe("Agentic Mode is paused because the last two tries didn't get anywhere. You can give the bot a nudge, or turn Agentic Mode back on.");
     expect.soft(en["bot.keepGoingOnMark"]).toBe("Agentic Mode on");
     expect.soft(en["bot.keepGoingPausedMark"]).toBe("Agentic Mode paused");
     expect.soft(ko["bot.keepGoingOnMark"]).toBe("에이전트 모드 켜짐");
@@ -141,8 +147,8 @@ describe("catalogs", () => {
   });
 
   it("explains blocked notification recovery in both languages", () => {
-    expect(en["settings.phoneNotifications.state.blocked"]).toMatch(/blocked.*browser settings/i);
-    expect(ko["settings.phoneNotifications.state.blocked"]).toMatch(/차단.*브라우저 설정.*허용/);
+    expect(en["settings.phoneNotifications.state.blocked"]).toMatch(/notifications are off.*browser's settings/i);
+    expect(ko["settings.phoneNotifications.state.blocked"]).toMatch(/알림이 꺼져.*브라우저 설정.*켤 수/);
   });
 
   it("says Switch on the account button in both languages", () => {
@@ -437,9 +443,9 @@ describe("connected apps and bot details Korean coverage", () => {
     expect(en["connectedApps.view"]).toBe("Connected apps view");
     expect(ko["connectedApps.view"]).toBe("연결 앱 보기");
     expect(ko["connectedApps.view"]).not.toMatch(/Connected apps view/);
-    expect(en["connectedApps.unavailable"]).toMatch(/temporarily unavailable/);
-    expect(ko["connectedApps.unavailable"]).toMatch(/일시적으로/);
-    expect(ko["connectedApps.unavailable"]).not.toMatch(/temporarily unavailable/);
+    expect(en["connectedApps.unavailable"]).toMatch(/aren't available right now/);
+    expect(ko["connectedApps.unavailable"]).toMatch(/연결 앱을 쓸 수 없어요/);
+    expect(ko["connectedApps.unavailable"]).not.toMatch(/aren't available right now/);
     expect("room.manageMembersTitle" in en).toBe(false);
     expect("room.manageMembersTitle" in ko).toBe(false);
     expect(en["room.details"]).toBe("Group details");
@@ -547,9 +553,9 @@ describe("sidebar create group and bot/room chrome", () => {
     expect(ko["chrome.duplicate"]).not.toMatch(/Duplicate/i);
     expect(en["chrome.delete"]).toBe("Delete");
     expect(ko["chrome.delete"]).toBe("삭제");
-    expect(en["chrome.cannotContactTeammates"]).toBe("This engine cannot contact teammates yet");
-    expect(ko["chrome.cannotContactTeammates"]).toBe("이 엔진은 아직 팀원에게 연락할 수 없습니다");
-    expect(ko["chrome.cannotContactTeammates"]).not.toMatch(/cannot contact/i);
+    expect(en["chrome.cannotContactTeammates"]).toBe("This AI can't message teammates yet");
+    expect(ko["chrome.cannotContactTeammates"]).toBe("이 AI는 아직 팀원에게 연락할 수 없어요");
+    expect(ko["chrome.cannotContactTeammates"]).not.toMatch(/can't message/i);
     expect(en["chrome.moveToContext"]).toBe("Move to section");
     expect(ko["chrome.moveToContext"]).toBe("분류로 이동");
     expect(ko["chrome.moveToContext"]).not.toMatch(/Move to context/i);
@@ -648,7 +654,7 @@ describe("team library and team toasts", () => {
     applyLocale("ko");
     expect(() => teamImportPreview({ format: "nope" })).toThrow(ko["teamImport.notTeamFile"]);
     expect(() => teamImportPreview({ format: "openmaus.team", version: 1, team: { name: "x", members: [null] } })).toThrow(
-      "1번 팀원 정보가 올바르지 않습니다.",
+      "이 파일의 1번째 팀원 정보를 읽을 수 없어요.",
     );
     applyLocale("en");
     expect(() => teamImportPreview({ format: "nope" })).toThrow("This is not a Wink playbook or a team file.");
@@ -927,7 +933,7 @@ describe("plan usage", () => {
     expect(usageDesk).toContain('t("usage.limits.sessionShort")');
     expect(chatPlanMeters).not.toMatch(/Resets in/);
     expect(chatView).toContain("<ChatPlanMeters");
-    expect(chatView).toContain("engine?.rateLimits?.windows");
+    expect(chatView).toContain("shownEngine?.rateLimits?.windows");
   });
 });
 
@@ -967,7 +973,7 @@ describe("Continuity recovery and compaction chrome", () => {
     expect(ko["chat.resume"]).toBe("재개");
     expect(en["chat.resuming"]).toBe("Resuming…");
     expect(ko["chat.resuming"]).toBe("재개 중…");
-    expect(en["chat.compactionUnsupported"]).toMatch(/newer Wink version/);
+    expect(en["chat.compactionUnsupported"]).toMatch(/newer Wink/);
     expect(ko["chat.compactionUnsupported"]).not.toMatch(/Context summary|Wink version/i);
     expect(ko["chat.resuming"]).not.toMatch(/Resuming/i);
     expect(Object.hasOwn(en, "chat.continue")).toBe(false);
@@ -1053,7 +1059,7 @@ describe("routine alarm copy", () => {
       ["routine.card.queued", "Starts when the current reply ends", "지금 답변이 끝나면 시작해요"],
       ["routine.card.rang", "Rang at 08:00", "08:00에 울렸어요"],
       ["routine.card.waiting", "Needs a reply below", "아래에서 답이 필요해요"],
-      ["routine.card.failed", "Failed: No engine", "실패했어요: No engine"],
+      ["routine.card.failed", "This run didn't finish. No engine", "이번 실행은 끝나지 않았어요. No engine"],
       ["routine.card.missed", "Missed 08:00, this PC was off", "08:00 알람을 놓쳤어요. PC가 꺼져 있었어요"],
       ["routine.card.cloud", "Ran on Cloud VM", "클라우드 VM에서 실행했어요"],
       ["routine.card.cloudRunning", "Running on Cloud VM", "클라우드 VM에서 실행 중이에요"],
@@ -1061,7 +1067,7 @@ describe("routine alarm copy", () => {
       ["routine.openBotList", "Open bot list, a routine rang", "봇 목록 열기, 루틴 알람이 울렸어요"],
       ["routine.expandSidebar", "Expand sidebar, a routine rang", "사이드바 펼치기, 루틴 알람이 울렸어요"],
     ] as const;
-    const vars = { time: "08:00", error: "No engine", name: "Career" };
+    const vars = { time: "08:00", error: "No engine", reason: "No engine", name: "Career" };
     const korean = resolveLocale("system", "ko-KR");
     expect(korean).toBe("ko");
     for (const [key, english, koreanText] of phrases) {

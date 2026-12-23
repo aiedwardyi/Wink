@@ -229,7 +229,8 @@ describe("receiveChatSwitch", () => {
     const dead = {
       kind: "dead-taps", taps: 3, hit: "div[phoneDrawerScrim]", path: ["div[phoneDrawerScrim] {z30}", "div"], target: "div[phoneDrawerScrim]",
       targetPath: ["div[phoneDrawerScrim] {z30}", "div"], onTarget: true,
-      prevented: [], active: "body", stage: "none", rider: "none", idle: "", held: [], back: 2, viewport: "390x844+0 390x844",
+      prevented: [], active: "body", stage: "none", stageBox: "div 0,0 390x600 pe:auto vis:visible display:block op:1 cv:visible tf:none",
+      pages: ["div[phoneChatPage] 0,0 390x600 pe:none vis:visible display:block op:1 cv:visible tf:none"], stack: ["div", "main"], rider: "none", idle: "", held: [], back: 2, viewport: "390x844+0 390x844",
       build: "/assets/index-x.js", sinceSwitch: 1200, focused: true, visibility: "visible", userAgent: "Mozilla/5.0 SamsungBrowser/27.0",
     };
     expect(await receiveChatSwitch(post(JSON.stringify(dead)), log)).toEqual({ status: 200 });

@@ -98,6 +98,23 @@ describe("appendDecision / readDecisions", () => {
     expect(readDecisions(dir, 10).map((r) => r.requestId)).toEqual(["req-1", "req-2"]);
   });
 
+  it("keeps historical unattended-deny rows readable", () => {
+    appendFileSync(file(), JSON.stringify({
+      at: "2026-12-08T00:00:00.000Z",
+      threadId: "t-old",
+      requestId: "req-old",
+      tool: "Bash",
+      summary: "rm ../old.txt",
+      decision: "auto-denied",
+      source: "unattended-deny",
+      rule: "../old.txt",
+      unattended: true,
+    }) + "\n");
+    expect(readDecisions(dir, 10)).toEqual([
+      expect.objectContaining({ threadId: "t-old", decision: "auto-denied", source: "unattended-deny" }),
+    ]);
+  });
+
   it("reads an empty log as an empty list, not an error", () => {
     expect(readDecisions(dir, 10)).toEqual([]);
   });

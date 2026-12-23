@@ -35,7 +35,7 @@ async function ask(extra: Record<string, unknown>) {
     return { replied: true, text: "page text" };
   });
   const route = createInternalRoutes({ store, commsBus: { store, broadcast: () => {} }, approvalBus: { store, broadcast: () => {} }, MAX_COMMS_DEPTH: 1,
-    checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
+    MAX_WORKSPACE_BOTS: 100, checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
     delegationWatch: new Map(), askBotAndWait, readOnlyTurn: () => false,
   } as unknown as Parameters<typeof createInternalRoutes>[0]);

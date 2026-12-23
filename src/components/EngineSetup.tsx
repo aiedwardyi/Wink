@@ -1,22 +1,27 @@
 // A focused setup card shared by onboarding, the model picker, and runtime
 // errors. The command has one inline copy action and one primary next step;
 // unusable model lists stay out of the way until the engine is ready.
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
 import { api, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
+import { updateInPlace, useAiUpdates } from "@/lib/ai-updates";
+import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
-import { accountReady } from "@/lib/accounts";
-import { ConnectionError } from "@/lib/error-text";
-import { trackFeature, trackOnboard } from "@/lib/usage-stats";
-import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection.ts";
+import { engineRowName } from "@/lib/sign-out-reason";
+import { accountReady, usageAccount } from "@/lib/accounts";
+import { gitRowId, startFirstInstall, useFirstInstalls } from "@/lib/first-install";
+import { ConnectionError, isDriveFull } from "@/lib/error-text";
+import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { hasEngineAccess } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
-import { SignInActions, SignInStep, SETUP_ACTION } from "./SignInStep";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
+import { DriveFull } from "./DriveFull";
+import { GitLine, InstallRow } from "./InstallRow";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -37,14 +42,14 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
-/** Installed but missing a cloud account session that can answer. */
+/** Installed but missing the cloud account session. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
+  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
 }
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
   const { state, authenticated } = instance.snapshot;
-  return state === "available" && instance.loginState !== "pending" && !needsPaidPlan(instance.snapshot) && hasEngineAccess({ ...instance, authenticated });
+  return state === "available" && instance.loginState !== "pending" && hasEngineAccess({ ...instance, authenticated });
 }
 
 /** The first engine check has not answered yet. */
@@ -57,12 +62,11 @@ export function engineOffline(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state !== "available";
 }
 
-/** Older snapshots can lack the flag and still need setup. */
 export function needsCli(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.cliMissing ?? (instance?.snapshot.state === "unavailable" && Boolean(instance.install));
+  return instance?.snapshot.state === "unavailable" && instance.snapshot.cliMissing === true;
 }
 
-export type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";
+type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";
 
 export function engineBadge(instance: InstanceInfo): EngineBadge {
   if (engineChecking(instance)) return "checking";
@@ -104,8 +108,16 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
-export function guidedInstall(instance: InstanceInfo) {
-  return Boolean(window.ogb?.platform === "win32" && window.ogb.openEngineInstall && instance.install?.login);
+/** One AI's hidden install, for a screen that shows a single AI. */
+export function useHiddenInstall(instance: InstanceInfo, signsIn = true) {
+  const { state, refreshInstances } = useStore();
+  const installs = useFirstInstalls((mode) => refreshInstances(mode ?? true));
+  const signIn = signsIn && installSignsIn(instance.install) ? usageAccount(state.instances, instance.instanceId)?.instanceId ?? instance.instanceId : undefined;
+  return {
+    run: installs[instance.driverKind],
+    git: gitRowId(installs, state.instances) === instance.instanceId ? installs.git : undefined,
+    start: (openWindow: () => void) => void startFirstInstall(instance, signIn, openWindow),
+  };
 }
 
 type InstallStatus = "running" | "opened" | "copied";
@@ -155,7 +167,7 @@ async function openEngineInstall(instanceId: string, command: string, installOnl
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) {
-        if (window.ogb.platform === "darwin") throw error;
+        if (window.ogb.platform === "darwin" || isDriveFull(error)) throw error;
         console.error("[engine-install] install failed:", error);
       }
     }
@@ -172,42 +184,44 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const { state, refreshInstances } = useStore();
   const { t } = useI18n();
   const instance = state.instances.find((row) => row.instanceId === instanceId);
+  // Accounts share the one Codex that gets updated.
+  const base = instance?.accountOf ? state.instances.find((row) => row.instanceId === instance.accountOf) ?? instance : instance;
   const command = installCommandFor(instance?.install, instance?.installHost);
-  const pasteId = useId();
-  const pasteOwner = useInstallPasteOwner();
-  const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
+  const phase = useAiUpdates().updates.find((each) => each.kind === base?.driverKind)?.phase;
+  const [status, setStatus] = useState<"updating" | "copied" | "failed" | null>(null);
   const busy = useRef(false);
   const ready = instance !== undefined && astraCliReady(instance);
-  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
 
   async function update() {
-    if (!instance || !command || busy.current) return;
+    if (!base || !command || busy.current) return;
     busy.current = true;
+    setStatus("updating");
     try {
-      begin(instance.instanceId);
-      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
+      if (window.ogb) {
+        const { update: offer } = await api(`/api/instances/${encodeURIComponent(base.instanceId)}/update?refresh=1`);
+        setStatus(offer && (await updateInPlace(base, offer, () => refreshInstances(true))).status !== "failed" ? null : "failed");
+      } else {
+        await navigator.clipboard.writeText(command);
+        setStatus("copied");
+      }
     } catch {
-      fail(instance.instanceId);
+      setStatus("failed");
     } finally {
       busy.current = false;
     }
   }
 
-  const failed = instance && attempts[instance.instanceId]?.failed;
-  const mac = window.ogb?.platform === "darwin";
-  const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
-  const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
-    ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
+  const updating = status === "updating" || phase === "updating";
   const button = !ready && command;
   const line = ready && instance && engineReady(instance) ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
-    : failed ? t("engines.didntFinish") : null;
+    : !ready && !updating && (status === "failed" || phase === "failed") ? t("engines.didntFinish") : null;
   return (
     <ChatGuide text={t("chat.codexAstraUpdate")}>
       {(button || line) && (
         <div aria-live="polite" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary">
           {button && (
-            <button type="button" className={GUIDE_BUTTON} title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
-              <Download size={12} />{status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+            <button type="button" className={GUIDE_BUTTON} disabled={updating || status === "copied"} onClick={() => void update()}>
+              <Download size={12} />{updating ? t("engines.updating") : t(status === "copied" ? "engine.commandCopied" : "chat.codexAstraUpdateAction")}
             </button>
           )}
           {line && <span className="flex items-center gap-1.5">{line}</span>}
@@ -228,34 +242,38 @@ export function setupErrorAction(
   return "retry";
 }
 
-function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, copyOnly, quiet = false, showMacInstallNote = true }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; copyOnly?: boolean; quiet?: boolean; showMacInstallNote?: boolean }) {
+/** Starts the install; `openWindow` is for a PC where it cannot run hidden. */
+type InstallPress = (openWindow: () => void) => void;
+
+function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, copyOnly = false, onInstall, opener }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; copyOnly?: boolean; onInstall?: InstallPress; opener?: RefObject<() => void> }) {
   const { t } = useI18n();
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
   const [status, setStatus] = useState<InstallStatus | "retry" | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState<boolean | "driveFull">(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
   const macInstall = oneClickInstall && window.ogb?.platform === "darwin";
-  const guided = installInstanceId && !installOnly && guidedInstall(instance);
-  const installing = Boolean(guided && status === "running");
   const canOpen = Boolean(signInInstanceId ? window.ogb?.openEngineSignIn : (installInstanceId && window.ogb?.openEngineInstall) || window.ogb?.openInstallTerminal);
   const automaticSignIn = Boolean(signInInstanceId && !/\bYOUR_[A-Z0-9_]+\b/.test(command));
 
   useEffect(() => {
-    if (!status || status === "retry") return;
-    const running = status === "running" && (macInstall || installing);
-    if (macInstall && !running) return;
-    const timer = setTimeout(() => setStatus(running ? "retry" : null), running ? INSTALL_TIMEOUT_MS : 2200);
+    if (!macInstall || status !== "running") return;
+    const timer = setTimeout(() => setStatus("retry"), INSTALL_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [macInstall, installing, status]);
+  }, [macInstall, status]);
+
+  const settle = (next: InstallStatus) => {
+    setStatus(next);
+    if (!macInstall) window.setTimeout(() => setStatus(null), 2200);
+  };
 
   const copy = async () => {
     try {
       const write = async () => { await navigator.clipboard.writeText(command); return "copied" as const; };
       await (macInstall ? withInstallClipboard(pasteId, write) : write());
       setCopyFailed(false);
-      setStatus("copied");
+      settle("copied");
     } catch {
       if (macInstall || (installInstanceId && !canOpen)) setCopyFailed(true);
       // The command remains selectable when clipboard access is blocked.
@@ -263,29 +281,30 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   };
 
   const openTerminal = async () => {
-    if (busy || installing) return;
+    if (busy) return;
     setBusy(true);
-    if (macInstall) { setStatus(null); setCopyFailed(false); }
+    if (macInstall || copyFailed === "driveFull") { setStatus(null); setCopyFailed(false); }
     try {
       if (signInInstanceId) {
         try {
-          setStatus(await window.ogb!.openEngineSignIn!(signInInstanceId));
+          settle(await window.ogb!.openEngineSignIn!(signInInstanceId));
         } catch {
           await copy();
         }
         return;
       }
       if (installInstanceId) {
-        setStatus(await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId));
+        const result = await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId);
+        settle(result);
         return;
       }
-      setStatus(
+      settle(
         await openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
           navigator.clipboard.writeText(text),
         ),
       );
-    } catch {
-      if (installInstanceId) setCopyFailed(true);
+    } catch (cause) {
+      if (installInstanceId) setCopyFailed(isDriveFull(cause) ? "driveFull" : true);
       // Clipboard blocked too: the command stays selectable, and no false
       // "copied" is shown.
     } finally {
@@ -293,15 +312,19 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
     }
   };
 
+  // Try Again stands outside this card: it opens the window of the AI shown now, not of one pressed before.
+  if (opener) opener.current = () => void openTerminal();
+  const press = () => oneClickInstall && onInstall ? onInstall(() => void openTerminal()) : void openTerminal();
+
   if (macInstall) {
     const ownedStatus = status === "running" || status === "retry" || pasteOwner === pasteId ? status : null;
     const phase = busy ? "running" : copyFailed ? "failed" : ownedStatus;
     const guide = macInstallGuide(t, instance.displayName, phase, command);
-    return <EngineGuide driverKind={instance.driverKind} {...guide} help={phase || showMacInstallNote ? guide.help : undefined} command={command}>
+    return <EngineGuide driverKind={instance.driverKind} {...guide} help={copyFailed === "driveFull" ? <DriveFull /> : guide.help} command={command}>
       <div className="flex flex-col items-end gap-1.5">
-        <button type="button" disabled={busy} onClick={() => void openTerminal()} className={ENGINE_GUIDE_BUTTON}>
+        {!copyOnly && <button type="button" disabled={busy} onClick={press} className={ENGINE_GUIDE_BUTTON}>
           {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
-        </button>
+        </button>}
         <button type="button" disabled={phase === "running"} onClick={() => void copy()} aria-label={t("engine.copyCommand")}
           className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">
           <Copy size={12} />{t("native.copy")}
@@ -320,10 +343,9 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
           <button
             type="button"
             onClick={() => void copy()}
-            disabled={installing || Boolean(guided && busy)}
             aria-label={t("engine.copyCommand")}
             title={t("engine.copyCommand")}
-            className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-control hover:text-ink"
+            className={cn(CARD_BUTTON, "flex shrink-0 items-center gap-1 px-1.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-control hover:text-ink")}
           >
             {status === "copied" ? <Check size={12} className="text-success" /> : <Copy size={12} />}
             {status === "copied" ? t("engine.copied") : t("native.copy")}
@@ -331,27 +353,26 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         )}
       </div>
 
-      {copyFailed && installInstanceId && docsUrl ? (
+      {copyOnly ? null : copyFailed === true && installInstanceId && docsUrl ? (
         <a href={docsUrl} target="_blank" rel="noreferrer"
-          className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
+          className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 px-3 py-2 text-[12.5px] font-semibold",
             quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110")}>
           <ExternalLink size={14} />{t("engines.install")}
         </a>
-      ) : copyOnly ? null : canOpen ? (
+      ) : canOpen ? (
         <>
           <button
             type="button"
-            onClick={() => void openTerminal()}
-            disabled={busy || installing}
-            className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
+            onClick={press}
+            disabled={busy}
+            className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 px-3 py-2 text-[12.5px] font-semibold",
               quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110", "disabled:opacity-50")}
           >
-            {installing ? t("engines.installing") : status === "retry" ? t("engineConnect.tryAgain")
-              : status === "opened" || status === "running" ? <><Check size={14} />{t("engine.terminalOpened")}</>
-                : <><TerminalSquare size={14} />{actionLabel}</>}
+            {status === "opened" || status === "running" ? <Check size={14} /> : oneClickInstall ? <Download size={14} /> : <TerminalSquare size={14} />}
+            {status === "opened" || status === "running" ? t("engine.terminalOpened") : actionLabel}
           </button>
           <p aria-live="polite" className="mt-1.5 text-center text-[11px] text-ink-secondary/70">
-            {status === "copied" ? t("engine.commandCopied")
+            {copyFailed === "driveFull" ? <DriveFull /> : status === "copied" ? t("engine.commandCopied")
               : status === "opened" ? t("engine.pasteAndEnter")
                 : status === "running" && !signInInstanceId && !signsIn ? t("engine.installRunning")
                   : status === "running" || automaticSignIn ? t("engine.followSignIn") : !oneClickInstall ? t("engine.copiedWhenOpens") : null}
@@ -361,7 +382,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         <button
           type="button"
           onClick={() => void copy()}
-          className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-control px-3 py-2 text-[12.5px] font-semibold text-ink hover:bg-raised-hover"
+          className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 bg-control px-3 py-2 text-[12.5px] font-semibold text-ink hover:bg-raised-hover")}
         >
           {status === "copied" ? <Check size={14} className="text-success" /> : <Copy size={14} />}
           {status === "copied" ? t("engine.commandCopied") : t("engine.copyCommand")}
@@ -383,40 +404,39 @@ function loginFailure(instance: InstanceInfo): MessageKey {
 function refusal(error: unknown): MessageKey {
   const code = (error as { code?: unknown } | null)?.code;
   return code === "account-busy" ? "engines.signInBusy" : code === "login-busy" ? "engines.signInOther"
+    : code === "helper-open" ? "engines.helperOpen"
     : code === "host-unknown" ? "engines.signInHostUnknown" : DIDNT_FINISH;
 }
 
-type SignInCapture = { url?: string; code?: string; inputGeneration?: number; phase?: "starting" | "verifying" };
+type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
-const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
+export const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
-export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void) {
+export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, { requireFresh = false, rejected = false }: { requireFresh?: boolean; rejected?: boolean } = {}) {
   const [current, setCurrent] = useState(instance);
   const [waiting, setWaiting] = useState(joinable(instance));
-  const [failed, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
+  const { t } = useI18n();
+  const [failure, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
   const [capture, setCapture] = useState<SignInCapture>({});
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const cancelled = useRef(false);
-  const submitting = useRef(false);
-  const reading = useRef<number | null>(null);
+  const signInResult = useRef<ReturnType<typeof trackButton> | null>(null);
+  const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
-  const planRequired = needsPaidPlan(current.snapshot);
-  const connected = current.loginState !== "pending" && accountReady(current) && !planRequired;
+  const signedIn = (row: InstanceInfo) => !rejected && row.loginState !== "pending" && accountReady(row);
+  const connected = signedIn(current);
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
     const request = generation.current;
-    if (submitting.current || reading.current === request) return;
-    reading.current = request;
     void api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in`).then(({ url, code, inputGeneration }: SignInCapture) => {
-      if (request !== generation.current || cancelled.current) return;
-      setCapture((previous) => previous.phase === "verifying" && !code && !inputGeneration ? previous : { url, code, inputGeneration });
-    }, () => {}).finally(() => {
-      if (reading.current === request) reading.current = null;
-    });
+      if (request === generation.current && !cancelled.current) setCapture({ url, code, inputGeneration });
+    }, () => {});
   };
+
+  useEffect(() => { setLoginCode(""); }, [capture.inputGeneration]);
 
   useEffect(() => {
     setWaiting(joinable(instance));
@@ -424,59 +444,59 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     setCapture({});
     setBusy(false);
     cancelled.current = false;
-    submitting.current = false;
     if (joinable(instance)) loadCapture();
-    return () => { generation.current += 1; };
+    return () => { generation.current += 1; signInResult.current = null; };
   }, [instance.instanceId]);
   useEffect(() => {
     setCurrent(instance);
     if (joinable(instance) && !cancelled.current && !waiting) {
+      signInResult.current = null;
       setWaiting(true);
       loadCapture();
     }
-    if (waiting && (instance.loginState === "pending" ? !joinable(instance) : accountReady(instance))) {
-      generation.current += 1;
-      submitting.current = false;
+    const ended = rejected && current.loginState === "pending" && (instance.loginState === "failed" || instance.loginState === "cancelled");
+    if (ended) setFailed(instance.loginState === "failed" && loginFailure(instance));
+    if (ended || signedIn(instance) || (instance.loginState === "pending" && !joinable(instance))) {
       setWaiting(false);
       setCapture({});
     }
   }, [instance]);
 
-  useEngineLoginRefresh(waiting && capture.phase !== "starting", (instances) => {
+  useEngineLoginRefresh(waiting, (instances) => {
     if (cancelled.current) return;
-    const next = instances.find((row) => row.instanceId === instance.instanceId);
-    if (!next) return;
+    const found = instances.find((row) => row.instanceId === instance.instanceId);
+    if (!found) return;
+    const next = requireFresh && found.snapshot.retainedSignIn ? { ...found, snapshot: { ...found.snapshot, authenticated: undefined } } : found;
     setCurrent(next);
-    if (joinable(next) && !accountReady(next)) loadCapture();
-    else {
-      generation.current += 1;
-      submitting.current = false;
-      setCapture({});
-    }
+    if (joinable(next)) loadCapture();
+    else setCapture({});
     onUpdated?.(next);
-    if (next.loginState !== "pending" && accountReady(next)) { setWaiting(false); setFailed(false); }
+    if (signedIn(next)) { setWaiting(false); setFailed(false); }
     else if (!joinable(next) && next.snapshot.state !== "checking") { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && loginFailure(next)); }
   });
 
   const start = async () => {
     if (waiting || busy) return;
+    signInResult.current = trackButton("engine-signin", instance.instanceId);
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
     cancelled.current = false;
     setWaiting(true);
     setFailed(false);
-    setCapture({ phase: "starting" });
+    setCapture({});
     let started = false;
     try {
       const result = await api(path, { method: "POST", body: JSON.stringify({ device }) });
       started = true;
       if (request !== generation.current) return;
+      signInResult.current?.("ok");
       setCapture(result);
     } catch (error) {
       if (request !== generation.current) return;
       setWaiting(false);
-      setCapture({});
+      signInResult.current?.("error");
+      signInResult.current = null;
       setFailed(started ? DIDNT_FINISH : refusal(error));
       // A refused start never cancels: the sign-in running there may be another surface's.
       if (started || error instanceof ConnectionError) void api(path, { method: "DELETE" }).catch(() => {});
@@ -486,7 +506,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     if (busy) return;
     const request = ++generation.current;
     cancelled.current = true;
-    submitting.current = false;
+    signInResult.current?.("cancelled");
+    signInResult.current = null;
     setWaiting(false);
     setFailed(false);
     setCapture({});
@@ -502,44 +523,36 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     }
     finally { if (request === generation.current) setBusy(false); }
   };
-  const submitCode = async (code: string) => {
-    if (!waiting || submitting.current || !capture.inputGeneration || capture.code || !code) return false;
-    // Retire reads issued before this submission, including a slow start response.
-    const request = ++generation.current;
-    submitting.current = true;
+  const submitCode = async () => {
+    if (busy || !capture.inputGeneration || !loginCode) return;
+    const request = generation.current;
+    setBusy(true);
     setFailed(false);
     try {
       await api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in/code`, {
-        method: "POST", body: JSON.stringify({ code, generation: capture.inputGeneration }),
+        method: "POST", body: JSON.stringify({ code: loginCode.trim(), generation: capture.inputGeneration }),
       });
-      if (request !== generation.current) return false;
-      setCapture({ phase: "verifying" });
-      return true;
+      if (request === generation.current) setLoginCode("");
     } catch (error) {
-      if (request !== generation.current) return false;
-      if (error instanceof Error && "code" in error && error.code === "sign-in-elsewhere") {
+      if (request !== generation.current) return;
+      if (!(error instanceof Error && "code" in error && error.code === "sign-in-elsewhere")) setFailed(DIDNT_FINISH);
+      else {
         cancelled.current = true;
         setWaiting(false);
         setCapture({});
-      } else if (error instanceof Error && "status" in error && error.status === 409) {
-        // The CLI has stopped accepting this prompt. Wait for the account check.
-        setCapture({ phase: "verifying" });
-      } else setFailed("accounts.codeFailed");
-      return false;
-    } finally {
-      if (request === generation.current) submitting.current = false;
+        setLoginCode("");
+      }
     }
+    finally { if (request === generation.current) setBusy(false); }
   };
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
-  const instruction: MessageKey = capture.phase === "starting" ? "engines.checking" : capture.phase === "verifying" ? "accounts.verifying"
-    : capture.code ? "engines.enterCode" : "engines.finishInBrowser";
-  return { connected, planRequired, loading, computerOnly, deviceFlow, waiting, failed, capture, instruction, busy, start, cancel, submitCode };
+  const failed = failure && t(failure, { name: engineRowName(instance.displayName) });
+  return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
-export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
+export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejected, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; rejected?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
   const { t } = useI18n();
-  const signIn = useEngineSignIn(instance, onUpdated);
-  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, start } = signIn;
+  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, { requireFresh, rejected });
   const connectedLine = <span className="text-[12px] text-ink-secondary">{t("connections.connected")}</span>;
   if (connected) return row ? row(connectedLine) : connectedLine;
   if (!forceSignIn && loading) return null;
@@ -547,44 +560,70 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
   if (computerOnly) return row ? row(computerLine) : computerLine;
   // The card shows this line under its title while the code row is open.
   const browserLine = lineInTitle && waiting && !capture.code && Boolean(capture.inputGeneration);
-  const actions = <SignInActions signIn={signIn} />;
-  const opened = row && !deviceFlow && signIn.instruction === "engines.finishInBrowser";
+  const openLink = capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={row ? "font-normal text-ink-secondary hover:text-ink hover:underline" : "text-ink underline"}>{deviceFlow ? t("engines.openLink") : t("engines.openAgain")}</a>;
+  const cancelButton = <button type="button" onClick={() => void cancel()} disabled={busy} className={row ? "hover:underline disabled:opacity-50" : "text-ink underline disabled:opacity-50"}>{t("engines.cancel")}</button>;
   return (
     <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
-        {row?.(actions)}
-        {!browserLine && <span className={row ? "self-start font-medium text-ink" : undefined}>{t(opened ? "engines.finishInOpenedBrowser" : signIn.instruction)}</span>}
-        <SignInStep key={instance.instanceId} signIn={signIn} />
-        {!row && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
-      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => void start()} className={buttonClassName ?? SETUP_ACTION}>{buttonLabel ?? t("engines.signIn")}</button>}
-      {failed && <span role="alert" className="text-danger">{t(failed)}</span>}
-      {!waiting && (row && signIn.planRequired ? <span role="status">{t("engines.claudePaidPlan")}</span> : note)}
+        {row?.(<>{openLink}{cancelButton}</>)}
+        {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
+        {capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}
+        {capture.inputGeneration && <form className="flex max-w-full flex-wrap justify-end gap-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
+          <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}
+            aria-label={t("accounts.loginCode")} placeholder={t("accounts.loginCode")} autoComplete="off" maxLength={4096}
+            className="min-h-11 w-60 min-w-0 max-w-full rounded border border-hairline bg-control px-2 text-[12px] text-ink max-md:text-[16px]" />
+          <button type="submit" disabled={busy || !loginCode} className="min-h-11 text-ink underline disabled:opacity-50">{t("accounts.submitCode")}</button>
+        </form>}
+        {!row && <div className="flex flex-wrap justify-end gap-3">
+          {openLink}
+          {cancelButton}
+        </div>}
+      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => { onStart?.(); void start(); }} className={buttonClassName ?? cn(CARD_BUTTON, "bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover")}>{buttonLabel ?? t("engines.signIn")}</button>}
+      {failed && <span>{failed}</span>}
+      {!waiting && note}
     </div>
   );
 }
 
-export function EngineSetup({
-  instance,
-  className,
-  intent = "cloud",
-  signIn = false,
-  showMacInstallNote = true,
-  copyOnly = false,
-}: {
+type SetupProps = {
   instance: InstanceInfo;
   className?: string;
   /** `inject` installs the CLI but deliberately skips cloud sign-in. */
   intent?: "cloud" | "inject";
   /** Force the sign-in card when the snapshot has no `authenticated` field. */
   signIn?: boolean;
-  showMacInstallNote?: boolean;
+  /** Set where the screen around it shows the install itself. */
+  onInstall?: InstallPress;
+  /** Under a row that says why the install failed and has its own Try Again. */
   copyOnly?: boolean;
-}) {
+  /** Holds what opens this card's install window. */
+  opener?: RefObject<() => void>;
+};
+
+export function EngineSetup(props: SetupProps) {
+  return props.onInstall || !window.ogb?.openEngineInstall ? <SetupCard {...props} /> : <InstallingSetup {...props} />;
+}
+
+function InstallingSetup(props: SetupProps) {
+  const { instance, className, intent } = props;
+  const { run, git, start } = useHiddenInstall(instance, intent !== "inject");
+  const opener = useRef<() => void>(() => {});
+  const shown = run && needsCli(instance);
+  return <>
+    {shown && <div className={className}><InstallRow instance={instance} run={run} git={git} onTryAgain={() => start(opener.current)} /></div>}
+    {/* Stays mounted: when the hidden install cannot start, it opens the window and says so. */}
+    <div className={shown && run.status === "installing" ? "hidden" : "contents"}><SetupCard {...props} className={cn(className, shown && "mt-2")} copyOnly={shown} onInstall={start} opener={opener} /></div>
+    {git && !engineOffline(instance) && <GitLine name={instance.displayName} git={git} />}
+  </>;
+}
+
+function SetupCard({ instance, className, intent = "cloud", signIn = false, onInstall, copyOnly, opener }: SetupProps) {
   const { t } = useI18n();
   const install = instance.install;
   const installCommand = installCommandFor(install, instance.installHost);
   const signInCommand = install?.signInCommand;
-  const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
+  const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !engineOffline(instance)));
+  if (!signInOnly && !needsCli(instance)) return null;
   const command = signInOnly ? signInCommand : installCommand;
   const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
   const oneClick = signInOnly && Boolean(install?.login || instance.driverKind === "antigravityAgent");
@@ -592,7 +631,7 @@ export function EngineSetup({
     ? t("engine.signInTo", { name: instance.displayName })
     : t("engine.installName", { name: instance.displayName });
   const description = oneClick
-    ? t(needsPaidPlan(instance.snapshot) ? "engines.claudePaidPlan" : "engines.notSignedIn")
+    ? t("engines.notSignedIn")
     : signInOnly
       ? t("engine.signInBody")
       : intent === "inject"
@@ -627,7 +666,7 @@ export function EngineSetup({
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} copyOnly={copyOnly} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} showMacInstallNote={showMacInstallNote} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t(window.ogb?.openEngineInstall ? "engines.install" : "engine.openInstall")} copyOnly={copyOnly} onInstall={onInstall} opener={opener} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

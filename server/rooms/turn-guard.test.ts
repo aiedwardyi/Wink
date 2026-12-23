@@ -7,17 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { createGroupRoutes } from "../group-routes.ts";
+import { laneKey } from "../room-lane.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { Store, type GroupRecord } from "../store.ts";
 import { askById, closeAsksDb, configureRoomAsks, createAsk, hostedTurnRefused, startAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { ownLineDeps } from "../testing/own-lines.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 const js = (code: string) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 
 /** A top-level function of index.ts, built against `deps`. */
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
   expect(node).toBeDefined();
   return new Function(...Object.keys(deps), `${js(node!.getText(index))}\nreturn ${name};`)(...Object.values(deps));
@@ -90,11 +93,14 @@ describe("every room runner caller on a hosted thread", () => {
       "drainQueuedSends > enqueueDrainedRoomTurn",
       "enqueueDrainedRoomTurn > runGroupMemberTurn",
       "fix > enqueueDrainedRoomTurn",
+      "routeGroupPost > enqueueDrainedRoomTurn",
+      "runClaimedGroupMemberTurn > enqueueDrainedRoomTurn",
       "runClaimedGroupMemberTurn > runGroupMemberTurn",
       "runGroupMemberTurn > runClaimedGroupMemberTurn",
       "start > runGroupMemberTurn",
       "startChatTurn > runGroupMemberTurn",
-      "startGroupTurn > runGroupMemberTurn",
+      "startGroupRound > runGroupMemberTurn",
+      "wake > enqueueDrainedRoomTurn",
     ]);
     for (const name of RUNNERS) {
       const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!;
@@ -127,7 +133,7 @@ describe("every room runner caller on a hosted thread", () => {
     const cfg = { profile: {} };
     const run = load("runGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: {}, turnStartClaims: new Map() });
     expect(await run(group.id, "other-thread", botId, ...args)).toBe(false);
-    const claimed = load("runClaimedGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, currentTurnEpoch: () => 0 });
+    const claimed = load("runClaimedGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, laneKey, currentTurnEpoch: () => 0 });
     expect(await claimed(group.id, "other-thread", botId, ...args.slice(0, 5), undefined, ...args.slice(5))).toBe(false);
     for (const spy of Object.values(deps)) expect(spy).not.toHaveBeenCalled();
   });
@@ -172,7 +178,7 @@ describe("every room runner caller on a hosted thread", () => {
     let sent: unknown;
     expect(() => { sent = start(group.id, "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001"); }).not.toThrow();
     expect(sent).toEqual({ id: "m1" });
-    expect(hostSend.mock.calls[0]).toEqual([expect.objectContaining({ id: group.id }), "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001", [], {}]);
+    expect(hostSend.mock.calls[0]).toEqual([expect.objectContaining({ id: group.id }), "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001", undefined, {}]);
     expect(groupResponders).toHaveBeenCalledWith(expect.objectContaining({ id: group.id }), "@Wink hi", expect.anything(), group.defaultResponder, { id: "x", roomEntryId: "e1" }, undefined);
     expect(appendMessage).not.toHaveBeenCalled();
   });

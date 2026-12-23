@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
 import { offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
-import { applySyncedRows, insertMessage, messageDatabase, messageDbFile, readThread } from "./message-db.ts";
+import { applySyncedRows, insertMessage, messageDatabase, messageDbFile, readThread, withMessageTransaction } from "./message-db.ts";
 import { paneLines, paneReason } from "../shared/pane-note.ts";
 import { Store, type Message } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -17,13 +17,6 @@ import type { SyncChange } from "./thread-sync-v2.ts";
 afterEach(() => vi.restoreAllMocks());
 
 const fresh = () => new Store(() => ({ instanceId: "claude", model: "opus" }));
-/** A long chat in one disk write. One write per row can take a slow disk past the time limit. */
-function fill(store: Store, threadId: string, rows: number) {
-  messageDatabase().exec("BEGIN");
-  for (let n = 0; n < rows; n++) store.appendMessage(threadId, { role: "bot", kind: "text", text: `step ${n}` });
-  messageDatabase().exec("COMMIT");
-}
-
 type Chat = { unread?: boolean; readAt?: number };
 
 function fullPage(threadId: string, limit: number, chat?: Chat) {
@@ -403,7 +396,9 @@ describe("loading a chat off the server thread", () => {
   it("loads what the store would read, with the rows written meanwhile", async () => {
     const setup = fresh();
     const bot = setup.createBot({}, { seedMessages: false });
-    fill(setup, bot.threadId, 2_500);
+    withMessageTransaction(() => {
+      for (let n = 0; n < 2_500; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
+    });
     const [first, second] = setup.messagesFor(bot.threadId);
     const store = fresh();
     const load = coldLoad(store, bot.threadId);
@@ -449,6 +444,22 @@ describe("loading a chat off the server thread", () => {
     expect([reason(store), reason(read)]).toEqual(["new peer note", "new peer note"]);
   });
 
+  it("keeps forks and repeated tool labels intact across pages", async () => {
+    const { threadId } = fresh().createBot({});
+    const rows = Array.from({ length: 1026 }, (_, i): Message => ({
+      id: String(i), at: i, role: "bot", kind: "activity",
+      parentId: i === 0 ? null : i === 1025 ? "4" : String(i - 1),
+      tool: { name: "Read", spoken: "reading", summary: `line ${i % 3}`, detail: { input: "notes.txt" } },
+    }));
+    applySyncedRows(threadId, rows);
+    const store = fresh();
+    await coldLoad(store, threadId);
+    expect(store.loaded(threadId)).toBe(true);
+    const read = fresh();
+    expect(store.messagesFor(threadId)).toEqual(read.messagesFor(threadId));
+    expect(store.activePath(threadId)).toEqual(read.activePath(threadId));
+  });
+
   it("keeps each moved row's newest copy when the pages it moved to are read again", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n): Message => ({ id: `pad-${n}`, at: n, role: "user", kind: "text", text: "filler" })));
@@ -485,7 +496,7 @@ describe("loading a chat off the server thread", () => {
   it("takes a send made during the load by key, and loads it with the chat", async () => {
     const setup = fresh();
     const bot = setup.createBot({});
-    fill(setup, bot.threadId, 2_500);
+    for (let n = 0; n < 2_500; n++) setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `step ${n}` });
     const head = setup.activeLeaf(bot.threadId);
     const store = fresh();
     const load = coldLoad(store, bot.threadId);

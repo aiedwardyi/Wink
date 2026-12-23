@@ -1,7 +1,9 @@
 import type { ModelSelection } from "@/state/store";
 import { MODEL_INDEX_ENTRIES, MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import { movePicker, pickerEfforts, pickerModels, selectPickerEffort, type PickerRow } from "./cross-model-picker";
-import { blendedPrice, modelIndexToday, priceOn } from "./model-index";
+import type { Translate } from "./i18n";
+import { chipEffortLabel } from "./model-chip";
+import { blendedPrice, effortRank, modelIndexToday, priceOn } from "./model-index";
 
 export type DialStat = "intelligence" | "coding";
 
@@ -14,7 +16,29 @@ const dialEntry = (model: string, effort: string | undefined, index: DialStat) =
   return MODEL_INDEX_ENTRIES.find((entry) => entry.index === index && entry.model === id && (entry.effort === "all" || entry.effort === level));
 };
 
-export const dialScore = (model: string, effort: string | undefined, index: DialStat) => dialEntry(model, effort, index)?.score;
+/** Only measured values belong on a plot or in a comparison across efforts. */
+export const measuredScore = (model: string, effort: string | undefined, index: DialStat) => dialEntry(model, effort, index)?.score;
+
+type DialScore = { score: number; at?: string };
+
+/** A single readout can cite a nearby run. Prefer the lower effort on a tie. */
+export function dialScore(model: string, effort: string | undefined, index: DialStat): DialScore | undefined {
+  const exact = measuredScore(model, effort, index);
+  if (exact != null) return { score: exact };
+  const id = indexId(model);
+  const rank = effortRank(tierOf(model) ?? effort ?? "default");
+  const nearest = MODEL_INDEX_ENTRIES
+    .filter((entry) => entry.index === index && entry.model === id)
+    .sort((a, b) => {
+      const left = effortRank(a.effort);
+      const right = effortRank(b.effort);
+      return Math.abs(left - rank) - Math.abs(right - rank) || left - right;
+    })[0];
+  return nearest && { score: nearest.score, at: nearest.effort };
+}
+
+export const dialScoreNote = (reading: DialScore | undefined, t: Translate) =>
+  reading?.at ? t("model.scoreAt", { effort: chipEffortLabel(reading.at, t) }) : "";
 
 /** USD per task from the Intelligence Index run at this effort. */
 export function dialRunCost(model: string, effort: string | undefined): number | undefined {

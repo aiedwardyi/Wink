@@ -4,9 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { workerRuns, type WorkerRun } from "@/lib/worker-runs";
-import { StoreProvider, type Message } from "@/state/store";
 import { useLivePanes } from "./ChatView";
-import { useChatWorkers } from "./T3ChatHeader";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,40 +60,12 @@ afterEach(() => {
 });
 
 describe("useLivePanes", () => {
-  it("applies each slow phone read before starting the queued poll", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const polls: Array<(response: Response) => void> = [];
-    vi.stubGlobal("fetch", () => new Promise<Response>(resolve => polls.push(resolve)));
-    const sessionId = "beefbeef-0000-4000-8000-000000000003";
-    const runs = workerRuns([{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }]);
-    const seen: (string[] | null)[] = [];
-    const probe = await mountProbe("slow-phone", seen, runs);
-    const answer = (ids: string[]) => act(async () => {
-      polls.shift()!(Response.json({ panes: ids.map(sessionId => ({ sessionId, main: false, exited: false })) }));
-    });
-    try {
-      await answer([sessionId]);
-      for (const id of ["first", "second"]) {
-        await act(async () => { vi.advanceTimersByTime(6_000); });
-        expect(polls).toHaveLength(1);
-        await answer([sessionId, id]);
-        expect(seen.at(-1)).toEqual([sessionId, id]);
-        expect(polls).toHaveLength(1);
-      }
-      await probe.show("other-phone");
-      await answer(["stale"]);
-      expect(seen.at(-1)).toBeNull();
-    } finally {
-      await probe.unmount();
-    }
-  });
-
-  it("stops polling a starting worker once the roster confirms capture is unavailable", async () => {
+  it("stops polling a worker once the roster confirms capture is unavailable", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const sessionId = "beefbeef-0000-4000-8000-000000000002";
     const runs = workerRuns([{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }]);
-    expect(runs[0]?.state).toBe("starting");
-    const workerActivity = { state: "unknown", at: 1, unavailable: true };
+    expect(runs[0]?.state).toBe("working");
+    const workerActivity = { state: "working", at: 1, unavailable: true };
     const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity }] }));
     vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
     const seen: (string[] | null)[] = [];
@@ -106,34 +76,6 @@ describe("useLivePanes", () => {
       expect(readBot).toHaveBeenCalledTimes(1);
     } finally {
       await probe.unmount();
-    }
-  });
-
-  it("shows a helper's current activity in the chat header's workers list", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const sessionId = "beefbeef-0000-4000-8000-000000000004";
-    const rows: Message[] = [{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }];
-    let state = "working";
-    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity: { state, at: 2 } }] }));
-    vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
-    vi.stubGlobal("EventSource", undefined);
-    vi.stubGlobal("fetch", async () => Response.json({}, { status: 404 }));
-    const seen: string[] = [];
-    function Header() {
-      seen.push(useChatWorkers("header-bot", rows, undefined, true).workers[0]!.state);
-      return null;
-    }
-    const root = createRoot(document.createElement("div"));
-    await act(async () => root.render(createElement(StoreProvider, null, createElement(Header))));
-    try {
-      expect(seen.at(-1)).toBe("working");
-      state = "waiting";
-      const reads = readBot.mock.calls.length;
-      await act(async () => { vi.advanceTimersByTime(3_000); });
-      expect(seen.at(-1)).toBe("waiting");
-      expect(readBot).toHaveBeenCalledTimes(reads + 1);
-    } finally {
-      await act(async () => root.unmount());
     }
   });
 
@@ -217,6 +159,37 @@ describe("useLivePanes", () => {
       await reply(2, 300_000);
       if (path === "desktop") expect(readBot).toHaveBeenNthCalledWith(3, botId, { panesOnly: true });
       else expect(fetch).toHaveBeenNthCalledWith(3, `/api/bots/${botId}/terminal?panes=1`, expect.anything());
+    } finally {
+      await probe.unmount();
+    }
+  });
+
+  it.each(["desktop", "phone"])("reads a reported helper's state on %s until its turn ends", async (path) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const sessionId = "beefbeef-0000-4000-8000-000000000003";
+    const runs = workerRuns([
+      { id: "l", at: 1, role: "bot", kind: "launch", text: `Launched A | Astra\nSession: ${sessionId}` },
+      { id: "n", at: 2, role: "bot", kind: "note", text: "[pane beefbeef] DONE A branch=x sha=y dirty=no" },
+    ]);
+    let state = "working";
+    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerRecorded: true, workerActivity: { state, at: 3 } }] }));
+    vi.stubGlobal("ogb", path === "desktop" ? { platform: "win32", terminal: { readBot } } : undefined);
+    if (path === "phone") vi.stubGlobal("fetch", vi.fn(async () => Response.json(await readBot())));
+    const probe = await mountProbe(`reported-${path}`, [], runs);
+    const pass = () => act(async () => { vi.advanceTimersByTime(3_000); });
+    try {
+      // The read that shows the turn goes on starts the regular one.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      const first = readBot.mock.calls.length;
+      await pass();
+      await vi.waitFor(() => expect(readBot.mock.calls.length).toBeGreaterThan(first));
+      state = "ended";
+      await pass();
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
+      const settled = readBot.mock.calls.length;
+      await pass();
+      await pass();
+      expect(readBot).toHaveBeenCalledTimes(settled);
     } finally {
       await probe.unmount();
     }

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale, I18nProvider, persistPreference } from "@/lib/i18n";
 import { StoreProvider, type InstanceInfo } from "@/state/store";
 import { EngineSignIn } from "./EngineSetup";
+import { stubSetupFetch } from "./Onboarding.test-store";
+import * as stats from "@/lib/usage-stats";
 import { EngineRow as EngineRowView } from "./EnginesSettings";
 import { ProviderRegistry } from "../../server/harness/registry.ts";
 import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
@@ -43,20 +45,6 @@ async function click(label: string) {
   await act(async () => button!.click());
 }
 
-const draft = "fixture-" + Math.random().toString(36).slice(2);
-
-async function fillCode(value: string) {
-  const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
-  await act(async () => {
-    input.value = value;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
-async function submit() {
-  await act(async () => { host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-}
-
 beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
@@ -78,158 +66,6 @@ afterEach(async () => {
 });
 
 describe("engine sign-in row", () => {
-  it("keeps a slow private prompt read alive across the next account poll", async () => {
-    const row = instance("claudeAgent", { loginState: "pending" });
-    let resolve!: (reply: Response) => void;
-    let polls = 0;
-    let reads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/instances") {
-        polls++;
-        return json({ instances: [row] });
-      }
-      reads++;
-      return new Promise<Response>((done) => { resolve = done; });
-    }));
-    await render(createElement(EngineSignIn, { instance: row }));
-    const before = polls;
-    await act(async () => vi.advanceTimersByTimeAsync(3100));
-    expect(polls).toBeGreaterThan(before);
-    expect(reads).toBe(1);
-    expect(host.querySelector('input[type="password"]')).toBeNull();
-    await act(async () => resolve(json({ inputGeneration: 2 })));
-    expect(host.querySelector('input[type="password"]')).not.toBeNull();
-  });
-
-  it("keeps one start in flight when an earlier signed-out snapshot would still be visible", async () => {
-    let resolve!: (reply: Response) => void;
-    const row = instance("claudeAgent");
-    const fetchMock = vi.fn(async (path: string) => path === "/api/instances" ? json({ instances: [row] })
-      : new Promise<Response>((done) => { resolve = done; }));
-    vi.stubGlobal("fetch", fetchMock);
-    await render(createElement(EngineSignIn, { instance: row }));
-    await click("Sign In");
-    await act(async () => vi.advanceTimersByTimeAsync(2500));
-    expect(host.textContent).toContain("Cancel");
-    await act(async () => resolve(json({ inputGeneration: 1 })));
-    expect(host.querySelector('input[type="password"]')).not.toBeNull();
-  });
-
-  it("retires a spent prompt and retries sign-in only if verification fails", async () => {
-    let submitted = 0;
-    let starts = 0;
-    const row = instance("claudeAgent");
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/instances") return json({ instances: [{ ...row, loginState: "failed" }] });
-      if (url.endsWith("/code")) {
-        submitted++;
-        return Response.json({}, { status: 409 });
-      }
-      return json({ inputGeneration: ++starts });
-    }));
-    await render(createElement(EngineSignIn, { instance: row }));
-    await click("Sign In");
-    await fillCode(draft);
-    await submit();
-    expect(Boolean(host.querySelector("form"))).toBe(false);
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
-    expect(host.textContent).toContain("Didn't finish");
-    await click("Sign In");
-    expect(host.querySelector<HTMLInputElement>("input")!.value.length).toBe(0);
-    expect([starts, submitted]).toEqual([2, 1]);
-  });
-
-  it("ignores a pasted blank and verifies once even if an older prompt arrives late", async () => {
-    let answer!: (response: Response) => void;
-    const prompt = { inputGeneration: 7, url: "https://auth.example/start" };
-    const row = instance("claudeAgent", { loginState: "pending" });
-    let ready = false;
-    let reads = 0;
-    let submits = 0;
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/instances") return json({ instances: [ready
-        ? { ...row, loginState: "complete", snapshot: { state: "available", authenticated: true } } : row] });
-      if (url.endsWith("/code")) { submits++; return json({}); }
-      if (++reads === 2) return new Promise<Response>((resolve) => { answer = resolve; });
-      return json(prompt);
-    }));
-    await render(createElement(EngineSignIn, { instance: row }));
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
-    await fillCode("   ");
-    expect(host.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(true);
-    await fillCode("  " + draft + "  ");
-    await submit();
-    expect(submits).toBe(1);
-    expect(host.textContent).toContain("Verifying");
-    expect(host.textContent).not.toContain("Connected");
-    await act(async () => answer(json(prompt)));
-    expect(host.querySelector("form, a")).toBeNull();
-    ready = true;
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
-    expect(host.textContent).toBe("Connected");
-  });
-
-  it("retries a failed code submission without signing in again or exposing the draft", async () => {
-    let starts = 0;
-    let submitted = 0;
-    let matched = false;
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/code")) {
-        const body = JSON.parse(String(init?.body));
-        matched = body.code === draft && body.generation === 3 && url === "/api/accounts/target/sign-in/code";
-        if (++submitted === 1) return Response.json({ error: "offline" }, { status: 503 });
-        return json({});
-      }
-      starts++;
-      return json({ inputGeneration: 3 });
-    }));
-    await render(createElement(EngineSignIn, { instance: instance("claudeAgent", { instanceId: "target" }) }));
-    await click("Sign In");
-    await fillCode(" " + draft + " ");
-    await submit();
-    expect(matched).toBe(true);
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("code");
-    expect(host.textContent!.includes(draft)).toBe(false);
-    expect(host.querySelector<HTMLInputElement>("input")!.value.trim() === draft).toBe(true);
-    await submit();
-    expect([starts, submitted]).toEqual([1, 2]);
-    expect(host.querySelector("input")).toBeNull();
-  });
-
-  it("keeps a provider-site code out of the return form even with a stale prompt", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ ...capture, inputGeneration: 7 })));
-    await render(createElement(EngineSignIn, { instance: instance("codex", { loginState: "pending" }) }));
-    expect(host.querySelector("code")?.textContent === capture.code).toBe(true);
-    expect(host.querySelector("input, form")).toBeNull();
-  });
-
-  it("discards a draft when switching between pending accounts with the same prompt number", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ inputGeneration: 4 })));
-    const view = (instanceId: string) => createElement(EngineSignIn, { instance: instance("claudeAgent", { instanceId, loginState: "pending" }) });
-    await render(view("first"));
-    await fillCode(draft);
-    await act(async () => root!.render(createElement(I18nProvider, null, view("second"))));
-    expect(host.querySelector<HTMLInputElement>("input")!.value.length).toBe(0);
-  });
-
-  it("can cancel during a pending code submission and discards its late result", async () => {
-    let complete!: (response: Response) => void;
-    let cancelled = false;
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/code")) return new Promise<Response>((resolve) => { complete = resolve; });
-      if (init?.method === "DELETE") cancelled = true;
-      return json({ inputGeneration: 8 });
-    }));
-    await render(createElement(EngineSignIn, { instance: instance("claudeAgent", { loginState: "pending" }) }));
-    await fillCode(draft);
-    await submit();
-    expect(host.querySelector<HTMLInputElement>("input")!.disabled).toBe(true);
-    await click("Cancel");
-    await act(async () => complete(json({})));
-    expect(cancelled).toBe(true);
-    expect(host.textContent).toBe("Sign In");
-  });
-
   it.each(["claudeAgent", "codex"])("offers Sign In after an inconclusive %s registry probe", async (kind) => {
     const registry = new ProviderRegistry([makeFakeDriver({ kind }).driver]);
     try {
@@ -257,6 +93,17 @@ describe("engine sign-in row", () => {
     expect(host.querySelector("code")).toBeNull();
   });
 
+  it.each([
+    ["checking", { state: "checking" }], ["unavailable", { state: "unavailable" }], ["signed in", { state: "available", authenticated: true }],
+  ] as const)("keeps a waiting sign-in's link, code box and Cancel while its engine reads as %s", async (_, snapshot) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url.endsWith("/sign-in") ? { url: "https://auth.example/sign-in", inputGeneration: 7 } : { instances: [] })));
+    const row = instance("antigravityAgent", { loginState: "pending", snapshot: { ...snapshot } });
+    await render(createElement(EngineRow, { instance: row }));
+    expect(host.querySelector("a")?.href).toBe("https://auth.example/sign-in");
+    expect(host.querySelector('input[type="password"]')).not.toBeNull();
+    expect(host.textContent).toContain("Cancel");
+  });
+
   it("keeps Windows Muse blank until its authentication probe answers", async () => {
     Object.assign(window, { ogb: { platform: "win32" } });
     const row = instance("museAgent", { snapshot: { state: "available" } });
@@ -280,7 +127,26 @@ describe("engine sign-in row", () => {
     expect(host.textContent).toBe("Connected");
   });
 
+  it("keeps a refused start's error when cancelling another sign-in joined from a push", async () => {
+    const result = vi.fn();
+    const press = vi.spyOn(stats, "trackButton").mockReturnValue(result);
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
+      ? new Response(JSON.stringify({ error: "Sign-in is busy", code: "login-busy" }), { status: 409 })
+      : json({})));
+    const row = instance("claudeAgent");
+    await render(createElement(EngineSignIn, { instance: row }));
+    await click("Sign In");
+    expect(result).toHaveBeenCalledWith("error");
+    await act(async () => root!.render(createElement(I18nProvider, null,
+      createElement(EngineSignIn, { instance: { ...row, loginState: "pending" } }))));
+    await click("Cancel");
+    expect(press).toHaveBeenCalledExactlyOnceWith("engine-signin", row.instanceId);
+    expect(result.mock.calls).toEqual([["error"]]);
+  });
+
   it("cancels immediately and ignores pending pushes until a new sign-in", async () => {
+    const result = vi.fn();
+    const press = vi.spyOn(stats, "trackButton").mockReturnValue(result);
     let finish!: (response: Response) => void;
     const fetchMock = vi.fn((_: string, init?: RequestInit) => init?.method === "DELETE"
       ? new Promise<Response>((resolve) => { finish = resolve; }) : Promise.resolve(json(capture)));
@@ -289,6 +155,8 @@ describe("engine sign-in row", () => {
     await render(createElement(EngineSignIn, { instance: row }));
     await click("Sign In");
     await click("Cancel");
+    expect(press).toHaveBeenCalledWith("engine-signin", row.instanceId);
+    expect(result).toHaveBeenLastCalledWith("cancelled");
     expect(host.textContent).toBe("Sign In");
     const push = async (loginState: InstanceInfo["loginState"]) => act(async () => root!.render(createElement(I18nProvider, null,
       createElement(EngineSignIn, { instance: { ...row, loginState } }))));
@@ -430,8 +298,9 @@ describe("engine sign-in row", () => {
     expect(host.querySelector("a")?.textContent).toBe("Open Link");
     expect(host.querySelector("a")?.href).toBe("https://auth.example/sign-in");
     const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect([...input.classList]).toEqual(expect.arrayContaining(["text-[12px]", "max-md:text-[16px]"]));
     await act(async () => {
-      input.value = "returned-code#state";
+      input.value = " returned-code#state ";
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     fetchMock.mockImplementation(async () => json({}));
@@ -486,7 +355,8 @@ describe("engine sign-in row", () => {
     const reasons = [
       ["login-busy", "Finish or cancel the other sign-in first.", "다른 로그인을 먼저 끝내거나 취소하세요."],
       ["account-busy", "Finish this account's work first.", "이 계정의 작업이 끝나면 로그인하세요."],
-      ["host-unknown", "Can't check workers. Try again soon.", "작업자를 확인할 수 없어요. 잠시 후 다시 시도하세요."],
+      ["helper-open", "A Gemini helper is still open. Close it in Workers first.", "Gemini 작업자가 아직 열려 있어요. 작업자에서 먼저 닫아 주세요."],
+      ["host-unknown", "Wink can't reach its workers right now, so it can't sign in yet. Try again in a minute.", "지금은 작업자에 연결할 수 없어서 아직 로그인할 수 없어요. 1분 뒤에 다시 해 보세요."],
       [undefined, "Didn't finish. Try again.", "완료되지 않았어요. 다시 시도하세요."],
     ] as const;
     vi.stubGlobal("localStorage", window.localStorage);
@@ -496,7 +366,7 @@ describe("engine sign-in row", () => {
         const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
           ? new Response(JSON.stringify({ error: "Sign-in is busy", ...code && { code } }), { status: 409 }) : json({}));
         vi.stubGlobal("fetch", fetchMock);
-        await render(createElement(EngineSignIn, { instance: instance("claudeAgent") }));
+        await render(createElement(EngineSignIn, { instance: instance("antigravityAgent", { displayName: "Gemini (Antigravity)" }) }));
         await click(locale === "en" ? "Sign In" : "로그인");
         expect(host.textContent, code).toContain(locale === "en" ? en : ko);
         expect(host.textContent).not.toContain("Sign-in is busy");
@@ -519,8 +389,8 @@ describe("engine sign-in row", () => {
     const fetchMock = vi.fn(async (url: string) => url.endsWith("/sign-out")
       ? new Response(JSON.stringify({ error: "Sign-out failed" }), { status: 502 })
       : json({ instances: [row], candidates: [] }));
-    vi.stubGlobal("fetch", fetchMock);
-    await render(createElement(EngineRowView, { instance: row }));
+    stubSetupFetch(fetchMock);
+    await render(createElement(EngineRow, { instance: row }));
     await click("Sign Out");
     expect([...host.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign Out"]);
     expect(host.textContent).toContain("Couldn't sign out");

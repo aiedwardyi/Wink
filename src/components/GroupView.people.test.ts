@@ -6,7 +6,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Group, Message } from "@/state/store";
+import type { Bot, Group, Message } from "@/state/store";
 import type { RoomJoin } from "@/state/store-types";
 
 const storeState = vi.hoisted(() => ({ bots: [], instances: [], config: {} }));
@@ -20,7 +20,9 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import { applyLocale, I18nProvider } from "@/lib/i18n";
+import { forgetTranslations } from "@/lib/room-translate";
 import { lastShown } from "@/lib/show-pane";
+import { bubbleBot } from "./ChatBubble";
 import { Transcript } from "./GroupView";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +35,10 @@ const group = { id: "room-1", name: "Room", threadId: "t1", memberIds: [], messa
 
 let root: ReturnType<typeof createRoot> | null = null;
 
-beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  forgetTranslations();
+});
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -71,6 +76,19 @@ describe("people in a shared group's chat", () => {
     expect(row.querySelector("img[alt='board.png']")?.getAttribute("src")).toBe("/api/rooms/r1/files/f1/preview");
     await act(async () => row.querySelector<HTMLButtonElement>("[data-room-file]")!.click());
     expect(lastShown("t1")).toStrictEqual({ threadId: "t1", path: "plan.pdf", kind: "pdf", src: "/api/rooms/r1/files/f2" });
+  });
+
+  it("opens a file a bot named without a folder from its own workspace when the group has none", async () => {
+    vi.stubGlobal("ogb", {});
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const bot = { id: "b1", name: "Wink", threadId: "tb", cwd: null, workspaceDir: "C:\\bots\\b1", messages: [] } as unknown as Bot;
+    expect(bubbleBot(bot).botFolder).toBe("C:\\bots\\b1");
+    const answer: Message = { id: "a1", role: "bot", kind: "text", at: day, text: "See [the plan](trip/plan.md) now", from: { botId: "b1", name: "Wink" } } as Message;
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(Transcript, {
+      group: { ...group, pinnedCwd: null } as Group, members: [bot], messages: [answer], transcript: [answer], streamingMessage: null, dock: null, onReply: () => undefined, onMessageMenu: () => undefined, workers: [],
+    }))));
+    expect(host.querySelector("[data-file-link]")?.getAttribute("title")).toBe("C:\\bots\\b1\\trip\\plan.md");
   });
 
   it("names a teammate on a reaction, not as a bot", async () => {
@@ -140,7 +158,7 @@ describe("people in a shared group's chat", () => {
     }
     expect(labels("u1")).toEqual(["Copy message", "Reply to message"]);
     expect(labels("u2")).toEqual(["More reactions", "Copy message", "Reply to message", "Translate"]);
-    expect(labels("b1")).toEqual(["More reactions", "Copy message", "Reply to message", "Translate"]);
+    expect(labels("b1")).toEqual(["More reactions", "Copy message", "Play", "Reply to message", "Translate"]);
     expect(host.querySelectorAll("[data-orbit-message-content] [data-room-translate]")).toHaveLength(0);
   });
 

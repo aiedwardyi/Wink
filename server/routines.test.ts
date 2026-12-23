@@ -84,20 +84,22 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
-  it("keeps a one-minute interval on its original cadence across late ticks and restarts", async () => {
+  it("keeps an unfamiliar interval for a newer scheduler and runs the other alarms", async () => {
     const h = harness(1_000_000);
-    const input = { name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } } as const;
-    for (const minutes of [0, -1, 1.5]) {
-      expect(() => h.manager.create({ ...input, schedule: { type: "interval", minutes } })).toThrow();
-    }
-    const routine = h.manager.create(input);
-    expect(routine.nextRunAt).toBe(1_060_000);
-    h.setNow(1_135_000);
+    const alarm = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "once", at: 1_120_000 } });
+    const interval = { type: "interval", minutes: 2 };
+    const file = h.options.file!;
+    const disk = JSON.parse(readFileSync(file, "utf8"));
+    disk.routines.unshift({ ...alarm, id: "newer", schedule: interval });
+    writeFileSync(file, JSON.stringify(disk));
+    h.setNow(1_130_000);
     const restored = new RoutineManager(h.options);
     await restored.tick();
-    expect(restored.listRuns().map(run => run.scheduledFor)).toEqual([1_120_000]);
-    expect(restored.listRoutines()[0]?.nextRunAt).toBe(1_180_000);
-    expect(nextOccurrence({ type: "interval", minutes: 120 }, 0)).toBe(7_200_000);
+    expect(restored.listRuns()).toMatchObject([{ routineId: alarm.id, scheduledFor: 1_120_000 }]);
+    expect(JSON.parse(readFileSync(file, "utf8")).routines[0]).toMatchObject({
+      enabled: false, nextRunAt: 1_120_000, schedule: { type: "once", at: 1_120_000, interval },
+    });
+    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ id: "newer", enabled: false });
   });
 
   it("finds the next selected weekday in local wall-clock time", () => {
@@ -114,48 +116,36 @@ describe("nextOccurrence", () => {
   });
 });
 
-describe("Wink Preview", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it("never fires a schedule, but runs a Run now from Preview itself", async () => {
-    vi.stubEnv("WINK_PREVIEW", "1");
-    const h = harness();
-    const routine = h.manager.create({
-      name: "Morning brief",
-      prompt: "Summarize what changed",
-      botId: "maus-1",
-      schedule: { type: "daily", time: "08:05", weekdays: [0, 1, 2, 3, 4, 5, 6] },
-    });
-    h.setNow(routine.nextRunAt! + 60_000);
-    h.manager.start();
-    await h.manager.tick();
-    h.manager.stop();
-    expect(h.started).toEqual([]);
-    expect(h.manager.listRuns()).toEqual([]);
-    expect(h.manager.runNow(routine.id)).toMatchObject({ status: "queued" });
-    await h.manager.tick();
-    expect(h.started).toHaveLength(1);
-    expect(h.started[0]!.prompt).toContain("Summarize what changed");
-  });
-
-  it("cancels a queued run copied from regular Wink instead of starting it", async () => {
-    const h = harness();
-    const routine = h.manager.create({ name: "Brief", prompt: "Go", botId: "maus-1", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() } });
-    h.setBot("busy");
-    h.setNow(routine.nextRunAt!);
-    await h.manager.tick();
-    expect(h.manager.listRuns()).toMatchObject([{ status: "queued" }]);
-    vi.stubEnv("WINK_PREVIEW", "1");
-    h.setBot("ready");
-    const preview = new RoutineManager(h.options);
-    await preview.tick();
-    expect(preview.listRuns()).toMatchObject([{ status: "cancelled" }]);
-    expect(h.started).toEqual([]);
-    expect(h.failed).toEqual([]);
-  });
-});
-
 describe("RoutineManager", () => {
+  it("names the routine of each run's own chat, also after a restart", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 5).getTime();
+    const report = h.manager.create({ name: "Report", prompt: "Report", botId: "b", runOn: "cloud", schedule: { type: "daily", time: "08:05", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    for (const now of [at, at + 24 * 60 * 60_000]) {
+      h.setNow(now);
+      await h.manager.tick();
+      const { threadId } = h.started.at(-1)!;
+      expect(h.manager.routineOf("b", threadId)).toBe(report.id);
+      h.manager.failThread(threadId, "stopped");
+    }
+    expect(new Set(h.started.map((run) => run.threadId)).size).toBe(2);
+    expect(h.started.map((run) => new RoutineManager(h.options).routineOf("b", run.threadId))).toEqual([report.id, report.id]);
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+  });
+
+  it("names the routine running in a chat, for its own bot and only while it runs", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 5).getTime();
+    const report = h.manager.create({ name: "Report", prompt: "Report", botId: "b", schedule: { type: "once", at } });
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+    h.setNow(at);
+    await h.manager.tick();
+    expect(h.manager.routineOf("b", "bot-chat")).toBe(report.id);
+    expect(h.manager.routineOf("other", "bot-chat")).toBeUndefined();
+    h.manager.handleRuntimeEvent({ eventId: "e", provider: "p", threadId: "bot-chat", createdAt: new Date().toISOString(), type: "turn.completed", ok: true }, "b");
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+  });
+
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
     const routine = h.manager.create({
@@ -194,6 +184,25 @@ describe("RoutineManager", () => {
     // never fired again after the restart
     await reloaded.tick();
     expect(h.started).toHaveLength(1);
+  });
+
+  it("holds its chat before the chat's name can go out to other PCs", async () => {
+    const h = harness();
+    const { Store } = await import("./store.ts");
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const shared: string[] = [];
+    store.setSyncWriter((threadId, _mutations, write) => {
+      if (!h.manager.listRuns().some((run) => run.threadId === threadId)) shared.push(threadId);
+      write();
+    });
+    h.options.createTask = (botId, title, activate, claim) => store.createTask(botId, title, activate, undefined, claim);
+    const routine = h.manager.create({ name: "Morning brief", prompt: "Summarize", botId: bot.id, runOn: "cloud", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() } });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    expect(h.started).toMatchObject([{ botId: bot.id, threadId: h.manager.listRuns()[0]!.threadId }]);
+    expect(store.taskByThread(bot.id, h.started[0]!.threadId)).toMatchObject({ title: "Morning brief" });
+    expect(shared).toEqual([]);
   });
 
   it("persists confirmation receipts with the scheduler mutation and removes them after settlement", () => {
@@ -334,7 +343,7 @@ describe("RoutineManager", () => {
     expect(kept).toHaveLength(1);
     expect(readFileSync(join(dirname(file), kept[0]!), "utf8")).toBe(cut);
     expect(new RoutineManager(h.options).listRoutines().map((routine) => routine.name).sort()).toEqual(["New", "Newer"]);
-    expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "routines.ts"), "utf8")).toContain("writeFileAtomic(this.file,");
+    expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "routines.ts"), "utf8")).toContain("writeFileAtomic(file, text)");
   });
 
   it("reports a chat-confirmed run-now to its invoking thread without rebinding the routine", () => {
@@ -483,78 +492,6 @@ describe("RoutineManager", () => {
     expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", sourceThreadId: "bot-chat" });
     expect(h.manager.activeRunForBot("maus-2")?.sourceThreadId).toBe("bot-chat");
     expect(h.taskActivations).toEqual([]);
-  });
-
-  it("fires only the latest slot an interval reached while its bot was busy", async () => {
-    const start = new Date(2026, 7, 17, 8, 0, 0).getTime();
-    const h = harness(start);
-    const check = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } });
-    h.setNow(start + 60_000);
-    await h.manager.tick();
-    h.setBot("busy");
-    for (let minute = 2; minute <= 5; minute++) {
-      h.setNow(start + minute * 60_000);
-      await h.manager.tick();
-    }
-    const slots = () => h.manager.listRuns().map((run) => [(run.scheduledFor - start) / 60_000, run.status]);
-    expect(slots()).toEqual([[5, "queued"], [4, "cancelled"], [3, "cancelled"], [2, "cancelled"], [1, "running"]]);
-
-    h.setBot("ready");
-    await h.manager.tick();
-    expect(h.started.map((turn) => turn.prompt)).toEqual([
-      "[Routine] Check fired at 08:01 Mon Aug 17: Check now",
-      "[Routine] Check fired at 08:05 Mon Aug 17: Check now",
-    ]);
-    expect(h.failed).toEqual([]);
-    expect(h.changed.filter((run) => run.status === "cancelled").map((run) => run.routineId)).toEqual([check.id, check.id, check.id]);
-  });
-
-  it("keeps a run that waited with other work when its routine became an interval", async () => {
-    const start = new Date(2026, 7, 17, 8, 59, 0).getTime();
-    const h = harness(start);
-    const routine = h.manager.create({ name: "Check", prompt: "Daily now", botId: "b", schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
-    h.setBot("busy");
-    h.setNow(start + 60_000);
-    await h.manager.tick();
-    h.manager.update(routine.id, { prompt: "Check now", schedule: { type: "interval", minutes: 1 } });
-    for (const minute of [2, 3, 4]) {
-      h.setNow(start + minute * 60_000);
-      await h.manager.tick();
-      if (minute === 3) h.manager.update(routine.id, { runOn: "cloud" });
-    }
-    expect(h.manager.listRuns().map((run) => [run.prompt, run.runOn, run.status])).toEqual([
-      ["Check now", "cloud", "queued"], ["Check now", "maus", "queued"], ["Check now", "maus", "cancelled"], ["Daily now", "maus", "queued"],
-    ]);
-  });
-
-  it("keeps the latest slot of a saved interval queue at launch, and every manual, webhook and daily run", async () => {
-    const start = new Date(2026, 7, 17, 8, 0, 0).getTime();
-    const h = harness(start);
-    const check = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } });
-    const daily = h.manager.create({ name: "Daily", prompt: "Daily now", botId: "b", schedule: { type: "daily", time: "09:00", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
-    const disk = JSON.parse(readFileSync(h.options.file!, "utf8"));
-    const saved = (id: string, routine: typeof check, minute: number, triggerSource = "schedule") => ({
-      id, routineId: routine.id, routineName: id, prompt: "Go", durationMinutes: 30, botId: "b", runOn: "maus", sourceThreadId: "chat",
-      scheduledFor: start + minute * 60_000, status: "queued", manual: triggerSource === "manual", triggerSource, createdAt: start,
-      ...(triggerSource === "webhook" ? { webhookId: "hook" } : {}),
-    });
-    disk.runs = [
-      saved("slot-1", check, 1), saved("slot-3", check, 3), saved("slot-2", check, 2),
-      saved("tapped", check, 1, "manual"), saved("hooked", check, 2, "webhook"),
-      saved("day-1", daily, -2_880), saved("day-2", daily, -1_440),
-    ];
-    disk.routines.find((routine: { id: string }) => routine.id === check.id).nextRunAt = start + 4 * 60_000;
-    writeFileSync(h.options.file!, JSON.stringify(disk));
-
-    h.setNow(start + 3.5 * 60_000);
-    const restored = new RoutineManager(h.options);
-    await restored.tick();
-    expect(Object.fromEntries(restored.listRuns().map((run) => [run.id, run.status]))).toEqual({
-      "slot-1": "cancelled", "slot-2": "cancelled", "slot-3": "running",
-      tapped: "running", hooked: "running", "day-1": "running", "day-2": "running",
-    });
-    expect(h.started).toHaveLength(5);
-    expect(JSON.parse(readFileSync(h.options.file!, "utf8")).runs.filter((run: { status: string }) => run.status === "cancelled")).toHaveLength(2);
   });
 
   it("counts only running time, including a wait for approval, and ignores a late completion from the expired turn", async () => {
@@ -1273,6 +1210,83 @@ describe("RoutineManager", () => {
       expect(routineRunCard(h.changed.at(-1)).startedAt).toBeUndefined();
     }
   });
+
+  it.each(["throws", "reports"] as const)("retries a wake_me routine with backoff when its start %s instead of dropping it", async (dispatch) => {
+    const h = harness();
+    let failCount = 2;
+    const attempts: number[] = [];
+    h.options.startChatTurn = async (run, line, onDispatchError) => {
+      attempts.push(h.options.now!());
+      if (failCount > 0) {
+        failCount--;
+        if (dispatch === "throws") throw new Error("provider unavailable");
+        onDispatchError("provider unavailable");
+        return;
+      }
+      h.started.push({ botId: run.botId, threadId: run.sourceThreadId!, prompt: line });
+    };
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    const routine = h.manager.create({
+      name: "Wake",
+      prompt: "Check build progress",
+      botId: "maus-1",
+      schedule: { type: "once", at },
+    }, undefined, { threadId: "bot-chat" });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+
+    // First start failed: wake stays queued for retry (not failed, not dropped).
+    expect(h.manager.listRoutines()).toEqual([]);
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "queued", wake: true });
+    expect(h.manager.listRuns()[0]!.startedAt).toBeUndefined();
+    expect(h.failed).toEqual([]);
+    expect(attempts).toHaveLength(1);
+
+    // Does not hot-loop before the 1-minute backoff expires.
+    h.setNow(at + 59_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(1);
+
+    // Retries at 1 minute, fails a second time -> waits 2 minutes.
+    h.setNow(at + 60_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(2);
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "queued", wake: true });
+
+    h.setNow(at + 60_000 + 119_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(2);
+
+    // Retries at +2 minutes and succeeds.
+    h.setNow(at + 60_000 + 120_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(3);
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]!.prompt).toContain("Check build progress");
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", wake: true });
+  });
+
+  it.each([
+    "cancelled",
+    "The routine's chat no longer exists",
+    "The routine's room is no longer available",
+  ])("does not retry a wake_me routine after permanent start error %s", async (message) => {
+    const h = harness();
+    h.options.startChatTurn = async (_run, _line, onDispatchError) => {
+      onDispatchError(message);
+    };
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    h.manager.create({
+      name: "Wake",
+      prompt: "Check build progress",
+      botId: "maus-1",
+      schedule: { type: "once", at },
+    }, undefined, { threadId: "bot-chat" });
+    h.setNow(at);
+    await h.manager.tick();
+
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: message, wake: true });
+  });
 });
 
 // startChatTurn and the settle tick are private to index.ts, which these tests must not boot.
@@ -1283,6 +1297,7 @@ describe("routine server wiring", () => {
 
   it("fires a room run without queueing it in the room, awaiting its turn, or replaying its card", () => {
     expect(index).toContain("botState: (botId, threadId) => routineBotState");
+    expect(index).toContain("store.createTask(botId, title, activate, undefined, claim)");
     const busy = startChatTurn.indexOf("throw busyRejection(");
     expect(busy).toBeGreaterThan(-1);
     expect(busy).toBeLessThan(startChatTurn.indexOf("runGroupMemberTurn("));

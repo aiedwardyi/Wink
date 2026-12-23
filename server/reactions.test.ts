@@ -247,9 +247,11 @@ describe("reaction plumbing", () => {
     expect(repliesSource).toContain("formatReactionAnnotation");
   });
 
-  it("keeps reactions in conversation context without standing tone rules", () => {
+  it("injects current reactions and tone guidance on every 1:1 dispatch path", () => {
     expect(indexSource).toContain("composeUserTurnPrompt");
-    expect(indexSource).not.toContain("reactionSystemGuidance");
+    expect(indexSource).toContain("reactionSystemGuidance");
+    expect(indexSource.match(/composeUserTurnPrompt/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(indexSource.match(/reactionSystemGuidance/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
   it("marks reactions delivered only once the engine accepts the prompt", () => {
@@ -261,12 +263,13 @@ describe("reaction plumbing", () => {
   });
 
   it("marks a steer's reactions only once the model took the steer in", () => {
-    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken\) => \{\s+pressure\?\.settle\(taken\);\s+if \(taken\) \{\s+store\.addReactionsDelivered\(bot\.id, threadId, reactions\);/);
+    expect(botChatSource).toMatch(/\.steer\(threadId, peerInput\?\.prompt \?\? prompt, \(taken\) => \{[^]*?\s+if \(taken\) store\.addReactionsDelivered\(bot\.id, threadId, reactions\);[^]*?\}, \{ fromUser: true/);
+    expect(botChatSource.match(/store\.addReactionsDelivered\(/g)).toHaveLength(1);
     expect(indexSource.match(/store\.markReactionsDelivered\(/g)).toHaveLength(1);
   });
 
   it("leaves reactions to the next turn on an engine that cannot report a steer consumed", () => {
-    expect(botChatSource).toContain("consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),");
+    expect(botChatSource).toContain("consumable ? composeUserTurnPrompt(input, turnOpts) : promptWithReply(input, replyTo, turnOpts.userName),");
     expect(botChatSource).toContain("const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];");
   });
 
@@ -359,18 +362,18 @@ describe("bot self-reactions", () => {
 
   it("only tells a bot it can react when the agents integration is actually mounted", () => {
     expect(indexSource).toContain("reactionToolGuidance");
-    expect(indexSource).toContain('const reactPrompt = canMessage ? ` ${reactionToolGuidance()}` : "";');
-    expect(indexSource).toContain("Boolean(integrations.agents) && reactionToolGuidance()");
+    expect(indexSource).toContain('const reactPrompt = fullTools ? ` ${reactionToolGuidance()}` : "";');
+    expect(indexSource).toContain("Boolean(integrations.agents) && !peerLimited && reactionToolGuidance()");
   });
 
   it("tells a read-only room turn it can react, since react is mounted there and a reaction is not a write", () => {
     const agentsProxySource = readFileSync(join(here, "drivers/agents-proxy.ts"), "utf8");
     expect(agentsProxySource).toMatch(/READ_ONLY_TOOLS = new Set\([^)]*"react"/);
-    expect(indexSource).not.toContain("canMessage && reactionToolGuidance()");
+    expect(indexSource).not.toMatch(/(canMessage|fullTools) && reactionToolGuidance\(\)/);
   });
 
   it("binds a room's react to the line the turn was dispatched for", () => {
-    expect(indexSource).toContain("answeredLine: (threadId) => roomTurnInstruction.get(threadId)");
+    expect(indexSource).toContain("answeredLine: (threadId, botId) => roomTurnInstruction.get(roomReplies.slot(threadId, botId))");
   });
 
   it("reacts to the calling bot's own latest user message, never an arbitrary thread", () => {

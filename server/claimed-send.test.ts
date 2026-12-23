@@ -10,12 +10,17 @@ import type { AccountService } from "./accounts.ts";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { coldLoad } from "./cold-thread.ts";
+import { createCrossChatPause } from "./cross-chat-pause.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { recoverAccount } from "./limit-handoff.ts";
+import { modelWindows } from "./limit-rotation.ts";
 import { closeMessageDb } from "./message-db.ts";
+import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
@@ -24,7 +29,6 @@ import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summar
 import { summaryInstance } from "./summary-instance.ts";
 import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import * as recovery from "./task-recovery-flush.ts";
-import { stageTaskInstruction } from "./t3/lifecycle.ts";
 import * as packets from "./task-state-fold.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { deferred } from "./testing/fragile.ts";
@@ -32,6 +36,7 @@ import { runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 import * as turnContext from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 // Run the claim through context publication without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -62,7 +67,7 @@ const setup = new Function("scope", `with (scope) {
 };
 
 const original: ModelSelection = { mode: "automatic", instanceId: "codex", model: "gpt-6.3-astra" };
-const alternate: ModelSelection = { mode: "automatic", instanceId: "claude", model: "claude-opus-5-5", effort: "medium" };
+const alternate: ModelSelection = { mode: "automatic", instanceId: "claude", model: "claude-opus-5-6", effort: "medium" };
 const noop = () => {};
 
 beforeEach(() => {
@@ -76,7 +81,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture(selection: ModelSelection) {
+async function fixture(selection: ModelSelection, waits = {}) {
   const store = new Store(() => original);
   const bot = store.createBot({ modelSelection: { ...selection } });
   const { id, threadId } = bot;
@@ -99,20 +104,21 @@ async function fixture(selection: ModelSelection) {
   const summaryBuild = createSummaryBuild({ store, sendInputs: async () => null, busy: () => false, userName: () => "User" });
   let epoch = 0;
   const turn = setup({
-    t3: undefined,
-    ...compaction, ...turnContext, ...recovery, ...packets, stageTaskInstruction, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
-    sameModelSelection, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+    ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
+    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
-    automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), signInWarm: { observe },
+    automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
-    botHasLiveTurn: () => false, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop },
-    limitWaits: { cancel: noop }, routineTriggerIsUnattended: () => false, clearUnattended: noop, resumePaneWakes: noop,
-    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop,
+    botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
+    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
+    crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
+    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
     roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
+    holdOtherNotes, webhookWork, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });
@@ -140,6 +146,22 @@ async function fixture(selection: ModelSelection) {
     async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
   };
 }
+
+it("keeps an Automatic chat on Claude when another chat's Codex signs out", async () => {
+  const recover = vi.fn(async () => true);
+  const f = await fixture(original, { deps: { rotation: { signedOut: (id: string) => id === "codex" } }, recover });
+  const { store, bot, threadId } = f;
+  try {
+    const other = store.createTask(bot.id, "Other", false)!;
+    store.markTaskDispatched(bot.id, threadId, alternate.instanceId, alternate.model);
+    store.markTaskDispatched(bot.id, other.threadId, original.instanceId, original.model);
+    await f.send();
+    expect(recover).not.toHaveBeenCalled();
+    expect(f.reload).toHaveBeenCalledExactlyOnceWith("claude");
+  } finally {
+    await f.dispose();
+  }
+});
 
 async function checkReplacement(order: string, phase: "folder" | "completion") {
   const home = createFixtureHome("replacement-");
@@ -278,6 +300,21 @@ it.each([["sendId", false], ["queueId", false], ["sendId", true], ["queueId", tr
     expect(f.store.messagesFor(f.threadId)).toEqual([message]);
   } finally {
     probe.resolve();
+    await f.dispose();
+  }
+});
+
+it("answers an earlier message late on the model the bot is on now", async () => {
+  const f = await fixture(alternate);
+  const message = f.store.appendMessage(f.threadId, {
+    role: "user", kind: "text", text: "Continue", turnModel: { instanceId: "codex", model: "gpt-6.3-astra", effort: "high" },
+  });
+  const patch = vi.spyOn(f.store, "patchBot");
+  try {
+    expect((await f.drain(message)).cancelled).toBeUndefined();
+    expect(patch.mock.calls.filter(([, change]) => change.modelSelection)).toEqual([]);
+    expect(f.store.messagesFor(f.threadId)[0]?.turnModel).toEqual({ instanceId: "claude", model: "claude-opus-5-6", effort: "medium" });
+  } finally {
     await f.dispose();
   }
 });

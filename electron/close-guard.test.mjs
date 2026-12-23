@@ -3,12 +3,44 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { createCloseGuard } from "./close-guard.mjs";
+import { taskbarBusyIndicator } from "./desktop-notify.mjs";
 import { en, ko, translate } from "./i18n.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const main = readFileSync(join(here, "main.mjs"), "utf8");
 
 describe("main window asks before closing while work is running", () => {
+  it("keeps the taskbar and close question active for private, group and joined work", async () => {
+    const app = readFileSync(join(here, "../src/App.tsx"), "utf8");
+    const expression = app.match(/const taskbarBusy = ([^;]+);/)[1];
+    const busy = new Function("state", "joinedRooms", "return " + expression);
+    const state = { bots: [{ busy: true }], groups: [{ working: true, busyBotId: "b" }] };
+    const joined = [{ myBots: [{ working: false }] }];
+    const guard = createCloseGuard({
+      platform: "win32", workerCount: () => 0, botBusy: () => busy(state, joined),
+      confirm: async prompt => { expect(prompt.key).toBe("close.bot"); return false; },
+    });
+    const check = async expected => {
+      expect(taskbarBusyIndicator(busy(state, joined)).mode).toBe(expected ? "indeterminate" : "none");
+      expect(await guard.handleClose({ preventDefault() {} })).toBe(expected ? "keep" : "close");
+    };
+    await check(true);
+    state.bots[0].busy = false;
+    await check(true);
+    state.groups[0].working = false;
+    await check(true);
+    state.groups[0].busyBotId = null;
+    await check(false);
+    state.bots[0].busy = true;
+    await check(true);
+    joined[0].myBots[0].working = true;
+    state.bots[0].busy = false;
+    await check(true);
+    joined[0].myBots[0].working = false;
+    await check(false);
+  });
+
   it("routes the main window close through the guard", () => {
     expect(main).toContain('import { createCloseGuard } from "./close-guard.mjs"');
     expect(main).toContain('win.on("close", (event) => {');
@@ -30,6 +62,30 @@ describe("main window asks before closing while work is running", () => {
     expect(reveal).toContain("mainWindow.focus()");
   });
 
+  it("puts a Mac window away whole: out of full screen first, and only the Dock brings it back", () => {
+    const body = main.slice(main.indexOf("  putAway() {"), main.indexOf("async confirm("));
+    const run = (fullScreen) => {
+      const calls = [];
+      const win = {
+        isDestroyed: () => false, isFullScreen: () => fullScreen, hide: () => calls.push("hide"),
+        once: (name, then) => { calls.push(name); win.left = then; }, setFullScreen: (on) => calls.push(`full ${on}`),
+      };
+      new Function("mainWindow", `return { ${body} }`)(win).putAway();
+      win.left?.();
+      return calls;
+    };
+    expect(run(false)).toEqual(["hide"]);
+    expect(run(true)).toEqual(["leave-full-screen", "full false", "hide"]);
+    const skin = main.slice(main.indexOf('ipcMain.handle("desktop:skin"'), main.indexOf('ipcMain.handle("desktop:model-picker-background"'));
+    expect(skin).toContain('else if (process.platform !== "darwin" && !win.isVisible()) win.show();');
+  });
+
+  it("shows a put-away Mac window before it asks", () => {
+    const reveal = main.slice(main.indexOf("  reveal() {"), main.indexOf("  putAway() {"));
+    expect(reveal).toContain('if (process.platform === "darwin") mainWindow.show();');
+    expect(reveal.indexOf("mainWindow.show()")).toBeLessThan(reveal.indexOf("mainWindow.focus()"));
+  });
+
   it("shows a quiet native dialog that defaults to Cancel", () => {
     const confirm = main.slice(main.indexOf("const closeGuard"), main.indexOf("function createWindow()"));
     expect(confirm).toContain("dialog.showMessageBox(parent");
@@ -39,11 +95,15 @@ describe("main window asks before closing while work is running", () => {
   });
 
   it("skips the dialog on every deliberate quit and on Windows session end", () => {
-    expect(main).toContain('app.on("before-quit", () => closeGuard.leave())');
+    expect(main).toContain("if (isUpdateInstallPending() || startFreshRequested || signalQuitRequested) closeGuard.leave();");
+    expect(main).toContain("void closeGuard.handleQuit(e, () => app.quit());");
+    expect(main).toContain('if (process.platform === "darwin") powerMonitor.on("shutdown", () => closeGuard.leaveBriefly());');
     expect(main).toContain('win.on("query-session-end", () => closeGuard.leaveBriefly())');
     expect(main).toContain('win.on("session-end", () => closeGuard.leave())');
-    const guard = main.indexOf('app.on("before-quit", () => closeGuard.leave())');
-    expect(guard).toBeLessThan(main.indexOf('app.on("before-quit", (e) =>'));
+    const guard = main.indexOf("closeGuard.handleQuit(e");
+    expect(guard).toBeGreaterThan(0);
+    expect(guard).toBeLessThan(main.indexOf("googleAccount.cancel()", main.indexOf('app.on("before-quit"')));
+    expect(guard).toBeLessThan(main.indexOf("quitting = true;"));
   });
 
   it("has English and Korean copy for every prompt key", () => {

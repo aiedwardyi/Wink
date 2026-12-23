@@ -4,7 +4,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // On Windows a console child started without windowsHide by a parent that has no console opens a terminal window.
 const starts = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
 const scanned = /^(?:server|electron|shared|test\/fixtures)\/(?!vendor\/).+\.[cm]?[jt]s$/;
-const testScripts = /^scripts\/(?:check-electron|model-index\/refresh|sim-tourney|smoke-cua-container|smoke-packaged-server|test-floor|vitest-shards|bundle-server)\.mjs$/;
+const testScripts = /^scripts\/(?:check-electron|check-skin-clipping|model-index\/refresh|sim-tourney|smoke-cua-container|smoke-packaged-server|test-floor|vitest-shards|bundle-server)\.mjs$/;
 const moduleName = /^(?:node:)?child_process$/;
 const allowlist = [
   { file: "electron/build-speech-helper.mjs", starts: 4, reason: "macOS build step: swiftc, lipo and codesign do not exist on Windows." },
@@ -17,8 +17,6 @@ const allowlist = [
   { file: "server/remote-computer.test.ts", starts: 1, reason: "/bin/bash syntax check; only runs off Windows." },
   { file: "scripts/linux-after-install.test.mjs", starts: 1, reason: "Linux package hook runs only on Linux." },
   { file: "scripts/model-watch.node-test.mjs", starts: 1, reason: "The process tree fixture skips Windows." },
-  { file: "lab/t3/runtime/isolation.test.mjs", starts: 1, reason: "Asserts that the guard blocks the start." },
-  { file: "lab/t3/runtime/live-host.test.mjs", starts: 8, reason: "Asserts that the guard blocks these starts or hides them itself." },
 ];
 
 const isRequire = (node) => node && ts.isCallExpression(node) && node.expression.getText() === "require" &&

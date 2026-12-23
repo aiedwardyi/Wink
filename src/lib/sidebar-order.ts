@@ -1,4 +1,3 @@
-import { rankBetween, rankSchema, seedRank } from "../../shared/sidebar-rank";
 import type { Message } from "@/state/store";
 import { chatNeedsYou, isSentByPerson } from "./open-question";
 import { userSectionId } from "./sidebar-layout";
@@ -7,7 +6,7 @@ import { isUnassignedSection } from "../../shared/section-names";
 export type SidebarItemKind = "bot" | "group";
 export type SidebarItemOrder = Record<string, string[]>;
 
-export type JoinedRoomLayout = Record<string, { section?: string; pinned?: boolean; rank?: string }>;
+export type JoinedRoomLayout = Record<string, { section?: string; pinned?: boolean }>;
 const ROOM_LAYOUT_KEY = "openmausbot.sidebarRooms.v1";
 const ROOM_PIN_PREFIX = "openmausbot.sidebarRoomPin.v1:";
 export const ROOM_LAYOUT_EVENT = "orbit-sidebar-rooms";
@@ -57,17 +56,22 @@ export function loadJoinedRoomPin(roomId: string, seat: string, legacy?: boolean
   return undefined;
 }
 
+function writePin(key: string, pinned: boolean) {
+  // A later unpin can have the same value as the one before a failed pin.
+  localStorage.setItem(key, JSON.stringify({ pinned, revision: crypto.randomUUID() }));
+  unsaved.delete(key);
+  try { sessionStorage.removeItem(key); } catch {}
+}
+
 export function saveJoinedRoomPin(roomId: string, seat: string, pinned: boolean): void {
   const key = pinKey(roomId, seat);
-  unsaved.delete(key);
   let before: string | null = null;
   try {
     before = localStorage.getItem(key);
-    // A later unpin can have the same value as the one before a failed pin.
-    localStorage.setItem(key, JSON.stringify({ pinned, revision: crypto.randomUUID() }));
-    try { sessionStorage.removeItem(key); } catch {}
+    writePin(key, pinned);
   } catch {
     // Keep a failed write across reloads of this tab until the stored choice changes.
+    unsaved.delete(key);
     try { sessionStorage.setItem(key, JSON.stringify({ before, pinned })); }
     catch { unsaved.set(key, { before, pinned }); }
   }
@@ -87,29 +91,45 @@ export function loadJoinedRoomLayout(): JoinedRoomLayout {
     return Object.fromEntries(Object.entries(value).flatMap(([id, entry]) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
       const { section, pinned } = entry as { section?: unknown; pinned?: unknown };
-      const rank = rankSchema.safeParse("rank" in entry ? entry.rank : undefined).data;
-      return [[id, { ...(rank && { rank }), ...(typeof section === "string" ? { section } : {}), ...(typeof pinned === "boolean" ? { pinned } : {}) }]];
+      return [[id, { ...(typeof section === "string" ? { section } : {}), ...(typeof pinned === "boolean" ? { pinned } : {}) }]];
     }));
   } catch {
     return {};
   }
 }
 
-export function saveJoinedRoomLayout(layout: JoinedRoomLayout): void {
+export function saveJoinedRoomLayout(layout: JoinedRoomLayout, unpin?: { roomId: string; seat: string }): boolean {
   let before: string | null = null;
   try {
     before = localStorage.getItem(ROOM_LAYOUT_KEY);
-    localStorage.setItem(ROOM_LAYOUT_KEY, JSON.stringify(layout));
+    const next = JSON.stringify(layout);
+    localStorage.setItem(ROOM_LAYOUT_KEY, next);
+    if (unpin) {
+      try {
+        writePin(pinKey(unpin.roomId, unpin.seat), false);
+      } catch {
+        // Undo only this move if the separate seat choice couldn't be saved.
+        if (localStorage.getItem(ROOM_LAYOUT_KEY) === next) {
+          if (before === null) localStorage.removeItem(ROOM_LAYOUT_KEY);
+          else localStorage.setItem(ROOM_LAYOUT_KEY, before);
+        }
+        return false;
+      }
+    }
     unsavedLayout = null;
   } catch {
+    if (unpin) return false;
     unsavedLayout = { before, layout };
   }
   window.dispatchEvent(new CustomEvent(ROOM_LAYOUT_EVENT, { detail: layout }));
+  return true;
 }
 
 export type SidebarOrder = {
   sectionOrder: string[];
   itemOrder: SidebarItemOrder;
+  /** Missing until the person first moves a pin: the pins then follow the sections. */
+  pinnedOrder?: string[];
 };
 
 export type SidebarPriority = "chief" | "pinned";
@@ -163,9 +183,23 @@ export function orderedSidebarItems(present: readonly string[], saved: readonly 
   const visible = unique(present);
   const visibleSet = new Set(visible);
   const result = unique(saved).filter((key) => visibleSet.has(key));
-  const placed = new Set(result);
   for (const key of visible) {
-    if (!placed.has(key)) result.push(key);
+    if (!result.includes(key)) result.push(key);
+  }
+  return result;
+}
+
+/** The saved order of what is present; a newcomer goes next to its neighbour in the natural order. */
+function placeNewcomers(saved: readonly string[], natural: readonly string[]): string[] {
+  const present = new Set(natural);
+  const result = unique(saved).filter((id) => present.has(id));
+  for (const [index, id] of natural.entries()) {
+    if (result.includes(id)) continue;
+    const predecessor = natural.slice(0, index).reverse().find((candidate) => result.includes(candidate));
+    const successor = natural.slice(index + 1).find((candidate) => result.includes(candidate));
+    if (predecessor) result.splice(result.indexOf(predecessor) + 1, 0, id);
+    else if (successor) result.splice(result.indexOf(successor), 0, id);
+    else result.push(id);
   }
   return result;
 }
@@ -174,6 +208,7 @@ export function partitionSidebarItemKeys(
   sectionOrder: readonly string[],
   itemOrder: Readonly<SidebarItemOrder>,
   priorityByKey: Readonly<Record<string, SidebarPriority | null | undefined>>,
+  pinnedOrder?: readonly string[],
 ): SidebarPriorityPartition {
   const partition: SidebarPriorityPartition = { chief: [], pinned: [], regular: {} };
   const seen = new Set<string>();
@@ -188,6 +223,7 @@ export function partitionSidebarItemKeys(
       else regular.push(key);
     }
   }
+  if (pinnedOrder) partition.pinned = placeNewcomers(pinnedOrder, partition.pinned);
   return partition;
 }
 
@@ -197,25 +233,63 @@ export function normalizeSidebarOrder(
   presentItems: Readonly<Record<string, readonly string[]>>,
 ): SidebarOrder {
   const sections = unique(presentSections);
-  const sectionSet = new Set(sections);
-  const savedSections = unique(order.sectionOrder).filter((id) => sectionSet.has(id));
-  for (const id of sections) {
-    if (savedSections.includes(id)) continue;
-    const naturalIndex = sections.indexOf(id);
-    const predecessor = sections.slice(0, naturalIndex).reverse().find((candidate) => savedSections.includes(candidate));
-    const successor = sections.slice(naturalIndex + 1).find((candidate) => savedSections.includes(candidate));
-    if (predecessor) savedSections.splice(savedSections.indexOf(predecessor) + 1, 0, id);
-    else if (successor) savedSections.splice(savedSections.indexOf(successor), 0, id);
-    else savedSections.push(id);
-  }
   const itemOrder: SidebarItemOrder = {};
   for (const id of sections) {
     itemOrder[id] = orderedSidebarItems(presentItems[id] ?? [], order.itemOrder[id] ?? []);
   }
-  return { sectionOrder: savedSections, itemOrder };
+  const sectionOrder = placeNewcomers(order.sectionOrder, sections);
+  if (!order.pinnedOrder) return { sectionOrder, itemOrder };
+  const present = new Set(Object.values(itemOrder).flat());
+  return { sectionOrder, itemOrder, pinnedOrder: unique(order.pinnedOrder).filter((key) => present.has(key)) };
 }
 
 export type SidebarItemDropPlace = "before" | "after" | "end";
+
+export function canMoveToSection(priority: SidebarPriority | null, from: string, to: string) {
+  return priority === "pinned" || (priority === null && from !== to);
+}
+
+export function sidebarRowDrop(
+  itemOrder: SidebarItemOrder,
+  from: { key: string; sectionId: string },
+  to: { key: string; sectionId: string },
+  priorityByKey: Readonly<Record<string, SidebarPriority | null>>,
+  pinned: readonly string[],
+) {
+  const priority = priorityByKey[from.key];
+  const target = priorityByKey[to.key];
+  if (priority === "pinned" && target === "pinned") {
+    const fromIndex = pinned.indexOf(from.key);
+    const toIndex = pinned.indexOf(to.key);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return null;
+    const pinnedOrder = pinned.filter((key) => key !== from.key);
+    pinnedOrder.splice(toIndex, 0, from.key);
+    // Pins of one section keep sharing its slots in the order they show.
+    const keys = itemOrder[from.sectionId] ?? [];
+    const slots = pinnedOrder.filter((key) => keys.includes(key)).values();
+    return {
+      targetSectionId: undefined,
+      itemOrder: { ...itemOrder, [from.sectionId]: keys.map((key) => pinnedOrder.includes(key) ? slots.next().value! : key) },
+      pinnedOrder,
+      edge: fromIndex < toIndex ? "bottom" as const : "top" as const,
+    };
+  }
+  const leavingPins = priority === "pinned" && target === null;
+  if (!leavingPins && (priority !== target || (priority && from.sectionId !== to.sectionId))) return null;
+  const keys = itemOrder[to.sectionId] ?? [];
+  const targetIndex = keys.indexOf(to.key);
+  if (targetIndex < 0 || from.key === to.key) return null;
+  const sourceIndex = keys.indexOf(from.key);
+  const after = !leavingPins && from.sectionId === to.sectionId && sourceIndex >= 0 && sourceIndex < targetIndex;
+  const place = after ? "after" : "before";
+  return {
+    targetSectionId: leavingPins || from.sectionId !== to.sectionId ? to.sectionId : undefined,
+    itemOrder: target
+      ? moveSidebarItemWithinTier(itemOrder, from.sectionId, from.key, to.key, keys.filter((key) => priorityByKey[key] === target), place)
+      : moveSidebarItem(itemOrder, from.sectionId, to.sectionId, from.key, to.key, place),
+    edge: after ? "bottom" as const : "top" as const,
+  };
+}
 
 export function moveSidebarItem(
   itemOrder: SidebarItemOrder,
@@ -268,109 +342,6 @@ export function moveSidebarItemWithinTier(
   return next;
 }
 
-type RankedRow = { id: string; section?: string; rank?: string; rankId?: string };
-type SidebarRows = { bots: readonly RankedRow[]; groups: readonly RankedRow[]; sectionRanks?: Record<string, string>; createdSections?: string[] };
-
-function sidebarRanks(rows: SidebarRows) {
-  const ranks = { ...rows.sectionRanks };
-  for (const bot of rows.bots) if (bot.rank) ranks["bot:" + bot.id] = bot.rank;
-  for (const group of rows.groups) if (group.rank) ranks["group:" + group.id] = group.rank;
-  return ranks;
-}
-
-/** Keep the same natural order for unranked rows. Concurrent drops into
- * one gap can tie, so break ties by portable id (bot ids differ by PC). */
-export function sidebarOrderFor(rows: SidebarRows, fallback: SidebarOrder): SidebarOrder {
-  if (!rows.sectionRanks) return fallback;
-  const ranks = sidebarRanks(rows);
-  const ids = new Map<string, string>();
-  const itemOrder: SidebarItemOrder = {};
-  const add = (key: string, row: RankedRow) => {
-    (itemOrder[sectionIdFor(row.section)] ??= []).push(key);
-    if (row.rankId) ids.set(key, "bot:" + row.rankId);
-  };
-  for (const row of rows.groups) add("group:" + row.id, row);
-  for (const row of rows.bots) add("bot:" + row.id, row);
-  const compare = (a: string, b: string) => {
-    const x = ranks[a], y = ranks[b];
-    if (!x || !y) return Number(!x) - Number(!y);
-    if (x !== y) return x < y ? -1 : 1;
-    const left = ids.get(a) ?? a, right = ids.get(b) ?? b;
-    return left < right ? -1 : Number(left > right);
-  };
-  for (const keys of Object.values(itemOrder)) keys.sort(compare);
-  const sectionOrder = unique([UNASSIGNED_SECTION_ID, ...(rows.createdSections ?? []).map(sectionIdFor), ...Object.keys(itemOrder)]).sort(compare);
-  return { sectionOrder, itemOrder };
-}
-
-export function sidebarSeed(rows: SidebarRows, saved: SidebarOrder) {
-  const ranks = sidebarRanks(rows);
-  const natural = sidebarOrderFor({ ...rows, sectionRanks: rows.sectionRanks ?? {} }, saved);
-  // Keep slots for joined rooms even if their separate request hasn't returned.
-  for (const [section, keys] of Object.entries(saved.itemOrder)) {
-    for (const key of keys) if (key.startsWith("group:joined:")) (natural.itemOrder[section] ??= []).push(key);
-  }
-  const order = normalizeSidebarOrder(saved, natural.sectionOrder, natural.itemOrder);
-  const seed: Record<string, string> = {};
-  for (const list of [order.sectionOrder, ...Object.values(order.itemOrder)]) {
-    // When another client already seeded the shared rows, keep local
-    // entries (including a late joined room) between their saved neighbours.
-    const anchors = list.filter((key) => ranks[key]);
-    let anchor = 0;
-    let left: string | undefined;
-    for (const [i, key] of list.entries()) {
-      if (ranks[key]) {
-        left = ranks[key];
-        anchor++;
-        continue;
-      }
-      let rank = seedRank(i);
-      const next = anchors[anchor];
-      const right = next && ranks[next];
-      if ((left && left >= rank) || (right && right <= rank)) {
-        const gap = rankBetween(left, right);
-        if (gap && gap.length <= 30) rank = gap + "0S";
-      }
-      seed[key] = left = rank;
-    }
-  }
-  return seed;
-}
-
-/** The normal drop touches one row. New, unranked predecessors need
- * positions too. Equal or exhausted neighbours only rebalance this tier. */
-export function dropRanks(keys: string[], moved: string, ranks: Record<string, string>, original?: string) {
-  const edits: Record<string, string> = {};
-  let left: string | undefined;
-  const index = keys.indexOf(moved);
-  for (let i = 0; i <= index; i++) {
-    const key = keys[i]!;
-    if (i < index && ranks[key]) {
-      left = ranks[key];
-      continue;
-    }
-    const right = ranks[keys[index + 1]!];
-    const keep = [key === moved ? original : undefined, ranks[key]].find((rank) => rank && (!left || rank > left) && (!right || rank < right));
-    const rank: string | undefined = keep ?? rankBetween(left, right);
-    if (!rank) return Object.fromEntries(keys.map((id, n) => [id, seedRank(n) + "V"]));
-    if (rank !== ranks[key]) edits[key] = rank;
-    left = rank;
-  }
-  return edits;
-}
-
-export function sidebarDropPatches(
-  rows: SidebarRows, tier: string[], from: string, section: string | undefined, original?: string,
-) {
-  const current = sidebarRanks(rows);
-  const ranks = rows.sectionRanks ? dropRanks(tier, from, current, original) : {};
-  const patches = new Map<string, { rank?: string; section?: string }>();
-  for (const [key, rank] of Object.entries(ranks)) patches.set(key, { rank });
-  // A section-only patch would drop a rank still queued from an earlier drag.
-  if (section !== undefined) patches.set(from, { ...(rows.sectionRanks && { rank: current[from] }), ...patches.get(from), section });
-  return patches;
-}
-
 export type SidebarStartupBot = {
   id: string;
   section?: string;
@@ -417,7 +388,7 @@ export function sidebarOrderedItems(
   const sections = [UNASSIGNED_SECTION_ID, ...Object.keys(itemsBySection).filter((id) => id !== UNASSIGNED_SECTION_ID)];
   const normalized = normalizeSidebarOrder(order, sections, itemsBySection);
   const priorityByKey = Object.fromEntries(items.map((item) => [item.key, item.priority]));
-  const partition = partitionSidebarItemKeys(normalized.sectionOrder, normalized.itemOrder, priorityByKey);
+  const partition = partitionSidebarItemKeys(normalized.sectionOrder, normalized.itemOrder, priorityByKey, normalized.pinnedOrder);
   return [
     ...partition.chief,
     ...partition.pinned,
@@ -440,6 +411,7 @@ export function preferredStartupSelectionId(
 export function sameSidebarOrder(a: SidebarOrder, b: SidebarOrder): boolean {
   if (a.sectionOrder.length !== b.sectionOrder.length) return false;
   if (a.sectionOrder.some((id, index) => id !== b.sectionOrder[index])) return false;
+  if (a.pinnedOrder?.length !== b.pinnedOrder?.length || a.pinnedOrder?.some((key, index) => key !== b.pinnedOrder?.[index])) return false;
   const ids = new Set([...Object.keys(a.itemOrder), ...Object.keys(b.itemOrder)]);
   for (const id of ids) {
     const left = a.itemOrder[id] ?? [];

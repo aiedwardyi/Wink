@@ -41,10 +41,10 @@ export const ghRun: MapGh = (cwd, args) => new Promise((done, fail) => {
   execFile("gh", args, {
     cwd, windowsHide: true, timeout: 15_000, maxBuffer: 8 * 1024 * 1024,
     env: scrubbedEnv({ ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", NO_COLOR: "1" }, GH_AUTH_ENV),
-  }, (error, stdout) => error ? fail(error) : done(stdout));
+  }, (error, stdout) => error ? fail(Object.assign(error, { stdout })) : done(stdout));
 });
 
-function checkState(check: { status?: string; conclusion?: string | null; state?: string }): MapCheck["state"] {
+export function checkState(check: { status?: string; conclusion?: string | null; state?: string }): MapCheck["state"] {
   const value = check.state ?? (check.status === "COMPLETED" ? check.conclusion ?? "" : "PENDING");
   if (value === "SUCCESS" || value === "NEUTRAL") return "pass";
   if (value === "SKIPPED") return "skip";
@@ -79,7 +79,7 @@ export function mapPr(raw: unknown, threads: number | null): MapPr | null {
   };
 }
 
-function githubWeb(remote: string) {
+export function githubWeb(remote: string) {
   const match = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(remote.trim());
   return match ? `https://github.com/${match[1]}/${match[2]}` : undefined;
 }

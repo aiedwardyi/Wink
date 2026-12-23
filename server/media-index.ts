@@ -70,7 +70,7 @@ async function linkedSizes(list: MediaList): Promise<MediaList> {
 }
 
 /** Builds a chat's index on its first ask and again only after that chat changes; a held index answers without reading the chat. */
-export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | "groupByThread"> & Partial<Pick<Store, "onBeforeWrite">>, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
+export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | "groupByThread">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
   const held = new Map<string, MediaIndex>();
   const dirty = new Set<string>();
   const building = new Set<string>();
@@ -78,10 +78,6 @@ export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | 
   const builtBy = new WeakMap<MediaIndex, number>();
   let builds = 0;
   let count = 0;
-  // The native chat publishes its own live messages without firing Store's turn listeners.
-  store.onBeforeWrite?.(threadId => {
-    if (held.has(threadId) || building.has(threadId)) dirty.add(threadId);
-  });
   store.onChange((change) => {
     if (!("threadId" in change) || !(held.has(change.threadId) || building.has(change.threadId))) return;
     if (change.type === "thread.deleted") held.delete(change.threadId);

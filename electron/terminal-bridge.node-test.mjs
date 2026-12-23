@@ -6,6 +6,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import os from "node:os";
 import { createTerminalBridge, paneCountBody, storageGrant, terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant, updateGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
+import { livePanesForAccount } from "../server/worker-panes.ts";
 import { closeBotPanes } from "../server/terminal-cleanup.ts";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
 import { storageGrant as serverStorageGrant, terminalPaneCountsGrant as serverTerminalPaneCountsGrant, terminalSendGrant as serverTerminalSendGrant, updateGrant as serverUpdateGrant } from "../server/terminal-grant.ts";
@@ -104,6 +105,14 @@ test("lists live worker runs with account and bot", async (t) => {
   assert.deepEqual(await counts.json(), { count: 1, unknown: 0, generations: { 2: 1 } });
 });
 
+test("account-panes scopes an unnamed helper to its engine across the bridge", async (t) => {
+  const f = accountRunFixture(t);
+  const access = await f.bridge.start();
+  for (const command of ["side", "shell"]) await f.host.openForBot("bot-1", { label: command, command });
+  assert.deepEqual(await livePanesForAccount(access, "acct_other", "claude"), { count: 0, unknown: 1, generations: {} });
+  assert.deepEqual(await livePanesForAccount(access, "acct_other", "codex"), { count: 0, unknown: 0, generations: {} });
+});
+
 test("leaves side-door, user and exited panes out", async (t) => {
   const f = accountRunFixture(t);
   const access = await f.bridge.start();
@@ -161,12 +170,16 @@ test("rejects reserved account ids in worker run output", async (t) => {
 
 test("strips unknown keys from worker run output", async (t) => {
   const run = { botId: "bot-1", paneId: "pane", label: null, engine: "claude", accountId: "claude.fixture", accountGeneration: 0, state: "busy" };
-  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: () => [{ ...run, extra: "private" }] } });
+  const gemini = { botId: "bot-1", paneId: "pane-g", label: "Review", engine: "gemini", accountId: "antigravity", accountGeneration: 0, state: "busy" };
+  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: ({ engine }) => (engine === "gemini" ? [gemini] : [{ ...run, extra: "private" }, gemini]) } });
   t.after(() => bridge.close());
   const access = await bridge.start();
   const response = await fetch(`${access.url}/v1/terminal/account-runs`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { runs: [run] });
+  assert.deepEqual(await response.json(), { runs: [run, gemini] });
+  const filtered = await fetch(`${access.url}/v1/terminal/account-runs?engine=gemini`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(await filtered.json(), { runs: [gemini] });
 });
 
 for (const [name, input] of [["fractional generations", { accountGeneration: 0.5 }], ["41-character labels", { label: "a".repeat(41) }]]) {
@@ -392,6 +405,26 @@ test("rejects a stale generation with 409", async () => {
   assert.equal(response.status, 409);
   assert.match((await response.json()).error, /stale/);
   await bridge.close();
+});
+
+test("a send that opened a closed pane again answers with the new pane, and a closed pane says a line reopens it", async (t) => {
+  const reads = [];
+  const bridge = createTerminalBridge({ host: {
+    readBot: (_botId, options) => {
+      reads.push(options.sessionId);
+      if (options.sessionId === "old") throw Object.assign(new Error("Unknown terminal: closed"), { reopens: true });
+      return { sessionId: options.sessionId };
+    },
+    sendBot: async () => ({ sessionId: "new", generation: 7 }),
+  } });
+  t.after(() => bridge.close());
+  const connection = await bridge.start();
+  const read = await fetch(`${connection.url}/v1/bots/bot-1/terminal?sessionId=old`, { headers: { authorization: `Bearer ${terminalReadGrant(connection.token, "bot-1")}` } });
+  assert.equal(read.status, 409);
+  assert.deepEqual(await read.json(), { error: "Unknown terminal: closed", reopens: true });
+  const sent = await sendRequest(connection, { body: JSON.stringify({ sessionId: "old", generation: 2, text: "more\r" }) });
+  assert.deepEqual(await sent.json(), { sessionId: "new" });
+  assert.deepEqual(reads, ["old", "new"]);
 });
 
 test("only POST reaches the send route", async () => {
@@ -642,10 +675,10 @@ test("close passes keep through to scratch cleanup", async (t) => {
   const access = await bridge.start();
   const response = await fetch(`${access.url}/v1/bots/bot/terminal/close`, {
     method: "POST", headers: { authorization: `Bearer ${terminalReadGrant(access.token, "bot")}` },
-    body: JSON.stringify({ sessionId: "pane", keep: true }),
+    body: JSON.stringify({ sessionId: "pane", keep: true, caller: "turn" }),
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(calls, [["bot", "pane", true]]);
+  assert.deepEqual(calls, [["bot", "pane", true, "turn"]]);
 });
 
 test("deleted bot cleanup retires its spawned panes through the bridge", async () => {
@@ -881,6 +914,17 @@ test("a main-only stream waits for the main shell even when workers are running"
   const main = await f.host.open({ sender: f.owner }, { botId: "bot-1", cols: 80, rows: 24 });
   const stream = await streamRequest(access, read, "?main=1");
   assert.equal((await readLines(stream.body)()).sessionId, main.id);
+});
+
+test("a read a phone makes for its screen says so, and any other read does not", async (t) => {
+  const f = liveFixture(t);
+  const { access, pane } = await openLive(f);
+  const reads = [];
+  const { readBot } = f.host;
+  f.host.readBot = (botId, options) => { reads.push(options); return readBot.call(f.host, botId, options); };
+  const headers = { authorization: `Bearer ${terminalReadGrant(access.token, "bot-1")}` };
+  for (const query of ["&viewed=1", ""]) assert.equal((await fetch(`${access.url}/v1/bots/bot-1/terminal?sessionId=${pane.id}${query}`, { headers })).status, 200);
+  assert.deepEqual(reads, [{ sessionId: pane.id, viewed: true }, { sessionId: pane.id }]);
 });
 
 test("streams the snapshot first, then chunks in seq order", async (t) => {

@@ -650,6 +650,7 @@ it("holds the docked panel for its exit and gives the chat its column back at on
 });
 
 it("raises the pane before the maximize motion starts and preserves the chat's column", () => {
+  expect(watchCss).toContain("var(--pane-width, round(down, 46cqi, 1px / 64))");
   const maximized = watchRule(".verify-watch:not([data-closing]):has(> .verify-watch-frame[data-maximized])");
   expect(maximized).toContain("z-index: 15;");
   expect(maximized).toContain("transition-property: --dock-overhang, border-left-width;");

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Bot } from "@/state/store";
 
-const store = vi.hoisted(() => ({ dispatch: vi.fn(), config: {} as { liveCall?: { voice: string } }, bots: [] as Bot[] }));
+type TestStore = { dispatch: ReturnType<typeof vi.fn>; config: { liveCall?: { voice: string; answer?: string; openaiTrial?: boolean } }; bots: Bot[] };
+const store = vi.hoisted((): TestStore => ({ dispatch: vi.fn(), config: {}, bots: [] }));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
   useStore: () => ({ state: { bots: store.bots, config: store.config }, dispatch: store.dispatch }),
@@ -16,7 +17,9 @@ vi.mock("@/lib/live-call/volume", async (importOriginal) => {
 });
 
 import { applyLocale } from "@/lib/i18n";
+import { dropCall, placeCall } from "@/lib/live-call/active";
 import { setCallVolume } from "@/lib/live-call/volume";
+import { callAudio } from "@/lib/live-call/warm-audio";
 import { LONG_PRESS_MS } from "@/lib/use-touch-drag";
 import { CallSettings, CallSettingsHold } from "./CallSettings";
 import { MENU_CLASS } from "./MessageMenu";
@@ -431,6 +434,39 @@ it("a call placed while the answer pick is still saving already uses it, and a f
   expect(store.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "configStatus", config: { liveCall: { voice: "Aoede", answer: "bot" } } });
   await act(async () => answers[0]!(Response.json({ error: "no" }, { status: 500 })));
   expect(store.dispatch).toHaveBeenLastCalledWith({ type: "configStatus", config: { liveCall: { voice: "Aoede" } } });
+});
+
+it.each([["en", "Answered by", "OpenAI voice", ["Voice", "Speed", "Language"], ["Volume", "Captions"]],
+  ["ko", "응답", "OpenAI 음성 통화", ["목소리", "속도", "언어"], ["음량", "자막"]]] as const)("names the OpenAI voice and shows only what it follows (%s)", async (locale, answered, name, gone, kept) => {
+  applyLocale(locale);
+  store.config = { liveCall: { voice: "Aoede", openaiTrial: true } };
+  const host = await render(createElement(CallSettings, { bot: ada }));
+  const names = () => [...host.querySelectorAll(`[role="radiogroup"][aria-label="${answered}"] [role="radio"]`)].map((radio) => radio.textContent);
+  expect(names()[1]).toBe(name);
+  for (const label of kept) expect(host.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+  for (const label of gone) expect(host.querySelector(`[aria-label="${label}"]`)).toBeNull();
+  expect(host.querySelector("[data-call-voice], [data-call-more]")).toBeNull();
+  // Same bot and a group call are not answered by OpenAI, so they keep every row.
+  store.config = { liveCall: { voice: "Aoede", openaiTrial: true, answer: "bot" } };
+  await act(async () => root!.render(createElement(CallSettings, { bot: { ...ada } })));
+  expect(names()[1]).toBe(name);
+  expect(host.querySelector("[data-call-more]")).not.toBeNull();
+  store.config = { liveCall: { voice: "Aoede", openaiTrial: true } };
+  await act(async () => root!.render(createElement(CallSettings, { bot: { ...ada }, room: true })));
+  expect(names()[1]).toMatch(/^Gemini/);
+  expect(host.querySelector("[data-call-more]")).not.toBeNull();
+});
+
+it.each([true, undefined] as const)("shows the settings of the voice on the call now (OpenAI %s)", async (trial) => {
+  vi.stubGlobal("AudioContext", class { resume = async () => {}; close = async () => {}; });
+  store.config = { liveCall: { voice: "Aoede", openaiTrial: true } };
+  const active = placeCall(ada, callAudio(), undefined, undefined, undefined, trial);
+  const host = await render(createElement(CallSettings, { bot: ada }));
+  expect(Boolean(host.querySelector("[data-call-voice]"))).toBe(!trial);
+  expect(Boolean(host.querySelector('[role="radiogroup"][aria-label="Answered by"]'))).toBe(!trial);
+  expect(host.querySelector('[aria-label="Volume"]')).not.toBeNull();
+  expect(Boolean(host.querySelector('[role="switch"][aria-label="Captions"]'))).toBe(Boolean(trial));
+  await act(async () => dropCall(active));
 });
 
 it("picks who answers calls for the whole app, Gemini voice until he flips it", async () => {

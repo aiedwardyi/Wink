@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { pauseReading } from "./tts/reading";
 
 import { currentCall } from "./call";
 
-type ModifierEvent = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "code" | "repeat"> &
-  Partial<Pick<KeyboardEvent, "key" | "getModifierState">>;
-
-// AltGr can arrive as a synthetic Control followed by right Alt.
-export function isAltGraph(event: ModifierEvent) {
-  return event.key === "AltGraph" || (event.ctrlKey && event.getModifierState?.("AltGraph") === true);
-}
+type ModifierEvent = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "code" | "repeat">;
 
 export function isPushToTalkPress(event: ModifierEvent): boolean {
   const modifier =
@@ -16,7 +11,7 @@ export function isPushToTalkPress(event: ModifierEvent): boolean {
     event.code === "AltRight" ||
     event.code === "ControlLeft" ||
     event.code === "ControlRight";
-  return modifier && event.altKey && event.ctrlKey && !event.repeat && !isAltGraph(event);
+  return modifier && event.altKey && event.ctrlKey && !event.repeat;
 }
 
 /** Hold Control + Option to replace automatic endpointing with a manually
@@ -57,6 +52,7 @@ export function usePushToTalk(targetId: string, enabled: boolean, onError: () =>
       event.preventDefault();
       held.current = true;
       setActive(true);
+      pauseReading();
       void bridge.speechStart().catch(() => {
         held.current = false;
         setActive(false);

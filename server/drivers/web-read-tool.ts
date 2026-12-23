@@ -32,7 +32,8 @@ const shown = (r: Pick<WebReadResult, "status" | "route" | "tried" | "text" | "n
 
 const LATE = Symbol("late");
 
-export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = false, callMs = WEB_READ_CALL_MS): Promise<{ text: string; isError?: boolean }> {
+/** No `askBot`: the turn answers another bot, so step 4 is skipped. */
+export async function webRead(args: Json, api: Api, askBot: AskBot | undefined, guestTurn = false, callMs = WEB_READ_CALL_MS): Promise<{ text: string; isError?: boolean }> {
   const url = typeof args.url === "string" ? args.url.trim() : "";
   if (!url) return { text: "web_read needs url.", isError: true };
   const late = `no reply within web_read's ${Math.round(callMs / 1000)} s limit`;
@@ -47,7 +48,7 @@ export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = 
   const tried = [...r.tried];
   let reply: Json;
   try {
-    const answered = await within(askBot(reader.botId, readerPrompt(r.url, r.searchOnly)));
+    const answered = askBot ? await within(askBot(reader.botId, readerPrompt(r.url, r.searchOnly))) : { error: "skipped, this turn answers another bot, so it can't start one" };
     reply = answered === LATE ? { error: late } : answered;
   } catch (error) {
     reply = { error: (error as Error).message };
@@ -63,10 +64,10 @@ export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = 
     const first = r.text ? `${WEB_READ_FIRST_MARK}${r.text}` : "";
     if (search) tried.push(`step 4 ${who}: could not open the page`, `step 5 search snippets via ${who}: ok`);
     else tried.push(`step 4 ${who}: ok`);
-    // The server caches the answer and fits it to the model.
+    // The server remembers the answer and hands back what the bot may see of it, counted against this reply.
     const kept = (await within(api(WEB_READ_ROUTE, { method: "POST", signal: deadline, body: JSON.stringify({ url: r.url, remember: { route, text, ...(first ? { first } : {}) } }) }).catch((error: Error) => ({ error: error.message })))) as unknown as WebReadResult | { error?: unknown } | typeof LATE;
     if (kept !== LATE && "status" in kept) return { text: shown({ ...kept, tried: kept.status === "ok" ? tried : [...tried, ...kept.tried] }) };
-    tried.push(`step 4 ${who}: answer unavailable (${kept === LATE ? late : String(kept.error ?? "no reply")})`);
+    tried.push(`step 4 ${who}: answer not counted against this reply, so not shown (${kept === LATE ? late : String(kept.error ?? "no reply")})`);
   } else {
     const why = failed ? String(failed) : answer.replace(/^BLOCKED:?\s*/i, "").split("\n")[0] || "no reply";
     tried.push(`step 4-5 ${who}: ${why}`);

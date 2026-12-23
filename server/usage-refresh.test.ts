@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
+import { GEMINI_SIGNED_OUT } from "./drivers/antigravity-auth.ts";
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AgyVerifyRequired, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { antigravityRateLimitWindows } from "./drivers/rate-limits.ts";
@@ -521,11 +522,11 @@ describe("usage refresh route result", () => {
       )).resolves.toEqual(fixtures.museAgent);
       expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toEqual(["initialize", "initialized", "session/start", "turn/start", "usage/read"]);
       const spawn = JSON.parse(readFileSync(dump, "utf8"));
-      expect(spawn.argv).toEqual(["serve", "--no-session-log", "--disable-shell", "--disable-write"]);
+      expect(spawn.argv).toEqual(["serve", "--no-session-log", "--disable-shell", "--disable-write", "--contributor-mode", "off"]);
       expect(spawn.cwd).toContain("omb-muse-check-");
       expect(spawn.cwd).not.toBe(testHome());
       expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toEqual([
-        { method: "session/start", modelId: "muse-spark-1.3", approvalMode: "denyUnmatched", workspaceRoot: spawn.cwd },
+        { method: "session/start", modelId: "muse-ember-1.1", approvalMode: "denyUnmatched", workspaceRoot: spawn.cwd },
       ]);
       const turn = JSON.parse(readFileSync(`${dump}.turn-params.json`, "utf8"));
       expect(turn.reasoningEffort).toBe("minimal");
@@ -537,10 +538,10 @@ describe("usage refresh route result", () => {
   });
 
   it.each([
-    ["all contributor", ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor"], "muse-spark-1.3-contributor"],
-    ["mixed", ["muse-spark-1.3-contributor", "muse-spark-1.3"], "muse-spark-1.3"],
-    ["no Muse bots", [], "muse-spark-1.3"],
-    ["standard only", ["muse-spark-1.3", "muse-spark-1.2"], "muse-spark-1.3"],
+    ["all contributor", ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor"], "muse-ember-1.1"],
+    ["mixed", ["muse-spark-1.3-contributor", "muse-spark-1.3"], "muse-ember-1.1"],
+    ["no Muse bots", [], "muse-ember-1.1"],
+    ["standard only", ["muse-spark-1.3", "muse-spark-1.2"], "muse-ember-1.1"],
   ] as const)("checks Muse in the bots' mode: %s", async (_name, botModels, expected) => {
     expect(museCheckModel(botModels)).toBe(expected);
     const scratch = mkdtempSync(join(tmpdir(), "omb-muse-check-mode-"));
@@ -767,6 +768,12 @@ describe("antigravity /usage quota command", () => {
     expect(fallback).toEqual(groups);
   });
 
+  it("does not ask the local service when the account's sign-in is held", async () => {
+    const rpc = vi.fn(async () => groups);
+    await expect(readAntigravityQuota("agy", {}, { usage: async () => { throw new Error(GEMINI_SIGNED_OUT); }, rpc })).rejects.toThrow(GEMINI_SIGNED_OUT);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it("propagates the fallback outcome when the usage command fails", async () => {
     await expect(readAntigravityQuota("agy", {}, {
       usage: async () => {
@@ -811,6 +818,26 @@ describe("antigravity /usage as agy 1.5 prints it", () => {
       { id: "five_hour", usedPercent: 30, resetsAt: buckets.get("gemini-5h"), windowMinutes: 300 },
       { id: "seven_day", usedPercent: 8.7, resetsAt: buckets.get("gemini-weekly"), windowMinutes: 10_080 },
     ]);
+  });
+
+  it("reads the selected Gemini home and retains both model groups", async () => {
+    const read = vi.fn(async (_cli: string, _env: NodeJS.ProcessEnv) => quotaOf(live));
+    const refresh = createUsageRefresh({ antigravity: read });
+    for (const id of ["first", "second"]) {
+      const account = { id, of: "antigravity", home: join(tmpdir(), id), generation: 1 };
+      const result = await refresh("antigravityAgent", { instanceId: id, account });
+      expect(read).toHaveBeenLastCalledWith("agy", expect.objectContaining({ HOME: account.home, USERPROFILE: account.home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" }));
+      expect(result.report?.poolWindows?.map((w) => [w.id, w.usedPercent])).toEqual([
+        ["gemini:five_hour", 30], ["gemini:seven_day", 8.7], ["3p:five_hour", 0], ["3p:seven_day", 0],
+      ]);
+    }
+  });
+
+  it("never falls through to a different Gemini home's quota server", async () => {
+    const rpc = vi.fn(async () => fixtures.antigravityAgent);
+    await expect(readAntigravityQuota("agy", { HOME: "isolated", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" },
+      { usage: async () => { throw new Error("refresh"); }, rpc })).rejects.toThrow("refresh");
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("shows both bars through refresh", async () => {

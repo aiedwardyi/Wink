@@ -415,6 +415,16 @@ describe("usePhoneSwipe", () => {
     expect((document.querySelector("#stage") as HTMLElement).style.transform).toBe("");
   });
 
+  it("snaps back from a flick the finger held still before lifting", () => {
+    render("a");
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch(index ? "touchmove" : "touchstart", x!, y!, index * 16));
+    touch("touchend", 0, 0, 548);
+    expect(select).not.toHaveBeenCalled();
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch(index ? "touchmove" : "touchstart", x!, y!, 1000 + index * 16));
+    touch("touchend", 0, 0, 1064);
+    expect(select).toHaveBeenCalledWith("b");
+  });
+
   it("moves the menu button with the chat through a drag and its snap back", async () => {
     const menu = document.createElement("button");
     document.body.append(menu);
@@ -568,6 +578,17 @@ describe("useDrawerSwipe", () => {
     expect(drawer().style.translate).toBe("0px");
   });
 
+  it("springs back from a flick the finger held still before lifting, and closes on a quick flick", () => {
+    render(true);
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch("#row", index ? "touchmove" : "touchstart", x!, y!, index * 16));
+    touch("#row", "touchend", 0, 0, 548);
+    expect(close).not.toHaveBeenCalled();
+    expect(drawer().style.translate).toBe("0px");
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch("#row", index ? "touchmove" : "touchstart", x!, y!, 1000 + index * 16));
+    touch("#row", "touchend", 0, 0, 1064);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("ignores a drag toward the open side and a vertical scroll", () => {
     render(true);
     swipe("#row", [[100, 200], [120, 200], [180, 200], [250, 200]]);
@@ -620,7 +641,7 @@ describe("useDrawerSwipe", () => {
   it("wires the App drawer, scrim and sidebar side", () => {
     const app = readFileSync(join(here, "../App.tsx"), "utf8");
     expect(app).toContain('useDrawerSwipe(drawerOpen && !sidebarOverlay, sidebarOnRight ? "right" : "left", closeDrawer)');
-    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1">');
+    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">');
     expect(app).toContain("data-phone-drawer-scrim");
     const sidebar = readFileSync(join(here, "../components/Sidebar.tsx"), "utf8");
     expect(sidebar).toMatch(/aria-label=\{t\("chrome\.navAria"\)\}\r?\n\s+data-phone-drawer\r?\n/);

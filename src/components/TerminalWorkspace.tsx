@@ -12,12 +12,13 @@ import { loadWebTerminalFonts, webTerminalFonts, type LiveOutput, type TerminalB
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
-import { finishedWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { paneActivity, watchWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ErrorDetails } from "./ErrorDetails";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 import "@xterm/xterm/css/xterm.css";
 import { trackFeatureOnce } from "@/lib/usage-stats";
@@ -26,7 +27,7 @@ import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/l
 type SessionInfo = { cwd: string; shell: string };
 type OutputEvent = LiveOutput;
 type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
-type BotPane = { id: string; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
+type BotPane = { id: string; script?: boolean; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
 const TERMINAL_FONT_MIN = 8;
 const TERMINAL_FONT_MAX = 128;
 const HEADER_CONTROL = "text-ink-secondary hover:bg-raised hover:text-ink";
@@ -164,12 +165,12 @@ export function TerminalWorkspace({
     const closed = new Set<string>();
     void Promise.resolve().then(() => webBridge ? bridge.readBot?.(bot.id, { panesOnly: true }) : bridge.readBot?.(bot.id)).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
-      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
+      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, script: item.script, exited: item.exited, workerActivity: paneActivity(item) }));
       setPanes((list) => [...seeded, ...list.filter((item) => !seeded.some((seed) => seed.id === item.id))]);
     }).catch(() => {}).finally(() => { if (alive) setSeeded(true); });
     const offOpened = bridge.onOpened?.((event) => {
       if (event.botId !== bot.id) return;
-      setPanes((list) => list.some((item) => item.id === event.id) ? list : [...list, { id: event.id, label: event.label }]);
+      setPanes((list) => list.some((item) => item.id === event.id) ? list : [...list, { id: event.id, label: event.label, script: event.script }]);
     });
     const offExit = bridge.onExit((event) => {
       setPanes((list) => list.map((item) => item.id === event.id && !item.exited ? { ...item, exited: true } : item));
@@ -190,9 +191,7 @@ export function TerminalWorkspace({
     };
   }, [bot.id]);
 
-  const watchWorkers = visible && panes.some(item => !item.exited && !item.workerActivity?.unavailable
-    && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
-    && !finishedWorker(latestPaneRun(workers, item.id)?.state ?? "unknown"));
+  const watchWorkers = visible && panes.some(item => !item.exited && watchWorker(latestPaneRun(workers, item.id), item.workerActivity));
   useEffect(() => {
     const bridge = webBridge ?? window.ogb?.terminal;
     if (!bridge || !watchWorkers) return;
@@ -201,8 +200,8 @@ export function TerminalWorkspace({
       try {
         const snapshot = await bridge.readBot?.(bot.id, { panesOnly: true });
         if (!alive || !snapshot?.panes) return;
-        const updates = new Map(snapshot.panes.map(p => [p.sessionId, p.workerActivity]));
-        setPanes(list => list.map(item => ({ ...item, workerActivity: updates.get(item.id) })));
+        const updates = new Map(snapshot.panes.map(p => [p.sessionId, { workerActivity: paneActivity(p), script: p.script }]));
+        setPanes(list => list.map(item => ({ ...item, workerActivity: updates.get(item.id)?.workerActivity, script: updates.get(item.id)?.script ?? item.script })));
       } catch {}
     }, WORKER_READ_MS);
     return () => { alive = false; clearInterval(timer); };
@@ -826,7 +825,7 @@ export function TerminalWorkspace({
       setConfirmClose(true);
     }
   };
-  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
+  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, script: item.script, exited: item.exited, workerActivity: item.workerActivity }));
   const chip = rosterChip(workers, roster);
   const permission = pane !== null && chip.permissionPanes.has(pane);
   const paneOrder = workerPaneOrder(roster, workers);
@@ -835,6 +834,17 @@ export function TerminalWorkspace({
     onPaneOrder?.(bot.id, paneOrder, pane);
     return () => onPaneOrder?.(bot.id, null);
   }, [bot.id, visible, onPaneOrder, paneOrder, pane]);
+  useEffect(() => {
+    const watch = webBridge ? undefined : window.ogb?.terminal?.watch;
+    if (!watch || !visible || pane === null) return;
+    const tell = () => { void watch(document.visibilityState === "hidden" ? null : pane).catch(() => {}); };
+    tell();
+    document.addEventListener("visibilitychange", tell);
+    return () => {
+      document.removeEventListener("visibilitychange", tell);
+      void watch(null).catch(() => {});
+    };
+  }, [webBridge, visible, pane]);
   const watched = pane === null ? null : parseWorkerLabel(panes.find((item) => item.id === pane)?.label).nick ?? pane.slice(0, 8);
   const hotkeyOf = (sessionId: string | null) => {
     if (sessionId === null) return undefined;
@@ -948,11 +958,16 @@ export function TerminalWorkspace({
         <div ref={hostRef} className="h-full w-full" />
       </div>
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-hairline bg-panel px-5 py-2 text-[11px] text-ink-secondary">
-        <span>
-          {exitCode === null
-            ? session?.shell.split(/[\\/]/).at(-1) ?? (needsFolder ? t("terminal.chooseFolder") : error ? t("terminal.unavailable") : t("terminal.connecting"))
-            : t("terminal.exited", { code: exitCode })}
-        </span>
+        {exitCode === null ? (
+          <span>
+            {session?.shell.split(/[\\/]/).at(-1) ?? (needsFolder ? t("terminal.chooseFolder") : error ? t("terminal.unavailable") : t("terminal.connecting"))}
+          </span>
+        ) : (
+          <div>
+            <span>{t("terminal.exited")}</span>
+            <ErrorDetails raw={`Exit code ${exitCode}`} />
+          </div>
+        )}
         {exitCode !== null ? (
           !webBridge && <button type="button" onClick={requestRestartHere} disabled={replacing || pane !== null} className="text-accent-text underline disabled:opacity-60">{t("terminal.restart")}</button>
         ) : (

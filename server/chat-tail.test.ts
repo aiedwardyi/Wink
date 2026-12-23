@@ -53,6 +53,10 @@ describe("offscreen chat tail", () => {
   it("reaches back to the newest previewable row", () => {
     const messages = thread(300, 280).map((message, i) => (i > 240 ? { ...message, role: "bot" as const, kind: "activity" as const } : message));
     expect(offscreenLimit(messages, 200, read)).toBe(60);
+    messages[285] = { ...reply(285), kind: "routine.run", routineRun: {
+      runId: "run", routineId: "routine", routineName: "Check in", status: "completed", wake: true,
+    } };
+    expect(offscreenLimit(messages, 200, read)).toBe(60);
   });
 
   it("reaches back to every note in range", () => {

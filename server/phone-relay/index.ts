@@ -40,6 +40,7 @@ export interface RelayAccountSource {
 
 export interface PhoneRelayOptions {
   dataDir: string;
+  ticketDir?: string;
   config: PhoneRelayConfig;
   /** The harness request handler that relay traffic is dispatched to. */
   handler: HarnessHandler;
@@ -73,6 +74,7 @@ export interface PhoneRelay {
 
 export interface PhoneRelayEnrollOptions {
   dataDir: string;
+  ticketDir?: string;
   config: PhoneRelayConfig;
   /** Operator-signed invite (wki1...). Used once and never stored. */
   invite: string;

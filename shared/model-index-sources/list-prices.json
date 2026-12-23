@@ -14,7 +14,7 @@
         "output": 50
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
@@ -26,7 +26,7 @@
         "output": 50
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
@@ -38,11 +38,11 @@
         "output": 40
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "all",
       "price": {
         "input": 4,
@@ -50,11 +50,11 @@
         "output": 20
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
-      "model": "claude-sonnet-5-5",
+      "model": "claude-sonnet-5-6",
       "effort": "all",
       "price": {
         "input": 2,
@@ -62,7 +62,7 @@
         "output": 10
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
@@ -80,7 +80,7 @@
         }
       },
       "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
-      "retrieved_at": "2026-12-12T05:29:41.621Z",
+      "retrieved_at": "2026-12-22T15:40:53.635Z",
       "kind": "vendor"
     },
     {
@@ -92,7 +92,7 @@
         "output": 20
       },
       "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:43.734Z",
+      "retrieved_at": "2026-12-22T15:40:55.839Z",
       "kind": "vendor"
     },
     {
@@ -104,19 +104,19 @@
         "output": 15
       },
       "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:43.734Z",
+      "retrieved_at": "2026-12-22T15:40:55.839Z",
       "kind": "vendor"
     },
     {
-      "model": "gemini-4-argon",
+      "model": "gemini-helium",
       "effort": "all",
       "price": {
-        "input": 4,
-        "cachedInput": 0.2,
-        "output": 20
+        "input": 1.5,
+        "cachedInput": 0.075,
+        "output": 7.5
       },
       "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:43.734Z",
+      "retrieved_at": "2026-12-22T15:40:55.839Z",
       "kind": "vendor"
     },
     {
@@ -128,7 +128,7 @@
         "output": 7.5
       },
       "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:43.734Z",
+      "retrieved_at": "2026-12-22T15:40:55.839Z",
       "kind": "vendor"
     },
     {
@@ -147,19 +147,7 @@
         }
       },
       "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:43.734Z",
-      "kind": "vendor"
-    },
-    {
-      "model": "muse-spark-1.3",
-      "effort": "all",
-      "price": {
-        "input": 1.25,
-        "cachedInput": 0.15,
-        "output": 4.25
-      },
-      "source_url": "https://dev.meta.ai/docs/pricing-rate-limits",
-      "retrieved_at": "2026-12-12T05:29:44.364Z",
+      "retrieved_at": "2026-12-22T15:40:55.839Z",
       "kind": "vendor"
     },
     {
@@ -171,7 +159,7 @@
         "output": 12
       },
       "source_url": "https://developers.openai.com/api/docs/pricing",
-      "retrieved_at": "2026-12-12T05:29:44.821Z",
+      "retrieved_at": "2026-12-22T15:40:56.939Z",
       "kind": "vendor"
     },
     {
@@ -189,7 +177,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-      "retrieved_at": "2026-12-12T05:29:47.599Z",
+      "retrieved_at": "2026-12-22T15:40:59.618Z",
       "kind": "vendor"
     },
     {
@@ -207,7 +195,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
-      "retrieved_at": "2026-12-12T05:29:48.441Z",
+      "retrieved_at": "2026-12-22T15:41:00.447Z",
       "kind": "vendor"
     },
     {
@@ -225,7 +213,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-      "retrieved_at": "2026-12-12T05:29:49.406Z",
+      "retrieved_at": "2026-12-22T15:41:01.644Z",
       "kind": "vendor"
     },
     {
@@ -243,7 +231,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-      "retrieved_at": "2026-12-12T05:29:50.434Z",
+      "retrieved_at": "2026-12-22T15:41:02.782Z",
       "kind": "vendor"
     },
     {
@@ -261,7 +249,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-      "retrieved_at": "2026-12-12T05:29:51.622Z",
+      "retrieved_at": "2026-12-22T15:41:03.693Z",
       "kind": "vendor"
     },
     {
@@ -279,7 +267,7 @@
         }
       },
       "source_url": "https://docs.x.ai/developers/pricing",
-      "retrieved_at": "2026-12-12T05:29:46.805Z",
+      "retrieved_at": "2026-12-22T15:40:58.589Z",
       "kind": "vendor"
     },
     {
@@ -297,19 +285,7 @@
         }
       },
       "source_url": "https://docs.x.ai/developers/pricing",
-      "retrieved_at": "2026-12-12T05:29:46.805Z",
-      "kind": "vendor"
-    },
-    {
-      "model": "muse-spark-1.3-contributor",
-      "effort": "all",
-      "price": {
-        "input": 0.1,
-        "cachedInput": 0.002,
-        "output": 0.2
-      },
-      "source_url": "https://dev.meta.ai/docs/pricing-rate-limits",
-      "retrieved_at": "2026-12-12T05:29:44.364Z",
+      "retrieved_at": "2026-12-22T15:40:58.589Z",
       "kind": "vendor"
     },
     {
@@ -321,7 +297,7 @@
         "output": 0.35
       },
       "source_url": "https://dev.meta.ai/docs/pricing-rate-limits",
-      "retrieved_at": "2026-12-12T05:29:44.364Z",
+      "retrieved_at": "2026-12-22T15:40:56.769Z",
       "kind": "vendor"
     },
     {
@@ -339,7 +315,7 @@
         }
       },
       "source_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-      "retrieved_at": "2026-12-12T05:29:52.640Z",
+      "retrieved_at": "2026-12-22T15:41:05.951Z",
       "kind": "vendor"
     }
   ]

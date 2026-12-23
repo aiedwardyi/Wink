@@ -2,6 +2,40 @@ import { describe, expect, it } from "vitest";
 
 import { collapsedUnreadCount, formatCollapsedUnreadBadge, markUnreadReadAt, unreadConversationCount, unreadReplyCount } from "./unread";
 
+describe("restored room unread", () => {
+  const wake = { id: "w", role: "bot", kind: "routine.run", at: 5,
+    routineRun: { runId: "r", routineId: "rt", routineName: "Check in", status: "completed", wake: true, finishedAt: 8 } } as const;
+  const tool = { id: "a", role: "bot", kind: "activity", at: 7, tool: { name: "Read", ok: true } } as const;
+  const group = { unread: true, readAt: 2, messages: [wake, tool] };
+
+  const groupUnreadCount = (room: Parameters<typeof unreadConversationCount>[1][number]) =>
+    unreadConversationCount([], [{ ...room, hosted: { roomId: "room" } }]);
+
+  it("ignores a wake even if it started before the read marker", () => {
+    expect(groupUnreadCount(group)).toBe(0);
+    expect(groupUnreadCount({ ...group, readAt: 6 })).toBe(0);
+    expect(groupUnreadCount({ ...group, readAt: undefined })).toBe(0);
+    expect(unreadConversationCount([], [group, { ...group, hosted: { roomId: "room" } }])).toBe(0);
+  });
+
+  it("checks completion times even behind other read rows", () => {
+    const failed = { ...wake, id: "check", at: 1, routineRun: { ...wake.routineRun, runId: "check", wake: undefined, status: "failed" as const, finishedAt: 9 } };
+    const read = { ...group, readAt: 7, messages: [failed, wake, tool] };
+    expect(groupUnreadCount({ ...read, messages: [wake, tool] })).toBe(0);
+    expect(groupUnreadCount(read)).toBe(1);
+    expect(groupUnreadCount({ ...read, messages: [failed, tool, { ...wake, at: 10 }], readAt: 9 })).toBe(0);
+  });
+
+  it("keeps earlier unread replies, later replies, and error alerts", () => {
+    expect(groupUnreadCount(group)).toBe(0);
+    const line = { id: "line", role: "bot", kind: "text", at: 3, text: "Ready" } as const;
+    const messages = [line, { ...line, id: "second", at: 4 }, wake, tool];
+    expect(groupUnreadCount({ ...group, messages })).toBe(2);
+    expect(groupUnreadCount({ ...group, messages: [...messages, { ...line, id: "third", at: 9 }] })).toBe(3);
+    expect(groupUnreadCount({ ...group, messages: [wake, { ...tool, tool: { name: "error: stopped", ok: false } }] })).toBe(1);
+  });
+});
+
 describe("unreadConversationCount", () => {
   it("counts visible bot and room conversations but ignores archived bots", () => {
     expect(

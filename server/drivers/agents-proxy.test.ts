@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { markPage } from "../../shared/web-read.ts";
+import { markPage, type WebReadResult } from "../../shared/web-read.ts";
+import { generateImageRequestSchema } from "../generate-image.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { handle } from "./agents-proxy.ts";
@@ -51,6 +52,7 @@ const DEFAULT_TOOL_NAMES = [
   "no_reply_needed",
   "link_room_fix",
   "post_to_group",
+  "post_to_owner",
 ];
 
 // scripted harness stub
@@ -110,10 +112,12 @@ let lastKeepGoingBody: { fromBotId: string; fromThreadId: string; on: boolean; s
 let keepGoingResponse: { status: number; body: unknown } = { status: 200, body: { ok: true } };
 let taskStateNotice: string | undefined;
 let lastVerify: { auth?: string; body: unknown } | null = null;
-let verifyResponse: unknown = { status: "completed", text: "Live Verify: site/index.html - 22 checks, 22 passed, 0 issues, 0 blocked, 0 not run (21 s).\nNo issues found." };
+let verifyResponse = { status: "completed", text: "Live Verify: site/index.html - 22 checks, 22 passed, 0 issues, 0 blocked, 0 not run (21 s).\nNo issues found." };
 let verifyHold: ((closed: boolean) => void) | null = null;
+let postHold: ((closed: boolean) => void) | null = null;
+let postHeld: import("node:http").ServerResponse | null = null;
 let webReadBodies: any[] = [];
-let webReadResponse: unknown = null;
+let webReadResponse: WebReadResult | null = null;
 
 let child: ChildProcess;
 const pending = new Map<number, (msg: any) => void>();
@@ -340,10 +344,6 @@ beforeAll(async () => {
       req.on("end", () => {
         lastRoutineRequestBody = JSON.parse(data);
         res.writeHead(201, { "content-type": "application/json" });
-        if (lastRoutineRequestBody.routine?.name === "Immediate") {
-          res.end(JSON.stringify({ applied: true, resultId: "routine-new" }));
-          return;
-        }
         res.end(JSON.stringify({ requestId: "routine-request-1", summary: "Weekdays at 09:00 (Asia/Kolkata)" }));
       });
       return;
@@ -396,7 +396,14 @@ beforeAll(async () => {
       });
       return;
     }
-    if (req.method === "POST" && ["/api/internal/board-search", "/api/internal/board-post", "/api/internal/room-fix", "/api/internal/post-to-group"].includes(req.url ?? "")) {
+    if (req.method === "POST" && req.url === "/api/internal/post-to-group" && postHold) {
+      const hold = postHold;
+      postHeld = res;
+      req.resume();
+      res.on("close", () => hold(!res.writableEnded));
+      return;
+    }
+    if (req.method === "POST" && ["/api/internal/board-search", "/api/internal/board-post", "/api/internal/room-fix", "/api/internal/post-to-group", "/api/internal/post-to-owner"].includes(req.url ?? "")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ text: `${req.url} ok` }));
       return;
@@ -481,10 +488,10 @@ describe("agents-proxy MCP surface", () => {
     expect(on.result.isError).toBe(false);
     expect(on.result.content[0].text).toContain("Agentic Mode is on");
     expect(lastKeepGoingBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", on: true });
-    keepGoingResponse = { status: 403, body: { error: "Agentic Mode stays off (the user turned it off) until a turn the user typed turns it on" } };
+    keepGoingResponse = { status: 403, body: { error: "only a turn the user started can turn keep going on" } };
     const refused = await callTool("set_keep_going", { on: true });
     expect(refused.result.isError).toBe(true);
-    expect(refused.result.content[0].text).toContain("the user typed");
+    expect(refused.result.content[0].text).toContain("user started");
     const bad = await callTool("set_keep_going", { on: "yes" });
     expect(bad.result.isError).toBe(true);
   });
@@ -624,6 +631,13 @@ describe("agents-proxy MCP surface", () => {
     expect(lastGenerateImageBody.show).toBe(false);
   });
 
+  it("offers every image quality and names the one used when none is asked for", async () => {
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "generate_image");
+    expect(tool.inputSchema.properties.quality).toMatchObject({ enum: ["low", "medium", "high", "xhigh", "max"], default: "high", description: "Higher is slower and costs more. Use max for a final piece." });
+    expect(generateImageRequestSchema.parse({ prompt: "x" }).quality).toBe(tool.inputSchema.properties.quality.default);
+  });
+
   it("tells the bot how to get an image key when none is saved", async () => {
     const res = await callTool("generate_image", { prompt: "no key" });
     expect(res.result.isError).toBe(true);
@@ -650,6 +664,29 @@ describe("agents-proxy MCP surface", () => {
     await callTool("call_api", { credential_id: "xaiApiKey", method: "POST", url: "https://api.x.ai/v1/chat", form });
     expect(lastCallApiBody.form).toEqual(form);
     expect(lastCallApiBody).not.toHaveProperty("body");
+  });
+
+  it("advertises and forwards a whole file directly and through the catalog", async () => {
+    const file = { path: "/proj/code.tar.gz", content_type: "application/gzip" };
+    const args = { credential_id: "custom:api.acme.dev", method: "POST", url: "https://api.acme.dev/up", file };
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "call_api");
+    expect(tool.inputSchema.properties.file).toEqual({
+      type: "object", additionalProperties: false, required: ["path"],
+      properties: { path: { type: "string" }, content_type: { type: "string" } },
+    });
+    await callTool("call_api", args);
+    expect(lastCallApiBody.file).toEqual(file);
+    expect(lastCallApiBody).not.toHaveProperty("form");
+    expect(lastCallApiBody).not.toHaveProperty("body");
+    const identity = {
+      OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN,
+      OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}`, OMB_WINK_TOOL_CATALOG: "1",
+    };
+    const found = await probeWithIdentity(identity, "find_wink_tool", { query: "file upload" });
+    expect(JSON.parse(found.call.result.content[0].text).tools).toContainEqual(tool);
+    await probeWithIdentity(identity, "call_wink_tool", { name: "call_api", arguments: args });
+    expect(lastCallApiBody).toMatchObject({ fromBotId: "bot-new", file });
   });
 
   it("calls an API through the harness key broker", async () => {
@@ -859,7 +896,8 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(create.inputSchema)).not.toMatch(/"oneOf"|"anyOf"|"allOf"|"const"/);
     expect(schedule.type).toBe("object");
     expect(schedule.required).toEqual(["type"]);
-    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "interval"]);
+    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "github"]);
+    expect(schedule.properties.event.enum).toEqual(["opened", "checks", "comment"]);
     expect(schedule.properties.weekdays.items.enum).toEqual([
       "monday",
       "tuesday",
@@ -869,7 +907,7 @@ describe("agents-proxy MCP surface", () => {
       "saturday",
       "sunday",
     ]);
-    expect(create.description).toContain("Auto applies immediately");
+    expect(create.description).toContain("does NOT enable");
   });
 
   it("checks a group job without terminal access or a new tool grant", async () => {
@@ -929,11 +967,11 @@ describe("agents-proxy MCP surface", () => {
     expect(res.result.isError).toBeFalsy();
   });
 
-  it("surfaces the harness's loop refusal as a tool error", async () => {
-    askResponse = { error: "turn budget exhausted" };
+  it("surfaces the harness's depth refusal as a tool error", async () => {
+    askResponse = { error: "message chains are limited to one hop" };
     const res = await callTool("ask_bot", { bot_id: "bot-helper", message: "ping" });
     expect(res.result.isError).toBe(true);
-    expect(res.result.content[0].text).toContain("budget exhausted");
+    expect(res.result.content[0].text).toContain("one hop");
   });
 
   it.each([
@@ -965,10 +1003,10 @@ describe("agents-proxy MCP surface", () => {
   });
 
   it("returns queue refusal guidance to the agent as a tool error", async () => {
-    delegateResponse = { error: "turn budget exhausted" };
+    delegateResponse = { error: "message chains are limited to one hop" };
     const res = await callTool("delegate_bot", { bot_id: "bot-helper", message: "take this" });
     expect(res.result.isError).toBe(true);
-    expect(res.result.content[0].text).toContain("budget exhausted");
+    expect(res.result.content[0].text).toContain("limited to one hop");
   });
 
   it("lets a Chief create a bounded specialist through the harness", async () => {
@@ -1273,15 +1311,7 @@ describe("agents-proxy MCP surface", () => {
     expect(missing.result.isError).toBe(true);
   });
 
-  it("reports an applied routine without telling the bot to wait", async () => {
-    const res = await callTool("propose_routine", {
-      name: "Immediate", instructions: "Check", schedule: { type: "interval", minutes: 5 },
-    });
-    expect(res.result.content[0].text).toContain("routine-new");
-    expect(res.result.content[0].text).not.toMatch(/wait|confirm/i);
-  });
-
-  it("reports the confirmation card when a routine needs approval", async () => {
+  it("proposes a weekly routine through a confirmation-only request", async () => {
     lastRoutineRequestBody = null;
     const res = await callTool("propose_routine", {
       name: "Morning brief",
@@ -1344,6 +1374,12 @@ describe("agents-proxy MCP surface", () => {
     });
   });
 
+  it("passes a pull request trigger through to the confirmation card", async () => {
+    const schedule = { type: "github", repo: "org/app", event: "opened" };
+    await callTool("propose_routine", { name: "Review", instructions: "Review changes", schedule });
+    expect(lastRoutineRequestBody.routine.schedule).toEqual(schedule);
+  });
+
   it("coerces the schedule shapes models actually send", async () => {
     // "daily" is the natural word for every-day; it becomes weekly on all
     // seven days on the wire, so the harness dialect stays unchanged.
@@ -1375,22 +1411,16 @@ describe("agents-proxy MCP surface", () => {
     expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "weekly", time: "09:00", weekdays: ["monday"] });
   });
 
-  it("accepts interval schedules in minutes or hours", async () => {
-    await callTool("propose_routine", { name: "Check", instructions: "Check.", schedule: { type: "interval", minutes: 1 } });
-    expect(lastRoutineRequestBody.routine.schedule).toEqual({ type: "interval", minutes: 1 });
-    await callTool("propose_routine_action", { routine_id: "routine-1", action: "update", changes: { schedule: { type: "interval", hours: 2 } } });
-    expect(lastRoutineRequestBody.changes.schedule).toEqual({ type: "interval", minutes: 120 });
-  });
-
   it("answers unsupported schedules with instructions, before calling the harness", async () => {
     lastRoutineRequestBody = null;
     const interval = await callTool("propose_routine", {
       name: "Interval",
       instructions: "x.",
-      schedule: { type: "interval", minutes: 0 },
+      schedule: { type: "interval", minutes: 30 },
     });
     expect(interval.result.isError).toBe(true);
-    expect(interval.result.content[0].text).toContain("positive whole");
+    expect(interval.result.content[0].text).toContain("sub-day intervals");
+    expect(interval.result.content[0].text).toContain('"type":"daily"');
 
     const noDays = await callTool("propose_routine", {
       name: "NoDays",
@@ -1489,8 +1519,63 @@ describe("agents-proxy identity gate", () => {
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
-  it.each([1, 2])("lists the same tools at peer depth %s", async (depth) => {
-    const { list } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: String(depth) });
+  const peer = { OMB_BOT_ID: "bot-asker", OMB_THREAD_ID: "thread-asker-routine", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: "1", OMB_TEAM_REPORTS: "1" };
+  const startsBot = ["ask_bot", "delegate_bot", "create_bot", "create_channel"];
+
+  it.each([1, 2])("lists every tool but the ones that start a bot at depth %s", async (depth) => {
+    const { list } = await probeWithIdentity({ ...peer, OMB_TURN_DEPTH: String(depth) });
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(
+      [...DEFAULT_TOOL_NAMES.filter((name) => !startsBot.includes(name)), "report_issue"].sort(),
+    );
+  });
+
+  it.each(["0", "1"].flatMap((catalog) => startsBot.map((name) => [name, catalog])))("refuses %s from a peer turn before calling the harness and says what to do instead (catalog %s)", async (name, catalog) => {
+    lastAuth = undefined;
+    const env = { ...peer, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}`, OMB_WINK_TOOL_CATALOG: catalog! };
+    const viaGateway = catalog === "1" && CATALOG_ONLY.includes(name!);
+    const { call } = await probeWithIdentity(env, viaGateway ? "call_wink_tool" : name, viaGateway ? { name, arguments: {} } : {});
+    expect(call.result).toMatchObject({ isError: true, content: [{ text: `${name} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.` }] });
+    expect(lastAuth).toBeUndefined();
+  });
+
+  it.each([
+    ["post_to_group", { group: "Crew", text: "The PC is free." }],
+    ["post_to_owner", { text: "The PC is free." }],
+    ["wake_me", { at: "2026-12-23T09:00:00+09:00", note: "Check the deploy" }],
+    ["ask_user", { question: "Ship it?" }],
+    ["react", { emoji: "👍" }],
+    ["show_image", { path: "/proj/image.png" }],
+    ["generate_image", { prompt: "A logo" }],
+    ["call_api", { credential_id: "ttsKey", method: "GET", url: "https://api.example.com/audio" }],
+    ["request_credential", { credential_id: "geminiApiKey" }],
+    ["usage_status", {}],
+    ["pc_load", {}],
+    ["link_room_fix", { sessionId: "pane-1", title: "Login bug" }],
+    ["board_search", { query: "login" }],
+    ["board_post", { kind: "tip", title: "Login", body: "Sign in first." }],
+    ["propose_routine", { name: "Brief", instructions: "Check things.", schedule: { type: "daily", time: "09:00" } }],
+    ["propose_routine_action", { routine_id: "routine-1", action: "pause" }],
+  ])("runs %s from a peer turn", async (name, args) => {
+    lastAuth = undefined;
+    const { call } = await probeWithIdentity({ ...peer, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, name, args);
+    expect(call.result.isError, call.result.content[0].text).toBeFalsy();
+    expect(lastAuth).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("keeps the old short list on a peer turn that traces back to a guest or a webhook", async () => {
+    const limited = { ...peer, OMB_PEER_LIMITED: "1", OMB_OWNER_CHATS: "1", OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` };
+    lastAuth = undefined;
+    const { list, call } = await probeWithIdentity(limited, "post_to_group", { group: "Crew", text: "Hi" });
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      "check_delegation", "list_bots", "list_routines", "post_to_owner", "search_my_chats", "update_task_state", "wait_delegation",
+    ]);
+    expect(call.result.isError).toBe(true);
+    expect((await probeWithIdentity(limited, "call_api", {})).call.result.isError).toBe(true);
+    expect(lastAuth).toBeUndefined();
+  });
+
+  it("changes nothing on a turn a person started, even with the limit set", async () => {
+    const { list } = await probeWithIdentity({ ...peer, OMB_TURN_DEPTH: "0", OMB_TEAM_REPORTS: "0", OMB_PEER_LIMITED: "1" });
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
@@ -1516,14 +1601,14 @@ describe("agents-proxy read-only room turn", () => {
     lastPcLoadUrl = "";
     const { call } = await probeWithIdentity({ ...identity, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, "pc_load");
     expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain('the host has to turn on "Can make bots work"');
+    expect(call.result.content[0].text).toContain("your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.");
     expect(lastPcLoadUrl).toBe("");
   });
 
-  it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "update_task_state"])("refuses %s before calling the harness", async (name) => {
+  it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "post_to_owner", "update_task_state"])("refuses %s before calling the harness", async (name) => {
     const { call } = await probeWithIdentity(identity, name);
     expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toBe(`${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`);
+    expect(call.result.content[0].text).toBe(`${name} is unavailable on this request: your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.`);
   });
 });
 
@@ -1578,6 +1663,7 @@ describe("agents-proxy catalog", () => {
     ["pc_load", "which pc has the most free cpu and memory", {}],
     ["link_room_fix", "link_room_fix", { sessionId: "pane-1", title: "Login bug" }],
     ["post_to_group", "post the research in a group", { group: "Launch Planning", text: "Research links" }],
+    ["post_to_owner", "tell my owner the page is live", { text: "The page is live." }],
     ["board_search", "search the board for fixes", { query: "EADDRINUSE" }],
     ["board_post", "post a tip to the board", { kind: "tip", title: "Port", body: "Kill the old dev server." }],
     ["wake_me", "wake me later", { at: "2099-01-01T09:00:00+00:00", note: "Check the deploy." }],
@@ -1604,10 +1690,14 @@ describe("agents-proxy catalog", () => {
     expect(gateway.call.result.isError).toBe(true);
   });
 
-  it.each([1, 2])("offers the catalog at peer depth %s", async (depth) => {
-    const { list, call } = await probeWithIdentity(identity(depth), "find_wink_tool", { query: "routine bot image api credential" });
-    expect(names(list)).toContain("call_wink_tool");
-    expect(JSON.parse(call.result.content[0].text).tools.length).toBeGreaterThan(0);
+  it.each([1, 2])("offers the catalog at depth %s without the tools that start a bot", async (depth) => {
+    const { list, call } = await probeWithIdentity(identity(depth), "find_wink_tool", { query: "create bot image api credential" });
+    expect(names(list)).toEqual((await probeWithIdentity(identity())).list.result.tools.map((t: { name: string }) => t.name).filter((name: string) => !["ask_bot", "delegate_bot"].includes(name)));
+    const found = JSON.parse(call.result.content[0].text).tools.map((t: { name: string }) => t.name);
+    expect(found).toContain("generate_image");
+    expect(found).not.toContain("create_bot");
+    const refused = await probeWithIdentity(identity(depth), "call_wink_tool", { name: "create_bot", arguments: { name: "X", role: "Y", instructions: "Z" } });
+    expect(refused.call.result.isError).toBe(true);
   });
 
   it("keeps missing grants, unknown names and recursive calls closed", async () => {
@@ -1621,6 +1711,55 @@ describe("agents-proxy catalog", () => {
     const unauthorized = await probeWithIdentity({ ...identity(), OMB_COMMS_TOKEN: "wrong-token" }, "call_wink_tool", { name: "create_bot", arguments: { name: "Pixel", role: "Designer", instructions: "Draw things." } });
     expect(unauthorized.call.result.isError).toBe(true);
     expect(unauthorized.call.result.content[0].text).toContain("unauthorized");
+  });
+
+  it("describes post_to_group as posting to any group the bot belongs to, hosted here or on another PC", async () => {
+    const found = await probeWithIdentity(identity(), "find_wink_tool", { query: "post into a group hosted on another PC" });
+    const parsed: { tools: Array<{ name: string; description: string; inputSchema: { properties: Record<string, { type: string }> } }> } = JSON.parse(found.call.result.content[0].text);
+    const tool = parsed.tools.find((row) => row.name === "post_to_group");
+    expect(tool).toBeDefined();
+    expect(tool!.description).toContain("hosted here or on another PC");
+    expect(tool!.description).toContain("when the owner asks, or when the owner's task needs that group told");
+    expect(tool!.description).not.toMatch(/file|attach/i);
+    expect(Object.keys(tool!.inputSchema.properties)).toEqual(["group", "text"]);
+    expect(tool!.description.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("agents-proxy post_to_group", () => {
+  it("stops Wink's post when the engine cancels the call", async () => {
+    const dropped = new Promise<boolean>((resolve) => (postHold = resolve));
+    try {
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: 9_001, method: "tools/call", params: { name: "post_to_group", arguments: { group: "Crew", text: "Report", files: ["/tmp/report.md"] } } }) + "\n");
+      await vi.waitFor(() => expect(postHeld !== null && !postHeld.writableEnded).toBe(true), { timeout: 10_000 });
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 9_001 } }) + "\n");
+      expect(await Promise.race([dropped, new Promise((resolve) => setTimeout(() => resolve("still waiting"), 3_000))])).toBe(true);
+    } finally {
+      postHold = null;
+      if (postHeld && !postHeld.writableEnded) postHeld.end("{}");
+      pending.delete(9_001);
+    }
+  });
+
+  it("tells the bot nothing was posted when Wink's answer to a file post takes too long", async () => {
+    vi.resetModules();
+    vi.stubEnv("OMB_BOT_ID", "bot-asker");
+    vi.stubEnv("OMB_THREAD_ID", "thread-asker-routine");
+    vi.stubEnv("OMB_COMMS_TOKEN", TOKEN);
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("Headers Timeout Error"), { code: "UND_ERR_HEADERS_TIMEOUT" }) });
+    }));
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const proxy = await import("./agents-proxy.ts");
+      await proxy.handle({ id: 9_002, method: "tools/call", params: { name: "post_to_group", arguments: { group: "Crew", text: "Report", files: ["/tmp/report.md"] } } });
+      const reply = JSON.parse(String(write.mock.calls.at(-1)?.[0]));
+      expect(reply.result).toEqual({ content: [{ type: "text", text: "The upload took too long, so nothing was posted." }], isError: true });
+    } finally {
+      write.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -1685,9 +1824,17 @@ describe("agents-proxy verify_site", () => {
     expect(names(list).sort()).toEqual(expected.sort());
   });
 
-  it("offers verification on peer turns when enabled", async () => {
-    const { list } = await probe(identity(1, { OMB_LIVE_VERIFY: "1" }), "verify_site", { entry: "site" });
-    expect(names(list)).toContain("verify_site");
+  it.each<Record<string, string>>([{ OMB_TEAM_REPORTS: "0", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1" }])("lists verify_site at depth > 0 only with its env (%o)", async (flags) => {
+    const { list } = await probe(identity(1, flags), "verify_site", { entry: "site" });
+    expect(names(list).includes("verify_site")).toBe(flags.OMB_LIVE_VERIFY === "1");
+  });
+
+  it("runs a direct peer call", async () => {
+    lastVerify = null;
+    verifyResponse = { status: "completed", text: "No issues found." };
+    const { call } = await probe(identity(1, { OMB_LIVE_VERIFY: "1" }), "verify_site", { entry: "site" });
+    expect(call.result.isError).toBeFalsy();
+    expect(lastVerify).not.toBeNull();
   });
 
   it.each([
@@ -1735,9 +1882,16 @@ describe("web_read in the agents proxy", () => {
     expect(tool(catalog, "find_wink_tool").description).toContain("web_read");
   });
 
-  it("offers web_read to peers", async () => {
-    const { list } = await probeWithIdentity(identity(1), "web_read", { url: "https://example.com/" });
+  it("reads on peer turns, but never borrows another bot there", async () => {
+    webReadBodies = [];
+    lastAskBody = null;
+    webReadResponse = { status: "blocked", url: "https://www.g2.com/x", route: "stop", text: "Partial.", tried: ["step 2 fetch: blocked"], reader: { botId: "bot-helper", name: "Helper", engine: "codex" } };    const { list, call } = await probeWithIdentity(identity(1), "web_read", { url: "https://www.g2.com/x", own_tool_failed: true });
     expect(names(list)).toContain("web_read");
+    expect(webReadBodies).toEqual([{ url: "https://www.g2.com/x", own_tool_failed: true }]);
+    expect(lastAskBody).toBeNull();
+    expect(call.result.isError).toBeFalsy();
+    expect(call.result.content[0].text).toContain("Partial.");
+    expect(call.result.content[0].text).toContain("this turn answers another bot, so it can't start one");
   });
 
   it("reads on a turn another person started, but never borrows the host's other bots", async () => {

@@ -5,7 +5,8 @@ export interface MapFile {
   binary?: boolean;
   deleted?: boolean;
   ranges?: [number, number][];
-  editedAt?: number;
+  /** Moves when the file or the commit it is compared against does, so a reader re-reads only the diffs that changed. */
+  stamp?: string;
 }
 
 export interface MapWorker {
@@ -17,8 +18,6 @@ export interface MapWorker {
   revision?: string;
   /** Tracks project paths even when the file list only includes the bot's writes. */
   repoRevision?: string;
-  /** The commit the files are compared against. */
-  fork?: string;
   path?: string;
   reason?: string;
   files: MapFile[];
@@ -49,18 +48,4 @@ export interface MapRepo {
   name: string;
   paths: string[];
   partial?: boolean;
-}
-
-export interface ProjectFile {
-  name: string;
-  contents: string;
-  binary: boolean;
-  capped: boolean;
-}
-
-export interface ProjectDiff {
-  git: boolean;
-  patch: string;
-  added: ProjectFile[];
-  capped: boolean;
 }

@@ -1,8 +1,13 @@
-// The Claude CLI's exact text when it can't use a Pro or Max subscription (checked against claude 2.1.332).
-const PAYMENT_DUE = "Claude Code can't use your Claude subscription, usually because a payment is past due";
+// Each CLI's exact words for a subscription it can't use until it is paid again (checked against claude 2.1.351 and codex 0.178.0).
+const PAYMENT_DUE = [
+  "Claude Code can't use your Claude subscription, usually because a payment is past due",
+  "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended",
+  // An ended ChatGPT plan falls back to a free one, which has no Codex.
+  "To use Codex with your ChatGPT plan, upgrade to Plus",
+];
 
 export function isPaymentDue(message: string): boolean {
-  return message.includes(PAYMENT_DUE);
+  return PAYMENT_DUE.some((text) => message.includes(text));
 }
 
 export function isSignOut(message: unknown): boolean {

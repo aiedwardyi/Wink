@@ -66,7 +66,7 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
       account: { id: "codex", generation: 0 } }, pane, dir, url);
     const payload = { pane, launchGeneration: stale ? randomUUID() : launchGeneration, session_id: nativeId, cwd: dir, source, transcript_path: null,
       turn: "turn", operation: "a".repeat(64), eventId: randomUUID(), started: Date.now() };
-    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec,
+    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec, PSModulePath: process.env.PSModulePath,
       APPDATA: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot, USERPROFILE: dir, HOME: dir, TMP: dir, TEMP: dir,
       PATH: [program === "direct" ? path.dirname(direct) : dir, path.dirname(process.execPath), path.dirname(shell), system].join(";"),
       HOOK_INPUT: JSON.stringify(payload), PROVIDER: exe, ...worker.env };
@@ -426,6 +426,34 @@ test("permission events before adoption and during replay drain when mail return
   assert.equal(f.read()[0].session.permissions.outbox.length, 0);
 });
 
+for (const lost of ["open", "close"]) test(`a missing permission ${lost} cannot hide a stalled worker`, async t => {
+  let at = Date.now();
+  const notes = [];
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = await permissionFixture(t, { now: () => at, stallCheckMs: 5, notePane: async (_, scope, text) => {
+    if (lost === "open" && text.startsWith("PERMISSION:")) throw Error("offline");
+    notes.push(text);
+  } });
+  // One check at the new time, then the notes it posts.
+  const tick = async ms => { at += ms; t.mock.timers.tick(5); await new Promise(resolve => setImmediate(resolve)); };
+  const screen = text => f.children[0].data("\x1b[2J\x1b[H" + text + "\r\n");
+  f.children[0].data(f.children[0].writes[0] + "\r\n");
+  screen("• Working (1s • esc to interrupt)");
+  await tick(0);
+  screen("Allow this command? (y/n)");
+  await tick(0);
+  await f.send(f.ask);
+  if (lost === "close") {
+    await tick(121000);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /^PERMISSION:/);
+    screen("Which branch should I use?");
+    await tick(30000);
+  }
+  for (let i = 0; i < 6; i++) await tick(61000);
+  assert.equal(notes.filter(text => text.startsWith("STALLED:")).length, 1);
+});
+
 test("permission delivery exhaustion preserves the original receipt for adoption", async t => {
   let attempts = 0, at = Date.now();
   const f = await permissionFixture(t, { now: () => at, stallCheckMs: 5, notePane: async () => { attempts++; at += 60000; throw Error("offline"); } });
@@ -448,6 +476,22 @@ test("registered helper session gets permission events without becoming resumabl
   assert.ok(resumeSessionReason(f.read()[0]));
 });
 
+test("a shared-round Claude helper shows its activity and approval waits without becoming resumable", async t => {
+  const f = await fixture(t, "claude");
+  const pane = await f.host.openForBot("bot", { command: "claude task", helperRun: randomUUID() });
+  assert.equal(f.read()[0].session, undefined);
+  const hook = f.payload(0, f.read()[0].helperSession?.nativeId ?? randomUUID());
+  const read = () => f.host.readBot("bot", { panesOnly: true }).panes.find(p => p.sessionId === pane.sessionId).workerActivity;
+  const timestamp = new Date().toISOString();
+  fs.writeFileSync(hook.transcript_path, JSON.stringify({ timestamp, type: "assistant", sessionId: hook.session_id, message: { content: [{ type: "tool_use", id: "w", name: "Agent" }] } }) + "\n");
+  assert.equal((await f.post(0, hook)).status, 200);
+  await t.waitFor(() => assert.deepEqual(read(), { state: "helpers", at: Date.parse(timestamp) }));
+  assert.equal((await f.post(0, { ...hook, source: "permission_prompt", started: Date.now() })).status, 200);
+  assert.equal(read().state, "waiting");
+  assert.equal(f.read()[0].session, undefined);
+  assert.ok(resumeSessionReason(f.read()[0]));
+});
+
 function runPermissionHook(f, tool_name, tool_input) {
   return new Promise((resolve, reject) => {
     const child = execFile(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(f.binDir, "orbit-session.ps1")],
@@ -456,64 +500,30 @@ function runPermissionHook(f, tool_name, tool_input) {
   });
 }
 
-for (const [approval_policy, reviewer] of [["never", "auto_review"], ["on-request", "auto_review"], ["on-request", "user"], ["on-request", null]]) {
-  test(`Codex command review with ${approval_policy} and ${reviewer ?? "no matching turn"}`, { skip: process.platform !== "win32" }, async t => {
-    const { workerRuns } = await import("../src/lib/worker-runs.ts");
-    const rows = [], notes = [];
-    const f = await permissionFixture(t, {
-      notePane: async (_, { pane }, text, fetch, identity, workerPermission) => {
-        notes.push(text.split(":")[0]);
-        rows.push({ id: identity.messageId, at: rows.length, role: "bot", kind: "note", workerSessionId: pane,
-          workerPermission, text: `[pane ${pane.slice(0, 8)}] [Check] ${text}` });
-      },
-    });
-    rows.push({ id: "launch", at: 0, role: "bot", kind: "launch", text: `Launched Check\nLabel: Check\nSession: ${f.ask.pane}` });
-    const context = (turn_id, approvals_reviewer) => JSON.stringify({ type: "turn_context", payload: { turn_id, approval_policy, approvals_reviewer } });
-    fs.writeFileSync(f.ask.transcript_path, [
-      context(randomUUID(), reviewer === "auto_review" ? "user" : "auto_review"),
-      ...(reviewer ? [context(f.ask.turn, reviewer)] : []),
-      JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "exec_command" } }),
-    ].join("\n") + "\n");
-    const state = () => workerRuns(rows)[0].state;
-    const states = [state()];
-    await runPermissionHook(f, "Bash", { command: "Get-Location", description: "Check the folder" });
-    states.push(state());
-    await f.send({ ...f.next, started: Date.now() + 1 });
-    states.push(state());
-    assert.deepEqual({ states, notes }, reviewer === "auto_review"
-      ? { states: ["working", "working", "working"], notes: [] }
-      : { states: ["working", "waiting", "working"], notes: ["PERMISSION", "PERMISSION CLOSED"] });
+test("Ask permission hooks reach the chat without reading the worker transcript", { skip: process.platform !== "win32" }, async t => {
+  const { receiveMailboxPost } = await import("../server/mailbox-delivery.ts");
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const { Readable } = await import("node:stream");
+  const rows = [], arrivals = [];
+  const mail = { token: randomUUID(), url: "http://127.0.0.1" };
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const deliver = async (_, { headers, body }) => {
+    const req = Object.assign(Readable.from([Buffer.from(body)]), { headers });
+    const result = await receiveMailboxPost(req, { secret: mail.token, receipts, origin: "local", label: async () => null,
+      store: { bots: [{ id: "bot", threadId: "chat" }], appendMessage(_, row) { rows.push(row); return { id: randomUUID() }; } },
+      refresh() {}, notify() {}, attention: async () => {}, arrived: () => arrivals.push(1) });
+    return { status: result.status, ok: result.status === 200 };
+  };
+  const f = await permissionFixture(t, {
+    notePane: (_, scope, text, fetch, identity, permission) => postPaneNote(mail, scope, text, deliver, identity, permission),
   });
-}
-
-for (const reviewer of ["auto_review", "user"]) {
-  test(`Codex requests reviewed by ${reviewer} reach the chat only when they need the user`, { skip: process.platform !== "win32" }, async t => {
-    const { receiveMailboxPost } = await import("../server/mailbox-delivery.ts");
-    const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
-    const { Readable } = await import("node:stream");
-    const rows = [], arrivals = [];
-    const mail = { token: randomUUID(), url: "http://127.0.0.1" };
-    const receipts = createMailboxReceipts(Promise.resolve([]));
-    const deliver = async (_, { headers, body }) => {
-      const req = Object.assign(Readable.from([Buffer.from(body)]), { headers });
-      const result = await receiveMailboxPost(req, { secret: mail.token, receipts, origin: "local", label: async () => null,
-        store: { bots: [{ id: "bot", threadId: "chat" }], appendMessage(_, row) { rows.push(row); return { id: randomUUID() }; } },
-        refresh() {}, notify() {}, attention: async () => {}, arrived: () => arrivals.push(1) });
-      return { status: result.status, ok: result.status === 200 };
-    };
-    const f = await permissionFixture(t, {
-      notePane: (_, scope, text, fetch, identity, permission) => postPaneNote(mail, scope, text, deliver, identity, permission),
-    });
-    fs.writeFileSync(f.ask.transcript_path, JSON.stringify({ type: "turn_context", payload: { turn_id: f.ask.turn, approval_policy: "on-request", approvals_reviewer: reviewer } }) + "\n");
-    for (const command of ["Get-Location", "Get-Date", "Get-Host"]) {
-      await runPermissionHook(f, "Bash", { command });
-      await f.send({ ...f.next, eventId: randomUUID(), started: Date.now() + 1 });
-    }
-    assert.deepEqual({ saved: rows.map(row => row.workerPermission), arrivals: arrivals.length }, reviewer === "auto_review"
-      ? { saved: [], arrivals: 0 }
-      : { saved: ["open", "closed", "open", "closed", "open", "closed"], arrivals: 3 });
-  });
-}
+  for (const command of ["Get-Location", "Get-Date", "Get-Host"]) {
+    await runPermissionHook(f, "Bash", { command });
+    await f.send({ ...f.next, eventId: randomUUID(), started: Date.now() + 1 });
+  }
+  assert.deepEqual(rows.map(row => row.workerPermission), ["open", "closed", "open", "closed", "open", "closed"]);
+  assert.equal(arrivals.length, 3);
+});
 
 test("permission hook hashes missing names and non-command patch input", { skip: process.platform !== "win32" }, async t => {
   const f = await permissionFixture(t);
@@ -622,9 +632,9 @@ for (const engine of ["claude", "codex"]) {
       ? { type: "response_item", payload: { type: "function_call", call_id: "w", name: "wait_agent" } }
       : { type: "assistant", sessionId: hook.session_id, message: { content: [{ type: "tool_use", id: "w", name: "Agent" }] } };
     fs.writeFileSync(hook.transcript_path, JSON.stringify({ timestamp, ...event }) + "\n");
-    assert.equal(read().state, "starting");
+    assert.equal(read().state, "working");
     assert.equal((await f.post(0, { ...hook, launchGeneration: randomUUID() })).status, 409);
-    assert.equal(read().state, "starting");
+    assert.equal(read().state, "working");
     assert.equal((await f.post(0, hook)).status, 200);
     await t.waitFor(() => assert.deepEqual(read(), { state: "helpers", at: Date.parse(timestamp) }));
   });
@@ -721,7 +731,7 @@ test("a Claude permission prompt waits until the worker receives its tool result
   const read = () => f.host.readBot("bot", { panesOnly: true }).panes[0].workerActivity.state;
   const prompt = { ...hook, source: "permission_prompt", started: Date.now() };
   assert.equal((await f.post(0, { ...prompt, session_id: randomUUID() })).status, 409);
-  assert.equal(read(), "starting");
+  assert.equal(read(), "working");
   assert.equal((await f.post(0, prompt)).status, 200);
   assert.equal(read(), "waiting");
   const result = { type: "user", sessionId: hook.session_id, timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: "build" }] } };
@@ -887,7 +897,10 @@ test("old-format runs remain readable and old builds tolerate new fields", async
 });
 
 test("other engines and unmanaged commands do not record native sessions", async (t) => {
-  for (const engine of ["grok", "muse", "agy"]) {
+  const grok = await fixture(t, "grok");
+  await grok.open();
+  assert.deepEqual([grok.read()[0].session.engine, grok.read()[0].session.nativeId], ["grok", null]);
+  for (const engine of ["muse", "agy"]) {
     const f = await fixture(t, engine);
     await f.open();
     assert.equal(f.read()[0].session, undefined);

@@ -9,20 +9,6 @@ const app = { id: 12, isDestroyed: () => false, getURL: () => origin };
 const request = { url: `${origin}/api/bots`, webContentsId: app.id, frame: { url: origin }, requestHeaders: {} };
 
 describe("app authorization", () => {
-  it("authenticates the initial chat document only in an app-owned frame", () => {
-    const auth = createAppAuthorization();
-    auth.bind(origin, token);
-    // A new frame has an empty address in the packaged window.
-    const frame = { url: "", parent: { url: origin } };
-    const chat = { ...request, url: origin + "/api/t3/screen/bot/mcp%3Alaunch%3A1/", resourceType: "subFrame", frame };
-    expect(auth.headers(chat, app).Authorization).toBe("Bearer " + token);
-    expect(auth.headers({ ...chat, frame: { ...frame, url: "about:blank" } }, app).Authorization).toBe("Bearer " + token);
-    for (const patch of [{ url: origin + "/api/bots" }, { resourceType: "xhr" },
-      { frame: { ...frame, parent: { url: "https://example.com" } } }, { frame: { ...frame, url: "https://example.com" } }]) {
-      expect(auth.headers({ ...chat, ...patch }, app).Authorization).toBeUndefined();
-    }
-  });
-
   it.each(["bots", "events", "attachments/image.png"])("authenticates app requests to %s", (path) => {
     const auth = createAppAuthorization();
     auth.bind(origin, token);

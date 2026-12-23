@@ -1,4 +1,9 @@
-import type { RoutineRequestSchedule as RoutineSchedule } from "../../shared/routine-request";
+import type { GithubProblem } from "../../shared/routine-request";
+
+type RoutineSchedule =
+  | { type: "github"; repo: string; event: "opened" | "checks" | "comment" }
+  | { type: "once"; at: number }
+  | { type: "daily"; time: string; weekdays: number[] };
 
 type RoutineRunOn = "maus" | "cloud";
 
@@ -21,6 +26,7 @@ export interface Routine {
   runOn: RoutineRunOn;
   enabled: boolean;
   schedule: RoutineSchedule;
+  githubError?: GithubProblem;
   durationMinutes: number;
   sourceThreadId?: string;
   wake?: true;
@@ -46,6 +52,7 @@ export interface RoutineRun {
   /** The conversation this run reports to; the execution stays on `threadId`. */
   sourceThreadId?: string;
   threadId?: string;
+  wake?: true;
   wakeChat?: true;
   replyMessageId?: string;
   cardMessageId?: string;

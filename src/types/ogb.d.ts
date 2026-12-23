@@ -1,6 +1,32 @@
 // The narrow bridge the Electron preload exposes. Absent in the browser.
 
 declare global {
+  type PointTarget = {
+    botId: string;
+    threadId: string;
+    name: string;
+    title: string;
+    placeholder: string;
+    untitled: string;
+    accent: string;
+    face: string;
+    profile: Pick<import("@/state/store-types").Bot, "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop">;
+    locale: import("@/lib/i18n").LocaleId;
+    skin: import("@/lib/skins").SkinId;
+    geometry: string;
+    font: string;
+    photo?: string;
+  };
+  type PointRequest =
+    | { type: "close"; session: string }
+    | { type: "failed" }
+    | { type: "open"; session: string; botId: string; threadId: string }
+    | { type: "send"; detached?: boolean; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; images?: readonly Uint8Array[] };
+  type PointRow = { id: string; text: string; question?: boolean; streaming?: boolean; whole?: number };
+  type PointChat = { type: "chat"; rows: PointRow[]; working?: string; needs?: "approval" | "choice" };
+  type PointReceipt = { type: "accepted" | "sendError"; sendId: string };
+  type PointUpdate = PointChat | PointReceipt | { type: "captureError" } | { type: "icon"; icon: string };
+
   type DesktopCapabilities = {
     host: {
       platform: "darwin" | "linux" | "win32" | "other";
@@ -71,17 +97,33 @@ declare global {
     modes?: number[];
     resetModes?: number[];
     cursor?: { x: number; y: number; visible: boolean };
-    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity }[];
+    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; script?: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity; workerRecorded?: boolean }[];
   }
 
   interface Window {
+    pointDevice?: Pick<NonNullable<Window["ogb"]>, "onPointAsk" | "pointReply"> & {
+      pointTarget(target: Pick<PointTarget, "botId" | "threadId" | "name" | "title" | "placeholder" | "accent" | "photo"> &
+        Pick<PointTarget["profile"], "color" | "mascotStyle"> | null): void;
+    };
+    point: {
+      ready: (init: (target: PointTarget) => void) => void;
+      watch: (listen: (update: PointUpdate) => void) => () => void;
+      submit: (text: string) => void;
+      open: () => void;
+      close: () => void;
+      size: (box: { width: number; height: number }) => void;
+      grow: (height: number) => Promise<number>;
+    };
     ogb?: {
       platform: NodeJS.Platform;
+      statsSource?: "autostart" | "update-restart" | "background";
+      onPointAsk?(listen: (request: PointRequest) => void): () => void;
+      pointTarget?(target: PointTarget | null): void;
+      pointReply?(session: string, update: PointChat | PointReceipt): void;
       systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;
         readBot?(botId: string, options?: { panesOnly?: false }): Promise<TerminalBotSnapshot>;
-        paneLabels?(): Promise<Record<string, string[]>>;
         sendBot?(botId: string, input: { sessionId: string; generation: number; text: string }): Promise<TerminalBotSnapshot>;
         appearance(): Promise<{ profileName: string; fontFamily?: string; fontSize?: number; theme: Record<string, string> } | null>;
         openBot?(botId: string, input: { label?: string; cwd?: string; command?: string }): Promise<{ sessionId: string; generation: number }>;
@@ -94,11 +136,13 @@ declare global {
         prestart?(input: { botId: string; cols: number; rows: number; projectCwd: string | null }): Promise<boolean>;
         write(id: string, data: string): Promise<void>;
         acknowledge?(id: string): Promise<void>;
+        /** The bot terminal on screen, or null for none, so it is not closed while someone reads it. */
+        watch?(id: string | null): Promise<void>;
         resize(id: string, cols: number, rows: number): Promise<void>;
         onData(cb: (event: { id: string; data: string; seq: number }) => void): () => void;
         onExit(cb: (event: { id: string; exitCode: number }) => void): () => void;
         onError?: (cb: (event: { id: string; message: string }) => void) => () => void;
-        onOpened?: (cb: (event: { id: string; botId: string; label: string | null; generation: number }) => void) => () => void;
+        onOpened?: (cb: (event: { id: string; botId: string; label: string | null; script?: boolean; generation: number }) => void) => () => void;
         onClosed?: (cb: (event: { id: string; botId: string }) => void) => () => void;
         onAttention?: (cb: (event: { id: string; botId: string; reason: "bell" | "activity" | "exit" | "error" }) => void) => () => void;
       };
@@ -161,6 +205,8 @@ declare global {
       openInstallTerminal?(command: string): Promise<boolean>;
       openEngineSignIn?(instanceId: string): Promise<"running" | "opened" | "copied">;
       openEngineInstall?(instanceId: string, installOnly?: true): Promise<"running" | "opened" | "copied" | "manual">;
+      /** Recheck readiness when the Windows installer finishes or its window closes. */
+      onEngineInstallDone?(cb: () => void): () => void;
       /** Opens an http(s) link in the user's default browser. */
       openExternal?(url: string): Promise<boolean>;
       /** Recolor the native window chrome for a skin; absent on older builds. */
@@ -281,6 +327,8 @@ export interface UpdaterState {
   message?: string;
   /** A check finished with nothing to install. */
   checked?: boolean;
+  /** Wink found and downloads this release by itself; only the ready release is shown. */
+  background?: boolean;
   /** Running app version; only the remote proxy sends it. */
   appVersion?: string;
 }

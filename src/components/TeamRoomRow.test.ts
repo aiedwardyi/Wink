@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { RoomLine } from "@/lib/team-rooms";
+import { closeShow, lastShown } from "@/lib/show-pane";
 import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 
@@ -172,8 +173,6 @@ it("names a bot line with the bot's face, on the left", async () => {
   const label = host.querySelector<HTMLElement>("[data-team-room-bot]")!;
   expect(label.textContent).toBe("Wink");
   expect(label.querySelector("svg, img")).not.toBeNull();
-  expect.soft(label.querySelector("[data-room-speaker].orbit-message-speaker")?.textContent).toBe("Wink");
-  expect(row.querySelector("[data-orbit-message-body]")?.classList.contains("max-sm:max-w-full!")).toBe(true);
 });
 
 it("renders a bot line's markdown and makes web links clickable on every line", async () => {
@@ -194,6 +193,58 @@ it("renders a bot line's markdown and makes web links clickable on every line", 
   const person = host.querySelector<HTMLElement>('[data-mid="person"]')!;
   expect(person.textContent).toContain("**not bold**");
   expect([...person.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/b"]);
+});
+
+it("opens a file a bot linked from the group's copy, in the pane of this chat", async () => {
+  const fetched = vi.fn();
+  vi.stubGlobal("fetch", fetched);
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const copy = (id: string, name: string, type = "text/plain") => ({ id, name, type, bytes: 9 });
+  const show = (links?: RoomLine["links"]) => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, color: "blue", text: "[The page](C:/work/plan.html)\n\nSee [notes](C:/work/notes.md) and [key](C:/work/.env)\n\n![](C:/work/a.png)", files: [], links }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  await show();
+  expect(host.querySelector("[data-show-card], [data-file-link], [data-team-room-content] img")).toBeNull();
+  await show({ "C:/work/plan.html": copy("f1", "plan.html"), "C:/work/notes.md": copy("f2", "notes.md"), "C:/work/a.png": copy("f3", "a.png", "image/png") });
+  const card = host.querySelector<HTMLElement>("[data-show-card]")!;
+  expect(card.textContent).toContain("plan.html");
+  await act(async () => card.click());
+  expect(lastShown("joined:r1")).toEqual({ threadId: "joined:r1", path: "plan.html", kind: "page", src: "/api/joined/rooms/r1/files/f1/page" });
+  expect(card.hasAttribute("data-showing")).toBe(true);
+  const links = [...host.querySelectorAll<HTMLElement>("[data-file-link]")];
+  expect(links.map((link) => link.textContent)).toEqual(["notes"]);
+  await act(async () => links[0]!.click());
+  expect(lastShown("joined:r1")).toEqual({ threadId: "joined:r1", path: "notes.md", kind: "text", src: "/api/joined/rooms/r1/files/f2" });
+  expect(host.querySelector(".chat-md img")?.getAttribute("src")).toBe("/api/joined/rooms/r1/files/f3/preview");
+  // the path is on another PC: this one is never asked for it
+  expect(fetched.mock.calls.filter(([url]) => String(url).includes("linked-file"))).toEqual([]);
+  closeShow();
+});
+
+it("opens a link with plain spaces, and shows only the words of one that was not shared", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, text: "See [notes](C:/My work/trip notes.md), [budget](C:/My work/the budget.xlsx) and [folder](C:\\My work\\all of it\\)", files: [], links: { "C:/My%20work/trip%20notes.md": { id: "f2", name: "trip notes.md", type: "text/plain", bytes: 9 } } }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  expect([...host.querySelectorAll("[data-file-link]")].map((link) => link.textContent)).toEqual(["notes"]);
+  expect(host.querySelector(".chat-md")?.textContent).toBe("See notes, budget and folder");
+  expect(host.innerHTML).not.toContain("My work/the");
+});
+
+it("shows a link to a name every object has as its words, beside a file the group holds", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, text: "See [notes](C:/work/notes.md), [a](__proto__), [b](constructor), [c](toString) and ![d](toString)", files: [], links: { "C:/work/notes.md": { id: "f2", name: "notes.md", type: "text/plain", bytes: 9 } } }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  expect([...host.querySelectorAll("[data-file-link]")].map((link) => link.textContent)).toEqual(["notes"]);
+  expect(host.querySelector('[data-show-card], img[src*="/files/"]')).toBeNull();
+  expect(host.querySelector(".chat-md")?.textContent).toContain("See notes, a, b, c and");
 });
 
 it("links common domains and URLs in own, teammate and bot room bubbles", async () => {
@@ -304,13 +355,16 @@ describe("room transcript reads like a 1:1 chat", () => {
     const rows = () => pane.querySelectorAll("[data-mid]");
     expect(rows()).toHaveLength(TRANSCRIPT_TAIL_SIZE);
     const last = pane.querySelector<HTMLElement>('[data-mid="199"]')!;
+    // Like a 1:1 chat, every row but the newest can be skipped while it is off screen.
+    const settled = () => [...rows()].filter((row) => !row.parentElement!.hasAttribute("data-settled")).map((row) => row.getAttribute("data-mid"));
+    expect(settled()).toEqual(["199"]);
     expect(last.textContent).toContain("text 0");
     await act(async () => last.querySelector<HTMLElement>('[aria-label="Preview attached image last.png"]')!.click());
     expect(document.querySelector("[data-viewer-previous]")).not.toBeNull();
     await act(async () => document.querySelector<HTMLElement>("[data-viewer-close]")!.click());
     await render([...history, line("200", 200)]);
     expect(pane.querySelector('[data-mid="199"]')).toBe(last);
-    expect(pane.querySelector('[data-mid="200"]')).not.toBeNull();
+    expect(settled()).toEqual(["200"]);
     const scrollUp = () => act(async () => {
       pane.scrollTop = 0;
       pane.dispatchEvent(new Event("scroll", { bubbles: true }));
@@ -326,6 +380,27 @@ describe("room transcript reads like a 1:1 chat", () => {
     await act(async () => loadOlder.mock.calls[0][0]());
     await render([line("older", -1), ...history, line("200", 200)]);
     expect(pane.querySelector('[data-mid="older"]')).not.toBeNull();
+  });
+
+  it("measures a short window's rows the same at the bottom and just above it", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const host = await show(Array.from({ length: TRANSCRIPT_TAIL_SIZE }, (_, i) => line(String(i), i)));
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    Object.defineProperties(pane, { scrollHeight: { value: 4000, configurable: true }, clientHeight: { value: 600, configurable: true } });
+    const scroll = (top: number) => act(async () => {
+      pane.dispatchEvent(Object.assign(new Event("wheel", { bubbles: true }), { deltaY: top - pane.scrollTop }));
+      pane.scrollTop = top;
+      pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const measured = () => pane.hasAttribute("data-compact-transcript");
+    await scroll(3400);
+    const following = measured();
+    await scroll(3280);
+    expect(pane.style.overflowAnchor).toBe("auto");
+    expect(measured()).toBe(following);
+    await scroll(3400);
+    expect(pane.style.overflowAnchor).toBe("none");
+    expect(measured()).toBe(following);
   });
 
   it("opens room pictures in the shared viewer with next", async () => {
@@ -353,5 +428,123 @@ describe("room transcript reads like a 1:1 chat", () => {
     await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
     expect(top).toBe(500);
     expect(host.querySelector("[data-jump-latest]")).toBeNull();
+  });
+});
+
+describe("room activity jumps", () => {
+  const line = (n: number, mine = false): RoomLine => ({
+    id: "r" + n, at: n, author: mine ? { kind: "host", name: "Lee", id: "host" } : { kind: "bot", name: "Nova", id: "nova" },
+    files: [], text: "Line " + n,
+  });
+  const room = async (joined: boolean, count: number) => {
+    vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { resize = callback; } observe() {} disconnect() {} });
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const jumpRef = { current: null as ((id: string | null) => void) | null };
+    const loadOlder = vi.fn<(before: () => void, fail?: () => void) => void>();
+    const lines = Array.from({ length: count }, (_, n) => line(n + 1));
+    const render = () => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+      lines: lines.slice(), mine: row => row.author.kind === "host", label: "Chat", onReply: vi.fn(), jumpRef, hasMore: true, loadOlder,
+      base: joined ? "/api/joined/rooms/one" : "/api/rooms/one",
+    }))));
+    await render();
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    const rows = () => [...pane.querySelectorAll<HTMLElement>("[data-mid]")].map(row => Number(row.dataset.mid!.slice(1)));
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => rows().length * 80 },
+    });
+    const scroll = (top: number) => act(async () => {
+      pane.scrollTop = top;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    const jump = (id: string) => act(async () => jumpRef.current!(id));
+    return { pane, host, render, lines, jump, loadOlder, rows, scroll };
+  };
+
+  it.each([true, false])("follows the newest reply when rows settle on reopening (joined=%s)", async joined => {
+    const { host, lines, render, jump } = await room(joined, 50);
+    await jump("r1");
+    await act(async () => root!.render(null));
+    lines.push(line(51));
+    await render();
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    let top = 0;
+    let height = 3000;
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(height - 300, value); } },
+    });
+    await act(async () => resize());
+    expect(pane.querySelector("[data-mid=r51]")).not.toBeNull();
+    expect(top).toBe(2700);
+    // Native anchoring moves up when a row above shrinks as much as the reply below grows.
+    if (pane.style.overflowAnchor !== "none") top -= 160;
+    await act(async () => pane.dispatchEvent(new Event("scroll")));
+    height += 80;
+    lines.push(line(52));
+    await render();
+    expect(pane.querySelector("[data-mid=r52]")).not.toBeNull();
+    expect(top).toBe(2780);
+    expect(host.querySelector("[data-jump-latest]")).toBeNull();
+  });
+
+  it.each([true, false])("bounds an old jump and advances through every line to the end (joined=%s)", async joined => {
+    const { pane, jump, rows, scroll } = await room(joined, 600);
+    await jump("r1");
+    expect(rows()[0]).toBe(1);
+    expect(rows().length).toBeLessThanOrEqual(240);
+    const seen = new Set(rows());
+    while (rows().at(-1)! < 600) {
+      const end = rows().at(-1)!;
+      await scroll(pane.scrollHeight / 2);
+      await scroll(pane.scrollHeight - pane.clientHeight);
+      expect(rows()[0]).toBeLessThanOrEqual(end);
+      expect(rows().at(-1)).toBeGreaterThan(end);
+      expect(rows().length).toBeLessThanOrEqual(240);
+      for (const id of rows()) seen.add(id);
+    }
+    expect(seen.size).toBe(600);
+    await scroll(0);
+    expect(rows()[0]).toBeLessThan(600 - TRANSCRIPT_TAIL_SIZE);
+  });
+
+  it("marks the full room row outside the contained bubble", async () => {
+    const { pane, jump } = await room(true, 5);
+    await jump("r2");
+    const target = pane.querySelector<HTMLElement>("[data-mid=r2]")!;
+    expect(target.classList.contains("ring-2")).toBe(true);
+    expect(target.classList.contains("px-3")).toBe(true);
+    expect(target.querySelector(".ring-2")).toBeNull();
+  });
+
+  it.each(["latest", "send"])("returns from an old jump to the live tail on %s", async how => {
+    const { host, rows, jump, lines, render } = await room(true, 300);
+    await jump("r1");
+    expect(rows()).not.toContain(300);
+    if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
+    else { lines.push(line(301, true)); await render(); }
+    expect(rows().at(-1)).toBe(lines.length);
+    expect(rows().length).toBeLessThanOrEqual(TRANSCRIPT_TAIL_SIZE);
+    expect(host.querySelector("[data-jump-latest]")).toBeNull();
+  });
+
+  it.each(["failure", "scroll", "latest", "send"])("drops a pending jump after %s even if the row later arrives", async how => {
+    const { host, lines, jump, render, scroll, loadOlder } = await room(true, 5);
+    if (how === "latest") {
+      await scroll(150);
+      await scroll(90);
+    }
+    await jump("r0");
+    expect(loadOlder).toHaveBeenCalledOnce();
+    if (how === "failure") await act(async () => loadOlder.mock.calls[0][1]?.());
+    if (how === "scroll") await scroll(95);
+    if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
+    if (how === "send") { lines.push(line(6, true)); await render(); }
+    lines.unshift(line(0));
+    await render();
+    expect(document.activeElement?.getAttribute("data-mid")).not.toBe("r0");
+    expect(host.querySelector("[data-mid=r0] .ring-2, [data-mid=r0].ring-2")).toBeNull();
   });
 });

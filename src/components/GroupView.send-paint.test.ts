@@ -11,6 +11,8 @@ import { GroupView } from "./GroupView";
 
 class FakeEventSource {
   static last: FakeEventSource;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
   constructor() {
@@ -111,6 +113,20 @@ describe("GroupView sent lines", () => {
     expect(shown("one more thing")).toBe(2);
     await frame({ kind: "hello", resumed: false, cursor: "s:1" });
     expect(shown("one more thing")).toBe(2);
+  });
+
+  it("draws a line typed while the link is down once, as a waiting one with Cancel", async () => {
+    await mount(true);
+    await act(async () => { FakeEventSource.last.onopen?.(); });
+    await act(async () => { FakeEventSource.last.onerror?.(); });
+    await act(async () => store.dispatch({ type: "sendGroup", groupId: "g1", text: "one more thing", sendId: "s1", threadId: "gt", keep: { draftId: "group:g1:gt", text: "one more thing" } }));
+    expect(shown("one more thing")).toBe(2);
+    const row = host.querySelector('[data-mid="s1"]')!;
+    expect(row.textContent).toContain("Sends next");
+    expect(roomPosts()).toEqual([]);
+    await act(async () => row.querySelector("[data-orbit-message='user']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })));
+    await act(async () => document.querySelector<HTMLElement>("[data-menu-cancel-queued]")!.click());
+    expect(shown("one more thing")).toBe(1);
   });
 
   it("quotes the line a sent reply answers while the server still holds it", async () => {

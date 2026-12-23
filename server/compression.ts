@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { scenePicture } from "./scene-pictures.ts";
 
 export type Encoding = "br" | "gzip";
 
@@ -106,6 +107,14 @@ function byteRange(header: string | undefined, size: number): [number, number] |
 
 /** A built UI file. Throws like readFileSync when it is missing. */
 export function sendStaticFile(res: ServerResponse, file: string, pathname: string, contentType: string): void {
+  const picture = scenePicture(pathname, file);
+  if (picture) {
+    // Asked for again at every open, also the built one: the PC's own can come and go under the same name.
+    const same = etagMatches(res.req?.headers["if-none-match"], picture.etag);
+    res.writeHead(same ? 304 : 200, { "content-type": contentType, "cache-control": "no-cache", etag: picture.etag });
+    res.end(same ? undefined : picture.data);
+    return;
+  }
   const stat = statSync(file);
   if (!stat.isFile()) throw new Error(`not a file: ${file}`);
   const data = readFileSync(file);

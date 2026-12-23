@@ -1,0 +1,190 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
+
+import { ChatView } from "./ChatView";
+import { GroupView } from "./GroupView";
+
+const VIEW = 600;
+const messages = Array.from({ length: 30 }, (_, i): Message => ({
+  id: `m${i}`, parentId: i ? `m${i - 1}` : undefined, at: i + 1, role: i ? "bot" : "user", kind: "text", text: `step ${i};`,
+}));
+const bot: Bot = {
+  id: "a", threadId: "thread-a", name: "a", title: "", description: "", notifications: false,
+  color: "blue", unread: false, modelSelection: { instanceId: "inst", model: "m" }, messages, hasMore: false,
+};
+const group: Group = {
+  id: "group", threadId: "task-a", name: "Room", memberIds: ["a"], defaultResponder: { kind: "everyone" }, bulletin: "",
+  unread: false, createdAt: 1, setupCompletedAt: 1, messages,
+};
+
+let tall = 3_000;
+let unmount: () => Promise<void>;
+const observers = new Set<() => void>();
+class Source {
+  static last: Source;
+  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
+  close() {}
+  constructor() { Source.last = this; }
+}
+
+async function mount(view: "chat" | "group") {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", Source);
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private report: () => void) {}
+    observe() { observers.add(this.report); }
+    unobserve() {}
+    disconnect() { observers.delete(this.report); }
+  });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url) === "/api/bots?messages=200"
+    ? Response.json({ bots: [bot], groups: [group], computerControl: {} })
+    : new Promise<Response>(() => {}))));
+  const transcript = (box: Element) => box.hasAttribute("data-orbit-transcript");
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? VIEW : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? tall : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(function (this: HTMLElement, to?: ScrollToOptions | number) {
+    this.scrollTop = Math.max(0, Math.min(Number(Object(to).top ?? 0), this.scrollHeight - this.clientHeight));
+  });
+  function Live() {
+    const { state } = useStore();
+    if (view === "group") return state.groups[0] ? createElement(GroupView, { group: state.groups[0] }) : null;
+    return state.bots[0] ? createElement(ChatView, { bot: state.bots[0] }) : null;
+  }
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  unmount = async () => { await act(async () => root.unmount()); host.remove(); };
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Live))));
+  await act(async () => Source.last.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" }));
+  await grow(0);
+  const chat = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+  expect(below(chat)).toBe(0);
+  return chat;
+}
+
+const below = (chat: HTMLElement) => tall - chat.scrollTop - VIEW;
+/** The bot writes on: the chat gets taller, then the observers look. */
+const grow = (by: number) => act(async () => {
+  tall += by;
+  await vi.advanceTimersByTimeAsync(17);
+  for (const report of observers) report();
+});
+/** The wheel turns over `over`, and the browser scrolls `moves` by as much. `at`: when, for turns with a pause between them. */
+const wheel = (over: Element, moves: HTMLElement, deltaY: number, deltaX = 0, at?: number) => act(async () => {
+  const event = new WheelEvent("wheel", { deltaY, deltaX, bubbles: true });
+  if (at !== undefined) Object.defineProperty(event, "timeStamp", { value: at });
+  over.dispatchEvent(event);
+  moves.scrollTop += deltaY;
+  moves.dispatchEvent(new Event("scroll"));
+});
+
+afterEach(async () => {
+  await unmount();
+  observers.clear();
+  tall = 3_000;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+it("a chat at its newest message stays there after PageUp in the message box, and holds the place after PageUp in the chat", async () => {
+  const chat = await mount("chat");
+  const page = (target: Element) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); });
+  await page(document.querySelector("textarea[data-orbit-composer]")!);
+  await grow(120);
+  expect(below(chat)).toBe(0);
+  await page(chat);
+  await grow(120);
+  expect(below(chat)).toBe(120);
+});
+
+describe.each(["chat", "group"] as const)("a %s at its newest message", (view) => {
+  it("stays there after a brush of the wheel", async () => {
+    const chat = await mount(view);
+    await wheel(chat, chat, -2);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("stays there after a sideways swipe", async () => {
+    const chat = await mount(view);
+    for (let i = 0; i < 5; i++) await wheel(chat, chat, -1, 40);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("stays there after slow sideways swipes that also move up, and counts from the start after one", async () => {
+    const chat = await mount(view);
+    for (let i = 0; i < 3; i++) await wheel(chat, chat, -6, 100, 1_000 + i * 250);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+    for (const [i, sideways] of [0, 0, 100, 0].entries()) await wheel(chat, chat, -5, sideways, 3_000 + i * 250);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+    await wheel(chat, chat, -100, 40, 5_000);
+    await grow(120);
+    expect(below(chat)).toBe(220);
+  });
+
+  it("stays there while a box inside a message is scrolled, until that box is at its top and the chat moves", async () => {
+    const chat = await mount(view);
+    const box = chat.querySelector('[data-mid="m29"]')!.appendChild(document.createElement("div"));
+    box.style.overflowY = "auto";
+    box.scrollTop = 100;
+    await wheel(box, box, -100);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+    await wheel(box, chat, -100);
+    await grow(120);
+    expect(below(chat)).toBe(220);
+  });
+
+  it("holds the reader's place after a real turn up, and after a slow one", async () => {
+    const chat = await mount(view);
+    await wheel(chat, chat, -100);
+    await grow(120);
+    expect(below(chat)).toBe(220);
+    await wheel(chat, chat, 220);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+    for (let i = 0; i < 4; i++) await wheel(chat, chat, -3);
+    await grow(120);
+    expect(below(chat)).toBe(132);
+  });
+
+  it("holds the reader's place once small turns with pauses between them moved the chat 16 px", async () => {
+    const chat = await mount(view);
+    for (let i = 0; i < 2; i++) await wheel(chat, chat, -7, 0, 1_000 + i * 250);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+    for (let i = 0; i < 3; i++) await wheel(chat, chat, -7, 0, 2_000 + i * 250);
+    await grow(120);
+    expect(below(chat)).toBe(141);
+  });
+
+  it("stays there when text arrives between brushes, drawn or not yet, and when the end moves up", async () => {
+    const chat = await mount(view);
+    for (let i = 0; i < 6; i++) {
+      await wheel(chat, chat, -5, 0, 1_000 + i * 1_000);
+      await grow(120);
+    }
+    expect(below(chat)).toBe(0);
+    await wheel(chat, chat, -5, 0, 10_000);
+    tall += 120;
+    await wheel(chat, chat, -5, 0, 11_000);
+    await grow(0);
+    expect(below(chat)).toBe(0);
+    for (let i = 0; i < 2; i++) await wheel(chat, chat, -7, 0, 12_000 + i * 1_000);
+    tall -= 48;
+    chat.scrollTop = tall - VIEW;
+    await wheel(chat, chat, -5, 0, 14_000);
+    await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+});

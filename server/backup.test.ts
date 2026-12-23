@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, Hash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,11 +11,23 @@ import { removeTestData, testHome } from "./testing/test-home.ts";
 import type { Message } from "./store.ts";
 
 const copyPlan = vi.hoisted(() => ({ fail: null as string | null }));
+const modes = vi.hoisted(() => new Map<string, number>());
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    // Windows keeps no owner modes, so the ones asked for are kept here.
+    chmodSync: (path: string, mode: number) => { modes.set(path, mode); },
+    mkdirSync: (path: string, options?: { mode?: number }) => {
+      if (options?.mode !== undefined) modes.set(path, options.mode);
+      return actual.mkdirSync(path, options);
+    },
+    statSync: (path: string, options?: object) => {
+      const stat = actual.statSync(path, options);
+      if (stat && modes.has(path)) Object.assign(stat, { mode: modes.get(path) });
+      return stat;
+    },
     copyFileSync: (...args: Parameters<typeof actual.copyFileSync>) => {
       if (copyPlan.fail) throw Object.assign(new Error(copyPlan.fail), { code: copyPlan.fail });
       return actual.copyFileSync(...args);
@@ -29,7 +41,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.resetModules();
 const { BACKUP_MAX_BYTES, DATA_DIR, backupSettings } = await import("./config.ts");
-const { appendMessage, closeMessageDb, withMessageTransaction } = await import("./message-db.ts");
+const { appendMessage, closeMessageDb, updateMessage, withMessageTransaction } = await import("./message-db.ts");
 const {
   BACKUP_FILE_LIMIT, backupBytes, backupFailure, keptBackups, latestBackup, listBackups,
   readBackupBot, readBackupThread, runBackupWorker, startBackups, writeBackup,
@@ -53,6 +65,7 @@ function seed(rows = 3, chats = 0) {
   ]));
   writeFileSync(join(DATA_DIR, "groups.json"), JSON.stringify([{ id: "team", name: "Team", threadId: "t-room" }]));
   writeFileSync(join(DATA_DIR, "routines.json"), JSON.stringify({ routines: [{ id: "daily" }], runs: [] }));
+  writeFileSync(join(DATA_DIR, "routines-github.json"), JSON.stringify({ routines: [{ id: "review" }], deliveries: {}, waiting: {} }));
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ xai: { key: "xai-secret" }, profile: { name: "Ed" } }));
   const threads = ["t-atlas", "t-atlas-2", "t-room", ...Array.from({ length: chats }, (_, i) => `t-run-${i}`)];
   for (const thread of threads) for (let i = 0; i < rows; i++) appendMessage(thread, msg(`${thread}-${i}`, `${thread} line ${i} ${"words ".repeat(20)}`));
@@ -112,9 +125,10 @@ describe("writeBackup", () => {
     seed();
     const dir = join(temp(), "Wink Backups");
     const summary = await writeBackup(options(dir));
-    expect(summary).toMatchObject({ chats: 3, rows: 9, bots: 1, rooms: 1, routines: 1, memoryFiles: 2, files: 3, attachments: 1 });
+    expect(summary).toMatchObject({ chats: 3, rows: 9, bots: 1, rooms: 1, routines: 2, memoryFiles: 2, files: 3, attachments: 1 });
     const [entry] = listBackups(dir);
     expect(entry.summary).toEqual(summary);
+    expect(existsSync(join(entry.path, "routines-github.json"))).toBe(true);
     expect(readBackupThread(entry.path, "t-room")?.messages.map((m) => m.id)).toEqual(["t-room-0", "t-room-1", "t-room-2"]);
     const bot = readBackupBot(entry.path, "atlas");
     expect(bot?.bot.name).toBe("Atlas");
@@ -126,6 +140,38 @@ describe("writeBackup", () => {
     expect(settings).not.toContain("xai-secret");
     const summaryAt = statSync(join(entry.path, "summary.json")).mtimeMs;
     for (const file of files(entry.path)) expect(statSync(file).mtimeMs).toBeLessThanOrEqual(summaryAt);
+  });
+
+  it("keeps every backup to this account on Mac and Linux, an open earlier one once, and leaves Windows alone", async () => {
+    seed();
+    const dir = join(temp(), "Wink Backups");
+    const on = (platform: string) => vi.spyOn(process, "platform", "get").mockReturnValue(platform as NodeJS.Platform);
+    const kinds = (root: string, kind: "isFile" | "isDirectory") => readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry[kind]()).map((entry) => modes.get(join(entry.parentPath, entry.name)));
+    const spy = on("win32");
+    try {
+      const at = Date.now();
+      await writeBackup(options(dir, at));
+      const old = latestBackup(dir)!.path;
+      const first = files(old);
+      expect(first.length).toBeGreaterThan(5);
+      expect(first.some((file) => modes.has(file))).toBe(false);
+      modes.clear();
+      on("linux");
+      await writeBackup(options(dir, at + DAY));
+      const next = latestBackup(dir)!.path;
+      for (const path of [dir, old, next]) expect(modes.get(path)).toBe(0o700);
+      for (const path of [old, next]) {
+        expect(new Set(kinds(path, "isDirectory"))).toEqual(new Set([0o700]));
+        expect(new Set(kinds(path, "isFile"))).toEqual(new Set([0o600]));
+      }
+      for (const file of first) modes.delete(file);
+      await writeBackup(options(dir, at + 2 * DAY));
+      expect(first.some((file) => modes.has(file))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      modes.clear();
+    }
   });
 
   it("never follows a link inside a bot folder", async () => {
@@ -151,6 +197,39 @@ describe("writeBackup", () => {
     expect(first).toBeGreaterThan(1024 ** 2);
     expect(second?.addedBytes).toBeLessThan(1024 ** 2);
     expect(backupBytes(listBackups(dir)) - first).toBeLessThan(1024 ** 2);
+  });
+
+  it("hashes a long chat in parts and keeps its exact JSON lines", async () => {
+    const rows = Array.from({ length: 80 }, (_, i) => msg(String(i), "한글 🌱\n".repeat(4096)));
+    withMessageTransaction(() => {
+      for (const row of rows) appendMessage("long", row);
+    });
+    const dir = join(temp(), "Wink Backups");
+    const update = vi.spyOn(Hash.prototype, "update");
+    try {
+      await writeBackup(options(dir));
+      expect(Math.max(...update.mock.calls.map(([part]) => Buffer.byteLength(part)))).toBeLessThan(1024 ** 2);
+    } finally {
+      update.mockRestore();
+    }
+    const { path } = listBackups(dir)[0]!;
+    const chat = readBackupThread(path, "long")!;
+    expect(chat.messages).toEqual(rows);
+    const header = { threadId: "long", activeLeafId: rows.at(-1)!.id };
+    const text = [header, ...rows].map((row) => JSON.stringify(row) + "\n").join("");
+    const index = JSON.parse(readFileSync(join(path, "chats", "index.json"), "utf8"));
+    expect(index.long).toMatchObject({ rows: rows.length, sha: createHash("sha256").update(text).digest("hex") });
+  });
+
+  it("backs up an edit even when the row count and head stay the same", async () => {
+    const dir = join(temp(), "Wink Backups");
+    const now = Date.now();
+    appendMessage("chat", msg("a", "first"));
+    appendMessage("chat", msg("b", "last"));
+    await writeBackup(options(dir, now - HOUR));
+    updateMessage("chat", msg("a", "edited"));
+    await writeBackup(options(dir, now));
+    expect(listBackups(dir).map(({ path }) => readBackupThread(path, "chat")?.messages[0]?.text)).toEqual(["edited", "first"]);
   });
 
   it("does not count attachments Wink still holds", async () => {
@@ -250,7 +329,7 @@ describe("keeping", () => {
     expect(Math.min(...kept.map((index) => ats[index]))).toBeLessThan(ats[0] - 14 * DAY);
   });
 
-  it("drops the oldest first to stay under the cap, never the newest", async () => {
+  it("drops the oldest first to stay under the cap, never the newest two", async () => {
     seed(400);
     const dir = join(temp(), "Wink Backups");
     const now = Date.now();
@@ -258,7 +337,37 @@ describe("keeping", () => {
       appendMessage("t-atlas", msg(`change-${text}`, text.repeat(5000)));
       await writeBackup({ ...options(dir, now - (2 - step) * DAY), maxBytes: 1 });
     }
-    expect(listBackups(dir).map((entry) => entry.summary.at)).toEqual([now]);
+    expect(listBackups(dir).map((entry) => entry.summary.at)).toEqual([now, now - DAY]);
+  });
+
+  it("keeps the copies from before a loss when the ones after it go over the cap", async () => {
+    seed(400);
+    const dir = join(temp(), "Wink Backups");
+    const lost = new Date(2026, 9, 5, 12).getTime();
+    const copy = (at: number) => writeBackup({ ...options(dir, at), maxBytes: 1 });
+    await copy(lost - 2 * DAY);
+    await copy(lost - DAY);
+    closeMessageDb();
+    removeTestData(DATA_DIR);
+    mkdirSync(DATA_DIR, { recursive: true });
+    for (const day of [0, 1, 2]) await copy(lost + day * DAY);
+    expect(listBackups(dir).map(({ summary }) => [(summary.at - lost) / DAY, summary.bots])).toEqual([[2, 0], [1, 0], [-1, 1], [-2, 1]]);
+  });
+
+  it("still copies daily beside a copy dated ahead, and keeps it out of the count", async () => {
+    seed(400);
+    const dir = join(temp(), "Wink Backups");
+    const now = new Date(2026, 9, 5, 12).getTime();
+    const daily = (at: number) => {
+      appendMessage("t-atlas", msg(`at-${at}`, "words ".repeat(2000)));
+      return writeBackup({ ...options(dir, at), maxBytes: 1, minAgeMs: DAY });
+    };
+    await daily(now + 40 * DAY);
+    expect(await daily(now)).toMatchObject({ at: now });
+    expect(await daily(now + HOUR)).toBeNull();
+    await daily(now + DAY);
+    await daily(now + 2 * DAY);
+    expect(listBackups(dir).map((entry) => (entry.summary.at - now) / DAY)).toEqual([40, 2, 1]);
   });
 });
 

@@ -8,17 +8,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { seedRankSchema } from "../shared/sidebar-rank.ts";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import {
-  applySyncOperations, createSyncOperation, emptyProfileSyncState, localIdForSyncId, readSyncOperations, writeSyncOperation,
+  applySyncOperations, changesByStamp, createSyncOperation, editStamp, emptyProfileSyncState, fieldStamps, localIdForSyncId, readSyncOperations, writeSyncOperation,
   type ProfileSyncSettings, type ProfileSyncState, type SyncedRoom,
 } from "./profile-sync.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { isOwnerRoomCode, isSeatKey, openSeat, sealSeat, seatKey } from "./rooms/seat-key.ts";
-import { UNTITLED_TASK, type GroupDefaultResponder, type GroupRecord, type Store } from "./store.ts";
+import { UNTITLED_TASK, type GroupDefaultResponder, type GroupRecord, type Message, type Store } from "./store.ts";
 
 const ROOM_SYNC_FILE = "room-sync.json";
 
@@ -31,6 +30,8 @@ export interface RoomSyncHost {
   working(group: GroupRecord): boolean;
   /** Chat sync holds this thread and has not taken its delete. */
   syncing?(threadId: string): boolean;
+  /** The owner's other PC checks what the host took before giving up its copy; true once nothing more can reach the host. */
+  carry?(roomId: string, groupId: string, threadId: string, lines: Message[]): Promise<boolean>;
   /** The code of a team room this PC hosts, or null while it cannot be reached. */
   invite?(roomId: string, deviceId: string): string | null;
   /** Joins a team room as a guest seat, unless this PC has one there by then. */
@@ -46,7 +47,7 @@ const MEMBER = "member.";
 const SEAT = "seat.";
 const SEAL = "seal.";
 const DEVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
-const FIELDS = ["name", "bulletin", "section", "rank", "pinned", "pinnedMessageId", "setupCompletedAt", "setupSkippedAt", "defaultResponder"] as const;
+const FIELDS = ["name", "bulletin", "section", "pinned", "pinnedMessageId", "setupCompletedAt", "setupSkippedAt", "defaultResponder"] as const;
 const CLEARED_BY_NULL = new Set(["section", "pinnedMessageId"]);
 
 const pendingSchema = z.object({
@@ -57,11 +58,13 @@ const pendingSchema = z.object({
 });
 type Pending = z.infer<typeof pendingSchema>;
 
-/** PC-local. `applied` maps `groupId:field` to the op this PC last took or sent for it; `pending` holds route edits by local bot id. */
+/** PC-local. `applied` maps `groupId:field` to the op this PC last took or sent for it; `stamps` holds the newest stamp known per field;
+ * `pending` holds route edits by local bot id. */
 const fileSchema = z.object({
   scope: z.string().catch(""),
   marked: z.array(z.string()).catch([]),
   applied: z.record(z.string(), z.string()).catch({}),
+  stamps: z.record(z.string(), z.number()).catch({}),
   pending: z.array(pendingSchema).catch([]),
   unresolved: z.record(z.string(), z.object({ members: z.array(z.string()), responder: z.string().optional() })).catch({}),
   /** Team rooms hosted here: the room each pointer names, the seat keys other PCs asked with, and a digest of what each was sealed. */
@@ -77,7 +80,7 @@ const fileSchema = z.object({
 type RoomSyncFile = z.infer<typeof fileSchema>;
 
 const fileOf = (host: RoomSyncHost) => join(host.dataDir, ROOM_SYNC_FILE);
-const empty = (scope = ""): RoomSyncFile => ({ scope, marked: [], applied: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {}, joins: {} });
+const empty = (scope = ""): RoomSyncFile => ({ scope, marked: [], applied: {}, stamps: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {}, joins: {} });
 
 function load(host: RoomSyncHost): RoomSyncFile {
   let raw: string;
@@ -115,13 +118,17 @@ function forget(file: RoomSyncFile, marked: Set<string>, groupId: string): void 
 
 function record(host: RoomSyncHost, entry: Pending): void {
   const file = load(host);
+  const { groupId, at } = entry;
+  const synced = (changes: Pending["changes"]) => Object.keys(toSync(host.store, host.settings().botMap, changes).sync);
+  const edits = entry.deleted ? [entry] : changesByStamp(file.stamps, { entity: "room", entityId: groupId, changes: entry.changes }, at, (field) => synced({ [field]: entry.changes[field] }))
+    .map(({ changes }) => ({ groupId, changes, at: editStamp(file.stamps, "room", groupId, synced(changes), at) }));
   // a later edit of a field replaces the one not sent yet
   for (const older of file.pending) {
     if (older.groupId !== entry.groupId) continue;
     for (const field of Object.keys(entry.changes)) delete older.changes[field];
   }
   file.pending = file.pending.filter((older) => entry.deleted ? older.groupId !== entry.groupId : older.deleted || Object.keys(older.changes).length);
-  file.pending.push(entry);
+  file.pending.push(...edits);
   // a responder picked here outranks one still waiting for its bot
   if ("defaultResponder" in entry.changes) delete file.unresolved[entry.groupId]?.responder;
   save(host, file);
@@ -131,15 +138,12 @@ function record(host: RoomSyncHost, entry: Pending): void {
 export function roomEdited(host: RoomSyncHost, before: GroupRecord, patch: Partial<GroupRecord>): void {
   if (before.hosted) return;
   const changes: Record<string, unknown> = {};
-  for (const field of FIELDS) if (field in patch && (field !== "rank" || patch.rank !== before.rank)) changes[field] = patch[field] ?? null;
+  for (const field of FIELDS) if (field in patch) changes[field] = patch[field] ?? null;
   if (patch.memberIds) {
     for (const id of patch.memberIds) if (!before.memberIds.includes(id)) changes[`${MEMBER}${id}`] = true;
     for (const id of before.memberIds) if (!patch.memberIds.includes(id)) changes[`${MEMBER}${id}`] = false;
   }
-  const fields = Object.keys(changes);
-  if (!fields.length) return;
-  const seed = fields.length === 1 && changes.rank && seedRankSchema.safeParse(changes.rank).success;
-  record(host, { groupId: before.id, at: seed ? 1 : host.now(), changes });
+  if (Object.keys(changes).length) record(host, { groupId: before.id, at: host.now(), changes });
 }
 
 export function roomRemoved(host: RoomSyncHost, group: GroupRecord): void {
@@ -202,7 +206,11 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
         operationId: randomUUID(), deviceId: settings.deviceId, sequence: settings.nextSequence++, recordedAt: at,
       });
       writeSyncOperation(folder, operation);
-      for (const field of Object.keys(changes)) file.applied[`${groupId}:${field}`] = operation.operationId;
+      for (const field of Object.keys(changes)) {
+        file.applied[`${groupId}:${field}`] = operation.operationId;
+        const key = `room:${groupId}:${field}`;
+        file.stamps[key] = Math.max(at, file.stamps[key] ?? 0);
+      }
       written++;
       return true;
     } catch (error) {
@@ -222,11 +230,7 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
       const { sync, held } = toSync(store, settings.botMap, createChanges(group));
       if (!write(group.id, sync, group.createdAt)) continue;
       marked.add(group.id);
-      // Creation covers the regular fields. Keep the rank edit's original time.
-      for (const entry of file.pending) {
-        if (entry.groupId === group.id && entry.changes.rank) entry.changes = { rank: entry.changes.rank };
-      }
-      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted || entry.changes.rank);
+      file.pending = file.pending.filter((entry) => entry.groupId !== group.id || entry.deleted);
       if (Object.keys(held).length) file.pending.push({ groupId: group.id, at: group.createdAt, changes: held });
     }
   }
@@ -248,7 +252,8 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
     // A pointer from an earlier build carried the code in the clear; the first one from here clears it.
     const pointed = file.pointers[group.id] === roomId && !marked.has(group.id);
     if ((pointed || (!available && !marked.has(group.id))) && !Object.keys(changes).length) continue;
-    if (!write(group.id, { hosted: true, room: roomId, ...(pointed ? {} : { invite: null }), ...changes }, host.now())) continue;
+    const pointer = { hosted: true, room: roomId, ...(pointed ? {} : { invite: null }), ...changes };
+    if (!write(group.id, pointer, editStamp(file.stamps, "room", group.id, Object.keys(pointer), host.now()))) continue;
     forget(file, marked, group.id);
     file.pointers[group.id] = roomId;
     file.sealed[group.id] = sealed;
@@ -257,7 +262,8 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
   const asking = Object.entries(file.joins).filter(([, entry]) => entry.state === "waiting" && !entry.code);
   const key = asking.length ? seatKey(host.dataDir) : "";
   for (const [groupId, entry] of asking) {
-    if (entry.asked === key || !write(groupId, { [`${SEAT}${settings.deviceId}`]: key }, host.now())) continue;
+    const field = `${SEAT}${settings.deviceId}`;
+    if (entry.asked === key || !write(groupId, { [field]: key }, editStamp(file.stamps, "room", groupId, [field], host.now()))) continue;
     entry.asked = key;
   }
   const left: Pending[] = [];
@@ -290,6 +296,37 @@ function removeRoom(store: Store, group: GroupRecord): void {
   }
 }
 
+const carrying = new WeakSet<GroupRecord>();
+
+function ownerLines(store: Store, group: GroupRecord) {
+  return [...roomThreads(group)].map((threadId) => ({
+    threadId,
+    lines: store.activePath(threadId).filter((row) => row.role === "user" && row.kind === "text" && !row.origin && !row.author && !row.comm && !row.quick),
+  })).filter(({ lines }) => lines.length);
+}
+
+/** Chat sync stops at Share. An open thread alone says nothing about which lines the host has. Waits only while a carry can still happen. */
+function carryBeforeRemoval(host: RoomSyncHost, group: GroupRecord, room: string | null, seat: RoomSyncFile["joins"][string] | undefined): boolean {
+  const { store, carry } = host;
+  if (carrying.has(group)) return true;
+  const tasks = ownerLines(store, group);
+  if (!tasks.length) return false;
+  // no room named, a room left here by hand, or a seat the host refused can take no lines: the copy goes as before
+  if (!room || host.left?.(room) || (seat?.room === room && seat.state === "refused")) return false;
+  if (!carry || !host.joined?.(room)) return true;
+  const before = JSON.stringify(tasks);
+  carrying.add(group);
+  void (async () => {
+    for (const { threadId, lines } of tasks) {
+      if (!await carry(room, group.id, threadId, lines)) return;
+    }
+    const current = store.group(group.id);
+    if (current !== group || current.hosted || host.working(current) || load(host).joins[group.id]?.room !== room) return;
+    if (JSON.stringify(ownerLines(store, current)) === before) removeRoom(store, current);
+  })().catch(() => {}).finally(() => carrying.delete(group));
+  return true;
+}
+
 function syncedRecord(remote: SyncedRoom): GroupRecord {
   const threadId = String(remote.threadId);
   const createdAt = Number(remote.createdAt);
@@ -308,6 +345,7 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
   const botMap = host.settings().botMap;
   const file = scoped(host, folder);
   const before = JSON.stringify(file);
+  file.stamps = Object.fromEntries(Object.entries(fieldStamps(state)).filter(([key]) => key.startsWith("room:")));
   const marked = new Set(file.marked);
   let deferred = false;
   for (const key of Object.keys(state.tombstones)) {
@@ -344,11 +382,15 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
         deferred = true;
         continue;
       }
-      if (group) removeRoom(store, group);
-      forget(file, marked, id);
       // a pointer naming no room came from an earlier build; a seat taken or left here could not be told from it
       const room = typeof remote.room === "string" && remote.room ? remote.room : null;
       if (room) point(host, file, id, room, openSeat(host.dataDir, remote[`${SEAL}${host.settings().deviceId}`], `${id}:${room}`));
+      if (group && carryBeforeRemoval(host, group, room, file.joins[id])) {
+        deferred = true;
+        continue;
+      }
+      if (group) removeRoom(store, group);
+      forget(file, marked, id);
       continue;
     }
     if (!group) {

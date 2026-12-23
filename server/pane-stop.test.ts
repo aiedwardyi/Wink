@@ -6,12 +6,15 @@ import { afterEach, expect, it } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { contextWindowFor } from "./context-compaction.ts";
+import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { bootPaneWakes, paneNoteWaiting, paneWakeChats } from "./pane-wake.ts";
+import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, isSendCancelled, markSendCancelled } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { deferred } from "./testing/fragile.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -66,9 +69,11 @@ function openChat(id: string, threadId: string) {
   const noop = () => {};
   const identity = (row: unknown) => row;
   const turn = create({
+    webhook: false, holdOtherNotes, webhookWork,
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
-    startedTurn, isSendCancelled, roomTaskThreads: () => new Set(),
-    instance: { models: { options: [] } }, model: "test", contextWindowFor, modelContextWindow: 8192,
+    startedTurn, isSendCancelled, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
+    instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
+    botAccounts: { messageModel: identity }, turnStartedByUser,
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
     coldLoad: () => { entered.resolve(); return gate.promise; },
   });

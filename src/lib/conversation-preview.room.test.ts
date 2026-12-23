@@ -14,8 +14,8 @@ describe("room previews share message handling with bot previews", () => {
     { name: "options", message: { id: "c", role: "bot", kind: "options", card, at: 2, from }, expected: "Choose a route" },
     { name: "settled approval", message: { id: "c", role: "bot", kind: "options", card: { ...card, requestId: "request", tool: "Bash", answered: "allow" }, at: 2, from }, expected: "Allowed" },
     { name: "screen", message: { id: "s", role: "bot", kind: "screen", at: 2, from }, expected: "Screen frame", showTools: true },
-    { name: "note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] [BUILD] from Wink (bot): FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: "Failed: The build broke." },
-    { name: "Korean note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: "실패: The build broke.", translate: ko },
+    { name: "note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] [BUILD] from Wink (bot): FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: `${t("chat.noteFailed")}: The build broke.` },
+    { name: "Korean note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: "끝나지 않음: The build broke.", translate: ko },
     { name: "no-bot notice, in plain words", message: { id: "x", role: "bot", kind: "activity", tool: { name: "error: No active room members can respond — restore an archived bot or add an active member.", ok: false }, at: 2, from }, expected: "No bot in this group can answer. Add one in Details." },
     { name: "launch", message: { id: "l", role: "bot", kind: "launch", text: "Launched BUILD\nWorking folder: C:/repo", at: 2, from }, expected: "Launched BUILD" },
   ];

@@ -134,14 +134,14 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  for (const name of ["one1", "lane1", "one2", "own2", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
+  for (const name of ["typed1", "one1", "lane1", "one2", "own2", "own3", "one3", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
   child?.kill();
   await new Promise<void>((resolve) => (!child || child.exitCode !== null ? resolve() : child.once("close", () => resolve())));
   removeTestData(home);
 });
 
 describe("a joined room's mention while the bot's own turn runs", () => {
-  it("waits when Auto would resume the room on an engine without lane turns", async () => {
+  it("resumes the room on its own engine while Auto is working in private", async () => {
     const bot = await newBot("Lee");
     const select = async (modelSelection: Record<string, string>) => {
       expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection })).status).toBe(200);
@@ -158,13 +158,22 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     const before = await selection();
     expect(before.instanceId).toBe("claude");
     const next = await hear(room, TEAMMATE, "@LeeBot second question");
-    await poll(async () => (await turnOf(room)).waiting || answers(room).includes(next)).toBe(true);
-    expect({ starts: starts("second question"), selection: await selection(), answers: answers(room) }).toEqual({ starts: 0, selection: before, answers: [first] });
-    expect(await turnOf(room)).toEqual({ waiting: true });
-    open("privateAuto");
     await poll(() => answers(room)).toEqual([first, next]);
     await poll(() => turnOf(room)).toEqual({});
     expect(starts("second question")).toBe(1);
+    expect(await selection()).toEqual(before);
+    expect(await activity(bot.id)).toEqual([true, "working"]);
+    open("privateAuto");
+  }, 60_000);
+
+  it("marks the room, not the bot's own chat, for an answer that went to the room", async () => {
+    const bot = await newBot("Ivy");
+    const room = await joinRoom(bot, "IvyBot");
+    const ask = await hear(room, TEAMMATE, "@IvyBot is the deck ready?");
+    await poll(() => answers(room)).toEqual([ask]);
+    await poll(() => turnOf(room)).toEqual({});
+    expect((await api("GET", "/api/joined/rooms")).body.rooms.find((each: any) => each.roomId === room.roomId).unread).toBe(2);
+    expect(Boolean((await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).unread)).toBe(false);
   }, 60_000);
 
   it("answers a teammate's read-only ask on the room lane, once", async () => {
@@ -185,20 +194,35 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     expect({ runs: ran("lane1").length, answers: answers(room), turn: await turnOf(room) }).toEqual({ runs: 1, answers: [ask], turn: {} });
   }, 60_000);
 
-  it("keeps this PC's own person's ask for the bot's own turn, with full access", async () => {
+  it("gives the owner full access while private work continues", async () => {
     const bot = await newBot("Bea");
     const room = await joinRoom(bot, "BeaBot");
     await holdOneOnOne(bot, "one2");
     const ask = await hear(room, { kind: "person", ...ME }, "@BeaBot hold:own2 ship it", true);
-    await poll(() => turnOf(room)).toEqual({ waiting: true });
-    expect(ran("own2")).toEqual([]);
-    open("one2");
     await poll(() => ran("own2").length).toBe(1);
     expect(fullAccess(ran("own2")[0]!.argv)).toBe(true);
+    expect(await activity(bot.id)).toEqual([true, "working"]);
+    open("one2");
+    await poll(() => activity(bot.id)).toEqual([false, "idle"]);
+    expect(await turnOf(room)).toMatchObject({ working: true });
     open("own2");
     await poll(() => answers(room)).toEqual([ask]);
     await poll(() => activity(bot.id)).toEqual([false, "idle"]);
     expect({ runs: ran("own2").length, turn: await turnOf(room) }).toEqual({ runs: 1, turn: {} });
+  }, 60_000);
+
+  it("starts private work while the joined room is working", async () => {
+    const bot = await newBot("Sky");
+    const room = await joinRoom(bot, "SkyBot");
+    const ask = await hear(room, { kind: "person", ...ME }, "@SkyBot hold:own3 ship it", true);
+    await poll(() => ran("own3").length).toBe(1);
+    await holdOneOnOne(bot, "one3");
+    expect(fullAccess(ran("one3")[0]!.argv)).toBe(true);
+    open("own3");
+    await poll(() => answers(room)).toEqual([ask]);
+    expect(await activity(bot.id)).toEqual([true, "working"]);
+    open("one3");
+    await poll(() => activity(bot.id)).toEqual([false, "idle"]);
   }, 60_000);
 
   it("answers two mentions once each, in order", async () => {
@@ -235,3 +259,32 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     expect({ runs: signedOut().length, turn: await turnOf(room) }).toEqual({ runs: 1, turn: { error: "failed" } });
   }, 60_000);
 });
+
+it("a question typed in the chat a joined group made for the bot marks the bot once answered", async () => {
+  const bot = await newBot("Ivy");
+  const room = await joinRoom(bot, "IvyBot");
+  const roomName = `Team ${rooms}`;
+  const ask = await hear(room, TEAMMATE, "@IvyBot is the deck ready?");
+  await poll(() => answers(room)).toEqual([ask]);
+  await poll(() => turnOf(room)).toEqual({});
+  const listed = async () => (await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id);
+  // the room's chat is one of the bot's own chats in the list the app gets
+  const chat = (await listed()).tasks.find((task: any) => task.title === roomName);
+  expect(chat?.threadId).toBeTruthy();
+  expect(chat.threadId).not.toBe((await listed()).threadId);
+  // the person opens that chat and asks the bot something there
+  expect((await api("POST", `/api/bots/${bot.id}/tasks/${chat.threadId}?messages=0`)).status).toBe(200);
+  const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text: "hold:typed1 why did you answer that?", threadId: chat.threadId });
+  expect([sent.status, sent.body?.error]).toEqual([202, undefined]);
+  await poll(() => ran("typed1").length).toBe(1);
+  // a typed message clears the mark; the person now looks at another chat
+  expect(Boolean((await listed()).unread)).toBe(false);
+  const before = (await listed()).tasks.find((task: any) => task.threadId === chat.threadId).lastMessageAt;
+  open("typed1");
+  await poll(() => activity(bot.id)).toEqual([false, "idle"]);
+  const after = await listed();
+  // the answer is in that chat, and nothing went to the room
+  expect(after.tasks.find((task: any) => task.threadId === chat.threadId).lastMessageAt).toBeGreaterThan(before);
+  expect(answers(room)).toEqual([ask]);
+  expect(Boolean(after.unread)).toBe(true);
+}, 60_000);

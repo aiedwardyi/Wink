@@ -8,7 +8,9 @@
     "node": ">=24"
   },
   "dependencies": {
+    "@ip-location-db/geo-asn-country-mmdb": "2.3.2026061719",
     "acme-client": "5.4.0",
+    "mmdb-lib": "3.0.5",
     "zod": "4.4.3"
   },
   "devDependencies": {

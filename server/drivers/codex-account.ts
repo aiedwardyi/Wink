@@ -41,6 +41,15 @@ export function codexLoginKey(auth: ReturnType<typeof codexTurnAuth>): string | 
   } catch { return undefined; }
 }
 
+/** Compare the same login as account/read, separately from its exact workspace/session key. */
+export function codexIdentity(auth: ReturnType<typeof codexTurnAuth>): string | undefined {
+  if (!auth?.tokens || auth.auth_mode !== "chatgpt") return;
+  try {
+    const claims = JSON.parse(Buffer.from(auth.tokens.id_token.split(".")[1] ?? "", "base64url").toString("utf8"));
+    return parseCodexAccount({ account: { type: "chatgpt", email: claims.email } }).identity;
+  } catch { return; }
+}
+
 export function codexAccount(env: Record<string, string | undefined>): string | undefined {
   return storedAccount(join(codexHome(env), "auth.json"), (auth) => {
     const parsed = authSchema.safeParse(auth);

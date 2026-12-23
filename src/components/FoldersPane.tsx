@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { FolderEntry, FolderListing, FolderSearch } from "../../shared/folders-pane";
 import { dateText, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
+import { addFolderFile, endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
+import { closePane } from "@/lib/verify-watch";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
@@ -11,8 +13,6 @@ import { BinDialog, CopySheet, EditDialog, EntryIcon, type Done, type Drop, type
 import { holdToOpen, MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import "./FoldersPane.css";
 
-/** Row drags carry their own type, so the chat never takes them as files. */
-const ROW_TYPE = "application/x-wink-folder-row";
 const MENU_ROW = `flex h-[34px] w-full items-center gap-3 px-3 text-left text-[13px] text-ink ${MENU_ITEM_HOVER}`;
 
 interface Row { entry: FolderEntry; path: string; level: number; hint?: string }
@@ -254,6 +254,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
   return (
     <section
       className="verify-watch-frame folders-pane"
+      data-phone={phone || undefined}
       data-kept={kept}
       data-maximized={maximized || undefined}
       onKeyDown={onKeys}
@@ -371,13 +372,13 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
                     onClick={() => open(row)}
                     onDragStart={(event) => {
                       setMenu(null);
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData(ROW_TYPE, path);
+                      startRow(event.dataTransfer, botId, row);
                       blank.current ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
                       event.dataTransfer.setDragImage(blank.current, 0, 0);
                       setDragged(row);
                     }}
                     onDragEnd={() => {
+                      endRow();
                       setDragged(null);
                       setOver(null);
                       setPointer(null);
@@ -392,9 +393,23 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
                 </div>
                 <span className="folders-date">{dateText(entry.modified, locale)}</span>
                 <span className="folders-size">{entry.dir ? "" : sizeText(entry.size)}</span>
+                {phone && !entry.dir && (
+                  <button
+                    type="button"
+                    className="folders-action folders-add"
+                    title={t("folders.addToChat")}
+                    aria-label={t("folders.addToChat") + " · " + entry.name}
+                    onClick={() => {
+                      if (addFolderFile(botId, row)) closePane();
+                      else setNotice({ key: "folders.failed", ok: false });
+                    }}
+                  >
+                    <MessageSquarePlus size={17} aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="folders-more"
+                  className="folders-action folders-more"
                   aria-haspopup="menu"
                   aria-expanded={menu?.path === path}
                   title={t("folders.more")}

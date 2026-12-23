@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Volume2 } from "lucide-react";
 
 import { useStore, useStoreDispatch, visibleMessages, type Bot } from "@/state/store";
@@ -6,12 +6,11 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { hostLines, isTeamRoom, joinedLines, roomTeamBots, type RoomLine } from "@/lib/team-rooms";
 import { fetchResponse, responseBody } from "@/lib/api-request";
 import { endCall, startCall, useOnCall } from "@/lib/call";
-import { isPushToTalkPress } from "@/lib/push-to-talk";
 import { lazyView } from "@/lib/stale-build";
-import { PRIMARY_BUTTON } from "@/lib/button-style";
+import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId } from "@/lib/i18n";
-import { dismissCallNote, dropCall, onQueueCancelled, switchAnswer, useActiveCall, type ActiveCall, type CallNote } from "@/lib/live-call/active";
+import { claimCall, dismissCallNote, dropCall, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
@@ -105,6 +104,9 @@ const REASONS: Record<LocaleId, Record<string, string>> = {
 };
 
 export function noticeText(notice: NonNullable<CallState["notice"]>, locale: LocaleId): string {
+  if (notice.kind === "unconfirmed") return locale === "ko"
+    ? "전송 여부를 확인할 수 없어요. 다시 보내기 전에 채팅을 확인하세요."
+    : "Delivery unconfirmed. Check the chat before sending again.";
   const words = WORDS[locale] ?? WORDS.en;
   const why = notice.why && (REASONS[locale]?.[notice.why] ?? (locale === "en" ? notice.why : ""));
   return `${words[notice.kind]}: ${notice.text}${why ? ` (${why})` : ""}`;
@@ -126,18 +128,21 @@ export function CallFailure({ note }: { note: CallNote }) {
   return (
     <p role="alert" className="flex items-start gap-2 text-xs text-ink-secondary">
       <span className="min-w-0 flex-1 break-words">
-        {failedText(note, locale)}
+        {note.sendId && note.notice ? noticeText(note.notice, locale) : failedText(note, locale)}
         {note.error === MIC_BLOCKED && window.ogb?.permOpenSettings && (
           <button type="button" onClick={() => void window.ogb?.permOpenSettings("mic")} className="ml-2 font-medium text-accent hover:underline">{WORDS[locale].openSettings}</button>
         )}
       </span>
-      <DismissButton onClick={dismissCallNote} />
+      <DismissButton onClick={() => dismissCallNote(note)} />
     </p>
   );
 }
 
 export async function post(path: string, body: object): Promise<Posted> {
-  const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const text = JSON.stringify(body);
+  // The lines of an OpenAI call are also saved as the page goes away. The browser refuses a keepalive body over 64 KB.
+  const keepalive = "recordOnly" in body && new TextEncoder().encode(text).length <= 64 * 1024;
+  const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: text, keepalive });
   return { status: res.status, data: ((await responseBody(res)) ?? {}) as Record<string, any> };
 }
 
@@ -154,15 +159,14 @@ export function clock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** What the call's bar, box and widget drive: a same-bot call has no orders or room posts, and only it can be stopped mid-reply. */
+/** Shared controls for calls, including the optional voice trial. */
 type CallHandle = Pick<LiveCall, "subscribe" | "state" | "resume" | "mute" | "end"> & Partial<Pick<LiveCall, "answer" | "answerPost">> & { interrupt?: () => void };
-export type Live = { call: CallHandle; level: (mic: boolean) => number };
+export type Live = { call: CallHandle; level: (mic: boolean) => number; trial?: true };
+const OpenAILiveSession = lazyView(() => import("./OpenAILiveSession").then((m) => ({ default: m.OpenAILiveSession })));
 const SameBotSession = lazyView(() => import("./SameBotSession").then((m) => ({ default: m.SameBotSession })));
 
 // The box controls live in the composer, which remounts on a task switch; the call must not.
 const lives = new Map<string, Live>();
-// A press overrides mute for this session, not the one that takes over.
-const temporarilyUnmuted = new WeakSet<object>();
 const watchers = new Set<() => void>();
 
 export function publish(botId: string, live: Live | undefined) {
@@ -194,12 +198,18 @@ function TimeLeft({ expiresAt }: { expiresAt: number }) {
 }
 
 /** Owns the live call above every view, so switching chats or opening a room never ends it. */
-export function LiveCallHost() {
-  const active = useActiveCall();
-  const { state } = useStore();
-  const bot = active && (state.bots.find((candidate) => candidate.id === active.botId) ?? active.bot);
-  if (!active || !bot) return null;
-  return active.answer === "bot" ? <Suspense fallback={null}><SameBotSession key={active.id} active={active} bot={bot} /></Suspense> : <Session key={active.id} active={active} bot={bot} />;
+export function LiveCallHost({ active, bot }: { active: ActiveCall; bot: Bot }) {
+  if (active.openaiTrial) return <OpenAILiveSession active={active} bot={bot} />;
+  return active.answer === "bot" ? <SameBotSession active={active} bot={bot} /> : <Session active={active} bot={bot} />;
+}
+
+export function callPost(active: ActiveCall): typeof post {
+  return async (path, body) => {
+    if (!path.includes("/call/")) return post(path, body);
+    const result = await post(path, { ...body, threadId: active.bot.threadId });
+    if ([403, 404, 412].includes(result.status)) revokeCall(active);
+    return result;
+  };
 }
 
 /** A pick of who answers made during the call moves it to the other session once nothing is in flight; the true ref tells the unmount to leave the call up. */
@@ -213,14 +223,15 @@ export function useAnswerSwitch(active: ActiveCall, call: { idle(): boolean }, a
   useEffect(() => {
     picked.current ||= want !== placed;
     if (moved.current || !picked.current || want === (active.answer ?? "gemini") || !call.idle()) return;
-    if (!switchAnswer(active, want, { audio, muted: snap.muted || temporarilyUnmuted.has(call) })) return;
+    if (!switchAnswer(active, want, { audio, muted: snap.muted })) return;
     moved.current = true;
     audio.handOver();
   }, [active, audio, call, placed, snap, want]);
   return moved;
 }
 
-export function useCallEnd(active: ActiveCall, snap: CallState) {
+export function useCallEnd(active: ActiveCall, call: { revoke(): void }, snap: CallState) {
+  useLayoutEffect(() => claimCall(active, call), [active, call]);
   const owner = useOnCall();
   const owned = useRef(false);
   const onEnd = useCallback(() => dropCall(active), [active]);
@@ -235,32 +246,46 @@ export function useCallEnd(active: ActiveCall, snap: CallState) {
   return onEnd;
 }
 
+export function useCallEntry(botId: string) {
+  const { state } = useStore();
+  const configured = Boolean(state.config?.gemini?.configured);
+  const listed = state.bots.some((bot) => bot.id === botId);
+  // A bot may still be loading on entry. Once listed, it must still be there after key setup.
+  const known = useRef(false);
+  known.current ||= listed;
+  const entry = useRef({ configured, allowed: true });
+  entry.current = { configured, allowed: Boolean(state.config?.features?.voiceCalls) && (!known.current || listed) };
+  return entry;
+}
+
 function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { state } = useStore();
+  const entry = useCallEntry(bot.id);
   const [live] = useState(() => {
     const audio = active.handoff?.audio ?? new CallAudio(active.sound);
     const call = new LiveCall({
+      entry,
       botId: bot.id,
       botName: bot.name,
       device: matchMedia("(pointer: coarse)").matches ? "phone" : "desktop",
       engine: () => new GeminiLive(),
       audio,
       gate: new SileroGate(),
-      post,
+      post: callPost(active),
       opener: active.opener,
       prefs: bot.call,
       room: active.room && { id: active.room.id, kind: active.room.kind },
     });
-    if (active.handoff?.muted) call.mute(true);
+    if (active.handoff?.muted || active.muted) call.mute(true);
     return { call, audio, level: (mic: boolean) => audio.level(mic) };
   });
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
   const moved = useAnswerSwitch(active, call, live.audio, snap);
-  const onEnd = useCallEnd(active, snap);
+  const onEnd = useCallEnd(active, call, snap);
   const mounted = useRef(false);
   const kicked = useRef(false);
-  const configured = Boolean(state.config?.gemini?.configured);
+  const { configured } = entry.current;
   const [fresh, setFresh] = useState(() => !active.handoff && !seenIntro());
   // A key saved mid-call shows the intro too, so the call never goes live unseen.
   const intro = (fresh && configured && !state.config?.gemini?.introSeen) || (snap.status === "needsKey" && configured);
@@ -335,17 +360,22 @@ function HostRoomFeed({ call, roomId }: { call: LiveCall; roomId: string }) {
 
 function JoinedRoomFeed({ call, roomId }: { call: LiveCall; roomId: string }) {
   const room = useJoinedRoom(roomId);
+  useLayoutEffect(() => {
+    if (room !== undefined && room?.status !== "joined") call.revoke();
+  }, [call, room]);
   useRoomFeed(call, useMemo(() => room ? joinedLines(room.entries, [...(room.state?.bots ?? []), ...(room.state?.teamBots ?? [])], room.me.id) : undefined, [room]));
   return null;
 }
 
-const TARGET = "inline-flex min-h-9 items-center justify-center rounded-full px-4 text-sm font-medium max-md:min-h-12 max-md:flex-1";
+const TARGET = cn(CARD_BUTTON, "inline-flex min-h-9 items-center justify-center px-4 text-sm font-medium max-md:min-h-12 max-md:flex-1");
 
 export function OrderCard({ bot, live, narrow = false }: { bot: Bot; live: Live; narrow?: boolean }) {
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
+  if (live.trial) return null;
+  const answer = (yes: boolean) => call.answer?.(yes);
   return (
     <div data-live-call-order className="mb-2 overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
       {snap.pending && <TimeLeft key={snap.pending.expiresAt} expiresAt={snap.pending.expiresAt} />}
@@ -354,8 +384,8 @@ export function OrderCard({ bot, live, narrow = false }: { bot: Bot; live: Live;
           <p>{words.send.replace("{bot}", () => bot.name)}</p>
           <p className="font-medium break-words">{snap.pending?.order}</p>
         </div>
-        <button type="button" onClick={() => void call.answer?.(true)} className={cn(TARGET, "bg-accent text-accent-ink", narrow && "flex-1")}>{words.yes}</button>
-        <button type="button" onClick={() => void call.answer?.(false)} className={cn(TARGET, "bg-control text-ink", narrow && "flex-1")}>{words.no}</button>
+        <button type="button" onClick={() => void answer(true)} className={cn(TARGET, "bg-accent text-accent-ink", narrow && "flex-1")}>{words.yes}</button>
+        <button type="button" onClick={() => void answer(false)} className={cn(TARGET, "bg-control text-ink", narrow && "flex-1")}>{words.no}</button>
       </div>
     </div>
   );
@@ -396,7 +426,7 @@ export function SoundPill({ bot, live }: { bot: Bot; live: Live }) {
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   return (
-    <button type="button" data-live-call-sound onClick={() => live.call.resume()} className={cn("flex h-8 min-w-0 shrink items-center gap-1.5 rounded-full pl-2.5 pr-3 text-[13px] font-medium max-md:h-10", PRIMARY_BUTTON)}>
+    <button type="button" data-live-call-sound onClick={() => live.call.resume()} className={cn(CARD_BUTTON, "flex h-8 min-w-0 shrink items-center gap-1.5 pl-2.5 pr-3 text-[13px] font-medium max-md:h-10", PRIMARY_BUTTON)}>
       <Volume2 size={16} aria-hidden className="shrink-0 animate-pulse motion-reduce:animate-none" />
       <span className="min-w-0 truncate">{words.noSound.replace("{bot}", () => bot.name)}</span>
     </button>
@@ -411,51 +441,6 @@ export function LiveCallBar({ bot, failure }: { bot: Bot; failure?: CallNote }) 
 }
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
-  useEffect(() => {
-    const { call } = live;
-    let held = false, muted = false;
-    let source: Window | null = null;
-    const press = (event: KeyboardEvent) => {
-      if (held || event.defaultPrevented || !isPushToTalkPress(event) || call.state().status !== "listening") return;
-      event.preventDefault();
-      held = true;
-      muted = call.state().muted;
-      // Forwarded key events target the iframe. Its window, not the host,
-      // gets blur if another app takes focus while the editor is active.
-      source = event.target instanceof HTMLIFrameElement ? event.target.contentWindow : null;
-      source?.addEventListener("blur", finish);
-      if (muted) {
-        temporarilyUnmuted.add(call);
-        call.mute(false);
-      }
-    };
-    const finish = () => {
-      if (!held) return;
-      held = false;
-      source?.removeEventListener("blur", finish);
-      source = null;
-      temporarilyUnmuted.delete(call);
-      if (call.state().muted) return;
-      // Both voices close the current audio stream on mute. Leave hands-free
-      // listening enabled if that was how the call started the hold.
-      call.mute(true);
-      if (!muted) call.mute(false);
-    };
-    const release = (event: KeyboardEvent) => {
-      if (!held || (event.ctrlKey && event.altKey)) return;
-      event.preventDefault();
-      finish();
-    };
-    window.addEventListener("keydown", press);
-    window.addEventListener("keyup", release);
-    window.addEventListener("blur", finish);
-    return () => {
-      window.removeEventListener("keydown", press);
-      window.removeEventListener("keyup", release);
-      window.removeEventListener("blur", finish);
-      finish();
-    };
-  }, [live]);
   const dispatch = useStoreDispatch();
   const room = useActiveCall()?.room;
   const { locale } = useI18n();
@@ -463,7 +448,9 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
   const snap = useSyncExternalStore(live.call.subscribe, live.call.state, live.call.state);
   const [privacy] = useState(() => !seenPrivacy());
   const [roomPrivacy] = useState(() => Boolean(room) && !seenPrivacy(ROOM_PRIVACY_SEEN));
-  const note = snap.status === "needsKey" ? words.needsKey : snap.notice ? noticeText(snap.notice, locale) : privacy ? words.privacy : "";
+  const note = snap.status === "needsKey" ? words.needsKey : snap.notice ? noticeText(snap.notice, locale) :
+    live.trial ? (locale === "ko" ? "OpenAI 음성 통화" : "OpenAI voice") :
+    privacy ? words.privacy : "";
 
   // Marked once shown, not at mount: a restarted render would hide it before anyone saw it.
   useEffect(() => {

@@ -1,25 +1,53 @@
-const branchErrors = {
-  "This conversation has changed.": "errors.branchChanged",
-  "Wait for the conversation to connect.": "errors.branchConnecting",
-  "Wait for this conversation to finish.": "errors.branchBusy",
-  "Conversation not found.": "errors.branchMissing",
-  "Invalid branch action.": "errors.branchAction",
-  "Choose a completed reply in this conversation.": "errors.branchReply",
-  "The source conversation is unavailable.": "errors.branchOriginal",
-  "Could not merge back. Check the source conversation for pending work.": "errors.branchMerge",
-  "Could not fork this reply. Choose a completed turn in the new chat.": "errors.branchFork",
-} as const;
-type BranchErrorKey = (typeof branchErrors)[keyof typeof branchErrors];
-
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: BranchErrorKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
+  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | ChatNoticeKey; vars?: Record<string, string | number>; raw?: string; card?: ChatCard; driverKind?: string; link?: string }
   | { kind: "unknown"; raw: string };
+
+type ChatNoticeKey = "chatNotice.planBilling" | "chatNotice.syncConflict" | "chatNotice.claudeBusy" | "chatNotice.historyGap" | "chatNotice.geminiUnreadable" | "chatNotice.cutOff"
+  | "chatNotice.closedBeforeMessage" | "chatNotice.signedOut" | "chatNotice.commandTooLong" | "chatNotice.overloaded" | "chatNotice.connectionDropped" | "chatNotice.signedOutSettings"
+  | "chatNotice.wsl" | "chatNotice.accountSignIn" | "chatNotice.geminiTooLarge" | "chatNotice.closedEarly" | "chatNotice.codexPlus";
+
+/** How the chat draws a known row: notice (info mark, no Retry), line (plain activity line), final (no Retry), setup (also the words on the setup card), engine (the AI app's guide card). Unset: the error card with Retry. */
+type ChatCard = "notice" | "line" | "final" | "setup" | "engine";
+
+function chatNotice(reason: string): ChatError | null {
+  if (reason.startsWith("This chat also changed on another PC.")) return { kind: "known", key: "chatNotice.syncConflict", card: "notice" };
+  if (reason.startsWith("Canonical event history is incomplete:")) return { kind: "known", key: "chatNotice.historyGap", raw: reason, card: "notice" };
+  if (/^(?:Agentic Mode paused: two tries made no progress|Keep going paused: two tries in a row made no progress on the approved steps)$/.test(reason)) return { kind: "known", key: "chat.keepGoingPaused", card: "line" };
+  const need = /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/.exec(reason)?.[1];
+  if (need) return { kind: "known", key: "chat.keepGoingWaiting", vars: { need }, card: "line" };
+  if (reason.startsWith("Claude Code can't use your Claude subscription")) {
+    return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: /https:\/\/[^\s)]+?(?=[.,;]?(?:\s|\)|$))/.exec(reason)?.[0] };
+  }
+  if (reason.startsWith("To use Codex with your ChatGPT plan, upgrade to Plus")) return { kind: "known", key: "chatNotice.codexPlus", card: "engine", driverKind: "codex" };
+  const signedOut = /^(Claude|Codex|Gemini|Grok|Muse) is not signed in\.?$/.exec(reason)?.[1] ?? (/^Not logged in\b.*\/login\b/.test(reason) ? "Claude" : undefined);
+  if (signedOut) return { kind: "known", key: "chatNotice.signedOut", vars: { engine: signedOut }, card: "setup" };
+  const cliSignedOut = /^(Grok|Muse) CLI is not signed in\b/.exec(reason)?.[1];
+  if (cliSignedOut) return { kind: "known", key: "chatNotice.signedOutSettings", vars: { engine: cliSignedOut }, card: "setup" };
+  if (reason.startsWith("Grok runs in WSL.")) return { kind: "known", key: "chatNotice.wsl", card: "setup" };
+  if (/^Sign in to this Claude account before (?:starting a turn|using helpers)$/.test(reason)) return { kind: "known", key: "chatNotice.accountSignIn", card: "setup" };
+  if (reason === "This Gemini prompt is too large for a read-only turn that cannot read files.") return { kind: "known", key: "chatNotice.geminiTooLarge", card: "final" };
+  if (/^spawn failed: command line too long for Windows\b/.test(reason)) return { kind: "known", key: "chatNotice.commandTooLong", raw: reason, card: "final" };
+  if (/^failed to write Antigravity prompt to stdin\b/.test(reason)) return { kind: "known", key: "chatNotice.closedBeforeMessage", raw: reason };
+  if (/^claude exited (?:-?\d+|null) before result\b/.test(reason)) return { kind: "known", key: "chatNotice.closedEarly", raw: reason };
+  if (/\bClaude API rate limit reached\b/.test(reason)) return { kind: "known", key: "chatNotice.claudeBusy", raw: reason };
+  if (/\bCorrupted thought signature\b/.test(reason)) return { kind: "known", key: "chatNotice.geminiUnreadable", raw: reason };
+  if (reason.startsWith("[ede_diagnostic]")) return { kind: "known", key: "chatNotice.cutOff", raw: reason };
+  return null;
+}
+
+/** Busy or dropped after the drivers' own retries; checked last so a known line keeps its own words. */
+function lateNotice(reason: string): ChatError | null {
+  if (/\boverloaded(?:_error)?\b/i.test(reason)) {
+    return { kind: "known", key: "chatNotice.overloaded", vars: /overloaded_error|Repeated 529/i.test(reason) ? { engine: "Claude" } : undefined, raw: reason };
+  }
+  if (/\b(?:ECONNRESET|socket hang up|fetch failed)\b/i.test(reason)) return { kind: "known", key: "chatNotice.connectionDropped", raw: reason };
+  return null;
+}
 
 export function classifyChatError(line: string): ChatError {
   const raw = line.replace(/^error:\s*/, "");
-  if (Object.hasOwn(branchErrors, raw)) return { kind: "known", key: branchErrors[raw as keyof typeof branchErrors] };
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);
   const reason = raw.replace(/^queued (?:message|room turn) could not start\s*[-\u2014]\s*/, "");
   if (reason.includes("codex_byok_restricted_by_api_credit_promo") || reason === "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.") return { kind: "known", key: "errors.codexPromo" };
@@ -28,7 +56,9 @@ export function classifyChatError(line: string): ChatError {
   if (reason === "this group is working or waiting on you - finish that turn first") return { kind: "known", key: "errors.groupBusy" };
   if (/^No active room members can respond/.test(reason)) return { kind: "known", key: "errors.groupNoBots" };
   if (reason === "this group is working - stop that turn first") return { kind: "known", key: "errors.groupWorking" };
-  if (/^(?:Claude is not signed in\.|Grok CLI is not signed in|Grok runs in WSL\.|`[^`]+` isn't installed|Project folder not found:)/.test(reason)) return { kind: "keep", raw };
+  const notice = chatNotice(reason);
+  if (notice) return notice;
+  if (/^(?:`[^`]+` isn't installed|Project folder not found:)/.test(reason)) return { kind: "keep", raw };
   if (/^(?:a turn is already running on this thread|turn cancel(?:led|ed) before dispatch|the bot is (?:already working|still stopping its last turn)|sendId already belongs to another message)/i.test(reason)
     || (queued && reason === "no such task")) {
     return { kind: "quiet", site: queued ? "chatQueue" : "chatRace" };
@@ -46,10 +76,17 @@ export function classifyChatError(line: string): ChatError {
   const selfStopped = /^(.+?) stopped this reply on its own(?: \((.+)\))?$/.exec(reason);
   if (selfStopped) return { kind: "known", key: "errors.engineStopped", vars: { engine: selfStopped[1] }, raw: selfStopped[2] ? reason : undefined };
   const hook = /^(.+?) hook failed \(([^()]+)\)(?:: (.+))?$/.exec(reason);
-  if (hook) return { kind: "known", key: "errors.hookDenied", vars: { engine: hook[1], hook: hook[2] }, raw: hook[3] };
+  if (hook) return { kind: "known", key: "errors.hookDenied", vars: { engine: hook[1], hook: hook[2] }, raw: hook[3] ? `${hook[2]}: ${hook[3]}` : hook[2] };
   if (reason === "the sign-in changed while the reply was starting") return { kind: "known", key: "errors.signInChanged" };
-  if (/^(?:\w+ exited \d+ before result:|stream disconnected before completion|spawn failed:|Internal error$|Resource exhausted\.)/i.test(reason)) return { kind: "known", key: "errors.engine" };
-  return { kind: "unknown", raw };
+  if (
+    /^failed to write (?:.+ )?prompt to stdin\b/i.test(reason) ||
+    /^(?:[\w-]+ ){0,2}stdin(?: is not writable| write failed| failed:|_write_failed)/i.test(reason) ||
+    /^(?:(?:error|stdin): |MSP )?(?:write )?(?:EPIPE|EOF|broken pipe|ERR_STREAM_(?:DESTROYED|WRITE_AFTER_END))\b/i.test(reason) ||
+    /^(?:write (?:after end|ECONNRESET|EIO|UNKNOWN)\b|Cannot call write after a stream was destroyed)/i.test(reason) ||
+    /^[\w-]+ exited(?: (?:-?\d+|null))? before (?:result|the prompt result|turn\/completed|the turn completed)\b/i.test(reason) ||
+    /^(?:serve exited (?:before |unknown|-?\d+)|process closed$|stream disconnected before completion|spawn failed:|Internal error$|Resource exhausted\.)/i.test(reason)
+  ) return { kind: "known", key: "errors.engine" };
+  return lateNotice(reason) ?? { kind: "unknown", raw };
 }
 
 export function quietUsageError(line: string): boolean {

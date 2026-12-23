@@ -35,6 +35,10 @@ import settingsThemesClip from "@/assets/whats-new/1.0.332-themes.mp4";
 import settingsThemesLightClip from "@/assets/whats-new/1.0.332-themes-light.mp4";
 import switchModelsClip from "@/assets/whats-new/1.0.332-models.mp4";
 import switchModelsLightClip from "@/assets/whats-new/1.0.332-models-light.mp4";
+import askClip from "@/assets/whats-new/1.0.344-ask.mp4";
+import heliumClip from "@/assets/whats-new/1.0.347-helium.mp4";
+import heliumLightClip from "@/assets/whats-new/1.0.347-helium-light.mp4";
+import eventHorizonClip from "@/assets/whats-new/1.0.350-event-horizon.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -42,7 +46,7 @@ import type { SkinId } from "./skins";
 type Copy = Record<LocaleId, string>;
 
 /** What Show me opens in this chat. */
-export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | { skins: SkinId[] };
+export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | "ask" | { skins: SkinId[] };
 
 /** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. */
 export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
@@ -415,67 +419,52 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
-  "1.0.336": {
-    title: { en: "New in Wink 1.0.336", ko: "Wink 1.0.336 새 기능" },
+  "1.0.341": { tile: "none", reason: "Helper and chat fixes; no feature tile this release." },
+  "1.0.342": { tile: "none", reason: "Chat, helper and speed fixes; no feature tile this release." },
+  "1.0.343": { tile: "none", reason: "The shortcuts list and the guide show Alt + right click; no feature tile this release." },
+  "1.0.344": {
+    title: { en: "New in Wink 1.0.344", ko: "Wink 1.0.344 새 기능" },
     tiles: [
       {
-        clip: settingsThemesClip,
-        lightClip: settingsThemesLightClip,
-        title: { en: "Astra theme", ko: "Astra 테마" },
-        line: { en: "A new look for Wink, in light and dark.", ko: "라이트와 다크로 만나는 새 테마." },
-        show: { skins: ["astra"] },
+        clip: askClip,
+        title: { en: "Alt + right click, and just ask", ko: "Alt + 마우스 오른쪽 클릭으로 바로 질문" },
+        line: { en: "On Windows, point at anything on your screen, or drag to mark an area.", ko: "Windows 화면의 무엇이든 가리켜 물어보세요. 드래그하면 영역을 지정할 수 있어요." },
+        show: "ask",
       },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
+  "1.0.345": { tile: "none", reason: "Play, group and sign-in work; no feature tile this release." },
+  "1.0.346": { tile: "none", reason: "Sync, group helper and timed job fixes; no feature tile this release." },
+  "1.0.347": {
+    title: { en: "New in Wink 1.0.347", ko: "Wink 1.0.347 새 기능" },
+    tiles: [
       {
-        clip: switchModelsClip,
-        lightClip: switchModelsLightClip,
-        title: { en: "Model picker", ko: "모델 선택" },
-        line: { en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." },
+        clip: heliumClip,
+        lightClip: heliumLightClip,
+        title: { en: "Gemini Helium is here", ko: "Gemini Helium 추가" },
+        line: { en: "Google's faster, lower-cost Gemini for everyday work.", ko: "일상 작업에 더 빠르고 합리적인 Google Gemini." },
         show: "models",
       },
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
-  "1.0.337": {
-    title: { en: "New in Wink 1.0.337", ko: "Wink 1.0.337 새 기능" },
+  "1.0.348": { tile: "none", reason: "Sync, sign-in, group and setup fixes with two new themes; no feature tile this release." },
+  "1.0.349": { tile: "none", reason: "Setup, update card, startup and Timeline fixes; no feature tile this release." },
+  "1.0.350": {
+    title: { en: "New in Wink 1.0.350", ko: "Wink 1.0.350 새 기능" },
     tiles: [
       {
-        clip: settingsThemesClip,
-        lightClip: settingsThemesLightClip,
-        title: { en: "Astra theme", ko: "Astra 테마" },
-        line: { en: "A new look for Wink, in light and dark.", ko: "라이트와 다크로 만나는 새 테마." },
-        show: { skins: ["astra"] },
-      },
-      {
-        clip: switchModelsClip,
-        lightClip: switchModelsLightClip,
-        title: { en: "Model picker", ko: "모델 선택" },
-        line: { en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." },
-        show: "models",
+        clip: eventHorizonClip,
+        title: { en: "Event Horizon", ko: "사건의 지평선" },
+        line: { en: "Light swirls around a black hole in your chat.", ko: "대화창에서 빛이 블랙홀 주위를 맴돌아요." },
+        show: { skins: ["event-horizon"] },
       },
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
-  "1.0.338": {
-    title: { en: "New in Wink 1.0.338", ko: "Wink 1.0.338 새 기능" },
-    tiles: [
-      {
-        clip: settingsThemesClip,
-        lightClip: settingsThemesLightClip,
-        title: { en: "Astra theme", ko: "Astra 테마" },
-        line: { en: "A new look for Wink, in light and dark.", ko: "라이트와 다크로 만나는 새 테마." },
-        show: { skins: ["astra"] },
-      },
-      {
-        clip: switchModelsClip,
-        lightClip: switchModelsLightClip,
-        title: { en: "Model picker", ko: "모델 선택" },
-        line: { en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." },
-        show: "models",
-      },
-    ],
-    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
-  },
-  "1.0.339": { tile: "none", reason: "Fixes; whoever skipped 1.0.338 still sees its tiles." },
+  "1.0.351": { tile: "none", reason: "Group, helper, sign-in and reading fixes; no feature tile this release." },
+  "1.0.352": { tile: "none", reason: "Group sharing, chat, sync and startup changes; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

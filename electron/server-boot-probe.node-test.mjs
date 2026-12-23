@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
-import { BOOT_PROBE_INTERVAL_MS, pollServerIdentity } from "./server-boot-probe.mjs";
+import * as bootProbe from "./server-boot-probe.mjs";
+import { createServerRevival } from "./server-revival.mjs";
+
+const { BOOT_PROBE_INTERVAL_MS, pollServerIdentity, waitForPort } = bootProbe;
 
 const OUR_BODY = () => ({ app: "openmausbot", pid: 4242, static: true });
 
@@ -191,4 +197,102 @@ test("an answer that arrives while the pid is still unknown is a foreign owner",
     fetchImpl: okFetch(),
   });
   assert.equal(outcome.outcome, "foreign-owner");
+});
+
+// main.mjs's own start and restart on a fake clock: until `heldMs` the owner of 8799 answers health checks.
+function desktopStart({ heldMs = 0, owner = OUR_BODY(), isOwn = () => true, firstTry = null } = {}) {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const code = main.slice(main.indexOf("async function startServerPackaged("), main.indexOf("async function syncDevTerminalBridge("));
+  const state = { clock: 0, tried: [], pages: [] };
+  const sleep = async (ms) => { state.clock += ms; };
+  const held = () => state.clock < heldMs;
+  const portFree = ({ port }) => waitForPort({
+    port,
+    now: () => state.clock,
+    sleep,
+    bind: async () => (held() ? "EADDRINUSE" : null),
+    fetchImpl: okFetch({ body: owner }),
+    isOwn,
+  });
+  const context = {
+    startOnPorts: (options) => bootProbe.startOnPorts({ ...options, portFree, sleep }),
+    setTimeout: (done, ms) => { state.clock += ms; done(); },
+    startServerOn: async (port) => {
+      state.tried.push(port);
+      if (firstTry && state.tried.length === 1) return { proc: null, reason: firstTry };
+      if (port === 8799 && held()) return { proc: null, reason: "foreign-owner" };
+      return { proc: {}, token: "token" };
+    },
+    createServerRevival,
+    verifyProbe: null, quitting: false, serverProc: null, SERVER_PORT: 8799, serverToken: null, serverStartConflictOnly: false,
+    crashStats: { flush: async () => {} }, appAuthorization: { bind() {} }, updateCompanionHarness() {},
+    childEnvCredentials: {}, secureCredentials: {}, absorbPackagedPlaintextSecrets: (stored) => stored,
+    slog() {}, serverReady: false, serverKeptStopping: false, packagedBootPhase: null, BOOT_CONNECTING: 0, BOOT_READY: 1, BOOT_FAILED: 2,
+    pushGoogleSession: async () => {}, terminalBridgeAccess: null, deliverMailboxOutbox: async () => {}, app: { getPath: () => "profile" }, paneRuns: {},
+    livePackagedWindow: () => null, connectingPageHref() {}, packagedWindowHref() {},
+  };
+  const [start, revive] = runInNewContext(`${code}\n[startServerPackaged, reviveServer]`, context);
+  return { context, state, start, revive };
+}
+
+test("a clean start tries 8799 once and waits for nothing", async () => {
+  const desktop = desktopStart();
+  assert.equal(await desktop.start(), true);
+  assert.deepEqual(desktop.state.tried, [8799]);
+  assert.equal(desktop.state.clock, 0);
+});
+
+for (const heldMs of [1_000, 3_000, 6_000]) {
+  test(`a start and a restart stay on 8799 when the last Wink lets go after ${heldMs} ms`, async () => {
+    for (const run of ["start", "revive"]) {
+      const desktop = desktopStart({ heldMs });
+      assert.equal(await desktop[run](), true);
+      assert.equal(desktop.context.SERVER_PORT, 8799, run);
+      assert.deepEqual(desktop.state.tried, [8799, 8799]);
+      assert.ok(desktop.state.clock <= heldMs + BOOT_PROBE_INTERVAL_MS, `${run} waited ${desktop.state.clock} ms`);
+    }
+  });
+}
+
+for (const firstTry of ["exited", "timeout"]) {
+  test(`a first try that ended with "${firstTry}" is made again on 8799`, async () => {
+    const desktop = desktopStart({ firstTry });
+    assert.equal(await desktop.start(), true);
+    assert.equal(desktop.context.SERVER_PORT, 8799);
+    assert.equal(desktop.state.clock, 0);
+  });
+}
+
+test("another program, or a second user's Wink, sends the start to 18799 at once", async () => {
+  for (const other of [{ owner: { hello: "world" } }, { isOwn: () => false }]) {
+    const desktop = desktopStart({ heldMs: Infinity, ...other });
+    assert.equal(await desktop.start(), true);
+    assert.deepEqual(desktop.state.tried, [8799, 18799]);
+    assert.equal(desktop.state.clock, 0);
+  }
+});
+
+test("a last Wink that never lets go does not hold the start for ever", async () => {
+  const desktop = desktopStart({ heldMs: Infinity });
+  assert.equal(await desktop.start(), true);
+  assert.equal(desktop.context.SERVER_PORT, 18799);
+  assert.equal(desktop.state.clock, 10_000);
+});
+
+test("a port the system refuses for another reason is not waited for", async () => {
+  assert.equal(await waitForPort({ port: 1, bind: async () => "EACCES", fetchImpl: () => assert.fail("asked its owner") }), false);
+});
+
+test("a real server of this user is waited for until its port is free", async (t) => {
+  let asked = 0;
+  const server = createServer((_req, res) => {
+    asked += 1;
+    res.writeHead(200, { "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ app: "openmausbot", pid: process.pid, static: true }));
+    if (asked === 3) server.close();
+  });
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  assert.equal(await waitForPort({ port: server.address().port }), true);
+  assert.equal(asked, 3);
 });

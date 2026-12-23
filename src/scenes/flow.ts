@@ -1,12 +1,15 @@
 // A one-pass shader scene on Neon Grid's motion rule: it rolls while Wink
 // works and glides to a still on reply. The shader gets uT, a clock that only
 // moves with the flow, and uFlow, how fast it moves now.
-import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 
 export type FlowSpec = {
   frag: string;
+  vertex?: string;
+  uniforms?: (gl: WebGLRenderingContext, program: WebGLProgram, api: SceneApi) => (seconds: number) => void;
+  density?: (width: number, height: number) => number;
   colors: Record<string, string>;
   /** Seconds after which every motion in the shader repeats; uT wraps there so it never loses float precision. */
   period: number;
@@ -24,28 +27,33 @@ const VERT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }
 const BASE = ["uSize", "uBuf", "uT", "uFlow", "uLaneX", "uLaneW", "uTex", "uTex2"];
 const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
-export function flowScene(spec: FlowSpec): SceneModule {
+export function flowScene(spec: FlowSpec): ChatSceneModule {
   // A swipe's peeked chat runs its own scene at the open chat's size: it reuses those plates instead of painting them again.
   let plates: { key: string; paper: HTMLCanvasElement | null; extra: ImageData | null } | null = null;
   let live = 0;
   function create(api: SceneApi) {
     const canvas = document.createElement("canvas");
     api.layer.append(canvas);
-    const main = api.layer.parentElement;
+    let main = api.layer.parentElement;
     let width = 0;
     let height = 0;
     let clock = 0;
+    const dial = api.layer.hasAttribute("data-dial-wave");
     let flow = 0;
     let flowTarget = 0;
     let settleAt = -1;
     let capAt = Infinity;
     let bloom = { x: 0, y: 0, age: -1 };
 
-    const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+    // Without a graphics card the processor would draw every frame, so the still picture stays.
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
     const U: Record<string, WebGLUniformLocation | null> = {};
     let ready = false;
+    let shown = "";
+    let uniforms: ((seconds: number) => void) | undefined;
     const initialize = () => {
       if (!gl) return;
+      shown = "";
       const shader = (type: number, src: string) => {
         const s = gl.createShader(type)!;
         gl.shaderSource(s, src);
@@ -53,7 +61,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
         return s;
       };
       const prog = gl.createProgram();
-      gl.attachShader(prog, shader(gl.VERTEX_SHADER, VERT));
+      gl.attachShader(prog, shader(gl.VERTEX_SHADER, spec.vertex ?? VERT));
       gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, spec.frag));
       gl.linkProgram(prog);
       if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
@@ -77,6 +85,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
           gl.uniform1i(U.uTex2, 1);
           gl.activeTexture(gl.TEXTURE0);
         }
+        uniforms = spec.uniforms?.(gl, prog, api);
         ready = true;
       } else gl.deleteProgram(prog);
       if (ready) {
@@ -102,22 +111,26 @@ export function flowScene(spec: FlowSpec): SceneModule {
       gl.uniform1f(U.uT, clock);
       gl.uniform1f(U.uFlow, flow);
       // The scene dims under the transcript so timestamps and actions stay readable over it.
-      const col = sceneColumn(main);
+      const col = U.uLaneX && main?.querySelector("[data-orbit-transcript] > div");
       const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
       gl.uniform1f(U.uLaneX, lane.cx);
       gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
       if (spec.bloom) gl.uniform3f(U.uBloom, bloom.x, bloom.y, bloom.age);
+      uniforms?.(clock);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
     // Layout size: a theme tile shrinks its layer with a transform.
     const resize = () => {
-      const dpr = spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1;
       width = Math.max(1, api.layer.clientWidth);
       height = Math.max(1, api.layer.clientHeight);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const dpr = spec.density?.(width, height) ?? (spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1);
       const key = `${width}x${height}@${dpr}`;
+      // The next chat is mostly the same size, so its pictures are on the graphics card already.
+      if (ready && key === shown) return render();
+      shown = key;
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
       let current = plates?.key === key ? plates : null;
       if (gl && ready && (spec.backdrop || spec.extra) && !current) {
         let paper: HTMLCanvasElement | null = null;
@@ -149,19 +162,22 @@ export function flowScene(spec: FlowSpec): SceneModule {
     };
     const restored = () => {
       initialize();
-      if (ready) resize();
+      if (ready) {
+        resize();
+        if (flowTarget || flow || bloom.age >= 0) api.wake();
+      }
     };
-    if (api.layer.hasAttribute("data-chat-scene")) {
+    if (api.layer.hasAttribute("data-chat-scene") || dial) {
       canvas.addEventListener("webglcontextlost", lost);
       canvas.addEventListener("webglcontextrestored", restored);
     }
-    const sizes = new ResizeObserver(resize);
-    sizes.observe(api.layer);
+    const sizes = gl && new ResizeObserver(resize);
+    sizes?.observe(api.layer);
 
     const roll = (settle: number) => {
       flowTarget = 1;
       settleAt = settle;
-      api.wake();
+      if (ready) api.wake();
     };
     // The part of the reply in view; a reply out of view or gone blooms from the foot of the chat.
     const bloomFrom = (at?: Element) => {
@@ -174,7 +190,8 @@ export function flowScene(spec: FlowSpec): SceneModule {
     live++;
     return {
       frame(t: number, dt: number) {
-        const k = dt / 1000;
+        if (!ready) return false;
+        const k = dial && !width ? 0 : dt / 1000;
         if ((settleAt >= 0 && t >= settleAt) || t >= capAt) {
           flowTarget = 0;
           settleAt = -1;
@@ -189,11 +206,12 @@ export function flowScene(spec: FlowSpec): SceneModule {
         return flowTarget > 0 || flow > 0 || bloom.age >= 0;
       },
       event(event) {
-        if (!ready) return;
+        if (!ready && !gl?.isContextLost()) return;
         if (event.name === "skin" || event.name === "motion") return render();
         if (api.reduced()) return;
         if (event.name === "loop") {
           capAt = Infinity;
+          if (dial) flow = 1;
           roll(-1);
         }
         // A send mid-turn must not end the turn's own roll.
@@ -207,17 +225,30 @@ export function flowScene(spec: FlowSpec): SceneModule {
           if (spec.bloom) bloom = bloomFrom(event.at);
         }
       },
+      leave: () => sizes?.disconnect(),
+      enter(working) {
+        if (!ready || gl?.isContextLost()) return false;
+        main = api.layer.parentElement;
+        main?.setAttribute("data-scene-painted", "");
+        flowTarget = 0;
+        settleAt = -1;
+        capAt = Infinity;
+        bloom.age = -1;
+        if (!working) flow = 0;
+        sizes?.observe(api.layer);
+        return true;
+      },
       dispose() {
         canvas.removeEventListener("webglcontextlost", lost);
         canvas.removeEventListener("webglcontextrestored", restored);
-        sizes.disconnect();
+        sizes?.disconnect();
         if (--live === 0) plates = null;
         gl?.getExtension("WEBGL_lose_context")?.loseContext();
         canvas.remove();
         main?.removeAttribute("data-scene-painted");
         api.layer.style.background = "";
       },
-    } satisfies ReturnType<SceneModule["create"]>;
+    } satisfies ReturnType<ChatSceneModule["create"]>;
   }
 
   // A turn can run for minutes, so it also rests while the window is in the background.

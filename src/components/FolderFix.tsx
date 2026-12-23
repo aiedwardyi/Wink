@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, FolderOpen } from "lucide-react";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { MOTION_FAST_MS } from "@/lib/motion";
 import { api, useStoreDispatch, type Bot, type Group } from "@/state/store";
@@ -88,7 +89,7 @@ export function FolderFix({ folder, botId, group, onRetry }: {
             </div>
             {onRetry && target && (
               editing ? <WorkingFolderField value={draft} onChange={setDraft} onSave={() => void submit()} disabled={busy || !draft.trim()} className="font-mono text-[12.5px]" /> : (
-                <button onClick={() => void choose()} disabled={busy || Boolean(saved)} className="mt-1.5 flex items-center gap-1.5 rounded-full border border-danger/30 px-2.5 py-1 text-[12.5px] hover:bg-danger/10 disabled:opacity-50">
+                <button onClick={() => void choose()} disabled={busy || Boolean(saved)} className={`${CARD_BUTTON} mt-1.5 flex items-center gap-1.5 border border-danger/30 px-2.5 py-1 text-[12.5px] hover:bg-danger/10 disabled:opacity-50`}>
                   <FolderOpen size={12} /> {t("chat.chooseFolder")}
                 </button>
               )

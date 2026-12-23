@@ -100,7 +100,7 @@ describe("automatic usage ranking", () => {
 });
 
 describe("resolveAutomaticSelection", () => {
-  it.each(["qwen", "claude-sonnet-5-5"])("follows the endpoint for %s even when another engine is ready", (model) => {
+  it.each(["qwen", "claude-sonnet-5-6"])("follows the endpoint for %s even when another engine is ready", (model) => {
     const current = { instanceId: "claude", model };
     const local = candidate("claude", { driverKind: "claudeAgent", authenticated: false, baseUrlLoopback: true });
     const other = candidate("codex", { driverKind: "codex", authenticated: true });
@@ -239,10 +239,10 @@ describe("resolveAutomaticSelection", () => {
     expect(resolveAutomaticSelection({ candidates: [retired] })).toBeNull();
   });
 
-  it("starts a fresh pick on Claude Opus 5.5 medium ahead of earlier engines", () => {
-    const claude = candidate("claude", { driverKind: "claudeAgent", defaultModel: "claude-sonnet-5-5", effortLevels: ["low", "medium", "high"] });
+  it("starts a fresh pick on Claude Opus 5.6 medium ahead of earlier engines", () => {
+    const claude = candidate("claude", { driverKind: "claudeAgent", defaultModel: "claude-sonnet-5-6", effortLevels: ["low", "medium", "high"] });
     expect(resolveAutomaticSelection({ candidates: [candidate("grok", { driverKind: "grokAgent" }), claude] }))
-      .toMatchObject({ instanceId: "claude", model: "claude-opus-5-5", effort: "medium" });
+      .toMatchObject({ instanceId: "claude", model: "claude-opus-5-6", effort: "medium" });
   });
 
   it("keeps a bot already on another engine and falls past exhausted Claude", () => {
@@ -262,7 +262,7 @@ describe("resolveAutomaticSelection", () => {
     expect(resolveAutomaticSelection({ candidates: [claude, { ...codex, rateLimits: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] }] }))
       .toMatchObject({ instanceId: "codex" });
     expect(resolveAutomaticSelection({ candidates: [claude] })).toMatchObject({ instanceId: "claude" });
-    expect(resolveAutomaticSelection({ candidates: [claude, codex], current: { mode: "automatic", instanceId: "claude", model: "claude-opus-5-5" } }))
+    expect(resolveAutomaticSelection({ candidates: [claude, codex], current: { mode: "automatic", instanceId: "claude", model: "claude-opus-5-6" } }))
       .toMatchObject({ instanceId: "claude" });
   });
 

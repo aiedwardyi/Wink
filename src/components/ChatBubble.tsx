@@ -1,16 +1,21 @@
+import { PlayButton } from "./PlayBar";
+import { readingFor } from "@/lib/tts/reading";
+import { botFace } from "./Avatar";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { MessageSurface } from "./MessageSurface";
 import { LinkedText } from "./LinkedText";
 import { ReplyQuote } from "./ReplyQuote";
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { FileAttachmentRows } from "./FileAttachmentRow";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { actionBounds, ReactionBar, ReactionChips } from "./Reactions";
+import { ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useThreadMessage } from "@/lib/message-pages";
 import { detectChatOptions } from "@/lib/chat-options";
@@ -36,45 +41,15 @@ export function userTextFolds(text: string): boolean {
   return text.length > USER_COLLAPSE_CHARS || text.split("\n").length > USER_COLLAPSE_LINES;
 }
 
-export function bubbleBodyClass(user: boolean, actions = true) {
-  return cn("relative w-fit max-w-[min(42rem,78%)]", actions && "pb-8", !user && "max-sm:max-w-full!");
-}
-
-export function bubbleContentClass(side: "user" | "bot" | "peer", webhook = false) {
-  return cn(
-    "w-fit max-w-full rounded-2xl text-[15px] leading-relaxed break-words text-ink",
-    webhook
-      ? "overflow-hidden border border-accent/25 bg-card shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
-      : ["px-4 py-2.5", side === "user" ? "bg-bubble-user" : "bg-card", side !== "bot" && "whitespace-pre-wrap"],
-  );
-}
-
-type CopyProps = {
-  onCopy?: () => Promise<boolean | "delegated">;
-  nativeCopied?: boolean;
-};
-
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
-export function CopyButton({ text, className, onCopy, nativeCopied }: CopyProps & { text: string; className?: string }) {
+export function CopyButton({ text, className }: { text: string; className?: string }) {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    let success = false;
     try {
-      if (onCopy) {
-        const result = await onCopy();
-        if (result === "delegated") return;
-        success = result;
-      } else {
-        await navigator.clipboard.writeText(text);
-        success = true;
-      }
+      await navigator.clipboard.writeText(text);
     } catch {
-      // A rejected write and a refused fallback share the same error.
-    }
-    if (!success) {
-      setCopied(false);
       dispatch?.({ type: "error", message: t("chat.copyFailed") });
       return;
     }
@@ -91,48 +66,8 @@ export function CopyButton({ text, className, onCopy, nativeCopied }: CopyProps 
         className,
       )}
     >
-      {copied || nativeCopied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+      {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
     </button>
-  );
-}
-
-type MessageActionsProps = CopyProps & {
-  threadId: string;
-  message: Message;
-  text: string;
-  user: boolean;
-  reactions?: boolean;
-  onEdit?: () => void;
-  onRegenerate?: () => void;
-  onReply?: () => void;
-};
-
-export function MessageActions({ threadId, message, text, user, reactions, onCopy, nativeCopied, onEdit, onRegenerate, onReply }: MessageActionsProps) {
-  const { t } = useI18n();
-  const button = "rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink";
-  return (
-    <div data-message-hover-actions className={cn(
-      "pointer-events-none absolute bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
-      user ? "right-0" : "left-0 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100",
-    )}>
-      {onEdit && (
-        <button onClick={onEdit} aria-label={t("chat.editMessage")} title={t("chat.editMessage")} className={button}>
-          <Pencil size={14} />
-        </button>
-      )}
-      {reactions && <ReactionBar threadId={threadId} message={message} />}
-      <CopyButton text={text} className="opacity-100" onCopy={onCopy} nativeCopied={nativeCopied} />
-      {onRegenerate && (
-        <button onClick={onRegenerate} aria-label={t("chat.regenerate")} title={t("chat.regenerate")} className={button}>
-          <RefreshCw size={14} />
-        </button>
-      )}
-      {onReply && (
-        <button type="button" onClick={onReply} aria-label={t("chat.replyToMessage")} title={t("chat.replyToMessage")} className={button}>
-          <MessageSquareReply size={14} />
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -211,14 +146,14 @@ function BubbleEditor({
       <div className="mt-2 flex items-center justify-end gap-2">
         <button
           onClick={onCancel}
-          className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
+          className={cn(CARD_BUTTON, "px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink")}
         >
           {t("createBot.cancel")}
         </button>
         <button
           onClick={submit}
           disabled={!draft.trim() && !tags.length}
-          className="rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40"
+          className={cn(CARD_BUTTON, "bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40")}
         >
           {t("composer.send")}
         </button>
@@ -249,7 +184,7 @@ export function TimestampLabel({ at, hidden = false }: { at: number; hidden?: bo
       return;
     }
     const place = () => {
-      const anchor = actionBounds(anchorRef.current);
+      const anchor = anchorRef.current?.getBoundingClientRect();
       const width = tipRef.current?.offsetWidth;
       const height = tipRef.current?.offsetHeight;
       if (!anchor || !width || !height) return;
@@ -263,7 +198,7 @@ export function TimestampLabel({ at, hidden = false }: { at: number; hidden?: bo
       );
     };
     place();
-    const transcript = anchorRef.current?.closest("[data-orbit-transcript], .messages-timeline-scroll");
+    const transcript = anchorRef.current?.closest("[data-orbit-transcript]");
     window.addEventListener("resize", place);
     transcript?.addEventListener("scroll", place);
     return () => {
@@ -316,7 +251,8 @@ function bubbleBot(bot: Bot) {
     botId: bot.id,
     threadId: bot.threadId,
     botName: bot.name,
-    botFolder: pinnedFolder === undefined ? bot.cwd : pinnedFolder,
+    picture: botFace(bot),
+    botFolder: (pinnedFolder === undefined ? bot.cwd : pinnedFolder) ?? bot.workspaceDir,
     busy: Boolean(bot.busy),
     hasMore: Boolean(bot.hasMore),
   };
@@ -351,6 +287,7 @@ const Bubble = memo(function Bubble({
   botId,
   threadId,
   botName,
+  picture,
   botFolder,
   busy,
   hasMore,
@@ -370,6 +307,7 @@ const Bubble = memo(function Bubble({
   dock,
   sendsNext = false,
   sendsAfterSync = false,
+  queuedModel,
   queuedActions,
   onStartEdit,
   onCancelEdit,
@@ -378,7 +316,8 @@ const Bubble = memo(function Bubble({
   replyTarget,
   onReply,
   onMessageMenu,
-}: ReturnType<typeof bubbleBot> & ReturnType<typeof versionProps> & {
+}: Omit<ReturnType<typeof bubbleBot>, "picture"> & ReturnType<typeof versionProps> & {
+  picture?: string;
   pinned: boolean;
   message: Message;
   /** the first user text after this message, for an options reply */
@@ -394,6 +333,7 @@ const Bubble = memo(function Bubble({
   dock?: ReplyDock;
   sendsNext?: boolean;
   sendsAfterSync?: boolean;
+  queuedModel?: string;
   queuedActions?: MessageMenuTarget["queued"];
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
@@ -408,6 +348,7 @@ const Bubble = memo(function Bubble({
   const quoted = useThreadMessage(threadId, hasMore ? message.replyToId : undefined, replyTarget);
   const members = useMemo(() => [{ id: botId, name: botName }], [botId, botName]);
   const user = message.role === "user";
+  const timing = sendsAfterSync ? t("chat.queuedSendsAfterSync") : sendsNext ? t("chat.queuedSendsNext") : undefined;
   const quick = !user && message.quick?.state === "answer";
   const [expanded, setExpanded] = useState(false);
   const dockShown = useDockFade(dock?.live ?? false) && Boolean(dock);
@@ -444,12 +385,14 @@ const Bubble = memo(function Bubble({
     if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
   };
 
+  const reading = readingFor(message, threadId, botName, picture, streaming || dock?.live);
   const menuTarget =
     message.kind === "text" && (!message.placeholder || user)
       ? {
         threadId,
         message,
         copyText: user ? visibleText : text,
+        reading,
         user: user && !message.from,
         pinned,
         canPin: !message.placeholder && ((user && !message.from) || (!streaming && !dock?.live)),
@@ -490,20 +433,44 @@ const Bubble = memo(function Bubble({
       <div
         data-orbit-message-body
         data-strip={hasReactions || dockShown ? "" : undefined}
-        className={bubbleBodyClass(user)}
+        className={cn("relative w-fit max-w-[min(42rem,78%)] pb-8", !user && "max-sm:max-w-full!")}
         style={dock?.wrap && !hasReactions ? { paddingBottom: "2.5rem" } : undefined}
       >
         {!user && <div className="orbit-message-speaker hidden">{botName}</div>}
         {user && (
-          <MessageActions threadId={threadId} message={message} user text={visibleText}
-            onEdit={message.kind === "text" && !webhookView && !busy && !message.placeholder ? () => onStartEdit(message.id) : undefined}
-            onReply={message.placeholder ? undefined : () => onReply(message)} />
+          <div
+            data-message-hover-actions
+            className="pointer-events-none absolute right-0 bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+          >
+            {/* editing rewinds the thread, so it waits for the turn to end -
+                same rule as the version switcher below */}
+            {message.kind === "text" && !webhookView && !busy && !message.placeholder && (
+              <button
+                onClick={() => onStartEdit(message.id)}
+                aria-label={t("chat.editMessage")}
+                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                title={t("chat.editMessage")}
+              >
+                <Pencil size={14} />
+              </button>
+            )}
+            <CopyButton text={visibleText} className="opacity-100" />
+            {!message.placeholder && (
+              <button
+                type="button"
+                onClick={() => onReply(message)}
+                aria-label={t("chat.replyToMessage")}
+                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                title={t("chat.replyToMessage")}
+              >
+                <MessageSquareReply size={14} />
+              </button>
+            )}
+
+          </div>
         )}
         {!choicesOnly && (
-        <div
-          data-orbit-message-content
-          className={bubbleContentClass(user ? "user" : "bot", user && Boolean(webhookView))}
-        >
+        <MessageSurface user={user} webhook={Boolean(webhookView && !webhookView.pull)}>
           {quoted && (
             <div className="mb-2">
               <ReplyQuote
@@ -516,7 +483,16 @@ const Bubble = memo(function Bubble({
               />
             </div>
           )}
-          {user && webhookView ? (
+          {user && webhookView?.pull ? (
+            <>
+              <div>{webhookView.task}</div>
+              <a href={webhookView.pull.url} target="_blank" rel="noopener noreferrer" className={cn("mt-[7px] flex min-w-0 cursor-default items-center gap-2 whitespace-nowrap border border-ink/14 px-2.5 py-1.5 text-[13px] leading-5 text-ink no-underline", CARD_BUTTON)}>
+                <GitPullRequest size={14} className="flex-none text-ink-secondary" aria-hidden />
+                <span className="min-w-0 truncate">{webhookView.pull.title}</span>
+                <small className="ml-auto flex-none text-[12.5px] text-ink-secondary">#{webhookView.pull.number}</small>
+              </a>
+            </>
+          ) : user && webhookView ? (
             <div className="min-w-[300px] max-w-[520px]">
               <div className="flex items-center gap-2 border-b border-accent/15 bg-accent/[0.055] px-4 py-2.5 text-[11.5px] font-medium text-accent">
                 <Webhook size={13} />
@@ -554,13 +530,42 @@ const Bubble = memo(function Bubble({
               {message.stopped && <div className="mt-1 text-[11px] text-ink-secondary/70">{t("chat.stoppedReply")}</div>}
             </MessageBoundary>
           ) : null}
-        </div>
+        </MessageSurface>
         )}
         {dock && dockShown && <DockedPresence {...dock} className="absolute bottom-0 left-0 min-h-[26px]" />}
         {!user && !streaming && !dock?.live && (
-          <MessageActions threadId={threadId} message={message} user={false} text={text} reactions={message.kind === "text"}
-            onRegenerate={isLastBotText && !busy ? onRegenerate : undefined}
-            onReply={quick ? undefined : () => onReply(message)} />
+          <div
+            data-message-hover-actions
+            // left, not right: the row is wider than a short bot bubble, and
+            // the wrapper is w-fit, so right-0 would grow it off the left edge
+            className="pointer-events-none absolute bottom-0 left-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100"
+          >
+            {message.kind === "text" && <ReactionBar threadId={threadId} message={message} />}
+            <CopyButton text={text} className="opacity-100" />
+            <PlayButton item={reading} />
+            {isLastBotText && !busy && onRegenerate && (
+              <button
+                onClick={onRegenerate}
+                aria-label={t("chat.regenerate")}
+                title={t("chat.regenerate")}
+                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+              >
+                <RefreshCw size={14} />
+              </button>
+            )}
+            {!quick && (
+              <button
+                type="button"
+                onClick={() => onReply(message)}
+                aria-label={t("chat.replyToMessage")}
+                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                title={t("chat.replyToMessage")}
+              >
+                <MessageSquareReply size={14} />
+              </button>
+            )}
+
+          </div>
         )}
         {!message.placeholder && (
           <ReactionChips
@@ -581,10 +586,10 @@ const Bubble = memo(function Bubble({
         />
       )}
       <TimestampLabel at={message.at} hidden={streaming} />
-      {(sendsNext || sendsAfterSync) && (
+      {(timing || queuedModel) && (
         <div className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-ink-secondary/70">
-          <Clock size={11} aria-hidden="true" />
-          <span>{sendsAfterSync ? t("chat.queuedSendsAfterSync") : t("chat.queuedSendsNext")}</span>
+          {timing && <Clock size={11} aria-hidden="true" />}
+          <span>{queuedModel && timing ? t("chat.queuedModel", { model: queuedModel, timing }) : queuedModel ?? timing}</span>
         </div>
       )}
       {!message.placeholder && versionCount > 1 && (

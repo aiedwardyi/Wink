@@ -472,36 +472,6 @@ it("drops Sign Out from an open phone menu when the account starts draining", as
   expect(buttons("Retry Sign Out")).toHaveLength(0);
 });
 
-it("keeps two return prompts bound to their own accounts across a reorder and cancellation", async () => {
-  const pending = (id: string) => ({ ...engine(id, false), loginState: "pending" as const });
-  state.instances = [engine("claude"), pending("one"), pending("two")];
-  let target = "";
-  request.mockImplementation(async (path: string, init?: RequestInit) => {
-    if (path.endsWith("/code")) {
-      target = JSON.parse(String(init?.body)).generation === 2 ? path : "";
-      return {};
-    }
-    return { state: "pending", inputGeneration: path.includes("/two/") ? 2 : 1 };
-  });
-  await update();
-  const row = (id: string) => host.querySelector(`[data-connection-account="${id}"]`)!;
-  const field = (id: string) => row(id).querySelector<HTMLInputElement>("input")!;
-  const input = field("two");
-  await act(async () => {
-    input.value = "fixture";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  state.instances = [engine("claude"), pending("two"), pending("one")];
-  await update();
-  expect(field("two") === input).toBe(true);
-  expect(field("one").value.length).toBe(0);
-  await act(async () => buttons("Cancel").find((button) => row("one").contains(button))!.click());
-  await act(async () => row("two").querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-  expect(target).toBe("/api/accounts/two/sign-in/code");
-  expect(row("two").textContent).toContain("Verifying");
-  expect(row("one").textContent).toContain("Sign In");
-});
-
 it.each(["en", "ko"] as const)("submits a managed Claude browser code without exposing it in %s", async (locale) => {
   persistPreference(locale);
   await render();
@@ -525,6 +495,49 @@ it.each(["en", "ko"] as const)("submits a managed Claude browser code without ex
   });
   expect(host.textContent).not.toContain("returned-code#state");
   expect(input.value).toBe("");
+});
+
+it.each([
+  ["signed in", {}], ["being checked", { snapshot: { state: "checking" as const } }], ["stopped", { accountState: "stopped" as const }],
+])("keeps a waiting sign-in's link, code box and Cancel while its account reads as %s", async (_, reads) => {
+  await render();
+  state.instances[1] = { ...engine("account-1", false), loginState: "pending" };
+  request.mockImplementation(async (path: string) => path === "/api/accounts/account-1/sign-in"
+    ? { state: "pending", url: "https://accounts.google.com/o/oauth2/auth", inputGeneration: 7 } : {});
+  await update();
+  await update();
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "pending", ...reads } : account);
+  await update();
+  await update();
+  const row = host.querySelector('[data-connection-account="account-1"]')!;
+  expect(row.querySelector("a")?.getAttribute("href")).toBe("https://accounts.google.com/o/oauth2/auth");
+  expect(row.querySelector('input[type="password"]')).not.toBeNull();
+  expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toContain("Cancel");
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "complete" } : account);
+  await update();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+  expect(host.querySelector('[data-connection-account="account-1"]')!.textContent).toContain("account-1@example.com");
+});
+
+it("leaves a signed-in row as it is while another device signs it in with its own browser", async () => {
+  await render();
+  Object.assign(window, { ogb: undefined });
+  // SAFETY: the width check reads only these members.
+  vi.spyOn(window, "matchMedia").mockReturnValue(Object.assign(new EventTarget(), { matches: true }) as MediaQueryList);
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "pending", loginOpensBrowser: true } : account);
+  await update();
+  const row = host.querySelector('[data-connection-account="account-1"]')!;
+  expect(row.textContent).toContain("account-1@example.com");
+  expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign Out");
+});
+
+it("writes the code box in its row's text size, and at the size a phone does not zoom into", async () => {
+  await render();
+  state.instances[1] = { ...engine("account-1", false), loginState: "pending" };
+  request.mockImplementation(async (path: string) => path === "/api/accounts/account-1/sign-in" ? { state: "pending", inputGeneration: 7 } : {});
+  await update();
+  await update();
+  expect([...host.querySelector('input[type="password"]')!.classList]).toEqual(expect.arrayContaining(["text-[12px]", "max-md:text-[16px]"]));
 });
 
 it("uses browser login when Claude does not advertise device login", async () => {

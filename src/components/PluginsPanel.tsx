@@ -8,7 +8,9 @@ import { api, useStoreDispatch } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { TabScroll } from "./TabScroll";
 import { readCachedInventory, writeCachedInventory } from "@/lib/connected-apps-cache";
+import { serverWords } from "@/lib/server-error-text";
 
 interface ToolkitCard {
   slug: string;
@@ -443,7 +445,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
       await openConnectUrl(url);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (requiresAccountAlias(message)) {
+      if (requiresAccountAlias(serverWords(e))) {
         // Recover gracefully if an existing account was discovered after the
         // button rendered. Show the label field and refresh only this app.
         setAliasSlug(slug);
@@ -595,7 +597,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
         )}
         {error && <div role="alert" className="mx-6 mt-2 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger sm:mx-8">{error}</div>}
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7 pt-5 sm:px-8">
+        <TabScroll tab={tab} className="px-6 pb-7 pt-5 sm:px-8">
           {cards === null ? (
             <div className="flex items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary">
               <Loader2 size={14} className="animate-spin" /> Loading catalog…
@@ -745,7 +747,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
               )}
             </div>
           )}
-        </div>
+        </TabScroll>
       </div>
       {disconnecting && (
         <ConfirmDialog

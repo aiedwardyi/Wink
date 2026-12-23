@@ -8,6 +8,7 @@
 import type { ModelDestinations } from "../shared/local-models.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
+import type { voiceTurn, VoiceTurn } from "./voice-answer.ts";
 
 type DriverKind = string;
 export type InstanceId = string;
@@ -67,6 +68,7 @@ export type InstanceConfigMap = Record<InstanceId, InstanceConfig>;
 // native protocol message when a consumer needs to see behind the
 // normalization.
 interface RuntimeEventBase {
+  [voiceTurn]?: VoiceTurn;
   eventId: string;
   provider: DriverKind;
   providerInstanceId?: InstanceId;
@@ -84,7 +86,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "session.exited"; reason?: string }
     | { type: "turn.started" }
     | { type: "turn.notice"; notice: "codex-astra-update" | "codex-astra-fallback" }
-    | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" }
+    | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" | "system" }
     | {
         type: "turn.retrying";
         /** 1-based: the retry about to be launched (1 = first relaunch). */
@@ -132,9 +134,15 @@ export type RuntimeEvent = RuntimeEventBase &
         writes?: string[];
       }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[] }
-    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer" }
-    | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string; replace?: boolean }
+    | {
+        type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[]; errorCode?: string;
+        /** a test, build, lint or typecheck run and its exit code, from engines that report one (drivers/shell-exit.ts): its short scrubbed name, a key for the whole command */
+        shell?: { command: string; key: string; exitCode: number };
+        /** the link of the pull request this call opened */
+        pr?: string;
+      }
+    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
+    | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {
         type: "request.opened";
         requestType: "permission" | "question";
@@ -144,6 +152,8 @@ export type RuntimeEvent = RuntimeEventBase &
         inputDigest?: string;
         choices?: string[];
         approvalScope?: "local-computer";
+        /** the whole text `summary` was cut from; absent when nothing was cut */
+        full?: string;
         /** the whole tool call the guard judges; `summary` is cut for display */
         action?: string;
         /** why a tool call carries no `action` */
@@ -152,6 +162,8 @@ export type RuntimeEvent = RuntimeEventBase &
         background?: boolean;
         /** asked by an Auto turn nobody started, or by work such a turn left running */
         unattended?: boolean;
+        /** asked by a webhook run or by background work it left running */
+        webhook?: boolean;
       }
     | {
         type: "request.resolved";
@@ -175,9 +187,11 @@ export type RuntimeEvent = RuntimeEventBase &
     // `usageLimit` marks the expected one: the account spent its
     // subscription window. `resetsAt` is epoch ms, null when unreported.
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
-    // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
+    // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude and Codex only).
+    // `planSpent` marks a plan the provider itself reports as used up (Grok, Gemini and Muse only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string }
+    // `keyModelUnavailable` marks a model Google answered free-tier limit: 0 for on a Gemini API key.
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; keyModelUnavailable?: string; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -208,8 +222,12 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // the first turn (the agentcal per-turn-process model) with resumeCursor
 // carrying the provider-native continuation (e.g. a claude session id).
 export interface SendTurnInput {
+  [voiceTurn]?: VoiceTurn;
   /** Check a claimed continuation again after the Codex handshake, before sending history. */
   canContinue?: () => boolean;
+  expectedIdentity?: string;
+  exactModel?: string;
+  onPromptSent?: () => void;
   trace?: TurnTrace;
   threadId: ThreadId;
   text: string;
@@ -236,11 +254,11 @@ export interface SendTurnInput {
   approval?: "ask" | "auto";
   /** No file edits or shell, whatever the approval mode. Only for drivers with capabilities.readOnlyTurns. */
   readOnly?: true;
-  /** A read-only turn on the owner's own words (a room side lane): Claude still attaches the files its @paths name. */
-  ownerText?: true;
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
+  /** The turn carries a webhook's outside text, so background work it starts does too. */
+  webhook?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     /** A local stdio bridge owns the remote Composio transport. Keeping the
@@ -354,17 +372,15 @@ export interface ProviderAdapter {
     effortLevels?: readonly EffortLevel[];
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
-     * "steer"). The composer stays open during a turn on such an engine;
-     * others keep the queue-one-and-wait behaviour. Same rule as the other
-     * flags: never show a control the driver cannot honour. */
+     * "steer"). */
     queueing?: boolean;
+    /** Private Send now interrupts the step and drains the queued input. */
+    interruptOnSend?: boolean;
     /** True when `steer` calls its `consumed` callback, so the caller can
      * tell a message the model took in from one a Stop or failure dropped. */
     steerConsumed?: boolean;
     /** True when the driver honours SendTurnInput.readOnly. */
     readOnlyTurns?: boolean;
-    /** True when a busy bot can answer a room on a second, read-only lane beside its 1:1. */
-    laneTurns?: boolean;
     /** True only when local MCP calls can reach the human approval channel.
      * Full-auto/bypass provider instances must leave this false. */
     localComputerMcp?: boolean;
@@ -376,7 +392,7 @@ export interface ProviderAdapter {
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
   /** What this turn may do, from the same values the driver sets its flags with; the prompt states it. Only the box agent omits it (its box never asks); turn-access.test scans the rest. */
   access?(turn: import("./drivers/turn-access.ts").AccessTurn): import("./drivers/turn-access.ts").TurnAccess;
-  interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void>;
+  interruptTurn(threadId: ThreadId, turnId?: TurnId, reason?: "sendNow"): Promise<void>;
   /** End this running turn as a clean finish, through the driver's own
    * interrupt. Absent = the turn runs on to its natural end. */
   endTurn?(threadId: ThreadId, turnId: TurnId): Promise<void>;
@@ -414,6 +430,8 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
+  /** True while a background task started by a webhook turn is still live on this thread. */
+  hasWebhookBackgroundWork?(threadId: ThreadId): boolean;
   /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
   endSession?(threadId: ThreadId): Promise<void>;
   stopAll(): Promise<void>;
@@ -429,6 +447,7 @@ export interface ProviderSnapshot {
   cliMissing?: boolean;
   authenticated?: boolean;
   authChecked?: boolean;
+  retainedSignIn?: boolean;
   /** Email or account name of the sign-in, read from the CLI's own status or auth file. */
   account?: string;
   accountIdentity?: string;
@@ -485,6 +504,7 @@ export interface ModelCatalog extends ModelDestinations {
 export interface DriverCreateInput<Config> {
   account?: import("./account-policy.ts").AccountContext;
   deferAccountAuth?: boolean;
+  deferCatalog?: Promise<void>;
   instanceId: InstanceId;
   /** registry.incarnation(instanceId) for this instance; Captured.incarnation must equal it. Absent outside the registry (tests): the driver mints its own. */
   incarnation?: string;
@@ -543,11 +563,14 @@ export interface ProviderInstance {
   signOutWithoutCli?(failure: import("./engine-login.ts").LoginCapture["error"]): Promise<boolean>;
   /** A sign-in is starting. Resolves when it can proceed, with a callback for its outcome. */
   signingIn?(): Promise<(succeeded: boolean) => void>;
+  /** Fresh subscription login proof for a wait, bounded by the existing auth check. */
+  subscriptionIdentity?(): Promise<string | undefined>;
+  canRecoverSignOut?(): boolean;
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
-  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated" | "reason">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;
+  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;
   /** A focus refresh may wait on this login's verification without starting a new check. */
-  joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account" | "reason">>;
+  joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account">>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
   /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
@@ -558,8 +581,11 @@ export interface ProviderInstance {
    * `refresh` = a page refocus: re-check sign-in, never start WSL. */
   snapshot(opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot>;
   /** Cheap one-shot text call (upstream TextGeneration) — titles, summaries. */
-  /** `ephemeral` asks the CLI not to keep a session transcript, `lean` to skip the owner's customizations, where it can. */
-  generateText?(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; ephemeral?: boolean; lean?: boolean; model?: string; fallbackModel?: string; onUsage?: UsageObserver }): Promise<string>;
+  /** `ephemeral` asks the CLI not to keep a session transcript, `lean` to skip the owner's customizations, where it can.
+   * `system` replaces the CLI's own long instructions, where it can. */
+  generateText?(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; ephemeral?: boolean; lean?: boolean; model?: string; fallbackModel?: string; system?: string; onUsage?: UsageObserver }): Promise<string>;
+  /** Runs the engine's CLI for work nobody pressed: throws while the sign-in that made such a run wait for one is unchanged. */
+  unattended?<T>(run: () => Promise<T>): Promise<T>;
   /** the model and default deadline generateText runs on, for telemetry */
   readonly textModel?: string;
   readonly textTimeoutMs?: number;
@@ -607,6 +633,6 @@ let eventCounter = 0;
 // Usage reads cliMissing as Not Installed, so every driver builds this one snapshot.
 export const cliNotFound = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` CLI not found`, cliMissing: true });
 // An installed CLI that is slow or failing; only cliNotFound means Install.
-export const cliNotAnswering = (cli: string, reason = `\`${cli}\` did not answer --version`): ProviderSnapshot => ({ state: "unavailable", reason, cliMissing: false });
+export const cliNotAnswering = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
 export const newEventId = () => `ev-${Date.now().toString(36)}-${(eventCounter++).toString(36)}`;
 export const newId = () => crypto.randomUUID();

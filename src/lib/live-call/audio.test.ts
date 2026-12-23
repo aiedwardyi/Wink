@@ -19,7 +19,7 @@ function gainTo(node: Node, to: Port): number | undefined {
 }
 
 function setup() {
-  const micTrack = { stop: vi.fn(), readyState: "live", muted: false };
+  const micTrack = { stop: vi.fn(), readyState: "live", muted: false, onended: () => {} };
   const voiceTrack = { stop: vi.fn() };
   const stream = { getTracks: () => [micTrack], getAudioTracks: () => [micTrack] };
   const destination = { stream: { getTracks: () => [voiceTrack] }, disconnect: vi.fn() };
@@ -142,6 +142,32 @@ describe("CallAudio", () => {
     expect(micTrack.stop).toHaveBeenCalled();
     expect(ctx.audioWorklet.addModule).not.toHaveBeenCalled();
     expect(output.play).not.toHaveBeenCalled();
+  });
+
+  it("reports loss of the current mic only, including a reopened one", async () => {
+    const { audio, micTrack, getUserMedia } = setup();
+    audio.onMicEnded = vi.fn();
+    await audio.capture(() => {});
+    micTrack.muted = true;
+    const next = { stop: vi.fn(), onended: () => {} };
+    getUserMedia.mockResolvedValueOnce({ getTracks: () => [next], getAudioTracks: () => [next] });
+    await audio.heal();
+    micTrack.onended();
+    expect(audio.onMicEnded).not.toHaveBeenCalled();
+    next.onended();
+    audio.close();
+    next.onended();
+    expect(audio.onMicEnded).toHaveBeenCalledOnce();
+  });
+
+  it("stops a handed-off mic when the next session never mounts", async () => {
+    const { audio, micTrack, ctx } = setup();
+    await audio.capture(() => {});
+    audio.handOver();
+    audio.revoke();
+    audio.close();
+    expect(micTrack.stop).toHaveBeenCalledOnce();
+    expect(ctx.close).toHaveBeenCalledOnce();
   });
 
   it("turns the mic off with the call kept, and opens it again on one worklet", async () => {

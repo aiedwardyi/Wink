@@ -1,27 +1,38 @@
-import { Check, ChevronDown, ChevronRight, ChevronUp, Import, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, Copy, Import, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { aboutYouNote, UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
-import { trackFeature } from "@/lib/usage-stats";
+import { ServerError } from "@/lib/server-error-text";
+import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch } from "@/state/store";
-import { ImportPromptBox, SkippedLines } from "./AboutYouCard";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { StepMark } from "./DeviceSetupParts";
 import { Fold } from "./Fold";
 import { ImportProviderButtons } from "./ImportProviderButtons";
+import { LocalNotesRow, type LocalNotesSaved } from "./LocalNotesRow";
 import { SegmentedRow } from "./Segmented";
-import { LocalNotesRow } from "./LocalNotesRow";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
 type Scope = "all" | "bot";
-type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[] };
-type Saved = (Added | { local: string }) & { scope: Scope; id: number };
-type Draft = { text: string; scope: Scope };
-// The chat page can reload independently. Keep unfinished imports in this window only.
-const drafts = new Map<string, Draft>();
+type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[]; sources?: LocalNotesSaved["sources"] };
+type Saved = Added & { scope: Scope; id: number };
+
+export type ImportDraft = { text: string; pending: Promise<unknown> | null };
+/** Settings shows the same card, always open and only for every bot; it owns the draft, so closing Settings keeps it. */
+type ImportSettings = {
+  draft: ImportDraft;
+  setDraft: (change: Partial<ImportDraft>) => void;
+  onSaved: (saved: LocalNotesSaved) => void;
+  reload: () => void;
+  view: (source: string) => void;
+  sources: LocalNotesSaved["sources"] | null;
+};
+type ImportMemoryProps =
+  | { botId: string; onClose: () => void; settings?: never }
+  | { botId?: never; onClose?: never; settings: ImportSettings };
 
 // phone hit areas reach 40 px; the look at rest stays the mock's
 const LINK = "relative text-accent-text hover:underline focus-visible:underline focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-y-2.5 [@media(pointer:coarse)]:after:inset-x-0";
@@ -38,9 +49,9 @@ let dismissals = 0;
 
 export type ImportOffer = { offer: boolean | null; close: () => void };
 
-/** Keep an unfinished draft accessible even after a separate import fills memory. */
+/** A chat with nothing in it yet offers the import while Import Memory is empty, this bot holds no import of its own and it was never dismissed; null until known. */
 export function useImportOffer(botId: string, fresh: boolean): ImportOffer {
-  const [offer, setOffer] = useState(() => drafts.has(botId) || (offered && !ownImport.has(botId)));
+  const [offer, setOffer] = useState(offered && !ownImport.has(botId));
   useEffect(() => {
     if (!fresh) return;
     let gone = false;
@@ -49,15 +60,19 @@ export function useImportOffer(botId: string, fresh: boolean): ImportOffer {
       if (dismissals !== asked) return;
       offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
       if (body?.imported === true) ownImport.add(botId);
-      if (!gone) setOffer(drafts.has(botId) || (offered && !ownImport.has(botId)));
+      if (!gone) setOffer(offered && !ownImport.has(botId));
     }).catch(() => {
-      if (!gone) setOffer(drafts.has(botId));
+      if (!gone) setOffer(false);
     });
     return () => {
       gone = true;
     };
   }, [botId, fresh]);
   return { offer: fresh ? offer : false, close: () => setOffer(false) };
+}
+
+function ImportBody({ open, children }: { open?: boolean; children: ReactNode }) {
+  return open === undefined ? children : <Fold open={open}>{children}</Fold>;
 }
 
 function Step({ step, title, children }: { step: number; title: string; children: ReactNode }) {
@@ -72,39 +87,129 @@ function Step({ step, title, children }: { step: number; title: string; children
   );
 }
 
-/** Before a chat's first message: bring what another AI knows about the user, for every bot or only this one. */
-export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: () => void }) {
+/** The import prompt with its copy button. */
+function ImportPromptBox() {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+  }, []);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(t("aboutYou.prompt"));
+      setCopied(true);
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      /* clipboard permission can be denied; leave the button unchanged */
+    }
+  };
+
+  return (
+    <div className="flex items-start gap-1 rounded-lg border border-hairline/40 bg-raised p-1.5">
+      {/* the whole prompt shows, with no cap and no scrollbar (owner's pick); a height cap clips or scrolls it */}
+      <div tabIndex={0} className="min-w-0 flex-1 whitespace-pre-wrap py-0.5 pl-1.5 text-[13px] leading-relaxed text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+        {t("aboutYou.prompt")}
+      </div>
+      <button
+        onClick={() => void copy()}
+        aria-label={copied ? t("aboutYou.copied") : t("aboutYou.copy")}
+        className="relative shrink-0 rounded p-1.5 text-ink-secondary hover:bg-raised-hover hover:text-ink [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-[7px] [@media(pointer:coarse)]:after:content-['']"
+      >
+        {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+      </button>
+    </div>
+  );
+}
+
+/** Lines of a paste that looked like passwords, left out of memory. They live only in this component:
+ * Keep saves one as written, to wherever the paste went, and it leaves the list; leaving keeps the rest out. */
+function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (line: string) => Promise<void>; className?: string }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [kept, setKept] = useState<ReadonlySet<number>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const save = async (at: number) => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await keep(lines[at]!);
+      setKept((before) => new Set(before).add(at));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // a kept line is in memory now, so it no longer counts as skipped
+  const left = lines.flatMap((line, at) => (kept.has(at) ? [] : [{ line, at }]));
+  if (!left.length) return null;
+
+  return (
+    <div data-import-skipped className={className}>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-fit items-center gap-1.5 text-left text-[12.5px] leading-5 text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none">
+        {open ? <ChevronDown size={14} aria-hidden className="shrink-0" /> : <ChevronRight size={14} aria-hidden className="shrink-0" />}
+        {left.length === 1 ? t("importCard.skippedOne") : t("importCard.skipped", { count: left.length })}
+      </button>
+      <Fold open={open}>
+        <ul className="mt-1.5 flex flex-col gap-1.5">
+          {left.map(({ line, at }) => (
+            <li key={at} className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-[13px] leading-5 text-ink [overflow-wrap:anywhere]">{line}</span>
+              <button type="button" onClick={() => void save(at)} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+                {t("importCard.keep")}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {failed && <div role="status" className="mt-1.5 text-[12.5px] text-ink">{t("aboutYou.failed")}</div>}
+      </Fold>
+    </div>
+  );
+}
+
+/** Settings > About You: what the user's other AI knew about them, read by every bot. */
+
+/** Bring what another AI knows about the user: before a chat's first message, for every bot or only this one, and in Settings, for every bot. */
+export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState(false);
-  const [draft, setDraft] = useState<Draft>(() => drafts.get(botId) ?? { text: "", scope: "all" });
-  const { text, scope } = draft;
-  const [localSaved, setLocalSaved] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [chatDraft, setChatDraft] = useState<ImportDraft>({ text: "", pending: null });
+  const [scope, setScope] = useState<Scope>("all");
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState<Saved | null>(null);
   const saves = useRef(0);
-
-  const updateDraft = (next: Draft) => {
-    if (next.text) drafts.set(botId, next);
-    else drafts.delete(botId);
-    setDraft(next);
-  };
+  const { text, pending } = settings?.draft ?? chatDraft;
+  const busy = pending !== null;
+  const setDraft = (change: Partial<ImportDraft>) => (settings ? settings.setDraft(change) : setChatDraft((before) => ({ ...before, ...change })));
+  const setText = (value: string) => setDraft({ text: value });
+  // a slow clipboard read never lands on a Settings draft that was edited, sent or left in the meantime
+  const reads = useRef(0);
+  useLayoutEffect(() => () => {
+    reads.current++;
+  }, [settings?.draft]);
 
   const dismiss = () => {
-    drafts.delete(botId);
     offered = false;
     dismissals++;
-    onClose();
+    onClose?.();
     void api("/api/about-you/decline", { method: "POST" }).catch(() => {});
   };
 
   const paste = async () => {
+    const read = ++reads.current;
     try {
-      const before = drafts.get(botId);
       const clip = await navigator.clipboard.readText();
-      if (clip && drafts.get(botId) === before) updateDraft({ text: clip, scope });
+      if (clip && (!settings || read === reads.current)) setText(clip);
     } catch {
       /* clipboard read can be denied; the box still takes a paste */
     }
@@ -112,66 +217,88 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
 
   const route = (to: Scope) => (to === "all" ? "/api/about-you" : `/api/bots/${botId}/memory/import`);
 
+  // the card stays gone once a paste put something in memory; flagged lines alone wait for Keep
+  const imported = (body: Added, to: Scope) => {
+    if (body.sources) settings?.onSaved({ sources: body.sources, note: null });
+    if (!body.added) return;
+    if (to === "all") offered = false;
+    else if (botId) ownImport.add(botId);
+  };
+
   const add = async () => {
     if (busy || !text.trim()) return;
-    if (isImportPrompt(text.trim())) return setNote(t("importCard.pasteReply"));
-    setBusy(true);
+    const result = trackButton("import-memory-add", scope === "all" ? "all" : botId);
+    if (isImportPrompt(text.trim())) {
+      result("error");
+      return setNote(t("importCard.pasteReply"));
+    }
+    const adding: Promise<Added> = api(route(scope), { method: "POST", body: JSON.stringify({ text }) });
+    setDraft({ pending: adding });
     setNote("");
     try {
-      const body: Added = await api(route(scope), { method: "POST", body: JSON.stringify({ text }) });
+      const body = await adding;
+      result(body.added ? "ok" : "error");
       trackFeature("memory.import");
+      imported(body, scope);
       // lines held back for Keep still open the saved box, where the user can bring them in
       if (!body.added && !body.flagged?.length) setNote(aboutYouNote(body, t));
       else {
-        // the card stays gone once this paste put something in memory; flagged lines alone wait for Keep
-        if (body.added) {
-          if (scope === "all") offered = false;
-          else ownImport.add(botId);
-        }
         setSaved({ ...body, scope, id: ++saves.current });
-        // A replacement card may already hold a newer draft for the same bot.
-        if (drafts.get(botId) === draft) updateDraft({ text: "", scope });
+        setText("");
         setPrompt(false);
       }
     } catch (error) {
-      setNote((error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"));
+      result("error");
+      const status = error instanceof ServerError ? error.status : undefined;
+      if (settings && status === undefined) {
+        // no answer from Wink: the save may have landed, so the list is read again instead of claiming nothing changed
+        setNote(t("aboutYou.unconfirmed"));
+        settings.reload();
+      } else setNote(status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"));
     } finally {
-      setBusy(false);
+      setDraft({ pending: null });
     }
   };
 
   // a kept line goes to the scope the paste went to, under the same source
   const keep = async (line: string) => {
-    if (!saved || "local" in saved) return;
+    if (!saved) return;
     const body: Added = await api(route(saved.scope), { method: "POST", body: JSON.stringify({ keep: [line], source: saved.source }) });
-    if (body.added) {
-      if (saved.scope === "all") offered = false;
-      else ownImport.add(botId);
-    }
+    imported(body, saved.scope);
     // only the box this Keep started from counts it: another import may be on screen by now
-    setSaved((before) => (before?.id === saved.id && "added" in before ? { ...before, added: before.added + body.added } : before));
+    setSaved((before) => (before?.id === saved.id ? { ...before, added: before.added + body.added } : before));
   };
 
+  // removed from the list below, so the box no longer says it was added
+  if (saved?.added && settings?.sources && !settings.sources.some(({ source }) => source === saved.source)) setSaved(null);
+
   if (saved) {
-    const result = "local" in saved ? undefined : saved;
-    const source = !result || result.source === UNNAMED_SOURCE ? t("importCard.anotherAi") : result.source;
-    const summary = "local" in saved ? saved.local : saved.added === 1
-      ? t("importCard.addedOne", { source }) : t("importCard.added", { count: saved.added, source });
+    // Settings never calls a paste of only held-back lines a success
+    const added = !settings || saved.added > 0;
+    const view = () => {
+      if (settings) settings.view(saved.source);
+      else dispatch(saved.scope === "all" ? { type: "toggleAppSettings", open: true, section: "about-you" } : { type: "toggleSettings", open: true, memory: { line: "" } });
+    };
+    const source = saved.source === UNNAMED_SOURCE ? t("importCard.anotherAi") : saved.source;
     return (
-      <section data-import-saved role="status" className="w-full max-w-[560px] rounded-xl border border-success/30 bg-success/10 py-3 pl-[18px] pr-2 text-ink">
+      <section data-import-saved={added || undefined} role={settings ? undefined : "status"} className={cn("w-full rounded-xl border py-3 pl-[18px] pr-2 text-ink", settings ? "shrink-0" : "max-w-[560px]", added ? "border-success/30 bg-success/10" : "border-hairline bg-card")}>
         <div className="flex items-start gap-3">
-          <Check size={16} aria-hidden className="mt-0.5 shrink-0 text-success" />
+          {added && <Check size={16} aria-hidden className="mt-0.5 shrink-0 text-success" />}
           <div className="min-w-0 flex-1 break-keep">
-            <div className="text-[13.5px] leading-5">
-              <span className="font-semibold">{summary}</span>
-              <span className="text-ink-secondary"> · {saved.scope === "all" ? t("importCard.allBots") : t("importCard.savedThisBot")}</span>
+            <div role={settings ? "status" : undefined} className="text-[13.5px] leading-5">
+              {added ? (
+                <>
+                  <span className="font-semibold">{saved.added === 1 ? t("importCard.addedOne", { source }) : t("importCard.added", { count: saved.added, source })}</span>
+                  <span className="text-ink-secondary"> · {saved.scope === "all" ? t("importCard.allBots") : t("importCard.savedThisBot")}</span>
+                </>
+              ) : t(saved.found ? "aboutYou.nothingNew" : "aboutYou.noFacts")}
             </div>
-            {result && result.hidden > 0 && <div className="mt-0.5 text-[12.5px] text-ink-secondary">{t("aboutYou.hidden", { count: result.hidden })}</div>}
-            {!!result?.flagged?.length && <SkippedLines lines={result.flagged} keep={keep} className="mt-0.5" />}
+            {saved.hidden > 0 && <div className="mt-0.5 text-[12.5px] text-ink-secondary">{t("aboutYou.hidden", { count: saved.hidden })}</div>}
+            {Boolean(saved.flagged?.length) && <SkippedLines lines={saved.flagged!} keep={keep} className="mt-0.5" />}
             <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
-              <button type="button" className={LINK} onClick={() => dispatch(saved.scope === "all" ? { type: "toggleAppSettings", open: true, section: "about-you" } : { type: "toggleSettings", open: true, memory: { line: "" } })}>
+              {added && <button type="button" className={LINK} onClick={view}>
                 {t("importCard.viewSettings")}
-              </button>
+              </button>}
               <button type="button" className={LINK} onClick={() => {
                 setSaved(null);
                 setOpen(true);
@@ -180,7 +307,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
               </button>
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label={t("importCard.close")} className={cn(ICON_BUTTON, "-mt-1.5")}>
+          <button type="button" onClick={onClose ?? (() => setSaved(null))} aria-label={t("importCard.close")} className={cn(ICON_BUTTON, "-mt-1.5")}>
             <X size={16} aria-hidden />
           </button>
         </div>
@@ -188,37 +315,38 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
     );
   }
 
+  const heading = (
+    <>
+      <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-raised text-ink-secondary">
+        <Import size={16} />
+      </span>
+      <span className="min-w-0 flex-1 break-keep">
+        <span className="block text-[14px] font-semibold leading-5">{t("importCard.title")}</span>
+        <span className="block text-[12.5px] leading-[18px] text-ink-secondary">{t("importCard.subtitle")}</span>
+      </span>
+    </>
+  );
+
   return (
-    <section data-import-card className="w-full max-w-[560px] overflow-hidden rounded-xl border border-hairline bg-card text-ink">
+    <section data-import-card className={cn("w-full overflow-hidden rounded-xl border border-hairline bg-card text-ink", settings ? "shrink-0" : "max-w-[560px]")}>
       <div className="flex items-center gap-1 py-[11px] pl-[14px] pr-2">
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
-          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-raised text-ink-secondary">
-            <Import size={16} />
-          </span>
-          <span className="min-w-0 flex-1 break-keep">
-            <span className="block text-[14px] font-semibold leading-5">{t("importCard.title")}</span>
-            <span className="block text-[12.5px] leading-[18px] text-ink-secondary">{t("importCard.subtitle")}</span>
-          </span>
-          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center text-ink-secondary">
-            {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </span>
-        </button>
-        <button type="button" onClick={dismiss} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
-          <X size={16} aria-hidden />
-        </button>
+        {settings ? <div className="flex min-w-0 flex-1 items-center gap-3">{heading}</div> : (
+          <>
+            <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+              {heading}
+              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center text-ink-secondary">
+                {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </span>
+            </button>
+            <button type="button" onClick={dismiss} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
+              <X size={16} aria-hidden />
+            </button>
+          </>
+        )}
       </div>
-      <Fold open={open}>
+      <ImportBody open={settings ? undefined : open}>
         <div className="flex flex-col gap-[22px] border-t border-hairline/60 px-[18px] pb-[18px] pt-4">
-          {localSaved ? (
-            <div data-import-saved role="status" className="flex items-center gap-2 text-[13px] font-semibold text-success">
-              <Check size={16} aria-hidden /> {localSaved}
-            </div>
-          ) : <LocalNotesRow onSaved={({ note }) => {
-            if (!note?.ok) return setNote(note?.text ?? "");
-            offered = false;
-            if (drafts.has(botId)) setLocalSaved(note.text);
-            else setSaved({ scope: "all", local: note.text, id: ++saves.current });
-          }} />}
+          {settings && <LocalNotesRow onSaved={settings.onSaved} />}
           <Step step={1} title={t("importCard.step1")}>
             <ImportProviderButtons prompt={t("aboutYou.prompt")} copy />
             {/* the chips' hit area takes the gap above, so this one grows down to 40 px */}
@@ -238,18 +366,18 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
               aria-label={t("importCard.step2")}
               disabled={busy}
               onChange={(event) => {
-                updateDraft({ text: event.target.value, scope });
+                setText(event.target.value);
                 setNote("");
               }}
             />
-            {text.trim() && (
+            {!settings && text.trim() && (
               <div className={SCOPE_HIT}>
                 <SegmentedRow
                   label={t("importCard.useFor")}
                   hint={t("importCard.useForHint")}
                   value={scope}
                   options={[{ id: "all", label: t("importCard.allBots") }, { id: "bot", label: t("importCard.thisBot") }]}
-                  onChange={scope => updateDraft({ text, scope })}
+                  onChange={setScope}
                 />
               </div>
             )}
@@ -264,7 +392,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
             </div>
           </Step>
         </div>
-      </Fold>
+      </ImportBody>
     </section>
   );
 }

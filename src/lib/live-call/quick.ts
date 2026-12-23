@@ -1,5 +1,27 @@
 // A quick call: words said while it connects are kept, and words nothing dealt with go to the bot on hang-up.
 import { bareYes } from "./consent";
+import type { Posted } from "./controller";
+
+export function failure(sent: Posted): string | undefined {
+  if (sent.status >= 400) return `not sent: ${String(sent.data.error ?? sent.status)}`;
+  if (sent.data.cancelled) return "not sent: cancelled";
+  if (sent.data.dispatchFailed) return `not sent: ${sent.data.error ?? "dispatch failed"}`;
+}
+
+export type PlainMessage<T = string> = { threadId: T; text: string; sendId: string; call?: never };
+
+// A lost receipt on hang-up is not permission to try again.
+export async function sendPlain<T extends string | undefined>(
+  post: (path: string, body: PlainMessage<T>) => Promise<Posted>, botId: string, threadId: T, text: string, sendId: string,
+) {
+  try {
+    const sent = await post(`/api/bots/${encodeURIComponent(botId)}/messages`, { threadId, text, sendId });
+    if (sent.status >= 500) return `not confirmed: ${sent.data.error ?? sent.status}`;
+    return failure(sent) ?? (sent.data.queued ? "queued" : "sent");
+  } catch (error) {
+    return `not confirmed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
 
 // 16 kHz PCM16: the 15 s a socket gets to set up.
 const EARLY_MAX_BYTES = 15 * 16_000 * 2;
@@ -36,14 +58,65 @@ const SMALL = only([
 ]);
 // Telling the voice to stop also takes back what he said before it.
 const BACK = only(["stop(?: it)?|wait|hold on|never ?mind|forget (?:it|that)|cancel(?: (?:it|that))?|no|nope|scratch that", "그만(?:해요?)?|잠깐만?|됐어요?|아니(?:야|요|다)?|취소(?:해요?)?|하지 ?마|신경 ?쓰지 ?마"]);
+// The wider list of an OpenAI call.
+const BACK_OPENAI = only(["stop(?: it)?|wait|hold on|never ?mind|forget (?:it|that)|(?:please )?cancel(?: (?:it|that))?(?: please)?|no|nope|scratch that", "그만(?:해(?: ?줘요?| ?주세요|요)?|하세요)?|잠깐만?요?|됐어요?|아니(?:야|요|다)?|취소(?:해(?: ?줘요?| ?주세요|요)?|할게요?)?|하지 ?마(?:세요|요)?|신경 ?쓰지 ?마(?:세요|요)?"]);
 const blank = (text: string) => !/[\p{L}\p{N}]/u.test(text);
 
-/** "never mind", "cancel that": a line that only takes back what he said before it. */
-export const takesBack = (text: string) => !blank(text.replace(SMALL, " ")) && blank(text.replace(SMALL, " ").replace(BACK, " "));
+/** A retraction may share a transcript with the words it cancels. */
+export function takesBack(text: string, back = BACK) {
+  const last = text.replace(SMALL, " ").split(/[.!?。！？,，]+/u).findLast(part => !blank(part));
+  return Boolean(last && blank(last.replace(back, " ")));
+}
+
+/** The same for the words of an OpenAI call. */
+export const callsOff = (text: string) => takesBack(text, BACK_OPENAI);
+
+/** Nothing in it but words for the voice: a hello, thanks, a yes. */
+export const smallTalk = (text: string) => blank(text.replace(SMALL, " "));
+
+/** It only calls something off and names nothing. */
+export const onlyCancels = (text: string) => callsOff(text) && blank(text.replace(SMALL, " ").replace(BACK_OPENAI, " "));
+
+/** An answer that ends by taking itself back: "Book it. Wait, never mind." A plain "No", "Yes. Cancel it." or "When it rings, stop." is the answer. */
+export function unsaid(text: string) {
+  const parts = text.split(/(?<=[.!?。！？])\s+/u);
+  const said = parts.filter(part => !smallTalk(part));
+  const kept = said.findLastIndex(part => !onlyCancels(part));
+  if (kept === said.length - 1) return false;
+  return kept >= 0 || (bareYes(parts[0]!) && EDIT.test(opening(said[0]!)));
+}
+
+const LEAD = new RegExp(`^[\\s\\p{P}]*(?:${SMALL.source}[\\s\\p{P}]*)*`, "iu");
+const opening = (text: string) => text.replace(LEAD, "");
+// Speech transcripts rarely carry a comma, so the opening words alone mark an edit.
+const EDIT = /^(?:wait|hold on|no(?! (?:problem|worries|one|rush))|nope|scratch that|never ?mind|actually|i mean|(?:make|change) (?:it|that)|잠깐만?요?|잠시만?요?|아니(?:야|요|다)?)(?![\p{L}\p{N}])/iu;
+
+/** The line takes back or changes the request before it. */
+export function amends(text: string) {
+  return callsOff(text.split(/[.!?。！？,，]+/u, 1)[0]!) || EDIT.test(opening(text)) || Boolean(afterCancel(text));
+}
+
+// With no comma, only a new order may follow: "Cancel that open Maps" is two things, "Cancel that meeting on Friday" is one.
+const ORDER_EN = "(?:open|send|make|tell|find|give|write|create|add|remove|delete|remind|read|let'?s|put|get|ask|close|turn|buy|explain|summarize|translate|look|bring|(?:check|show|call|book|email|text|run|build|test|search|post|draft|print|play|schedule|review|start|move|update|change|order) (?:the|a|an|me|my|us|our|his|her|their|it|this|if|whether|how|what|when|where|who))";
+const ORDER_KO = "(?:줘요?|주세요|해요?|봐요?|하자|할래요?|까요?|나요)";
+const RUN_ON = new RegExp(`^(?:(?:wait|hold on|no|actually|아니(?:야|요|다)?|잠깐만?요?|잠시만?요?)[\\s\\p{P}]+)*(?:(?:(?:cancel|forget) (?:it|that)|scratch that) (?:(?:and|then|just|please|instead) )*(?=${ORDER_EN}(?![\\p{L}\\p{N}]))|(?:취소해(?: ?줘요?| ?주세요|요)|하지 ?마(?:세요|요)?) (?=.*${ORDER_KO}[\\s\\p{P}]*$))(.+)$`, "isu");
+const CANCEL = /^(?:(?:wait|hold on|no|actually|아니(?:야|요|다)?|잠깐만?요?|잠시만?요?)(?![\p{L}\p{N}])[\s\p{P}]*)*(?:never ?mind(?! (?:the|that|about|what|how|if|my|his|her|their)(?![\p{L}\p{N}]))|forget it|됐어요?|신경 ?쓰지 ?마(?:세요|요)?|(?:(?:cancel|forget) (?:it|that)|scratch that|취소(?:해(?: ?줘요?| ?주세요|요)?)?)(?=\s*[.!?。！？,，]))(?![\p{L}\p{N}])[\s\p{P}]*(?:(?:and|then) )*(.+)$/isu;
+
+/** "Never mind, open Maps" drops the request before it and asks for this instead. */
+export function afterCancel(text: string) {
+  const said = opening(text);
+  const rest = (CANCEL.exec(said) ?? RUN_ON.exec(said))?.[1] ?? "";
+  return blank(rest.replace(SMALL, " ").replace(BACK_OPENAI, " ")) || EDIT.test(rest) ? "" : rest;
+}
 
 /** His lines that no reply or send has dealt with yet, by line number. */
 export class OpenLines {
   private lines: Array<{ n: number; text: string }> = [];
+  private readonly takesBack: (text: string) => boolean;
+
+  constructor(back: (text: string) => boolean = takesBack) {
+    this.takesBack = back;
+  }
 
   add(n: number, text: string) {
     this.lines.push({ n, text });
@@ -59,13 +132,14 @@ export class OpenLines {
     let kept: string[] = [];
     let real = false;
     for (const { text } of this.lines) {
-      const rest = text.replace(SMALL, " ");
-      if (!blank(rest.replace(BACK, " "))) real = true;
-      else if (!blank(rest)) {
+      if (this.takesBack(text)) {
         kept = [];
         real = false;
         continue;
-      } else if (!bareYes(text)) continue;
+      }
+      const rest = text.replace(SMALL, " ");
+      if (!blank(rest.replace(BACK, " "))) real = true;
+      else if (!bareYes(text)) continue;
       kept.push(text);
     }
     return real ? kept.join(" ") : "";

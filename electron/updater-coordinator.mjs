@@ -23,16 +23,23 @@ export function isNewerVersion(candidate, current) {
   return a.pre.localeCompare(b.pre, undefined, { numeric: true }) > 0;
 }
 
-export function createUpdaterCoordinator(updater, setState, {
+export function createUpdaterCoordinator(updater, report, {
   quitForInstall,
   onFailure = () => {},
   schedule = (run, ms) => setTimeout(run, ms).unref?.(),
   now = Date.now,
+  // A found release downloads by itself; its states say background until it is ready.
+  background = false,
 } = {}) {
+  const setState = background ? (patch) => report({ ...patch, background: Boolean(patch.background) }) : report;
+  const quiet = (on) => (background && on ? { background: true } : {});
   let checkOperation = null;
   let downloadOperation = null;
   let installOperation = null;
   let downloadedVersion = null;
+  let downloadedQuietly = false;
+  // The release the last check offered, for when a background download fails.
+  let offered = null;
   // The feed withdrew the staged build: it stays unusable until a new download lands.
   let withdrawn = false;
   let rechecks = 0;
@@ -40,10 +47,13 @@ export function createUpdaterCoordinator(updater, setState, {
   let failingSince = null;
   const routedErrors = new WeakSet();
 
+  const downloadedState = () => ({ status: "downloaded", version: downloadedVersion, ...quiet(downloadedQuietly) });
+
   const routeError = (manual, error) => {
     if (manual) onFailure();
     let surface = manual;
-    if (!manual && isTransientUpdateError(String(error?.message ?? error))) {
+    const transient = isTransientUpdateError(String(error?.message ?? error));
+    if (!manual && transient) {
       failingSince ??= now();
       if (transientFailures < RETRY_MS.length) schedule(() => void check(), RETRY_MS[transientFailures]);
       transientFailures += 1;
@@ -57,8 +67,12 @@ export function createUpdaterCoordinator(updater, setState, {
       clearTimeout(installOperation.timer);
       installOperation = null;
     }
+    // macOS refused this download after its ZIP had landed.
+    if (downloadOperation?.downloadedInfo) downloadedVersion = null;
     if (!surface) {
-      setState(downloadedVersion ? { status: "downloaded", version: downloadedVersion } : { status: "idle" });
+      // A release Wink could not fetch by itself is offered with Download, as before.
+      const fallback = downloadOperation?.quiet && offered && !transient ? { status: "available", version: offered } : { status: "idle" };
+      setState(downloadedVersion ? downloadedState() : fallback);
       return;
     }
     setState({ status: "error", message: String(error?.message ?? error) });
@@ -79,7 +93,10 @@ export function createUpdaterCoordinator(updater, setState, {
   });
   updater.on("update-available", (info) => {
     if (checkOwnsState(info?.version)) {
-      setState({ status: "available", version: info?.version, message: undefined });
+      offered = info?.version;
+      // A newer release fetched in the background replaces the ready one without hiding it.
+      if (background && downloadedVersion) return;
+      setState({ status: "available", version: info?.version, message: undefined, ...quiet(true) });
     }
   });
   updater.on("update-not-available", () => {
@@ -92,23 +109,25 @@ export function createUpdaterCoordinator(updater, setState, {
   updater.on("error", (error) => {
     // A failed re-check falls back to the known release instead of failing the click.
     if (rechecks) return;
-    const manual = Boolean(installOperation || downloadOperation || checkOperation?.manual);
+    const manual = Boolean(installOperation || (downloadOperation && !downloadOperation.quiet) || checkOperation?.manual);
     routeError(manual, error);
   });
-  updater.on("download-progress", (progress) =>
-    setState({ status: "downloading", percent: Math.round(progress?.percent ?? 0) }),
-  );
+  updater.on("download-progress", (progress) => {
+    if (downloadOperation?.quiet && downloadedVersion) return;
+    setState({ status: "downloading", percent: Math.round(progress?.percent ?? 0), ...quiet(downloadOperation?.quiet) });
+  });
   updater.on("update-downloaded", (info) => {
     downloadedVersion = info?.version;
+    downloadedQuietly = Boolean(downloadOperation?.quiet);
     withdrawn = false;
     // On macOS electron-updater emits this before Squirrel.Mac has finished
     // staging the ZIP. Keep the UI in downloading until downloadUpdate's
-    // promise resolves, which is the point the native updater is ready.
+    // promise resolves, which updater.mjs holds until the native updater is ready.
     if (downloadOperation) {
       downloadOperation.downloadedInfo = info;
       return;
     }
-    setState({ status: "downloaded", version: info?.version });
+    setState(downloadedState());
   });
 
   function check(manual = false, fresh = false) {
@@ -136,7 +155,13 @@ export function createUpdaterCoordinator(updater, setState, {
             && !downloadOperation && !installOperation && downloadedVersion
             && !(latest && isNewerVersion(latest, downloadedVersion))
           ) {
-            setState({ status: "downloaded", version: downloadedVersion });
+            setState(downloadedState());
+          }
+          if (
+            background && latest && !operation.failed && !downloadOperation && !installOperation
+            && (!downloadedVersion || isNewerVersion(latest, downloadedVersion))
+          ) {
+            void download(true);
           }
         })
         .catch((error) => {
@@ -185,17 +210,24 @@ export function createUpdaterCoordinator(updater, setState, {
       });
   }
 
-  function download() {
+  function download(quietly = false) {
     if (checkOperation) checkOperation.supersededByDownload = true;
-    if (downloadOperation) return downloadOperation.promise;
+    if (downloadOperation) {
+      // A click joins a background download and shows its progress.
+      if (!quietly && downloadOperation.quiet) {
+        downloadOperation.quiet = false;
+        setState({ status: "downloading" });
+      }
+      return downloadOperation.promise;
+    }
 
-    const operation = { downloadedInfo: null, failed: false, promise: null };
+    const operation = { downloadedInfo: null, failed: false, quiet: quietly, promise: null };
     downloadOperation = operation;
     // Own the state before the request goes out: the first "download-progress"
     // can be seconds away (connection setup, redirects), and until then the
     // renderer would still show an untouched "Download" button. No percent yet
     // — the UI reads a missing percent as "starting".
-    setState({ status: "downloading" });
+    if (!(quietly && downloadedVersion)) setState({ status: "downloading", ...quiet(quietly) });
     operation.promise = recheck()
       .then((check) => {
         if (check && !check.isUpdateAvailable) {
@@ -205,18 +237,19 @@ export function createUpdaterCoordinator(updater, setState, {
         }
         const latest = check?.updateInfo?.version;
         if (downloadedVersion && latest && !isNewerVersion(latest, downloadedVersion)) {
-          setState({ status: "downloaded", version: downloadedVersion });
+          setState(downloadedState());
           return undefined;
         }
         return updater.downloadUpdate();
       })
       .then((result) => {
         if (!operation.failed && operation.downloadedInfo) {
-          setState({ status: "downloaded", version: operation.downloadedInfo?.version });
+          downloadedQuietly = operation.quiet;
+          setState(downloadedState());
         }
         return result;
       })
-      .catch((error) => handleRejectedOperation(true, error))
+      .catch((error) => handleRejectedOperation(!operation.quiet, error))
       .finally(() => {
         if (downloadOperation === operation) downloadOperation = null;
       });

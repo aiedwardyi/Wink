@@ -30,7 +30,9 @@ const bot: Bot = {
 async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   localStorage.setItem("omb-onboarding-done", "true");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const fetchMock = vi.fn((url: string, _init?: RequestInit) => url.includes("/sign-in") ? Promise.resolve(Response.json({})) : new Promise<Response>(() => {}));
+  const fetchMock = vi.fn((url: string, _init?: RequestInit) => url.includes("/sign-in") ? Promise.resolve(Response.json({}))
+    // No hidden install here, so the window opens.
+    : url.endsWith("/install") ? Promise.resolve(new Response("{}", { status: 404 })) : new Promise<Response>(() => {}));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
   Object.assign(window, { ogb: { platform, openEngineInstall: vi.fn(async () => "running") } });
@@ -38,7 +40,7 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   const root = createRoot(host);
   await act(async () => root.render(createElement(App)));
   await act(async () => {
-    store.dispatch!({ type: "instances", instances: [claude({ state: "unavailable" })] });
+    store.dispatch!({ type: "instances", instances: [claude({ state: "unavailable", cliMissing: true })] });
     store.dispatch!({ type: "connected", value: true });
     store.dispatch!({ type: "hydrate", bots, groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
   });
@@ -69,18 +71,16 @@ async function chooseProviderModel(host: HTMLElement, label = "Use a local model
   expect(action).toBeDefined();
   await act(async () => action!.click());
   const select = await vi.waitFor(() => {
-    const field = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]');
+    const field = host.querySelector<HTMLSelectElement>("#create-bot-local-model");
     expect(field).not.toBeNull();
-    expect(field?.getAttribute("aria-label")).toBe(label);
     return field!;
   });
   const submit = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[type="submit"]')!;
   expect(submit.disabled).toBe(true);
-  await act(async () => select.click());
-  const menu = document.getElementById(select.getAttribute("aria-controls")!)!;
-  const options = menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
-  expect(options[0]?.getAttribute("aria-checked")).toBe("true");
-  await act(async () => options[1]!.click());
+  await act(async () => {
+    select.value = select.options[1]!.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   return submit;
 }
 
@@ -99,6 +99,20 @@ describe("a sign-in the install window already opened", () => {
       await act(async () => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
       await vi.waitFor(() => expect(host.querySelector('[role="dialog"][aria-labelledby="create-bot-title"]')).toBeNull());
       await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
+      await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("holds Name your bot for a sign-in that only its row knows of, with another AI ready", async () => {
+    const { host, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      const codex = { ...claude({ state: "available", authenticated: true }), instanceId: "codex", driverKind: "codex", displayName: "Codex" };
+      await act(async () => store.dispatch!({ type: "instances", instances: [codex, { ...claude({ state: "available", authenticated: false }), loginState: "pending" }] }));
+      expect(host.textContent).not.toContain("Name your bot");
+      expect(host.textContent).toContain("Connect an AI");
+      await act(async () => store.dispatch!({ type: "instances", instances: [codex, claude({ state: "available", authenticated: false })] }));
       await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
     } finally {
       await cleanup();
@@ -131,21 +145,6 @@ describe("a sign-in the install window already opened", () => {
       });
       expect(card.textContent).not.toContain("Finish in the window that opened.");
       expect(card.querySelector("[data-sign-in]")).not.toBeNull();
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it("keeps the Windows sign-in action and explains a free Claude plan", async () => {
-    const { host, cleanup } = await installThenSignInPending([], "win32");
-    try {
-      await act(async () => store.dispatch!({ type: "instances", instances: [
-        claude({ state: "available", authenticated: true, reason: "inactive_subscription" }),
-      ] }));
-      const row = host.querySelector('[data-engine-connect="claude"]');
-      expect(row?.textContent ?? "").toContain("This Claude account needs a paid plan.");
-      expect(row?.querySelector("[data-sign-in]")).toBeTruthy();
-      expect(host.textContent).not.toContain("Name your bot");
     } finally {
       await cleanup();
     }
@@ -189,7 +188,7 @@ describe("a sign-in the install window already opened", () => {
   });
 
   it("offers inline verification for a saved automatic bot with unknown subscription status", async () => {
-    const saved: Bot = { ...bot, modelSelection: { mode: "automatic", instanceId: "claude", model: "claude-sonnet-5-5" } };
+    const saved: Bot = { ...bot, modelSelection: { mode: "automatic", instanceId: "claude", model: "claude-sonnet-5-6" } };
     const { host, fetchMock, cleanup } = await installThenSignInPending([saved], "win32");
     try {
       const unknown = claude({ state: "available", authChecked: true });
@@ -228,9 +227,9 @@ describe("a sign-in the install window already opened", () => {
     const { host, fetchMock, cleanup } = await installThenSignInPending([], "win32");
     try {
       const available = claude({ state: "available", authenticated: false });
-      const model = "claude-sonnet-5-5";
+      const model = "claude-sonnet-5-6";
       available.models = { default: model, baseUrlLoopback, options: [
-        { id: "claude-opus-5-5", label: "Opus" }, { id: model, label: "Sonnet" },
+        { id: "claude-opus-5-6", label: "Opus" }, { id: model, label: "Sonnet" },
       ] };
       await act(async () => store.dispatch!({ type: "instances", instances: [available] }));
       if (!baseUrlLoopback) {
@@ -283,7 +282,7 @@ describe("a sign-in the install window already opened", () => {
       if (first && lan) {
         expect(host.textContent).not.toContain("Use a local model");
         await chooseProviderModel(host, "Use a configured Codex provider");
-        expect(host.querySelector('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]')?.textContent).toContain("llamacpp");
+        expect(host.querySelector("select")?.textContent).toContain("llamacpp");
       } else if (first) await chooseProviderModel(host);
       else await act(async () => store.dispatch!({ type: "newBot" }));
       const submit = await vi.waitFor(() => {
@@ -320,7 +319,7 @@ describe("a sign-in the install window already opened", () => {
           await act(async () => { submit.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
           expect(fetchMock.mock.calls.some(([path]) => path === "/api/bots")).toBe(false);
           await act(async () => store.dispatch!({ type: "instances", instances: [available, codex] }));
-          expect(host.querySelector('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]')?.textContent).toBe("Choose model");
+          expect(host.querySelector<HTMLSelectElement>("#create-bot-local-model")?.value).toBe("");
           expect(submit.disabled).toBe(true);
           return;
         }

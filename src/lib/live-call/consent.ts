@@ -91,6 +91,16 @@ export function bareYes(said: string): boolean {
   return afterYes(said).split(/[\s,.!~…]+/).filter(Boolean).every((word) => ["어", "은", "음", ...YES_KO].includes(koWords(word)[0]!));
 }
 
+const NO_WORDS = new Set("no nope not don't do stop deny denied cancel never mind skip allow it that this please thanks thank you sorry".split(" "));
+
+/** A no and nothing more: "No, send it to Sam" asks for something else. */
+export function bareNo(said: string): boolean {
+  if (consentOf(said) !== "no") return false;
+  if (otherConsent(lead(said)) === "no") return true;
+  return lead(said).replace(/하지\s+마/g, "하지마").toLowerCase().split(/[\s,.!~…]+/).filter(Boolean)
+    .every((word) => NO_WORDS.has(word) || NO_KO.some((no) => word.startsWith(no)));
+}
+
 // What a yes to a room post may add and still only answer it: "Yes, post it", "응, 올려줘".
 const POST_WORDS = new Set("post share put send it that this there here in on to the room chat go ahead do please now 올려 올려줘 공유 공유해 공유해줘 거기 거기에 방 방에 그거".split(" "));
 

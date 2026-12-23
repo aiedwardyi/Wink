@@ -10,7 +10,9 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
 const MAX_REPAIR_RUNS = 3;
 const REPAIR_BACKOFF_MS = [10 * 60_000, 60 * 60_000];
+const MAX_REPAIR_BATCHES = 4;
 const REPAIR_CALL_TIMEOUT_MS = 240_000;
+const REPAIR_RUN_TIMEOUT_MS = 8 * 60_000;
 const BREAKER_TIMEOUTS = 3;
 const BREAKER_PAUSE_MS = 30 * 60_000;
 
@@ -44,7 +46,6 @@ export function logSummaryCall(context: SummaryCallContext, record: SummaryCallR
     deadlineMs: context.deadlineMs,
     elapsedMs: record.elapsedMs,
     result: record.result,
-    ...record.rejection,
   })}`;
   if (record.result === "ok") console.info(line);
   else console.warn(line);
@@ -66,7 +67,7 @@ export interface SummaryRepair {
   forgetBot(botId: string): void;
   /** Call when a 1:1 turn settles; a clean chain returns without a provider call. */
   onSettled(botId: string, threadId: string): void;
-  /** The last repair run ended without replacing this chain's fallback. */
+  /** No repair will replace this chain's fallback: it was too large, or its last run ended without one. */
   gaveUp(messages: Message[]): boolean;
   /** Resolves once the queue is empty. */
   idle(): Promise<void>;
@@ -100,7 +101,7 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
   const budgets = new Map<string, { botId: string; threadId: string; runs: number; nextAt: number; givenUp?: boolean }>();
   type Repair = { botId: string; targetId: string; spanKey: string; compaction: ContextCompactionV1; excluded: ReadonlySet<string> };
   const held = new Map<string, Repair>();
-  // A run in flight or held can still land, so only a finished last run ends a target.
+  // A run in flight or held can still land, so only a finished last run or a too-large span ends a target.
   const giveUp = (botId: string, threadId: string, spanKey: string) => {
     budgets.get(spanKey)!.givenUp = true;
     deps.onResolved?.(botId, threadId);
@@ -164,6 +165,11 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
     const runNumber = (budgets.get(spanKey)?.runs ?? 0) + 1;
     const budget = { botId, threadId, runs: runNumber, nextAt: Number.POSITIVE_INFINITY };
     budgets.set(spanKey, budget);
+    let wallClock = false;
+    const timer = setTimeout(() => {
+      wallClock = true;
+      controller.abort();
+    }, REPAIR_RUN_TIMEOUT_MS);
     const context: SummaryCallContext = {
       botId,
       threadId,
@@ -181,15 +187,22 @@ export function createSummaryRepair(deps: SummaryRepairDeps): SummaryRepair {
       taskRecordText: deps.taskRecordText(threadId, found.target.value.contextWindow),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
+      maxBatches: MAX_REPAIR_BATCHES,
       signal: controller.signal,
       summarize: (prompt) =>
         abortable(instance.generateText!(prompt, { timeoutMs: REPAIR_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal),
       onSummaryCall: (record) => logSummaryCall(context, record),
-    });
+    }).finally(() => clearTimeout(timer));
     if (budgets.get(spanKey) !== budget) return;
+    if (result.status === "too-large") {
+      budget.runs = MAX_REPAIR_RUNS;
+      console.warn(`[summary-repair] skipped too-large ${JSON.stringify({ botId, threadId, batches: result.batches })}`);
+      giveUp(botId, threadId, spanKey);
+      return;
+    }
     const end = Date.now();
     if (runNumber < MAX_REPAIR_RUNS) budget.nextAt = end + REPAIR_BACKOFF_MS[runNumber - 1]!;
-    const outcome: SummaryCallResult = result.status === "ready" ? "ok" : result.result;
+    const outcome: SummaryCallResult = result.status === "ready" ? "ok" : wallClock ? "timeout" : result.result;
     timeouts = outcome === "timeout" ? timeouts + 1 : 0;
     if (timeouts >= BREAKER_TIMEOUTS) {
       timeouts = 0;

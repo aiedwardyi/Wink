@@ -65,6 +65,7 @@
 //   FAKE_CLAUDE_MODEL_REPLY  how set_model is answered: success (default;
 //                      echoed first as a replayed user line, like 2.1.332;
 //                      later inits and replies name the new model) | error | none
+//   FAKE_CLAUDE_MODEL_GATE  path; set_model is answered once it exists
 //   FAKE_CLAUDE_USAGE  path; once it exists, usage-calls reads {first, last,
 //                      window} from it each turn: the two main calls' prompts
 //                      and the main model's window
@@ -108,9 +109,10 @@
 //                      stdin, then creates this file
 //   FAKE_CLAUDE_SPAWN_LOG  path; a session process appends {pid, argv} as a
 //                      JSON line when it starts, before any stdin
-//   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
-//                      answers only once <dir>/<name> exists; a partial:<words>
-//                      after it streams first as one text delta, dashes as spaces
+//   FAKE_CLAUDE_HOLD_DIR  path. The last hold:<name> in a prompt writes
+//                      {pid, argv} to <dir>/<name>.argv and waits for <dir>/<name>.
+//                      A partial:<words> after it streams first as one text
+//                      delta, dashes as spaces
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
 //   FAKE_CLAUDE_SIGNED_OUT  a word; a prompt holding it is answered "Not logged in",
 //                      as auth-recovery is, while the other prompts run as usual
@@ -128,13 +130,23 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
-import { taggedReply } from "./tagged-reply.ts";
-import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { taggedReply, teamJob } from "./tagged-reply.ts";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
+// A profile fixture lets one server run independent fake subscriptions.
+if (process.env.FAKE_CLAUDE_PROFILES && process.env.CLAUDE_CONFIG_DIR) {
+  const profile = join(process.env.CLAUDE_CONFIG_DIR, "fixture.json");
+  if (existsSync(profile)) Object.assign(process.env, JSON.parse(readFileSync(profile, "utf8")));
+}
+if (process.env.FAKE_CLAUDE_CLOCK) {
+  process.env.CLOCK_FILE = process.env.FAKE_CLAUDE_CLOCK;
+  await import("./clock-hook.ts");
+}
+const home = homedir();
 const forked = process.argv.includes("--fork-session");
 const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
 const authReady = Boolean(process.env.FAKE_CLAUDE_AUTH_GATE && existsSync(process.env.FAKE_CLAUDE_AUTH_GATE));
@@ -211,6 +223,8 @@ if (argAfter("--output-format") === "json") {
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;
   process.stdout.write(`${JSON.stringify(reply)}\n`);
+  // A CLI that has answered and is still closing: stays until it is killed.
+  if (process.env.FAKE_CLAUDE_GENERATE_LINGER === "1") await new Promise(() => setInterval(() => {}, 60_000));
   process.exit(0);
 }
 
@@ -299,7 +313,7 @@ function meteredCost(cost: number) {
     model_usage_since_last_result: { [model]: { costUSD: cost } },
   };
 }
-if (process.env.FAKE_CLAUDE_SPAWN_LOG) appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
+if (process.env.FAKE_CLAUDE_SPAWN_LOG && argv[0] !== "auth") appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
 if (process.env.FAKE_CLAUDE_EAGER_INIT) {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   writeFileSync(process.env.FAKE_CLAUDE_EAGER_INIT, "");
@@ -499,7 +513,7 @@ const runSettingHooks = () => {
   if (process.env.FAKE_CLAUDE_HOOKS !== "1") return;
   const at = argv.lastIndexOf("--setting-sources");
   const sources = (at === -1 ? "user,project,local" : argv[at + 1] ?? "").split(",").filter(Boolean);
-  const userDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+  const userDir = process.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
   const files: { [source: string]: string } = { user: join(userDir, "settings.json"), project: join(process.cwd(), ".claude", "settings.json"), local: join(process.cwd(), ".claude", "settings.local.json") };
   const layers = sources.flatMap((source) => readLayer(files[source] ?? "") ?? []);
   const inline = argAfter("--settings");
@@ -534,8 +548,11 @@ const hookDecision = (tool: string, input: { [key: string]: JsonValue }): string
   return decision;
 };
 
-const playTools = async (tools: Array<[id: string, name: string, input: { [key: string]: JsonValue }, run: () => void]>) => {
-  const mcpConfig = JSON.parse(readFileSync(argAfter("--mcp-config") ?? "", "utf8"));
+// A retained process outlives the temporary launch file.
+const launchConfig = argAfter("--mcp-config");
+const teamConfig = process.env.FAKE_TEAM_HOME && launchConfig ? JSON.parse(readFileSync(launchConfig, "utf8")) : undefined;
+const playTools = async (tools: Array<[id: string, name: string, input: { [key: string]: JsonValue }, run: () => void]>, answer?: () => string | undefined) => {
+  const mcpConfig = teamConfig ?? JSON.parse(readFileSync(launchConfig ?? "", "utf8"));
   const socketPath = String(mcpConfig.mcpServers.ogb.args[1]);
   const denials: string[] = [];
   const useTool = async (id: string, name: string, input: { [key: string]: JsonValue }, run: () => void) => {
@@ -546,6 +563,7 @@ const playTools = async (tools: Array<[id: string, name: string, input: { [key: 
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: behavior !== "allow" }] } });
   };
   for (const [id, name, input, run] of tools) await useTool(id, name, input, run);
+  if (answer) out({ type: "assistant", message: { content: [{ type: "text", text: denials.length ? "Denied " + denials.join(", ") : answer() }] } });
   out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
   turnRunning = false;
   finishIfDone();
@@ -652,6 +670,8 @@ const answerFlagSettings = (requestId: string, effortLevel: string | undefined) 
 const answerSetModel = (requestId: string, next: string | undefined) => {
   const how = process.env.FAKE_CLAUDE_MODEL_REPLY;
   if (how === "none") return;
+  const gate = process.env.FAKE_CLAUDE_MODEL_GATE;
+  if (gate && !existsSync(gate)) return void setTimeout(answerSetModel, 10, requestId, next);
   if (how === "error") return out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });
   model = next ?? model;
   out({ type: "user", message: { role: "user", content: `<local-command-stdout>Set model to \`${model}\`</local-command-stdout>` }, session_id: sessionId, isReplay: true });
@@ -743,8 +763,22 @@ const playTurn = (prompt: JsonValue, held = false) => {
   steered = [];
   const holdMatch = !held && process.env.FAKE_CLAUDE_HOLD_DIR ? [...promptText(prompt).matchAll(/\bhold:([\w-]+)/g)].at(-1) : undefined;
   const hold = holdMatch?.[1];
+  if (hold && process.env.FAKE_CLAUDE_HELPERS && /^helper-/.test(hold)) {
+    const terminal = JSON.parse(readFileSync(argAfter("--mcp-config")!, "utf8")).mcpServers.terminal;
+    Object.assign(process.env, terminal.env);
+    void import("../drivers/terminal-proxy.ts").then(async ({ callTool }) => {
+      await callTool("terminal_playbook", fetch, {});
+      // also:helper-<name> opens a second one in the same turn
+      const also = [...promptText(prompt).slice(holdMatch!.index).matchAll(/\balso:(helper-[\w-]+)/g)].map((match) => match[1]!);
+      for (const label of [hold, ...also]) {
+        const result = await callTool("terminal_spawn", fetch, {}, { label, command: "claude fixture-helper" });
+        writeFileSync(join(process.env.FAKE_CLAUDE_HELPERS!, label + ".result"), JSON.stringify(result));
+      }
+    });
+  }
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
+    if (hold === "guard-web2") out({ type: "system", subtype: "task_started", task_id: "held-helper", is_backgrounded: true });
     const heldTool = process.env.FAKE_CLAUDE_HOLD_TOOL === "1";
     if (heldTool) {
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: "held-read", name: "Read", input: { file_path: "notes.txt" } }] } });
@@ -752,6 +786,9 @@ const playTurn = (prompt: JsonValue, held = false) => {
     const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
     if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
+    const record = `${gate}.argv.${process.pid}.tmp`;
+    writeFileSync(record, JSON.stringify({ pid: process.pid, argv }));
+    renameSync(record, gate + ".argv");
     const poll = setInterval(() => {
       if (!existsSync(gate)) return;
       clearInterval(poll);
@@ -771,7 +808,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     if (mode !== "usage-limit-null") out({ type: "rate_limit_event", rate_limit_info: {
       status: mode === "usage-warning" ? "allowed_warning" : "rejected",
-      unifiedWindows: {
+      unifiedWindows: process.env.FAKE_CLAUDE_WEEK_ONLY ? { seven_day: { utilization: 1, resetsAt: reset } } : {
         five_hour: { utilization: 1, resetsAt: reset },
         seven_day: { utilization: 1, resetsAt: reset + 86400 },
         seven_day_opus: { utilization: 1, resetsAt: reset + 172800 },
@@ -917,6 +954,14 @@ const playTurn = (prompt: JsonValue, held = false) => {
     return;
   }
 
+  if (process.env.FAKE_TEAM_HOME && !argv.includes("--no-chrome") && teamJob(promptText(prompt))) {
+    void playTools([
+      ["tu-write", "Write", { file_path: "notes/team-check.txt", content: "ok" }, () => {}],
+      ["tu-bash", "Bash", { command: 'node -e "console.log(1)"' }, () => {}],
+    ], () => taggedReply(promptText(prompt), { developerInstructions: systemPrompt ?? undefined }));
+    return;
+  }
+
   if (mode === "edit") {
     void playTools([
       ["tu-write", "Write", { file_path: "made.txt", content: "hi" }, () => writeFileSync("made.txt", "hi")],
@@ -1058,7 +1103,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     type: "assistant",
     message: {
       content: [
-        { type: "text", text: taggedReply(promptText(prompt)) ?? "hello from fake claude" },
+        { type: "text", text: taggedReply(promptText(prompt), { developerInstructions: systemPrompt ?? undefined }) ?? "hello from fake claude" },
         ...(quiet ? [] : [{ type: "tool_use", id: "tu-1", name: "Bash" }]),
       ],
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
@@ -1182,6 +1227,24 @@ async function renewLogin(endpoint: string, file: string) {
   writeFileSync(file, JSON.stringify({ ...stored, claudeAiOauth: { ...stored.claudeAiOauth, accessToken: minted.access_token, refreshToken: minted.refresh_token } }));
 }
 
+function usageReply(source: string) {
+  const folder = process.env.CLAUDE_CONFIG_DIR ?? home;
+  const path = join(folder, ".claude.json");
+  const config = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  const cached = config.cachedUsageUtilization;
+  const now = Date.now();
+  if (cached && now >= cached.fetchedAtMs && now - cached.fetchedAtMs < 60_000) {
+    return { rate_limits_available: true, rate_limits: cached.utilization };
+  }
+  const reply = JSON.parse(readFileSync(source, "utf8"));
+  if (reply.rate_limits_available && reply.rate_limits) {
+    mkdirSync(folder, { recursive: true });
+    config.cachedUsageUtilization = { fetchedAtMs: now, utilization: reply.rate_limits };
+    writeFileSync(path, JSON.stringify(config));
+  }
+  return reply;
+}
+
 let buf = "";
 process.stdin.on("data", (c) => {
   buf += c;
@@ -1208,7 +1271,7 @@ process.stdin.on("data", (c) => {
       else if (control.request?.subtype === "set_model") answerSetModel(requestId, control.request.model);
       else if (control.request?.subtype === "get_usage" && process.env.FAKE_CLAUDE_GET_USAGE) {
         if (process.env.FAKE_USAGE_CALLS) appendFileSync(process.env.FAKE_USAGE_CALLS, `${process.env.FAKE_CLAUDE_GET_USAGE}\n`);
-        out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: JSON.parse(readFileSync(process.env.FAKE_CLAUDE_GET_USAGE, "utf8")) } });
+        out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: usageReply(process.env.FAKE_CLAUDE_GET_USAGE) } });
       }
       else if (control.request?.subtype === "initialize") {
         if (process.env.FAKE_CLAUDE_INIT_REPLY === "error") out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });

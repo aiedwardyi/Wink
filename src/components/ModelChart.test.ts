@@ -33,10 +33,10 @@ function media() {
   }));
 }
 
-async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-5" } = {}) {
+async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-6" } = {}) {
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
-    engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+    engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
     engine("codex", "codex", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"]),
     engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
@@ -89,20 +89,20 @@ describe("ModelChart", () => {
     await mount();
     expect(document.querySelector(".model-chart")).not.toBeNull();
     expect([...document.querySelectorAll("[data-chart-lab]")].map((lab) => lab.getAttribute("data-chart-lab"))).toEqual(["claude", "codex", "grok"]);
-    expect(model()).toBe("claude-opus-5-5");
+    expect(model()).toBe("claude-opus-5-6");
     expect(effort()).toBe("high");
-    expect(stat("intelligence")).toBe("51.8");
-    expect(stat("coding")).toBe("35.9");
-    expect(stat("cost")).toBe("$3.46");
-    expect(document.querySelector("[data-chart-now]")?.textContent).toBe("Nowclaude-opus-5-5 · high");
+    expect(stat("intelligence")).toBe("61.2");
+    expect(stat("coding")).toBe("53.2");
+    expect(stat("cost")).toBe("$2.20");
+    expect(document.querySelector("[data-chart-now]")?.textContent).toBe("Nowclaude-opus-5-6 · high");
   });
 
   it("shows the Intelligence score, FrontierCode score and Intelligence cost at each Astra stop", async () => {
     await mount();
-    expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.0.2");
+    expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.1");
     for (const [level, intelligence, coding, cost] of [
-      ["low", "43.2", "23.3", "$0.39"], ["medium", "57.2", "44.8", "$1.01"], ["high", "61.1", "45.0", "$1.95"],
-      ["xhigh", "62.2", "44.6", "$2.74"], ["max", "64.0", "48.4", "$6.13"],
+      ["low", "38.6", "23.3", "$0.41"], ["medium", "53.7", "44.8", "$1.20"], ["high", "57.6", "45.0", "$2.39"],
+      ["xhigh", "58.9", "44.6", "$3.37"], ["max", "61.5", "48.4", "$8.06"],
     ]) {
       await click(`[data-stop="gpt-6.3-astra:${level}"]`);
       expect([model(), effort(), stat("intelligence"), stat("coding"), stat("cost")]).toEqual(["gpt-6.3-astra", level, intelligence, coding, cost]);
@@ -110,7 +110,7 @@ describe("ModelChart", () => {
   });
 
   it.each([
-    ["claude-sonnet-5-5", "xhigh"],
+    ["claude-sonnet-5-6", "xhigh"],
     ["gpt-6.2-sol", "low"],
   ])("picks %s at %s from a chart dot the same as List", async (cell, level) => {
     await mount({ view: "list" });
@@ -132,12 +132,12 @@ describe("ModelChart", () => {
   it("steps models with up and down, effort with left and right, labs with 1-5, and picks with Enter", async () => {
     await mount();
     await key("ArrowDown");
-    expect(model()).toBe("claude-sonnet-5-5");
+    expect(model()).toBe("claude-sonnet-5-6");
     await key("ArrowUp");
     await key("ArrowUp");
     expect(model()).toBe("grok-4.7");
     await key("1");
-    expect(model()).toBe("claude-opus-5-5");
+    expect(model()).toBe("claude-opus-5-6");
     for (let i = 0; i < 4; i++) await key("ArrowRight");
     expect(effort()).toBe("max");
     for (let i = 0; i < 8; i++) await key("ArrowLeft");
@@ -150,21 +150,22 @@ describe("ModelChart", () => {
     expect(saved()).toEqual({ instanceId: "codex", model: "gpt-6.3-astra", effort: "medium", mode: "pinned" });
   });
 
-  it('shows "-" and a dashed reticle on the nearest scored stop where no score is published', async () => {
+  it("labels the nearest scores and keeps the dashed reticle on a measured stop", async () => {
     await mount();
     await key("3");
     await key("ArrowLeft");
     expect(model()).toBe("grok-4.7");
     expect(effort()).toBe("medium");
-    expect(stat("intelligence")).toBe("-");
-    expect(stat("coding")).toBe("-");
+    expect(stat("intelligence")).toBe("27.8 at Low");
+    expect(stat("coding")).toBe("21.8 at Low");
+    expect(document.querySelector(".chart-delta")?.textContent).toContain("chart shows low");
     expect(stat("cost")).toBe("-");
     const reticle = document.querySelector("[data-chart-reticle]");
     expect(reticle?.hasAttribute("data-ghost")).toBe(true);
     expect(document.querySelector('[data-picker-effort="medium"] span')?.textContent).toBe("-");
     await key("ArrowRight");
     expect(effort()).toBe("high");
-    expect(stat("intelligence")).toBe("35.2");
+    expect(stat("intelligence")).toBe("33.3");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
   });
 
@@ -211,8 +212,8 @@ describe("ModelChart", () => {
       document.querySelector(selector)!.dispatchEvent(new window.WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
     });
     await wheel(".chart-controls");
-    expect(model()).toBe("claude-opus-5-5");
+    expect(model()).toBe("claude-opus-5-6");
     await wheel(".chart-plot");
-    expect(model()).toBe("claude-sonnet-5-5");
+    expect(model()).toBe("claude-sonnet-5-6");
   });
 });

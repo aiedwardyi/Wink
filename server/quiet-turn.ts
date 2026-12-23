@@ -2,11 +2,21 @@
 // after it is a slip, unless the user wrote to that turn and must get a reply.
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
+import { webhookWork } from "./webhook-work.ts";
 
 // Claude names it mcp__agents__no_reply_needed, Codex bare; a shell command quoting it must not match.
 export const QUIET_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/;
 
-const typed = (m: Message) => m.role === "user" && m.kind === "text" && !m.from?.botId;
+const REACT_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?react$/;
+
+/** A turn's rows without words that still answered: it chose to stay silent or left a card, or it only reacted and ended `ok`. */
+export const choseSilence = (rows: readonly Message[], ok: boolean): boolean => rows.some((m) =>
+  m.kind === "connector" || m.kind === "secret" || m.card?.askUser ||
+  (m.tool?.ok !== false && (QUIET_TOOL.test(m.tool?.name ?? "") || (ok && REACT_TOOL.test(m.tool?.name ?? "")))));
+
+export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool?.name.startsWith("error:"));
+
+const typed = (m: Message) => m.role === "user" && m.kind === "text" && !webhookWork(m) && !m.from?.botId;
 
 /** Started by, or joined by, a message the user typed. Notes can land between a send and its start, so they are skipped. */
 export function userInTurn(messages: readonly Message[], startedAt: number): boolean {
@@ -21,7 +31,7 @@ export function userInTurn(messages: readonly Message[], startedAt: number): boo
 
 export function createQuietTurns(messages: (threadId: string) => readonly Message[]) {
   const started = new Map<string, { turnId?: string; at: number }>();
-  const quiet = new Map<string, { turnId?: string; startedAt: number }>();
+  const quiet = new Map<string, { turnId?: string; startedAt: number; pending: Set<string> }>();
   /** True when the event is text the user must not see. */
   return (event: RuntimeEvent): boolean => {
     const { threadId, turnId } = event;
@@ -35,9 +45,26 @@ export function createQuietTurns(messages: (threadId: string) => readonly Messag
       if (quiet.get(threadId)?.turnId === turnId) quiet.delete(threadId);
       return false;
     }
-    if (event.type === "item.started" && event.itemType === "tool" && QUIET_TOOL.test(event.title ?? "")) {
-      const start = started.get(threadId);
-      quiet.set(threadId, { turnId, startedAt: start && start.turnId === turnId ? start.at : 0 });
+    if (event.type === "turn.stage" && event.stage === "system") {
+      if (quiet.get(threadId)?.turnId === turnId) quiet.delete(threadId);
+      return false;
+    }
+    if (event.type === "item.started" && event.itemType === "tool") {
+      const current = quiet.get(threadId);
+      if (QUIET_TOOL.test(event.title ?? "")) {
+        const start = started.get(threadId);
+        const pending = current !== undefined && current.turnId === turnId ? current.pending : new Set<string>();
+        if (event.itemId) pending.add(event.itemId);
+        quiet.set(threadId, { turnId, startedAt: start !== undefined && start.turnId === turnId ? start.at : 0, pending });
+      } else if (current !== undefined && current.turnId === turnId && current.pending.size === 0) {
+        // A later tool call after no_reply_needed finishes starts new work in the same turn.
+        quiet.delete(threadId);
+      }
+      return false;
+    }
+    if (event.type === "item.completed" && event.itemType === "tool") {
+      const current = quiet.get(threadId);
+      if (current !== undefined && current.turnId === turnId && event.itemId) current.pending.delete(event.itemId);
       return false;
     }
     const text = (event.type === "content.delta" && event.streamKind === "assistant_text") || (event.type === "item.completed" && event.itemType === "assistant_text");

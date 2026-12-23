@@ -12,11 +12,13 @@ import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import {
+  bindPeerTurn,
   drainDelegations,
   drainWaitingOn,
   failUnwatchedDelegation,
   findDelegationReceipt,
   finishDelegatedTurn,
+  holdDelegationsForSend,
   pendingDelegationInfo,
   pendingDelegationSnapshot,
   pollDelegation,
@@ -30,6 +32,7 @@ import { peerAllowKey, resolvePeerComms } from "./peer-approval.ts";
 import { peerInputJoined, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetSteerQueue, cancelSteeredMessage, drainSteeredMessages, queueRoomParticipation, queueSteeredMessage } from "./steer-queue.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
+import { turnRegistry } from "./turn-registry.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "fake-model" });
 
@@ -604,7 +607,7 @@ describe("drainDelegations", () => {
   });
 });
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads } from "./delegations.ts";
@@ -705,6 +708,25 @@ describe("delegations survive a restart", () => {
     await waitFor(() => ran.length === 1 && pendingThreads().length === 0);
     expect(ran[0]).toContain("left over");
     expect(pendingThreads()).toEqual([]);
+  });
+
+  it("keeps a webhook run's mark on what it queued through a restart, and reads an older unmarked item as one", async () => {
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "delegated from the hook", depth: 0 }, 1, from.threadId, { webhook: true });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "asked from the hook", depth: 0 }, 1, from.threadId, { kind: "ask", webhook: true });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "from the owner", depth: 0 }, 1, from.threadId, { kind: "ask", webhook: false });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "from an older build", depth: 0 }, 1, from.threadId, { webhook: false });
+    const onDisk: Record<string, Array<{ webhook?: boolean }>> = JSON.parse(readFileSync(file(), "utf8"));
+    delete onDisk[from.threadId][3].webhook;
+    writeFileSync(file(), JSON.stringify(onDisk));
+    _resetPending();
+    _loadPending();
+    const ran: [string, boolean | undefined][] = [];
+    drainDelegations(buses.commsBus, buses.approvalBus, from.threadId, async (...args) => {
+      ran.push([args[1], args[13]]);
+    });
+    await waitFor(() => ran.length === 4);
+    const marked = (message: string) => ran.find(([prompt]) => prompt.includes(message))?.[1] === true;
+    expect([marked("delegated from the hook"), marked("asked from the hook"), marked("from the owner"), marked("from an older build")]).toEqual([true, true, false, true]);
   });
 
   it("drops what a dead process left queued instead of running it with nobody present", () => {
@@ -1330,6 +1352,48 @@ describe("user messages during a delegated turn", () => {
     expect(pendingDelegationInfo(fresh.id!)).toMatchObject({ attempts: 0 });
   });
 
+  it.each(["finish", "stop"])("keeps a handoff past an earlier line until the promoted turn ends (%s)", async action => {
+    const { id, threadId } = career;
+    turnRegistry.start("draft", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Check the appendix", depth: 0, root }, 1).id!;
+    queueSteeredMessage(id, threadId, "Check spelling", { after: true });
+    const sendId = "change-the-heading";
+    queueSteeredMessage(id, threadId, "Change the heading", { sendId, after: true });
+    holdDelegationsForSend(id, threadId, sendId);
+    turnRegistry.settle("draft");
+    drainSteeredMessages(store, () => {});
+    discardDelegations(commsBus, threadId, id, "draft", "interrupted");
+    bindPeerTurn(threadId, "spelling");
+    drainSteeredMessages(store, () => {});
+    drain();
+    expect(findDelegationReceipt(taskId)?.state).toBe("held");
+    bindPeerTurn(threadId, "heading");
+    if (action === "stop") discardDelegations(commsBus, threadId, id, "heading", "interrupted");
+    drain();
+    if (action === "stop") expect(findDelegationReceipt(taskId)?.state).toBe("dropped");
+    else await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual(action === "stop" ? [] : [taskId]);
+  });
+
+  it("keeps a question waiting for approval past Send now", async () => {
+    const { id, threadId } = store.patchBot(career.id, { approvePeerComms: true })!;
+    turnRegistry.start("draft", { botId: id, threadId, owner: "user", depth: 0, rootId: root });
+    const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Which appendix is current?", depth: 0, root }, 1, threadId, { kind: "ask", ready: true, turnId: "draft" }).id!;
+    drainWaitingOn(commsBus, approvalBus, runTarget);
+    expect(findDelegationReceipt(taskId)?.state).toBe("approval");
+    const sendId = "change-the-heading";
+    queueSteeredMessage(id, threadId, "Change the heading", { sendId, after: true });
+    holdDelegationsForSend(id, threadId, sendId);
+    turnRegistry.settle("draft");
+    drainSteeredMessages(store, () => {});
+    discardDelegations(commsBus, threadId, id, "draft", "interrupted");
+    bindPeerTurn(threadId, "heading");
+    const card = store.messagesFor(threadId).find((m) => m.card?.requestId)!;
+    resolvePeerComms(approvalBus, card.card!.requestId!, "allow");
+    await waitFor(() => dispatched.length === 1);
+    expect(dispatched.map(call => call.taskId)).toEqual([taskId]);
+  });
+
   it("dispatches a waiting handoff when the user's queued send never starts", async () => {
     const waiting = queueSteeredMessage(wink.id, wink.threadId, "one more thing");
     const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Work", depth: 0, root }, 1).id!;
@@ -1352,18 +1416,18 @@ describe("user messages during a delegated turn", () => {
     expect(body).toMatch(/continueQueuedDrainIfIdle\(store, botId, drainQueuedSends, botHasActiveTurn\);\r?\n\s*rerunIfIdle\(\);/);
   });
 
-  it("dispatches a waiting handoff when a queued room turn never starts", async () => {
+  it("dispatches one private handoff before a queued room turn leaves the queue", async () => {
     queueRoomParticipation(wink.id, "room-thread", { groupId: "room" });
     const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Work", depth: 0, root }, 1).id!;
     drain();
     drainWaitingOn(commsBus, approvalBus, runTarget);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(dispatched).toHaveLength(0);
+    await waitFor(() => dispatched.length === 1 && pendingDelegationInfo(taskId) === null);
 
     // the room item left the queue, but its turn aborted before a provider turn
     drainSteeredMessages(store, () => {});
     drainWaitingOn(commsBus, approvalBus, runTarget);
-    await waitFor(() => dispatched.length === 1 && pendingDelegationInfo(taskId) === null);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(dispatched).toHaveLength(1);
 
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const drainSends = index.slice(index.indexOf("function drainQueuedSends() {"));
@@ -1371,7 +1435,7 @@ describe("user messages during a delegated turn", () => {
     expect(body.indexOf("const rerunIfIdle")).toBeLessThan(body.indexOf("if (room) {"));
     expect(body).toMatch(/if \(room\) \{\r?\n(\s*\/\/.*\r?\n)?\s*void enqueueDrainedRoomTurn\(botId, threadId, room\)\.then\(rerunIfIdle\);/);
     const enqueue = index.slice(index.indexOf("function enqueueDrainedRoomTurn("));
-    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/return groupQueues\.get\(room\.groupId\) \?\? Promise\.resolve\(\);\r?$/);
+    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/ {2}return run;\r?$/);
   });
 
   it("fails a dispatched handoff whose target has no thread to watch", async () => {

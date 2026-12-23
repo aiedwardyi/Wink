@@ -1,5 +1,6 @@
 // Drag handles and Copy for the phone's Select text: phones draw neither for a
 // selection a script made, so these stand in for them.
+import { selectedText } from "@/lib/selected-text";
 
 const EDGE = 8;
 /** Touch box width in styles.css. */
@@ -25,64 +26,24 @@ function lines(range: Range): DOMRect[] {
   return Array.from(range.getClientRects()).filter((rect) => rect.width || rect.height);
 }
 
-function caretAt(doc: Document, x: number, y: number): [Node, number] | null {
-  const range = doc.caretRangeFromPoint?.(x, y);
+function caretAt(x: number, y: number): [Node, number] | null {
+  const range = document.caretRangeFromPoint?.(x, y);
   if (range) return [range.startContainer, range.startOffset];
-  const position = doc.caretPositionFromPoint?.(x, y);
+  const position = document.caretPositionFromPoint?.(x, y);
   return position ? [position.offsetNode, position.offset] : null;
 }
 
-export function frameTransform(frame: Element | null) {
-  const zoom = document.body.currentCSSZoom || 1;
-  if (!frame) return { left: 0, top: 0, scaleX: 1, scaleY: 1, zoom };
-  const rect = frame.getBoundingClientRect();
-  const scaleX = frame.clientWidth ? rect.width / frame.clientWidth : 1;
-  const scaleY = frame.clientHeight ? rect.height / frame.clientHeight : 1;
-  return {
-    left: rect.left + frame.clientLeft * scaleX,
-    top: rect.top + frame.clientTop * scaleY,
-    scaleX,
-    scaleY,
-    zoom,
-  };
-}
-
-export function toHostPoint(frame: Element | null, x: number, y: number) {
-  const t = frameTransform(frame);
-  return { x: (t.left + x * t.scaleX) / t.zoom, y: (t.top + y * t.scaleY) / t.zoom };
-}
-
-export function rectToHost(rect: DOMRect, doc: Document) {
-  const t = frameTransform(doc.defaultView?.frameElement ?? null);
-  return {
-    left: (t.left + rect.left * t.scaleX) / t.zoom,
-    right: (t.left + rect.right * t.scaleX) / t.zoom,
-    top: (t.top + rect.top * t.scaleY) / t.zoom,
-    bottom: (t.top + rect.bottom * t.scaleY) / t.zoom,
-  };
-}
-
-export function pointToDoc(x: number, y: number, doc: Document) {
-  const t = frameTransform(doc.defaultView?.frameElement ?? null);
-  return {
-    x: (x * t.zoom - t.left) / t.scaleX,
-    y: (y * t.zoom - t.top) / t.scaleY,
-  };
-}
-
-export async function copySelection(text: string, doc: Document): Promise<boolean> {
+async function copied(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
     // no clipboard off a secure page, or a refused write: the selection is still live
-    return doc.execCommand?.("copy") ?? false;
+    return document.execCommand("copy");
   }
 }
 
 export function showSelectHandles(row: Element, content: Element, copyLabel: string, onCopy: () => void): SelectHandles {
-  const doc = row.ownerDocument;
-  const win = doc.defaultView ?? window;
   const layer = document.createElement("div");
   layer.setAttribute("data-select-handles", "");
   const handles = { start: grip("start"), end: grip("end") };
@@ -95,14 +56,14 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
   document.body.append(layer);
 
   const current = () => {
-    const sel = win.getSelection();
+    const sel = window.getSelection();
     const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
     return range && !range.collapsed && content.contains(range.commonAncestorContainer) ? range : null;
   };
 
   const place = () => {
     const range = current();
-    const rects = range ? lines(range).map((rect) => rectToHost(rect, doc)) : [];
+    const rects = range ? lines(range) : [];
     const first = rects[0];
     const last = rects.at(-1);
     layer.hidden = !first || !last;
@@ -114,19 +75,16 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
     handles.end.style.transform = `translate(${last.right}px, ${last.bottom}px)`;
     // above the first line, else below the last line and its hanging touch box
     const view = window.visualViewport;
-    const zoom = document.body.currentCSSZoom || 1;
-    const floor = (view ? view.offsetTop + view.height : window.innerHeight) / zoom - EDGE;
-    const transcript = row.closest("[data-orbit-transcript], .messages-timeline-scroll");
-    const transcriptTop = transcript ? rectToHost(transcript.getBoundingClientRect(), doc).top : 0;
-    const ceiling = Math.max((view?.offsetTop ?? 0) / zoom, transcriptTop) + EDGE;
+    const floor = (view ? view.offsetTop + view.height : window.innerHeight) - EDGE;
+    const ceiling = Math.max(view?.offsetTop ?? 0, row.closest("[data-orbit-transcript]")?.getBoundingClientRect().top ?? 0) + EDGE;
     const height = copy.offsetHeight;
     const width = copy.offsetWidth;
     const above = first.top - height - EDGE;
     const below = last.bottom + GRIP + EDGE;
     const top = above >= ceiling ? Math.min(above, floor - height) : below + height <= floor ? Math.max(below, ceiling) : ceiling;
     const middle = (Math.min(...rects.map((rect) => rect.left)) + Math.max(...rects.map((rect) => rect.right))) / 2;
-    const minLeft = (view?.offsetLeft ?? 0) / zoom + EDGE;
-    const maxLeft = (view ? view.offsetLeft + view.width : window.innerWidth) / zoom - width - EDGE;
+    const minLeft = (view?.offsetLeft ?? 0) + EDGE;
+    const maxLeft = (view ? view.offsetLeft + view.width : window.innerWidth) - width - EDGE;
     const left = Math.max(minLeft, Math.min(middle - width / 2, maxLeft));
     copy.style.transform = `translate(${left}px, ${top}px)`;
   };
@@ -138,25 +96,22 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
     e.preventDefault();
     const touch = e.touches[0];
     const range = current();
-    const rects = range ? lines(range).map((rect) => rectToHost(rect, doc)) : [];
+    const rects = range ? lines(range) : [];
     const line = end === "start" ? rects[0] : rects.at(-1);
-    const zoom = document.body.currentCSSZoom || 1;
-    lift = touch && line ? touch.clientY / zoom - (line.top + line.bottom) / 2 : 0;
-    nudge = touch && line ? touch.clientX / zoom - (end === "start" ? line.left : line.right) : 0;
+    lift = touch && line ? touch.clientY - (line.top + line.bottom) / 2 : 0;
+    nudge = touch && line ? touch.clientX - (end === "start" ? line.left : line.right) : 0;
   };
   const drag = (end: End) => (e: TouchEvent) => {
     e.preventDefault();
     const touch = e.touches[0];
     const range = current();
-    const sel = win.getSelection();
+    const sel = window.getSelection();
     if (!touch || !range || !sel) return;
-    const zoom = document.body.currentCSSZoom || 1;
-    const local = pointToDoc(touch.clientX / zoom - nudge, touch.clientY / zoom - lift, doc);
-    const caret = caretAt(doc, local.x, local.y);
+    const caret = caretAt(touch.clientX - nudge, touch.clientY - lift);
     if (!caret || !content.contains(caret[0])) return;
     const [at, atOffset] = caret;
     const [node, offset] = end === "end" ? [range.startContainer, range.startOffset] : [range.endContainer, range.endOffset];
-    const pin = doc.createRange();
+    const pin = document.createRange();
     pin.setStart(node, offset);
     pin.collapse(true);
     // the ends never cross or meet, so each handle keeps its side
@@ -173,14 +128,10 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
   layer.addEventListener("mousedown", (e) => e.preventDefault());
   copy.addEventListener("click", () => {
     // nothing copied keeps the selection for the phone's own copy
-    void copySelection(win.getSelection()?.toString() ?? "", doc).then((ok) => { if (ok) onCopy(); });
+    void copied(selectedText()).then((ok) => { if (ok) onCopy(); });
   });
   document.addEventListener("selectionchange", place);
   document.addEventListener("scroll", place, true);
-  if (doc !== document) {
-    doc.addEventListener("selectionchange", place);
-    doc.addEventListener("scroll", place, true);
-  }
   window.addEventListener("resize", place);
   window.visualViewport?.addEventListener("resize", place);
   window.visualViewport?.addEventListener("scroll", place);
@@ -192,10 +143,6 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
       layer.remove();
       document.removeEventListener("selectionchange", place);
       document.removeEventListener("scroll", place, true);
-      if (doc !== document) {
-        doc.removeEventListener("selectionchange", place);
-        doc.removeEventListener("scroll", place, true);
-      }
       window.removeEventListener("resize", place);
       window.visualViewport?.removeEventListener("resize", place);
       window.visualViewport?.removeEventListener("scroll", place);

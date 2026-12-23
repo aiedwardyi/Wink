@@ -1,13 +1,10 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { Phone } from "lucide-react";
 
 import { useStore, type Bot } from "@/state/store";
-import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { useChatPreview } from "@/lib/chat-preview";
 import { useI18n } from "@/lib/i18n";
 import { callsSupported, placeCall, showCallChat, useActiveCall, useCallNote, type ActiveCall } from "@/lib/live-call/active";
-import { callAudio, warmCallAudio } from "@/lib/live-call/warm-audio";
-import { CallGear } from "./CallSettings";
+import { callAudio } from "@/lib/live-call/warm-audio";
 import { lazyView } from "@/lib/stale-build";
 import { usePresence } from "@/lib/use-presence";
 import { CallButton } from "./CallView";
@@ -17,20 +14,6 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 const LiveCallBar = lazyView(() => import("./LiveCallBar").then((m) => ({ default: m.LiveCallBar })));
 const LiveCallBox = lazyView(() => import("./LiveCallBox").then((m) => ({ default: m.LiveCallBox })));
 export const warmCallViews = () => Promise.all([LiveCallBar.preload(), LiveCallBox.preload()]);
-
-export function CallStart({ bot, onCall }: { bot: Bot; onCall: () => void }) {
-  const { t } = useI18n();
-  const title = t("composer.call", { name: bot.name });
-  return <>
-    <CallGear bot={bot} className="max-md:-my-1" />
-    <button type="button" onClick={onCall}
-      onPointerEnter={event => { if (event.pointerType === "mouse") warmCallAudio(); }}
-      onFocus={warmCallAudio} aria-label={title} title={title}
-      className={`flex size-8 shrink-0 items-center justify-center rounded-full ${PRIMARY_BUTTON}`}>
-      <Phone size={16} />
-    </button>
-  </>;
-}
 
 /** A room calls the caller's own lead bot, else the first visible one. */
 export const roomCallBot = (bots: readonly Bot[]): Bot | undefined => bots.find((bot) => bot.chiefOfStaff && !bot.hidden) ?? bots.find((bot) => !bot.hidden);
@@ -43,7 +26,7 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   const preview = useChatPreview();
   const { capabilities, ready } = useDesktopCapabilities();
   const active = useActiveCall();
-  const note = useCallNote();
+  const note = useCallNote(room ? undefined : bot);
   const on = Boolean(bot && active?.botId === bot.id && (!room || (active.room?.id === room.id && active.room.kind === room.kind)));
   useEffect(() => (on && !hidden && !preview ? showCallChat() : undefined), [hidden, on, preview]);
   const roomId = room?.id;
@@ -51,6 +34,7 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   const roomName = room?.name ?? "";
   // Rooms keep the Gemini voice: only a 1:1 call can be answered by the bot itself.
   const answer = roomId ? undefined : state.config?.liveCall?.answer;
+  const trial = voiceCalls && !room && answer !== "bot" && state.config?.liveCall?.openaiTrial === true;
   const [switching, setSwitching] = useState(false);
   useEffect(() => {
     if (!active || on || hidden) setSwitching(false);
@@ -64,8 +48,8 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   // A phone's context is born in the tap, the only place it may play from; a desktop hover may have made one already.
   const place = useCallback(() => {
     if (!bot) return;
-    placeCall(bot, callAudio(), undefined, roomId && roomKind ? { id: roomId, kind: roomKind, name: roomName } : undefined, answer);
-  }, [answer, bot, roomId, roomKind, roomName]);
+    placeCall(bot, callAudio(), undefined, roomId && roomKind ? { id: roomId, kind: roomKind, name: roomName } : undefined, answer, trial || undefined);
+  }, [answer, bot, roomId, roomKind, roomName, trial]);
   const start = useCallback(() => {
     if (!bot) return;
     if (active && !on) {
@@ -98,7 +82,7 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
       callBot: bot,
       call: on ? (box: { closing: boolean }) => <Suspense fallback={null}><LiveCallBox bot={bot} {...box} /></Suspense> : undefined,
       onCall: !on && callsSupported() ? start : undefined,
-      callButton: !on && available && !state.config?.gemini?.configured ? <CallButton bot={bot} helpAbove /> : undefined,
+      callButton: !on && !trial && available && !state.config?.gemini?.configured ? <CallButton bot={bot} helpAbove /> : undefined,
     },
   };
 }

@@ -55,13 +55,13 @@ afterEach(() => {
 });
 
 describe("one room header", () => {
-  it.each([["bot group", botGroup], ["room with people", mixed]] as const)("%s: picture, name, bell and side pane, nothing else", async (_kind, group) => {
+  it.each([["bot group", botGroup], ["room with people", mixed]] as const)("%s: picture, name and side pane, nothing else", async (_kind, group) => {
     const { host, unmount } = await mount(group);
     try {
       const top = header(host);
       expect(top.querySelector("[data-room-title]")!.textContent).toBe(group.name);
       expect(top.querySelector("[data-room-title] [data-room-picture]")).not.toBeNull();
-      expect(top.querySelector("[data-room-bell]")).not.toBeNull();
+      expect(top.querySelector("[data-room-bell]")).toBeNull();
       expect(top.querySelector("[data-show-pane-button]")).not.toBeNull();
       expect(top.querySelector('button[aria-label="Find in conversation"]')).toBeNull();
       expect(top.querySelector("[data-member-id], [data-group-people-faces]")).toBeNull();

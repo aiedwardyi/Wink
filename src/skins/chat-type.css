@@ -1,5 +1,0 @@
-/* Precision keeps the app's blue palette and uses Inkwell's face for conversation text. */
-[data-skin="precision"] [data-room-speaker],
-[data-skin="precision"] :is([data-orbit-message], [data-orbit-composer-frame]) {
-  font-family: "Atkinson Hyperlegible Next", var(--font-sans);
-}

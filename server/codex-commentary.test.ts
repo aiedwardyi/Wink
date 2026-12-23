@@ -1,5 +1,6 @@
 // A driver's turn through index.ts's own row and reply bookkeeping, sliced
 // out of the source, then the chat's shown filter.
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,10 +8,12 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { isVoiceLine } from "../shared/live-call.ts";
+import { isVoiceLine, type VoiceAnswer } from "../shared/live-call.ts";
 import { isShownMessage } from "../src/lib/shown-message.ts";
 import { ensureDirs } from "./config.ts";
-import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "./contracts.ts";
+import { bindVoiceTurn, voiceAnswer, voiceTurn } from "./voice-answer.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { GrokAgentDriver } from "./drivers/acp/grok.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
@@ -73,7 +76,8 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
     Object.assign(messages.find((message) => message.id === id)!, patch);
   };
   const deps: Record<string, unknown> = {
-    capturePictures,
+    origin: undefined, voiceTurn,
+    capturePictures, roomThreadId: threadId, roomReplies: { room: (id: string) => id },
     turnSummaries, takePeerReplyStamp, isVoiceLine, persistPeerUserReply, peerReplyComm, lastReply: new Map(), markChatLatency: () => {}, paneNoteTurnThreads: new Set<string>(), askTexts: { text() {} }, turnOwnerId: undefined,
     store: {
       messagesFor: () => messages,
@@ -153,6 +157,63 @@ describe("a turn's commentary after its final answer", () => {
   const commentary = "Several incidents may share one cause; I'll check what remains.";
   const final = "13 review entries do not mean 13 bugs.";
 
+  it.each(["direct", "queued", "folded", "late", "steer", "retry", "foreign", "failed", "stale", "interrupted", "revoked", "unphased", "typed", "other call", "automated"])("binds only an isolated completed voice turn (%s)", async mode => {
+    const threadId = "thread";
+    const input: SendTurnInput = { threadId, text: "private prompt" };
+    const ask: Message = {
+      id: "ask", role: "user", kind: "text", at: 1, sendId: mode === "other call" ? "other-1234567890" : "openai-1234567890", text: "How many?",
+      call: mode === "typed" ? undefined : { id: "c-0123456789ab", order: true }, queueId: mode === "queued" ? "queue" : undefined,
+    };
+    const bot = { id: "bot", threadId };
+    const bind = source.slice(source.indexOf("if (userMessage.call?.order && !lane"), source.indexOf("return paneDeliveries.dispatch(bot.id"));
+    compile(bind, {
+      input, bot, userMessage: ask, initialText: ask.text, bindVoiceTurn, turnStartedByUser,
+      opts: ask.queueId ? { userMessage: ask, excludeMessageIds: [ask.id] }
+        : { call: ask.call, sendId: ask.sendId, automationSource: mode === "automated" ? "manual" : undefined },
+      lane: false, webhook: false, joining: false, folded: mode === "folded" ? ["extra"] : [], late: mode === "late" ? ["extra"] : [],
+      mailParts: [], paneNoteIds: [], ownsSend: () => true, voiceTrial: () => true, teamReports: { member: () => mode !== "revoked" },
+    });
+    const fixture = join(testHome(), "notifications.json");
+    const native = { threadId: "codex-thread-1", turnId: "native-turn-1" };
+    const text = (id: string, phase: string, text: string) => ({
+      method: "item/completed", params: { ...native, item: { id, phase: mode === "unphased" ? undefined : phase, text, type: "agentMessage" } },
+    });
+    writeFileSync(fixture, JSON.stringify([
+      text("c", "commentary", commentary), text("p", "partial_answer", "private partial"),
+      text("f", "final_answer", final), text("k", "final_answer", "아니요."),
+      ...(mode === "retry" ? [{ method: "error", params: { ...native, willRetry: true, error: { message: "retry" } } }] : []),
+      { method: "turn/completed", params: { threadId: native.threadId,
+        turn: { id: mode === "foreign" ? "other" : native.turnId, status: mode === "failed" ? "failed" : "completed" } } },
+    ]));
+    instance = await CodexDriver.create({ instanceId: "codex-test", displayName: "Codex", enabled: true,
+      environment: { FAKE_CODEX_TOOL_FIXTURE: fixture, FAKE_CODEX_MODE: mode === "steer" ? "steer" : "bench-quiet" },
+      config: { cli: FAKE_CODEX, fullAuto: false } });
+    const recorder = recordEvents(instance.adapter);
+    const { turnId } = await instance.adapter.sendTurn(input);
+    if (mode === "steer") {
+      await recorder.until(e => e.type === "content.delta");
+      expect(await instance.adapter.steer!(threadId, "another question")).toBe(true);
+    }
+    const event = await recorder.until(e => e.type === "turn.completed");
+    recorder.stop();
+    expect(JSON.stringify(event)).not.toMatch(/private|openai-|How many/);
+    const view = chat(threadId);
+    view.messages.push(ask);
+    for (const e of recorder.events) view.feed({ ...e });
+    const sent: VoiceAnswer[] = [];
+    const finish = required(find(clause("turn.completed"), node => ts.isIfStatement(node) && node.expression.getText(parsed).startsWith("event[voiceTurn]")), "voice completion");
+    compile(finish.getText(parsed), {
+      event, voiceTurn, voiceAnswer, origin: undefined, member: undefined, superseded: false, interrupted: mode === "interrupted",
+      staleTurnEvent: () => mode === "stale", turnRows: view.messages.slice(1), broadcast: (frame: VoiceAnswer) => sent.push(frame),
+      store: { bot: () => bot, groupByThread: () => undefined, activePath: () => view.messages },
+    });
+    expect(sent).toEqual(mode === "direct" || mode === "queued" ? [{
+      kind: "voice.answer", botId: bot.id, threadId, turnId, callId: ask.call!.id,
+      sendId: ask.sendId, questionId: ask.id, answerIds: ["message-3", "message-4"],
+      answerHash: createHash("sha256").update(JSON.stringify([ask.sendId, final, "아니요."])).digest("hex"),
+    }] : []);
+  });
+
   it("shows commentary live, then only the final answer once the turn completes", async () => {
     const events = await codexTurn("t-final", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-final");
@@ -216,7 +277,7 @@ describe("a turn's commentary after its final answer", () => {
     const deadline = { setWaitingOnHuman: () => {} };
     let replyText = "";
     for (const e of events) {
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
+      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText, cut: false, hostShutdownStarted: false });
     }
     expect(replyText).toBe(`\n${final}`);
   });
@@ -235,7 +296,7 @@ describe("a turn's commentary after its final answer", () => {
     let replyText = "";
     for (const e of events) {
       view.feed(e);
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
+      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText, cut: false, hostShutdownStarted: false });
     }
     expect(view.shown()).toEqual([partial, final]);
     expect(replyText).toBe(`\n${partial}\n${final}`);

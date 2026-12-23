@@ -14,15 +14,15 @@ const entry = `
   import { I18nProvider } from "@/lib/i18n";
   import "@/styles.css";
   const control = createRef();
-  const instances = [["claude", "claudeAgent", "claude-sonnet-5-5"], ["codex", "codex", "gpt-6.2-sol"],
-    ["grok", "grokAgent", "grok-4.7"], ["gemini", "antigravityAgent", "gemini-4-hydrogen-high"], ["muse", "museAgent", "muse-spark-1.3"]
+  const instances = [["claude", "claudeAgent", "claude-sonnet-5-6"], ["codex", "codex", "gpt-6.2-sol"],
+    ["grok", "grokAgent", "grok-4.7"], ["gemini", "antigravityAgent", "gemini-4-hydrogen-high"], ["muse", "museAgent", "muse-ember-1.1"]
   ].map(([instanceId, driverKind, model]) => ({
     instanceId, driverKind, displayName: instanceId, capabilities: {},
     snapshot: { state: "available", authenticated: true }, models: { default: model, options: [{ id: model, label: model }] }
   }));
   const bot = { id: "b", threadId: "t", name: "Picker", busy: true,
     messages: [{ id: "u", role: "user", kind: "text", text: "continue", at: 1 }],
-    modelSelection: { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" } };
+    modelSelection: { instanceId: "claude", model: "claude-sonnet-5-6", mode: "pinned" } };
   let start;
   window.samples = [];
   const store = { state: { instances, selectedId: bot.id }, refreshInstances: async () => {},
@@ -66,7 +66,7 @@ it.skipIf(!process.env.PLAYWRIGHT)("Switch opens the picker and commits in under
       return url.startsWith(origin + "/") ? route.continue() : route.abort();
     });
     await page.goto(origin + "/probe");
-    const models = ["gpt-6.2-sol", "grok-4.7", "muse-spark-1.3", "gemini-4-hydrogen-high"];
+    const models = ["gpt-6.2-sol", "grok-4.7", "muse-ember-1.1", "gemini-4-hydrogen-high"];
     for (const model of models) {
       await page.locator("#switch button").click();
       await page.locator('[data-model-cell="' + model + '"]').click();

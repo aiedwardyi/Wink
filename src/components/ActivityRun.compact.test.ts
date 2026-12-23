@@ -44,7 +44,7 @@ describe("compact terminal steps", () => {
     expect(host.querySelectorAll(".term-step-out > div")).toHaveLength(4);
   });
 
-  it.each(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal", "tui", "tui-black", "tui-amber", "tui-ice", "tui-slate", "tui-smoke"])("uses one accessible expandable header in %s", (skin) => {
+  it.each(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal", "tui", "tui-black", "tui-amber", "tui-ice", "tui-slate", "tui-smoke"])("uses one accessible expandable header in %s", (skin) => {
     document.documentElement.dataset.skin = skin;
     const host = document.createElement("div");
     host.innerHTML = renderToStaticMarkup(createElement(ActivityStep, { message }));

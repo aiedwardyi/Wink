@@ -40,7 +40,8 @@ function sensitivePath(path: string): boolean {
   return /\.(?:pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.env(?:\.|$)|^\.(?:netrc|pgpass|npmrc|pypirc)$|^credentials|secret/i.test(name);
 }
 
-function redactPreview(text: string): string {
+/** The line scrub tool detail stores with: secret shapes, credential headers, URL sign-ins and name=value secrets, each masked. */
+export function redactPreview(text: string): string {
   const safe = normalize(text).split("\n").map((line) => {
     if (/^[+-]?[A-Za-z0-9+/=]{40,}$/.test(line) && /[A-Z]/.test(line) && /[a-z]/.test(line) && /\d/.test(line) && !/^[+-]?[a-f0-9]+$/i.test(line)) {
       return /^[+-]/.test(line) ? line[0] + mask(line.slice(1)) : mask(line);
@@ -68,21 +69,17 @@ function redactPreview(text: string): string {
   return redactSecretsInText(safe);
 }
 
-// Details this process already cleaned. Opening a long chat passes each row through here three times.
-const cleaned = new WeakSet<object>();
-
 export function redactToolMessage<T extends Pick<Message, "tool" | "recorded">>(message: T): T {
   // every row write and sync passes here, so a task-state label is scrubbed as the task packet scrubs it
   if (message.recorded) message = { ...message, recorded: message.recorded.map(({ ref, label }) => ({ ref: redactSecretsInText(ref), label: redactSecretsInText(label) })) };
   const source = message.tool?.detail;
-  if (!source || cleaned.has(source)) return message;
+  if (!source) return message;
   const input = normalize(source.input ?? "");
   const detail = buildToolDetail({
     ...source,
     output: source.output?.join("\n"),
     outputHidden: source.outputHidden || SECRET_COMMAND.test(input) || input.split(/,\s*/).some(sensitivePath),
   }, redactPreview);
-  cleaned.add(Object.freeze(detail));
   return { ...message, tool: { ...message.tool, detail } };
 }
 

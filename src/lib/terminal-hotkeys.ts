@@ -10,11 +10,11 @@ export function altDigitSelectsPane(desktopTerminal: boolean, webWindow: boolean
   return desktopTerminal || webWindow;
 }
 
-type HotkeyPane = { sessionId: string; main?: boolean; label?: string | null; exited?: boolean; workerActivity?: import("./worker-state").WorkerActivity; changedAt?: number };
+type HotkeyPane = { sessionId: string; main?: boolean; label?: string | null; exited?: boolean; workerActivity?: import("./worker-state").WorkerActivity; workerRecorded?: boolean; changedAt?: number };
 
 export function workerPaneOrder(panes: readonly HotkeyPane[], workers: readonly WorkerRun[] = []): string[] {
   const chip = rosterChip(workers, panes.filter((pane) => !pane.main));
-  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes).flatMap(({ run }) => {
+  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes, chip.activities).flatMap(({ run }) => {
     const sessionId = listedSessionId(run, chip.livePanes);
     return sessionId ? [sessionId] : [];
   });

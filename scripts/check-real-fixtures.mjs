@@ -58,7 +58,7 @@ export function missingRealFixture(seams, changed, read) {
         try {
           const { stamp, reply } = JSON.parse(source);
           return typeof reply === "object" && reply !== null && typeof stamp?.engine === "string" && typeof stamp.cliVersion === "string" &&
-            Number.isFinite(Date.parse(stamp.recordedAt)) && ["home", "work"].includes(stamp.sourcePc);
+            Number.isFinite(Date.parse(stamp.recordedAt)) && ["home", "work", "5090"].includes(stamp.sourcePc);
         } catch {
           return false;
         }

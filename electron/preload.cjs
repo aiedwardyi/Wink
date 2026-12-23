@@ -18,6 +18,17 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
+  statsSource: ["update-restart", "autostart", "background"].find((source) => process.argv?.includes(`--wink-stats-source=${source}`)),
+  pointTarget: target => ipcRenderer.send("point:target", target),
+  pointReply: (session, update) => ipcRenderer.send("point:reply", session, update),
+  onPointAsk(listen) {
+    const receive = (_event, request) => listen(request);
+    ipcRenderer.on("point:ask", receive);
+    return () => {
+      ipcRenderer.removeListener("point:ask", receive);
+      ipcRenderer.send("point:target", null);
+    };
+  },
   systemVersion: process.platform === "darwin" ? process.getSystemVersion() : undefined,
   terminal: {
     appearance: () => invoke("terminal:appearance"),
@@ -26,9 +37,9 @@ contextBridge.exposeInMainWorld("ogb", {
     cancelOpen: (botId) => invoke("terminal:cancel-open", botId),
     write: (id, data) => invoke("terminal:write", id, data),
     acknowledge: (id) => invoke("terminal:acknowledge", id),
+    watch: (id) => invoke("terminal:watch", id),
     resize: (id, cols, rows) => invoke("terminal:resize", id, cols, rows),
     readBot: (botId, options) => invoke("terminal:read-bot", botId, options),
-    paneLabels: () => invoke("terminal:pane-labels"),
     sendBot: (botId, input) => invoke("terminal:send-bot", botId, input),
     openBot: (botId, input) => invoke("terminal:open-bot", botId, input),
     close: (id) => invoke("terminal:close", id),
@@ -145,6 +156,12 @@ contextBridge.exposeInMainWorld("ogb", {
   openInstallTerminal: (command) => ipcRenderer.invoke("engine:open-terminal", command),
   openEngineSignIn: (instanceId) => ipcRenderer.invoke("engine:sign-in", instanceId),
   openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly),
+  /** Recheck readiness when the Windows installer finishes or its window closes. */
+  onEngineInstallDone: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("engine:install-done", handler);
+    return () => ipcRenderer.removeListener("engine:install-done", handler);
+  },
   /** Open a web link in the default browser. Unlike renderer window.open,
    * this remains reliable after an asynchronous API request. */
   openExternal: (url) => invoke("desktop:open-external", url),

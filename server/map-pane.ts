@@ -1,11 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
-import { sendJson } from "./compression.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
@@ -14,15 +13,14 @@ import { paneLines, paneReason } from "../shared/pane-note.ts";
 import { z } from "zod";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
+import { createMapPrs } from "./map-prs.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { storedHead } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
-import { workspaceDir } from "./workspace.ts";
-import { readProject } from "./map-project.ts";
 
 /** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
-export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw", "project"] as const;
+export const MAP_ROUTES = ["live", "file", "repo", "flow", "prs", "commit", "raw"] as const;
 
 const paneSchema = z.object({ sessionId: z.string(), cwd: z.string(), label: z.string().nullable().optional(), baseHead: z.string().nullable().optional(), host: z.string().nullable().optional(), main: z.boolean().optional(), exited: z.boolean().optional() });
 
@@ -50,19 +48,21 @@ interface WatchedPane {
   running: boolean;
   dirty: boolean;
   path?: string;
-  /** When the watcher last named each changed file; the next stream for this pane keeps it, so a reopen keeps the stamps. */
-  heard: Map<string, number>;
+  /** Only git refs moved since the last read. */
+  refsOnly?: boolean;
 }
 
 export interface MapPaneDeps {
-  panes(botId: string, helpersOnly?: boolean): Promise<MapPaneRecord[]>;
-  reason?(botId: string, pane: MapPaneRecord, editedAt: number): Promise<string | undefined> | string | undefined;
-  subscribe(botId: string, listener: () => void, disconnected?: () => void): () => void;
+  /** threadId is the task that asks; without one it is the bot's open task. */
+  panes(botId: string, threadId?: string): Promise<MapPaneRecord[]>;
+  reason?(botId: string, pane: MapPaneRecord, editedAt: number, threadId?: string): Promise<string | undefined> | string | undefined;
+  subscribe(botId: string, listener: () => void, disconnected?: () => void, threadId?: string): () => void;
   gh?: MapGh;
   /** Where the last Git rows per checkout are kept across restarts. */
   flows?: string;
-  folder?(botId: string): string | null | undefined;
-  project?(botId: string, threadId: string): string | undefined;
+  /** The same for the last list of open pull requests per project. */
+  prs?: string;
+  folder?(botId: string, threadId?: string): string | null | undefined;
 }
 
 // The bot's own row lasts while a file it wrote is still unshipped there: uncommitted, unpushed or on an unmerged branch.
@@ -76,8 +76,9 @@ export function createMapPane(deps: MapPaneDeps) {
   const known = new Map<string, Map<string, WatchedPane>>();
   const lists = new Map<string, string[]>();
   const flows = createMapFlow(deps.gh, deps.flows);
+  const prs = createMapPrs(deps.gh, deps.prs);
 
-  function live(res: ServerResponse, botId: string, helpersOnly: boolean) {
+  function live(res: ServerResponse, botId: string, threadId?: string) {
     const panes = new Map<string, WatchedPane>();
     const botReaders = readers.get(botId) ?? new Set();
     botReaders.add(panes);
@@ -91,7 +92,7 @@ export function createMapPane(deps: MapPaneDeps) {
     const send = (error = false) => {
       if (closed) return;
       resend = error;
-      const folder = deps.folder?.(botId);
+      const folder = deps.folder?.(botId, threadId);
       const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker), ...folder && { folder } };
       if (error) snapshot.error = true;
       else {
@@ -105,11 +106,10 @@ export function createMapPane(deps: MapPaneDeps) {
       res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
       if (res.writableLength > 1024 * 1024) res.destroy();
     };
-    const refresh = async (record: WatchedPane, quiet = false) => {
+    const refresh = async (record: WatchedPane, quiet = false, refsOnly = false) => {
       if (closed || !record.watcher || panes.get(record.pane.sessionId) !== record) return;
       if (record.running) { record.dirty = true; return; }
       record.running = true;
-      const started = Date.now();
       try {
         if (!record.base) {
           // A folder that becomes a repo later turns to git here; until then Map lists the folder again on each edit.
@@ -123,18 +123,18 @@ export function createMapPane(deps: MapPaneDeps) {
         }
         const { pane } = record;
         const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
+        // A helper's commits and fetches change its diffs only when the commit they are compared against moves.
+        if (refsOnly && fork === record.fork) return;
         const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
         const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
         if (closed || !record.watcher) return;
-        const newest = await latestMapFile(record.root, files, record.heard);
-        const listed = new Set(files.map(file => file.path));
-        for (const [path, at] of record.heard) if (at < started && !listed.has(path)) record.heard.delete(path);
-        const latest = record.path && listed.has(record.path)
-          ? { path: record.path, at: Date.now() } : newest;
-        const reason = await deps.reason?.(botId, pane, latest.at);
+        const revision = randomUUID();
+        const newest = await latestMapFile(record.root, files, fork, revision);
+        const latest = record.path && files.some(file => file.path === record.path) ? { path: record.path, at: Date.now() } : newest;
+        const reason = await deps.reason?.(botId, pane, latest.at, threadId);
         if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
-        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, fork, editedAt: latest.at, path: latest.path, reason };
+        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision, repoRevision, editedAt: latest.at, path: latest.path, reason };
         record.path = undefined;
         if (!quiet) send();
       } catch {
@@ -146,12 +146,19 @@ export function createMapPane(deps: MapPaneDeps) {
         if (record.dirty && !closed) { record.dirty = false; schedule(record); }
       }
     };
-    const schedule = (record: WatchedPane, path?: string) => {
+    const schedule = (record: WatchedPane, path?: string, refs = false) => {
       if (closed) return;
-      if (path) { record.path = path; record.heard.set(path, Date.now()); }
+      if (path) record.path = path;
+      record.refsOnly = refs && record.refsOnly !== false;
       clearTimeout(record.timer);
-      record.timer = setTimeout(() => { record.timer = undefined; void refresh(record); }, 65);
+      record.timer = setTimeout(() => {
+        const { refsOnly } = record;
+        record.timer = record.refsOnly = undefined;
+        void refresh(record, false, refsOnly);
+      }, 65);
     };
+    // The bot's row is measured against the trunk, so its commits, pushes and checkouts change it with no file edit.
+    const scheduleRefs = (record: WatchedPane) => schedule(record, undefined, !record.pane.self);
     const remove = (record: WatchedPane) => { record.watcher?.close(); record.refs?.close(); clearTimeout(record.timer); };
     const fail = (record: WatchedPane) => {
       remove(record);
@@ -163,7 +170,7 @@ export function createMapPane(deps: MapPaneDeps) {
       if (syncing) { syncAgain = true; return; }
       syncing = true;
       try {
-        const live = (await deps.panes(botId, helpersOnly)).filter(pane => !pane.main && !pane.exited && !(helpersOnly && pane.self));
+        const live = (await deps.panes(botId, threadId)).filter(pane => !pane.main && !pane.exited);
         if (closed) return;
         const ids = new Set(live.map(pane => pane.sessionId));
         let changed = resend;
@@ -180,7 +187,7 @@ export function createMapPane(deps: MapPaneDeps) {
             continue;
           }
           const { editedAt } = existing.worker;
-          const reason = await deps.reason?.(botId, existing.pane, editedAt);
+          const reason = await deps.reason?.(botId, existing.pane, editedAt, threadId);
           // a refresh during the read moved the edit time and set its own reason
           if (existing.worker.editedAt === editedAt && reason !== existing.worker.reason) { existing.worker = { ...existing.worker, reason }; changed = true; }
         }
@@ -197,16 +204,15 @@ export function createMapPane(deps: MapPaneDeps) {
         const records = await Promise.all(fresh.map(async (pane): Promise<WatchedPane> => {
           const key = `${botId}:${pane.sessionId}`;
           const worker: MapWorker = { id: pane.sessionId, nick: pane.label?.split("|")[0].trim() || pane.sessionId.slice(0, 8), git: false, files: [], editedAt: 0 };
-          const heard = known.get(botId)?.get(pane.sessionId)?.heard ?? new Map<string, number>();
           // A remote pane's folder is on its host: the path here is only where its ssh runs.
-          if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, heard, worker };
+          if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, worker };
           try {
             let base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(key);
             // Only a found base is kept: a folder can become a repo while Map is closed.
             if (!base) { base = await mapHead(pane.cwd); if (base) fallback.set(key, base); }
             const root = base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
-            return { pane, root, base, running: false, dirty: false, heard, worker: { ...worker, git: base !== null } };
-          } catch { return { pane, root: "", base: null, running: false, dirty: false, heard, worker: { ...worker, error: true } }; }
+            return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null } };
+          } catch { return { pane, root: "", base: null, running: false, dirty: false, worker: { ...worker, error: true } }; }
         }));
         if (closed) return;
         for (const record of records) {
@@ -218,16 +224,15 @@ export function createMapPane(deps: MapPaneDeps) {
               if (event === "rename" && !existsSync(record.root)) { fail(record); return send(); }
               if (!name) return schedule(record);
               const path = name.toString().replaceAll("\\", "/");
-              // The bot's row is measured against the trunk, so its commits, pushes and checkouts change it with no file edit.
-              if (record.pane.self && /^\.git\/(HEAD|packed-refs|refs\/)/.test(path)) return schedule(record);
+              if (record.base && /^\.git\/(HEAD|packed-refs|refs\/)/.test(path)) return scheduleRefs(record);
               // A folder without git yet still hears its .git: that is how it becomes a repo.
               if (path.split("/").some(part => (part === ".git" && record.base) || part === "node_modules")) return;
               schedule(record, path);
             });
             record.watcher.on("error", () => { fail(record); send(); });
-            const refs = record.pane.self ? mapGitRefs(record.root) : null;
+            const refs = record.base ? mapGitRefs(record.root) : null;
             if (refs) {
-              record.refs = watch(refs.dir, { recursive: true }, (_event, name) => { if (name && refs.match(name.toString().replaceAll("\\", "/"))) schedule(record); });
+              record.refs = watch(refs.dir, { recursive: true }, (_event, name) => { if (name && refs.match(name.toString().replaceAll("\\", "/"))) scheduleRefs(record); });
               record.refs.on("error", () => { fail(record); send(); });
             }
           } catch { fail(record); }
@@ -240,7 +245,7 @@ export function createMapPane(deps: MapPaneDeps) {
         if (syncAgain && !closed) { syncAgain = false; void sync(); }
       }
     };
-    const unsubscribe = deps.subscribe(botId, () => { void sync(); }, () => res.end());
+    const unsubscribe = deps.subscribe(botId, () => { void sync(); }, () => res.end(), threadId);
     res.once("close", () => {
       closed = true;
       unsubscribe();
@@ -253,28 +258,9 @@ export function createMapPane(deps: MapPaneDeps) {
 
   async function handle(req: IncomingMessage, res: ServerResponse, botId: string, route: string, url: URL) {
     if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
-    if (route === "live") return live(res, botId, url.searchParams.get("helpers") === "1");
+    const threadId = url.searchParams.get("thread") ?? undefined;
+    if (route === "live") return live(res, botId, threadId);
     const sessionId = url.searchParams.get("worker") ?? "";
-    const open = readers.get(botId);
-    // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
-    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
-    if (route === "project") {
-      const root = deps.project?.(botId, url.searchParams.get("threadId") ?? "");
-      if (!root) return json(res, 404, { error: "No such project" });
-      const worker = url.searchParams.has("worker") ? record : undefined;
-      if (url.searchParams.has("worker") && (!worker?.root || worker.pane.self)) return json(res, 404, { error: "No such worker" });
-      try {
-        const body = JSON.stringify(await readProject(worker?.root ?? root, url.searchParams, worker?.fork ?? worker?.base));
-        const tag = `"${createHash("sha256").update(body).digest("hex")}"`;
-        res.setHeader("Cache-Control", "no-store");
-        res.setHeader("ETag", tag);
-        if (req.headers["if-none-match"] === tag) {
-          res.writeHead(304);
-          return void res.end();
-        }
-        return sendJson(res, 200, body);
-      } catch { return json(res, 503, { error: "Could not read the project" }); }
-    }
     const path = url.searchParams.get("path") ?? "";
     if (route === "raw") {
       // A file tab reads after Code's stream has closed, so it looks past the open readers.
@@ -307,6 +293,9 @@ export function createMapPane(deps: MapPaneDeps) {
         return void createReadStream(real).on("error", () => res.destroy()).pipe(res);
       } catch { return json(res, 404, { error: "No such file" }); }
     }
+    const open = readers.get(botId);
+    // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
+    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
@@ -327,6 +316,13 @@ export function createMapPane(deps: MapPaneDeps) {
       if (url.searchParams.get("cached") === "1") return json(res, 200, await flows.last(record.root, record.fork ?? record.base));
       try { return json(res, 200, await flows.flow(record.root, record.fork ?? record.base)); }
       catch { return json(res, 503, { error: "Could not read git" }); }
+    }
+    if (route === "prs") {
+      const folder = deps.folder?.(botId, threadId);
+      const roots = [record?.root, folder].flatMap(root => root || []);
+      const list = await (url.searchParams.get("cached") === "1" ? prs.last(roots) : prs.read(roots));
+      const away = list && record?.pane.self && (!folder || resolve(folder) !== resolve(record.root)) && (await prs.project(folder ? [folder] : []))?.url !== list.url;
+      return json(res, 200, away ? { ...list, away } : list);
     }
     const sha = url.searchParams.get("sha");
     const lines = Number(url.searchParams.get("lines")) || undefined;
@@ -359,38 +355,41 @@ const botWrites = async (store: Pick<Store, "adopt" | "loaded" | "messagesFor">,
 };
 
 /** The folder Code shows for a bot. The engine runs in the task's pinned folder: a new bot folder applies from its next task. */
-export function botFolder(store: Pick<Store, "bot" | "taskByThread">, botId: string) {
+export function botFolder(store: Pick<Store, "bot" | "taskByThread">, botId: string, threadId?: string) {
   const bot = store.bot(botId);
-  const task = bot && store.taskByThread(bot.id, bot.threadId);
+  const task = bot && store.taskByThread(bot.id, threadId ?? bot.threadId);
   return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
 }
 
 export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess | null) {
-  const folder = (botId: string) => botFolder(store, botId);
+  const folder = (botId: string, threadId?: string) => botFolder(store, botId, threadId);
+  // A bot's own token opens this route: another bot's chat must read as none.
+  const chat = (botId: string, threadId = store.bot(botId)?.threadId) => threadId && (threadId === store.bot(botId)?.threadId || store.taskByThread(botId, threadId)) ? threadId : undefined;
   return createMapPane({
     flows: join(DATA_DIR, "map-flows.json"),
+    prs: join(DATA_DIR, "map-prs.json"),
     folder,
-    project: (botId, threadId) => store.bot(botId)?.threadId === threadId ? folder(botId) ?? workspaceDir(botId) : undefined,
-    panes: async (botId, helpersOnly) => {
+    panes: async (botId, asked) => {
       const bot = store.bot(botId);
+      const threadId = chat(botId, asked);
       const bridge = access();
       const [self, snapshot] = await Promise.all([
-        bot && !helpersOnly ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId))) : [],
+        bot && threadId ? botWrites(store, threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId, threadId))) : [],
         bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
       ]);
       if (!snapshot || snapshot.status === 404) return self;
       if (snapshot.status !== 200) throw new Error("Worker panes unavailable");
       return [...paneSchema.array().parse(snapshot.body.panes ?? []), ...self];
     },
-    reason: async (botId, pane, editedAt) => {
-      const threadId = store.bot(botId)?.threadId ?? "";
+    reason: async (botId, pane, editedAt, asked) => {
+      const threadId = chat(botId, asked) ?? "";
       const cold = await coldPaneReason(store, threadId, pane.sessionId, editedAt);
       return cold === null ? paneReason(paneLines(store.messagesFor(threadId).toReversed(), editedAt, pane.sessionId), pane.sessionId, editedAt) : cold;
     },
-    subscribe: (botId, listener, disconnected) => {
+    subscribe: (botId, listener, disconnected, asked) => {
       const stopPanes = watchMapPanes(access(), botId, listener, disconnected);
       const stopStore = store.onChange(change => {
-        if ("threadId" in change && change.threadId === store.bot(botId)?.threadId && (change.type === "message" || change.type === "message.patch")) {
+        if ("threadId" in change && change.threadId === chat(botId, asked) && (change.type === "message" || change.type === "message.patch")) {
           const message = change.message;
           if (message.kind === "launch" || message.kind === "note" || message.kind === "activity") listener();
         }

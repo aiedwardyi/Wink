@@ -58,6 +58,7 @@ function googlePrice(line, what, id) {
 /** Google now serves the table as Markdoc source; this reduces it to the one-cell-per-line page text. */
 const flattenMarkdoc = (text) =>
   text
+    .replace(/<\/?(?:table|thead|tbody|tr|th|td)\b[^>]*>/gi, "\n")
     .replace(/\*\[`([\w.-]+)`\]\([^)]*\)\*/g, "\n$1\n")
     .replace(/\{%\s*tab title="(\w+)"\s*%\}/g, "\n$1\n")
     .replace(/^[ \t]*\* /gm, "")
@@ -103,7 +104,11 @@ export function parseMeta(html, names) {
     `Models?:([^\\n]*)\\n(?:(?!Models?:)[\\s\\S]){0,700}?` +
     `Usage (Standard|Contributor) mode \\(per 1M tokens\\) (?!\\2)(Standard|Contributor) mode \\(per 1M tokens\\)\\s+` +
     `Cached input (${cell}) (${cell})\\s+Input (${cell}) (${cell})\\s+Output (${cell}) (${cell})`, "g"))];
-  if (tiers.length === 0) throw new Unverifiable("Meta pricing tiers not found");
+  const standardOnly = [...text.matchAll(new RegExp(
+    `Models?:([^\\n]*)\\n(?:(?!Models?:|\\)\\s+rates:)[\\s\\S]){0,700}?` +
+    `Usage Standard mode \\(per 1M tokens\\)\\s+` +
+    `Cached input (${cell})\\s+Input (${cell})\\s+Output (${cell})`, "g"))];
+  if (tiers.length + standardOnly.length === 0) throw new Unverifiable("Meta pricing tiers not found");
   const byContext = [...text.matchAll(new RegExp(
     `Models?:([^\\n]*)\\n(?:(?!Models?:)[\\s\\S]){0,1200}?` +
     `Usage Up to (\\d+)K input tokens \\(per 1M tokens\\) Over \\2K input tokens \\(per 1M tokens\\)\\s+` +
@@ -115,6 +120,7 @@ export function parseMeta(html, names) {
   for (const id of names) {
     const onLine = (line) => new RegExp(`(?<![\\w.-])${escape(id)}(?![\\w-]|\\.\\d)`).test(line);
     const found = tiers.filter((t) => onLine(t[1]));
+    const std = standardOnly.filter((t) => onLine(t[1]));
     const sized = byContext.filter((t) => onLine(t[1]));
     const own = ownRates(id);
     if (own) {
@@ -123,12 +129,16 @@ export function parseMeta(html, names) {
       prices[id] = { input, cachedInput, output };
       continue;
     }
-    if (found.length + sized.length > 1) throw new Unverifiable(`Meta ${id}: listed in more than one tier`);
+    if (found.length + std.length + sized.length > 1) throw new Unverifiable(`Meta ${id}: listed in more than one tier`);
     if (sized.length) {
       const [, line, k, ...cells] = sized[0];
       const [cachedShort, cachedLong, inputShort, inputLong, outputShort, outputLong] = cells.map(num);
       if (/Contributor mode/.test(line) || cells.includes("Not available")) throw new Unverifiable(`Meta ${id}: row shape changed`);
       prices[id] = { input: inputShort, cachedInput: cachedShort, output: outputShort, upToTokens: Number(k) * 1000, above: { input: inputLong, cachedInput: cachedLong, output: outputLong } };
+    } else if (std.length) {
+      const [cachedInput, input, output] = std[0].slice(2).map(num);
+      if ([cachedInput, input, output].includes(null)) throw new Unverifiable(`Meta ${id}: row shape changed`);
+      prices[id] = { input, cachedInput, output };
     } else if (found.length) {
       const tier = found[0];
       // The Models line names each mode's ids ("A in Standard mode; B in

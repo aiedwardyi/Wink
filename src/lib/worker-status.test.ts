@@ -26,7 +26,7 @@ it("uses the newest note label across panes sharing a nickname", () => {
 });
 
 it("keeps an unlabeled live pane independent of an unlabeled completed note", () => {
-  expect(sidebarWorkerStatus([launch("old", 1, "REVIEW", "aaaaaaaa"), done("done", 2, "aaaaaaaa")], [""], t)).toBe("");
+  expect(sidebarWorkerStatus([launch("old", 1, "REVIEW", "aaaaaaaa"), done("done", 2, "aaaaaaaa")], [""], t)).toBe("1 worker");
 });
 
 it("uses the latest job on the matched pane even after its nickname changes", () => {
@@ -34,7 +34,16 @@ it("uses the latest job on the matched pane even after its nickname changes", ()
   expect(sidebarWorkerStatus(messages, ["REVIEW"], t)).toBe("");
 });
 
-it("leaves an unmatched live pane out of the active badge", () => {
-  expect(sidebarWorkerStatus([], ["REVIEW"], t)).toBe("");
+it("counts an unmatched live pane in the active badge", () => {
+  expect(sidebarWorkerStatus([], ["REVIEW"], t)).toBe("1 worker");
   expect(sidebarWorkerStatus([], [], t)).toBe("");
+});
+
+it("counts a reported helper while its turn goes on", () => {
+  const start = (state: "working" | "ended", recorded = true): Message => ({ ...launch("start", 1, "REVIEW", "aaaaaaaa"), workerActivity: { state, at: 2, recorded } });
+  const report = done("done", 3, "aaaaaaaa");
+  expect(sidebarWorkerStatus([start("working"), report], ["REVIEW"], t)).toBe("1 worker");
+  expect(sidebarWorkerStatus([start("ended"), report], ["REVIEW"], t)).toBe("");
+  expect(sidebarWorkerStatus([start("working", false), report], ["REVIEW"], t)).toBe("");
+  expect(sidebarWorkerStatus([{ ...start("working"), remoteWorker: true }, report], ["REVIEW"], t)).toBe("");
 });

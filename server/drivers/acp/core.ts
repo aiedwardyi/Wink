@@ -23,17 +23,20 @@ import { applyCredentialAllowlist } from "../../config.ts";
 import { accountLaunch } from "../../account-policy.ts";
 import { shareUserSetup } from "../../account-shared-setup.ts";
 import { baseAccount } from "../../worker-resume.ts";
-import { describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli, versionFailure } from "../../procs.ts";
+import { describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { captureToolDetail } from "../../tool-detail.ts";
+import { safeToolErrorCode } from "../../forum-use.ts";
 import { decodeInjectId, LOCAL_HOSTS } from "../local-inject.ts";
 import { experimentalAgents } from "../tool-catalog.ts";
 import type { CliText, CliTextContext } from "../cli-text.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
+import { QUIET_TOOL } from "../../quiet-turn.ts";
 import { inputDigest } from "../../repeat-detector.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
 import { billingThrottle } from "./billing-throttle.ts";
+import { grokShell } from "../shell-exit.ts";
 
 const LOCAL_HOST_KEY_ENVS = [
   ...new Set(LOCAL_HOSTS.map((host) => host.apiKeyEnv).filter((key): key is string => Boolean(key))),
@@ -124,7 +127,8 @@ import type {
   PrepareTurn,
   ProviderErrorCode,
 } from "../../contracts.ts";
-import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
+import { versionFailure } from "../cli-version.ts";
+import { newEventId, newId } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 
@@ -246,6 +250,10 @@ export interface AcpSupport {
   /** True when a notification says the agent compacted its own context, so
    * the next turn re-sends the system text. Without it, every turn sends it. */
   compacted?(msg: { method?: string; params?: any }): boolean;
+  /** Unwrap a harness MCP proxy tool to its underlying tool name. */
+  toolTitle?(title: unknown, rawInput: unknown): string | undefined;
+  /** True when a notification says the CLI is retrying an empty (no-prose) reply. */
+  emptyResponseRetry?(msg: { method?: string; params?: any }): boolean;
   promptReport?(result: any, modelState: any, model: string | undefined): { prompt: { first: number; last: number }; contextWindow?: number } | undefined;
   /** Rewrite a picker id (`omlx::model`) into the CLI-native id before spawn
    * and session/select. Local inject writers live here so the child sees a
@@ -769,14 +777,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const captured = capture();
         const epoch = pool.generation(keyFor(threadId));
         const controller = new AbortController();
+        let interrupted = false;
+        const onStop = (stop: () => void) => () => {
+          interrupted = true;
+          stop();
+        };
         let canceledBeforePrompt = false;
         const cancelSetup = () => { canceledBeforePrompt = true; controller.abort(); };
         // The sign-in moving under a starting turn says so: a quiet cancel reads as a Stop nobody pressed.
         const signInMoved = () => !disposed && (epoch !== pool.generation(keyFor(threadId)) || capture().identity !== captured.identity);
         const setupEnded = () => {
-          const moved = signInMoved();
+          const moved = !interrupted && signInMoved();
           if (moved) emit({ ...base(threadId, turnId), type: "runtime.error", message: SIGN_IN_CHANGED });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: !moved, stopReason: moved ? "sign_in_changed" : "cancelled", cost: null });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: !moved && !interrupted, stopReason: moved ? "sign_in_changed" : interrupted ? "interrupted" : "cancelled", cost: null });
         };
         const cwd = turn.cwd ?? config.workspace ?? homedir();
         let env = childEnv(LOCAL_HOST_KEY_ENVS);
@@ -791,7 +804,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         });
         turnTimer.mark("dispatch");
         // Own the thread before any auth, CLI probe or pool adoption can await.
-        active.set(threadId, { stop: cancelSetup, steer: async () => ({ taken: false }), interrupt: cancelSetup, turnId, asks: new Map() });
+        active.set(threadId, { stop: cancelSetup, steer: async () => ({ taken: false }), interrupt: onStop(cancelSetup), turnId, asks: new Map() });
         let preludeReady = false;
         const checkCaptured = () => {
           const current = capture();
@@ -869,7 +882,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             || current.identity !== captured.identity) cancel();
         };
         const unlisten = () => borrowedSignal?.removeEventListener("abort", onBorrowedAbort);
-        active.set(threadId, { stop: cancel, steer: async () => ({ taken: false }), interrupt: cancel, turnId, asks: new Map() });
+        active.set(threadId, { stop: cancel, steer: async () => ({ taken: false }), interrupt: onStop(cancel), turnId, asks: new Map() });
         let started = false;
         let reused = false;
         let handshakeReuse = false;
@@ -973,6 +986,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let askCancelled = false;
         // no_reply_needed asked for this cancel: it settles as a clean finish
         let quietEnd = false;
+        const quietToolIds = new Set<string>();
+        let quietToolDone = false;
         // the system text this turn's prompt carried, and whether the agent
         // compacted its context while the prompt ran
         let systemSent: string | null = null;
@@ -1058,7 +1073,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             billingStops.delete(stop);
             borrowedHandshakes.delete(threadId);
             const current = capture();
-            const keep = eligibility && ok && stopReason === null && sessionId && alive(entry)
+            const keep = !turn.webhook && eligibility && ok && stopReason === null && sessionId && alive(entry)
               && !disposed && !interruptTimer && !canceledBeforePrompt && !controller.signal.aborted
               && epoch === pool.generation(keyFor(threadId)) && current.generation === captured.generation
               && current.identity === captured.identity;
@@ -1089,8 +1104,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             flushAssistantText();
             turnTimer.mark("turnDone");
             turnTimer.finish();
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok,
-              stopReason: canceledBeforePrompt ? "cancelled" : stopReason, cost: null,
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: ok && !interrupted,
+              stopReason: interrupted ? "interrupted" : canceledBeforePrompt ? "cancelled" : stopReason, cost: null,
               ...(state.promptAccepted ? { promptAccepted: true } : {}), ...promptReport });
           };
           const claim = readBilling && support.billingMethod ? billing.take(`${captured.generation}:${captured.identity}`) : null;
@@ -1147,7 +1162,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             options.find((o) => o.kind === `${want}_once` && typeof o.optionId === "string")?.optionId ?? null;
           const cancelled = () => { askCancelled = true; return { outcome: { outcome: "cancelled" } }; };
           const missing = (want: string) =>
-            emit({
+            !interrupted && emit({
               ...base(threadId, turnId),
               type: "runtime.error",
               message: `${DRIVER_KIND} offered no "${want}_once" permission option — cancelling the request instead of guessing`,
@@ -1175,7 +1190,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const kind = String(toolCall.kind ?? "");
           const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
-          const args = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
+          const args = String(toolCall.rawInput?.command ?? (kind === "execute" && typeof toolCall.rawInput === "string" ? toolCall.rawInput : toolCall.title) ?? tool);
           const summary = args.slice(0, 200);
           const requestId = newId();
           const finish = (behavior: string, source: "user" | "timeout" | "system" = "user") => {
@@ -1200,7 +1215,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             return optionId;
           };
           const timer = setTimeout(() => {
-            emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
+            if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
             finish("deny", "timeout");
           }, 15 * 60_000);
           timer.unref?.();
@@ -1212,6 +1227,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             inputDigest: inputDigest(toolCall.rawInput ?? args),
             ...(controlsHost && turn.attended ? {} : guardInput(toolCall.rawInput)),
             approvalScope: controlsHost ? "local-computer" : undefined,
@@ -1221,6 +1237,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const completeTool = (itemId: string, ok: boolean, call: z.infer<typeof toolCallSchema> | undefined) => {
           const detail = call ? acpToolDetail(call) : undefined;
           toolCalls.delete(itemId);
+          if (quietToolIds.delete(itemId) && ok) quietToolDone = true;
           const event: Extract<RuntimeEvent, { type: "item.completed"; itemType: "tool" }> = {
             ...base(threadId, turnId),
             type: "item.completed",
@@ -1229,6 +1246,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ok,
           };
           if (detail) event.detail = detail;
+          if (DRIVER_KIND === "grokAgent" && call?.kind === "execute") Object.assign(event, grokShell(call));
+          if (!ok) {
+            const contentText = (call?.content ?? [])
+              .flatMap((block) => block.type === "content" && block.content.type === "text" ? [block.content.text ?? ""] : [])
+              .join("\n");
+            const rawOut = typeof call?.rawOutput === "string" ? call.rawOutput : "";
+            const errorCode = safeToolErrorCode({
+              toolName: call?.kind ?? call?.title,
+              status: call?.status,
+              text: contentText || rawOut,
+            });
+            if (errorCode) event.errorCode = errorCode;
+          }
           if (ok && call?.kind === "edit") {
             const args = toolInputSchema.safeParse(call.rawInput);
             event.writes = [...new Set([...(call.locations ?? []).map(location => location.path), ...(call.content ?? []).flatMap(block => block.type === "diff" ? [block.path] : []), ...(args.success ? Object.values(args.data).filter((path): path is string => path !== undefined) : typeof call.rawInput === "string" ? [call.rawInput] : [])])].slice(0, 32);
@@ -1238,6 +1268,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
         const handleNotification = (msg: any) => {
           if (support.grokInterjections && msg.method === "_x.ai/session/interjection" && msg.params?.sessionId === sessionId) {
+            quietToolDone = false;
             flushAssistantText();
             const waiter = interjectionWaiters.get(msg.params.interjectionId);
             if (waiter) waiter(true);
@@ -1253,6 +1284,21 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           ) {
             compacted = true;
           }
+          if (
+            support.emptyResponseRetry?.(msg)
+            && quietToolDone
+            && !toolCalls.size
+            && !asks.size
+            && !interruptTimer
+            && !interrupted
+            && state.promptSent
+            && !state.settled
+            && p._meta?.isReplay !== true
+            && (!p.sessionId || p.sessionId === sessionId)
+          ) {
+            end();
+            return;
+          }
           if (msg.method !== "session/update") return;
           // Evidence-supported gates only: prompt arming, explicit replay flag,
           // and a present sessionId that disagrees. Orbit's turnId is never sent
@@ -1264,6 +1310,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             case "agent_message_chunk": {
               const delta = u.content?.text;
               if (typeof delta === "string" && delta) {
+                if (delta.trim()) quietToolDone = false;
                 state.text += delta;
                 turnTimer.mark("firstVisible");
                 emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
@@ -1281,7 +1328,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               flushAssistantText();
               const call = toolCallSchema.safeParse(u);
               if (call.success) toolCalls.set(call.data.toolCallId, call.data);
-              const args = String(u.rawInput?.command ?? u.title ?? "tool");
+              const args = String(u.rawInput?.command ?? support.toolTitle?.(u.title, u.rawInput) ?? u.title ?? "tool");
+              const title = args.slice(0, 80);
+              if (QUIET_TOOL.test(title) && typeof u.toolCallId === "string") quietToolIds.add(u.toolCallId);
+              else if (!quietToolIds.size) quietToolDone = false;
               const kind = call.success ? call.data.kind : undefined;
               const verb =
                 kind === "execute" ? "Bash"
@@ -1295,7 +1345,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 type: "item.started",
                 itemType: "tool",
                 itemId: u.toolCallId,
-                title: args.slice(0, 80),
+                title,
                 inputDigest: inputDigest(u.rawInput ?? args),
               };
               if (verb) started.verb = verb;
@@ -1334,6 +1384,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         connection.onNotification = handleNotification;
         connection.onError = (e) => {
           if (state.settled) return;
+          if (interrupted || canceledBeforePrompt) return settle(false, "interrupted");
           emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, effectiveCli(), cwd) });
           settle(false, "spawn_error");
         };
@@ -1341,7 +1392,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (state.settled) entry.lease?.release("process closed");
           if (!state.settled) {
             // Stop killed the child before the prompt result: settle quietly.
-            if (interruptTimer || canceledBeforePrompt) {
+            if (interrupted || interruptTimer || canceledBeforePrompt) {
               settle(true, "cancelled");
               return;
             }
@@ -1356,12 +1407,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           else stop();
           // armed once: the grace runs from the FIRST cancel, so pressing
           // Stop again cannot push the settle further out
-          if (interruptTimer) return;
+          if (interruptTimer || state.settled) return;
           interruptTimer = setTimeout(() => settle(true, "cancelled"), 5_000);
           interruptTimer.unref?.();
         };
         const end = () => { quietEnd = true; interrupt(); };
-        active.set(threadId, { stop, steer, interrupt, end, turnId, asks });
+        active.set(threadId, { stop, steer, interrupt: onStop(interrupt), end, turnId, asks });
         if (canceledBeforePrompt || disposed) {
           stop();
           settle(true, "cancelled");
@@ -1423,11 +1474,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ? `${promptTurn.system}\n\n${promptTurn.text}`
                 : promptTurn.text;
             check(entry);
+            if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
             state.promptSent = true;
             let stageSent = false;
             entry.onPromptWrite = () => {
               if (stageSent) return;
               stageSent = true;
+              turn.onPromptSent?.();
               emit({ ...base(threadId, turnId), type: "turn.stage", stage: "prompt-sent" });
             };
             let result = await request("session/prompt", {
@@ -1448,6 +1501,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               });
             }
             while (result?.stopReason === "end_turn" && queuedSteers.size) {
+              quietToolDone = false;
+              quietToolIds.clear();
               flushAssistantText();
               const replies = [...queuedSteers.keys()];
               for (const accept of queuedSteers.values()) accept();
@@ -1467,7 +1522,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             } else settle(false, reason ?? "failed", true);
           } catch (e) {
             if (!state.settled) {
-              const moved = e instanceof Error && e.message === "turn setup cancelled" && signInMoved();
+              const cancelled = e instanceof Error && e.message === "turn setup cancelled";
+              const moved = cancelled && signInMoved();
+              if (interrupted || (cancelled && !moved)) return settle(false, "interrupted");
               const message = moved ? SIGN_IN_CHANGED : e instanceof Error ? e.message : String(e);
               const code = support.classifyError?.(e);
               // Authentication setup is a user action, not a retry. The
@@ -1486,6 +1543,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // The probe awaited, and a child that closed meanwhile has
               // already settled this turn and reported its own failure.
               if (state.settled) return;
+              if (interrupted) return settle(false, "interrupted");
               const usageLimit = named?.resetsAt != null ? named : probed ?? named;
               const failure: Extract<RuntimeEvent, { type: "runtime.error" }> = {
                 ...base(threadId, turnId),
@@ -1494,6 +1552,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ...(needsAuth ? { setup: true } : {}),
               };
               if (usageLimit) failure.usageLimit = usageLimit;
+              if (probed) failure.planSpent = true;
               emit(failure);
               settle(false, needsAuth ? "auth_required" : moved ? "sign_in_changed" : "rpc_error");
             }
@@ -1513,8 +1572,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const misses: { err: Error; cli: string }[] = [];
           const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
           if (!probed) {
-            const blocked = gated ? lastSnapshot ?? cliNotAnswering(config.cli, wslBlockedReason(support.displayName)) : undefined;
-            return versionFailure(misses, { env }, blocked);
+            const blocked = gated ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+            return versionFailure(effectiveCli(), misses, { env }, blocked);
           }
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;

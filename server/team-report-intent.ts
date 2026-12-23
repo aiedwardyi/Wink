@@ -1,12 +1,12 @@
 import type { PhoneRelayStatus } from "../shared/relay-protocol.ts";
 import { REPORT_OWNER } from "../shared/team-report.ts";
 
-export const TEAM_REPORT_RULE = "The user asked to send this to the team owner. Use report_issue to collect the evidence, then send it. If an earlier report failed or was never confirmed, retry that one unless they attached something new.";
+export const TEAM_REPORT_RULE = " Use report_issue to collect and send without another approval only when the user's own text outside quotes, code and pasted logs ends a sentence with 에디에게 보내 (spacing, 보네 typo and 줘/줘요/주세요/줄래/줄래요/요 endings allowed), reusing the saved report after failed or unconfirmed delivery if repeated without a new attachment.";
 
 const CALL_PHRASE = /에디\s*에게\s*보[내네](?:[ \t]*(?:줘요?|주세요|줄래요?|요))?[ \tㅋㅎㅠㅜ~^。！？]*(?:[.!?…]|\r?\n|$)/u;
 
-export function reportOwnerConnected(status: PhoneRelayStatus, owner: string | null): boolean {
-  return status.state === "connected" && owner !== null && REPORT_OWNER.test(owner) && status.reportOwner === owner;
+export function teamReportPrompt(status: PhoneRelayStatus, owner: string | null): string {
+  return status.state === "connected" && owner && REPORT_OWNER.test(owner) && status.reportOwner === owner ? TEAM_REPORT_RULE : "";
 }
 
 function requestText(raw: string): string {

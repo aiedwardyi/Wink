@@ -59,7 +59,6 @@ export function createDevicePicker(request: typeof fetch = fetch, clock = () => 
       if (item.current) return item;
       const host = item.relayHost;
       const state = host && links.has(host) ? status.get(host) : undefined;
-      if (!poll && host && state?.pending) return { ...item, host, checking: true, offline: false };
       // Only a successful direct probe can overrule the link, never a fresh file.
       if (host && state?.online !== undefined && time - state.at < CACHE_MS + CHECK_MS && !direct?.(index)) {
         return { ...item, host, checking: false, offline: !state.online };

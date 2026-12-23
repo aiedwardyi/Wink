@@ -10,9 +10,12 @@
 
 export type RoutineRequestRunOn = "maus" | "cloud";
 
+/** Why a routine that waits for GitHub does not start right now. */
+export type GithubProblem = "missing" | "signin" | "slow" | "unread" | "device" | "elsewhere";
+
 export type RoutineRequestSchedule =
+  | { type: "github"; repo: string; event: "opened" | "checks" | "comment" }
   | { type: "once"; at: number }
-  | { type: "interval"; minutes: number }
   | { type: "daily"; time: string; weekdays: number[] };
 
 export interface RoutineRequestDefinition {
@@ -42,7 +45,11 @@ export interface RoutineRequestCardData {
   threadId: string;
   createdAt: number;
   operation: RoutineRequestOperation;
+  requestedBy?: string[];
+  webhook?: true;
   /** Written after a successful confirmation. Useful for support/debugging. */
   appliedAt?: number;
   resultId?: string;
+  /** Confirmed on another of the person's PCs than the one that made the card. */
+  elsewhere?: true;
 }

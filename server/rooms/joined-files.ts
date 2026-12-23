@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
 import { DATA_DIR } from "../config.ts";
+import { sendJson, serveSharedPage } from "../linked-files.ts";
 import { sendBlob, writeAll } from "./files.ts";
 import type { GuestClient, GuestResult } from "./guest-client.ts";
 import type { JoinedFile } from "./joined.ts";
@@ -62,7 +63,7 @@ export async function keepJoinedFile(roomId: string, file: JoinedFile, body: Inc
   }
 }
 
-const ROUTE = /^\/api\/joined\/rooms\/([\w-]{1,64})\/(?:files(?:\/([A-Za-z0-9_-]{24})(\/preview)?)?|(picture))$/;
+const ROUTE = /^\/api\/joined\/rooms\/([\w-]{1,64})\/(?:files(?:\/([A-Za-z0-9_-]{24})(\/preview|\/page(?:\/[^/]+(?:\/.*)?)?)?)?|(picture))$/;
 
 function reply(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -71,7 +72,7 @@ function reply(res: ServerResponse, status: number, body: unknown): void {
 
 /** Local only, like the rest of /api/joined/. False when the path isn't a file route. */
 export async function joinedFileRoute(
-  req: IncomingMessage, res: ServerResponse, method: string, url: URL, client: Pick<GuestClient, "start" | "upload" | "file" | "picture">,
+  req: IncomingMessage, res: ServerResponse, method: string, url: URL, client: Pick<GuestClient, "start" | "upload" | "file" | "picture">, holder?: string,
 ): Promise<boolean> {
   const route = ROUTE.exec(url.pathname);
   if (!route) return false;
@@ -93,7 +94,9 @@ export async function joinedFileRoute(
     return true;
   }
   const held: GuestResult<{ file: JoinedFile; path: string }> = picture ? await client.picture(roomId) : await client.file(roomId, fileId!);
-  if (!held.ok) reply(res, held.status, { error: held.error });
+  const page = preview?.startsWith("/page");
+  if (!held.ok) (page ? sendJson : reply)(res, held.status, { error: held.error });
+  else if (page) await serveSharedPage(req, res, roomId, held.value.file, held.value.path, holder).catch(() => sendJson(res, 404, { error: "not found" }));
   else if (!(await sendBlob(req, res, held.value.path, held.value.file, picture || preview !== undefined))) reply(res, 404, { error: "not found" });
   return true;
 }

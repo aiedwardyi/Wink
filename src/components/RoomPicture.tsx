@@ -5,10 +5,10 @@ import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
-import { filesProblem, hostRoomBase, isRoomPicture, roomPictureUrl, type TeamRoom } from "@/lib/team-rooms";
+import { filesProblem, groupPictureBase, isRoomPicture, roomPictureUrl } from "@/lib/team-rooms";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { usePresence } from "@/lib/use-presence";
-import { useStoreDispatch } from "@/state/store";
+import { useStoreDispatch, type Group } from "@/state/store";
 
 import { MENU_CLASS } from "./MessageMenu";
 
@@ -25,7 +25,7 @@ export function RoomPicture({ src, size = 32, retry }: { src?: string; size?: nu
   );
 }
 
-export function TeamRoomPicture({ group, size }: { group: TeamRoom; size?: number }) {
+export function TeamRoomPicture({ group, size }: { group: Group; size?: number }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
@@ -36,7 +36,7 @@ export function TeamRoomPicture({ group, size }: { group: TeamRoom; size?: numbe
   const wrapper = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const base = hostRoomBase(group.hosted.roomId);
+  const base = groupPictureBase(group);
   useBackLayer(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
@@ -95,8 +95,9 @@ export function TeamRoomPicture({ group, size }: { group: TeamRoom; size?: numbe
   const item = cn("flex w-full items-center gap-3 whitespace-nowrap px-3.5 py-2 text-left text-[14px] text-ink", MENU_ITEM_HOVER);
   return (
     <div ref={wrapper} className="relative shrink-0">
-      <button ref={trigger} data-room-picture-button type="button" aria-label={t("teamRoom.picture")} aria-expanded={open} aria-haspopup="menu" disabled={saving} onClick={() => { setProblem(null); setOpen(!open); }} className="rounded-lg disabled:opacity-50">
+      <button ref={trigger} data-room-picture-button type="button" aria-label={t("teamRoom.picture")} aria-expanded={open} aria-haspopup="menu" disabled={saving} onClick={() => { setProblem(null); setOpen(!open); }} title={t("teamRoom.changePhoto")} className="relative rounded-lg disabled:opacity-50">
         <RoomPicture src={roomPictureUrl(base, group.picture)} size={size} />
+        <ImagePlus aria-hidden size={18} className="absolute bottom-0 right-0 rounded-full bg-panel p-0.5 text-ink-secondary" />
       </button>
       <input ref={input} data-room-picture-input type="file" accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => { const file = event.target.files?.[0]; if (file) void save(file); }} />
       {menu.mounted && (

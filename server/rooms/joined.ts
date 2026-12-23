@@ -2,12 +2,24 @@
 // no bot, routine or continuation here sees host content, except this PC's own
 // bot in the room, and only when this PC's person asks it. The guest key lives
 // only in this file and is dropped once the room ends.
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { BOT_RUN_MS, botTurns } from "../../shared/bot-chain.ts";
+import { offersChoice } from "../../shared/chat-options.ts";
+import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
+import { deleteGroupLessons, keepLessonsOf, openLessons } from "../group-lessons.ts";
+import { hasTable, makeTable } from "../lazy-table.ts";
+import type { OwnerAnswer, OwnerAsk } from "../owner-search.ts";
+import { questionText } from "./alerts.ts";
+import { committedRoomText } from "./db.ts";
+import { isOwnerRoomCode } from "./seat-key.ts";
+import { createTranslationTables, translationStore } from "./translation-store.ts";
+import { requestOf } from "./turn-root.ts";
 
 export interface JoinedEntry {
   seq: number;
@@ -27,8 +39,12 @@ export interface JoinedEntry {
   askEnd?: "failed" | "cancelled";
   /** Beside askEnd: who stopped it, or why it failed. */
   askWhy?: string;
+  /** A bot's line that traces back to a webhook: a bot it wakes shares no linked files. */
+  unshared?: boolean;
   /** `by` as the door sends it: "host", "person:<id>" or "bot:<id>". */
   reactions?: JoinedMark[];
+  /** The room's copies of files the line links, by the href as written; an older host sends none. */
+  links?: Record<string, JoinedFile>;
 }
 
 export interface JoinedMark {
@@ -55,11 +71,19 @@ export interface JoinedState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
-  /** `works` is the host's "Can make bots work" switch; absent from an older host. */
-  people: Array<{ id: string; name: string; works?: boolean }>;
-  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
+  botSyncIds?: Record<string, string>;
+  /** What teammates taught the host's bots, waiting for their owner, only on the owner's own PCs. */
+  lessons?: OwnerAsk[];
+  /** Settings photo versions; absent from an older host. */
+  hostPhoto?: string;
+  /** `works`: some bot of the host's works for them; absent from an older host. */
+  people: Array<{ id: string; name: string; works?: boolean; photo?: string }>;
+  /** People the older per-person switch is on for; absent from a host that can't share a bot with everyone. */
+  workers?: string[];
+  /** `model`: each bot's engine and model name; absent from an older host or PC. `shared`: its owner's Share with everyone, absent until used. */
+  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string; photo?: string; model?: RoomModel; shared?: boolean }>;
   /** Only from a host that takes teammates' bots. */
-  teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string }>;
+  teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string; model?: RoomModel; shared?: boolean }>;
 }
 
 /** One of this PC's bots in a joined room: the host's id for it, and its hidden room task. */
@@ -84,9 +108,11 @@ export interface JoinedRoom {
 
 type RoomRow = {
   room_id: string; relay_host: string; person_id: string; person_name: string; status: JoinedStatus; state: string | null; joined_at: number;
+  code: string | null; own: string;
 };
 
 const DB_FILE = () => join(DATA_DIR, "joined.db");
+export { DB_FILE as joinedDbFile };
 
 let handle: DatabaseSync | null = null;
 let handlePath: string | null = null;
@@ -100,8 +126,11 @@ function open(): DatabaseSync {
   const db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA synchronous = NORMAL");
+  // stands in for the file's own table until the first tap makes it: SQLite looks in the file first
+  db.exec("ATTACH ':memory:' AS unmade; CREATE TABLE unmade.my_bot_shares (room_id TEXT, id TEXT, shared INTEGER)");
   const upgrade = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people_works'").get();
   const unmarked = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'left_rooms'").get();
+  const receipts = db.prepare("SELECT name FROM pragma_table_info('joined_receipts')").all();
   const indexFiles = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_files'").get();
   db.exec(`
     CREATE TABLE IF NOT EXISTS joined (
@@ -153,16 +182,6 @@ function open(): DatabaseSync {
     BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
     CREATE TRIGGER IF NOT EXISTS entries_uncount AFTER DELETE ON entries
     BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
-    CREATE TABLE IF NOT EXISTS translations (
-      room_id TEXT NOT NULL,
-      entry_id TEXT NOT NULL,
-      lang TEXT NOT NULL,
-      text TEXT NOT NULL,
-      at INTEGER NOT NULL,
-      PRIMARY KEY (room_id, entry_id, lang)
-    );
-    CREATE TRIGGER IF NOT EXISTS joined_translations_delete AFTER DELETE ON joined
-    BEGIN DELETE FROM translations WHERE room_id = OLD.room_id; END;
     CREATE TABLE IF NOT EXISTS reactions (
       room_id TEXT NOT NULL,
       entry_id TEXT NOT NULL,
@@ -177,12 +196,15 @@ function open(): DatabaseSync {
       seen_seq INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (room_id, id)
     );
+    CREATE TABLE IF NOT EXISTS bot_answers (
+      room_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      send_id TEXT PRIMARY KEY,
+      body TEXT NOT NULL,
+      FOREIGN KEY (room_id, id) REFERENCES my_room_bots(room_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS answers_by_room ON bot_answers(room_id);
     CREATE TABLE IF NOT EXISTS room_task_threads (thread_id TEXT PRIMARY KEY);
-    -- Requests one of this PC's bots is done with, answered or not. A line that comes again never wakes it twice.
-    CREATE TABLE IF NOT EXISTS finished_requests (
-      room_id TEXT NOT NULL, id TEXT NOT NULL, entry_id TEXT NOT NULL,
-      PRIMARY KEY (room_id, id, entry_id)
-    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pictures (
       room_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -198,6 +220,7 @@ function open(): DatabaseSync {
     -- rooms the user left by hand; kept after Remove, so sync never seats this PC there again
     CREATE TABLE IF NOT EXISTS left_rooms (room_id TEXT PRIMARY KEY);
   `);
+  createTranslationTables(db, "joined", "room_id");
   // Index only references. The entry remains authoritative for deleted files.
   // Install and backfill together so an interrupted upgrade cannot hide pictures.
   if (indexFiles) db.exec(`
@@ -220,6 +243,46 @@ function open(): DatabaseSync {
     END;
     COMMIT;
   `);
+  const nameLines = (fresh: string) => {
+    db.exec(fresh);
+    // Lines and waiting answers from before receipts named their line keep counting as this PC's.
+    const add = db.prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, seq, line) VALUES (?, ?, ?, ?)");
+    const held = db.prepare(`SELECT room_id, person_id, seq, body FROM entries JOIN joined USING(room_id)
+      WHERE person_id IN (json_extract(body, '$.author.id'), json_extract(body, '$.author.owner'), json_extract(body, '$.seat'))`);
+    for (const row of held.all() as Array<{ room_id: string; person_id: string; seq: number; body: string }>) {
+      const entry = JSON.parse(row.body) as JoinedEntry;
+      if (writerOf(entry) === row.person_id) add.run(row.room_id, `held:${row.seq}`, row.seq, linesOf(entry)[0]!);
+    }
+    for (const row of db.prepare("SELECT room_id, body FROM bot_answers").all() as Array<{ room_id: string; body: string }>) {
+      add.run(row.room_id, `line:${receiptOf(row.body)}`, null, botLineKey(JSON.parse(row.body)));
+    }
+    db.exec("COMMIT");
+  };
+  if (!receipts.some((column) => column.name === "line")) {
+    const columns = "(room_id TEXT NOT NULL, receipt TEXT NOT NULL, seq INTEGER, line TEXT, PRIMARY KEY (room_id, receipt))";
+    const old = (into: string) => (receipts.length ? `INSERT INTO ${into} (room_id, receipt, seq) SELECT room_id, receipt, seq FROM main.joined_receipts;` : "");
+    try {
+      nameLines(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE line_receipts ${columns};
+        ${old("line_receipts")}
+        DROP TABLE IF EXISTS joined_receipts;
+        ALTER TABLE line_receipts RENAME TO joined_receipts;
+        CREATE INDEX receipts_by_line ON joined_receipts(room_id, line);
+      `);
+    } catch (error) {
+      // No room left on the drive, or another process writes to the file: this run keeps them in memory, under the same name, and the next open tries again.
+      console.warn("joined db: could not rebuild the receipts; will retry on next open", error);
+      if (db.isTransaction) db.exec("ROLLBACK");
+      nameLines(`
+        PRAGMA temp_store = MEMORY;
+        BEGIN;
+        CREATE TEMP TABLE joined_receipts ${columns};
+        ${old("temp.joined_receipts")}
+        CREATE INDEX temp.receipts_by_line ON joined_receipts(room_id, line);
+      `);
+    }
+  }
   if (unmarked) db.exec("INSERT OR IGNORE INTO left_rooms (room_id) SELECT room_id FROM joined WHERE status = 'left'");
   // Everyone already in a joined room keeps full power with this PC's bots; anyone seen later starts off.
   if (upgrade) {
@@ -265,10 +328,21 @@ function transaction<T>(work: (database: DatabaseSync) => T): T {
   }
 }
 
-const COLUMNS = "room_id, relay_host, person_id, person_name, status, state, joined_at";
+/** `own`: this PC's bots in the room, each with its owner's Share with everyone; null until used. */
+const COLUMNS = `room_id, relay_host, person_id, person_name, status, state, joined_at,
+  (SELECT code FROM joined_codes AS codes WHERE codes.room_id = joined.room_id) AS code,
+  (SELECT json_group_object(bots.id, (SELECT shared FROM my_bot_shares AS shares WHERE shares.room_id = bots.room_id AND shares.id = bots.id))
+    FROM my_room_bots AS bots WHERE bots.room_id = joined.room_id) AS own`;
 
 const rowToRoom = (row: RoomRow): JoinedRoom => {
   const state = row.state ? ({ bots: [], ...JSON.parse(row.state) } as JoinedState) : null;
+  if (state && !isOwnerRoomCode(row.code)) {
+    // somebody else's word about this PC's own bots never counts, not even before addBot has saved the new one
+    const own = new Map(Object.entries(JSON.parse(row.own) as Record<string, number | null>).map(([id, shared]) => [id, shared === null ? undefined : shared === 1]));
+    for (const bot of [...state.bots, ...(state.teamBots ?? [])]) {
+      if (own.has(bot.id) || ("owner" in bot && bot.owner === row.person_id)) bot.shared = own.get(bot.id);
+    }
+  }
   return {
     roomId: row.room_id, relayHost: row.relay_host,
     me: { id: row.person_id, name: row.person_name, ...(state?.me.host ? { host: true } : {}) },
@@ -280,18 +354,21 @@ const rowToRoom = (row: RoomRow): JoinedRoom => {
 export function saveJoined(roomId: string, relayHost: string, me: { id: string; name: string }, key: string, code?: string): JoinedRoom {
   const joinedAt = Date.now();
   transaction((database) => {
-    database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
+    dropEntries(database, roomId);
+    dropGap(database, roomId);
     database.prepare("DELETE FROM room_reads WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM sent_names WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM translations WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
+    dropLinks(database, roomId);
     database.prepare("DELETE FROM left_rooms WHERE room_id = ?").run(roomId);
     // The host keeps a returning person's bots, so this PC keeps its record of them.
     const before = database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined;
     if (before?.person_id !== me.id) {
+      deleteGroupLessons(roomId);
+      database.prepare("DELETE FROM joined_receipts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
-      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     database.prepare(`
@@ -346,12 +423,71 @@ export function joinedKey(roomId: string): { relayHost: string; key: string } | 
   return row ? { relayHost: row.relay_host, key: row.key } : null;
 }
 
+const receiptOf = (body: string) => createHash("sha256").update(body).digest("base64url");
+
+const writerOf = (entry: JoinedEntry) => (entry.author.kind === "bot" ? entry.author.owner : entry.seat ?? entry.author.id);
+
+const lineKey = (writer: string, text: string, replyToId: string | undefined, files: readonly string[] | number, starterLimited = false, typed?: string) =>
+  receiptOf(JSON.stringify([writer, text, replyToId ?? null, files, starterLimited, ...(typed === undefined ? [] : [typed])]));
+
+/** What a person's line says, as this PC sends it and an honest host stores it. */
+export const personLineKey = (text: string, replyToId?: string, fileIds: readonly string[] = []) => lineKey("", text, replyToId, fileIds);
+
+/** The same for a bot's post, which the host masks. It also names an uploaded picture, so only the count of files is known here. */
+export const botLineKey = (post: { botId: string; text: string; replyToId?: string; starterLimited?: boolean; typed?: string }, files = 0) =>
+  lineKey(post.botId, committedRoomText("bot", post.text), post.replyToId, files, post.starterLimited, post.typed === undefined ? undefined : committedRoomText("bot", post.typed));
+
+/** The sends a held line can come from: a bot's with or without the starter's right, a bare choice the host put behind its list. */
+function linesOf({ author, text, replyToId, files, typed }: JoinedEntry): string[] {
+  if (author.kind === "bot") return [false, true].map((starterLimited) => lineKey(author.id, text, replyToId, files?.length ?? 0, starterLimited, typed));
+  const fileIds = files?.map((file) => file.id);
+  return [personLineKey(text, replyToId, fileIds), ...(typed === "" && replyToId ? [personLineKey(text, undefined, fileIds)] : [])];
+}
+
+/** Kept before the post leaves: the stream can bring the line ahead of the reply, and the reply can get lost. */
+export function keepSentLine(roomId: string, body: string, line: string): void {
+  db().prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, line) VALUES (?, ?, ?)").run(roomId, `line:${receiptOf(body)}`, line);
+}
+
+/** Which send of this PC a line under its person's or one of its bots' names is; null when this PC never sent it. */
+export function sentLine(roomId: string, entry: JoinedEntry): string | null {
+  if (entry.turnRootId || (entry.typed && entry.author.kind !== "bot") || writerOf(entry) !== joinedRoom(roomId)?.me.id) return null;
+  const sent = db().prepare("SELECT 1 FROM joined_receipts WHERE room_id = ? AND line = ? AND seq = ?");
+  const lines = linesOf(entry);
+  const line = lines.find((key) => sent.get(roomId, key, entry.seq));
+  if (!line) return null;
+  if (entry.author.kind === "bot" || line === lines[0]) return line;
+  const quote = joinedEntry(roomId, entry.replyToId!);
+  return quote?.author.kind === "bot" && offersChoice(quote.text, entry.text) && (writerOf(quote) !== writerOf(entry) || sentLine(roomId, quote)) ? line : null;
+}
+
+/** Whether one of this PC's bots posted the line for someone who may make it work. */
+export const sentForStarter = (roomId: string, entry: JoinedEntry) => sentLine(roomId, entry) === linesOf(entry)[0];
+
+/** A page can lose the reply even though this PC already has the accepted line. */
+export function joinedReceipt(roomId: string, body: string): JoinedEntry | null {
+  const row = db().prepare("SELECT body FROM joined_receipts JOIN entries USING(room_id, seq) WHERE room_id = ? AND receipt = ?")
+    .get(roomId, receiptOf(body)) as { body: string } | undefined;
+  return row ? JSON.parse(row.body) as JoinedEntry : null;
+}
+
 /** Same-seq entries are kept as held. Only snapshot and stream move `cursor`: a send reply can be ahead of unseen entries. */
-export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[], cursor?: number): number {
+export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[], cursor?: number, sentBody?: string): number {
   return transaction((database) => {
     const insert = database.prepare("INSERT OR IGNORE INTO entries (room_id, seq, body) VALUES (?, ?, ?)");
     let added = 0;
-    for (const entry of entries) added += Number(insert.run(roomId, entry.seq, JSON.stringify(entry)).changes);
+    const me = (database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined)?.person_id;
+    // Each send vouches for one line. A send whose line is no longer held can take it again after a reset.
+    const claim = database.prepare(`UPDATE joined_receipts SET seq = ?1 WHERE room_id = ?2 AND receipt = (
+      SELECT receipt FROM joined_receipts AS sent WHERE room_id = ?2 AND line = ?3
+        AND (seq IS NULL OR seq = ?1 OR NOT EXISTS (SELECT 1 FROM entries WHERE entries.room_id = ?2 AND entries.seq = sent.seq))
+      ORDER BY seq IS NOT ?1 LIMIT 1)`);
+    for (const entry of entries) {
+      if (!insert.run(roomId, entry.seq, JSON.stringify(entry)).changes) continue;
+      added += 1;
+      if (writerOf(entry) === me) linesOf(entry).some((line) => claim.run(entry.seq, roomId, line).changes);
+    }
+    if (sentBody && entries.length === 1) database.prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, seq) VALUES (?, ?, ?)").run(roomId, receiptOf(sentBody), entries[0]!.seq);
     if (cursor !== undefined) database.prepare("UPDATE joined SET cursor = MAX(cursor, ?) WHERE room_id = ?").run(cursor, roomId);
     return added;
   });
@@ -378,24 +514,79 @@ export function markJoinedFilesDeleted(roomId: string, ids: readonly string[]): 
   });
 }
 
+/** What this PC sent stays known, so its lines count as its own when the host lists them again. */
+function dropEntries(database: DatabaseSync, roomId: string): void {
+  database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
+  database.prepare("DELETE FROM joined_receipts WHERE room_id = ? AND line IS NULL").run(roomId);
+}
+
 /** Drops the local copy, so the next connect starts from a snapshot. Translations stay: an entry id never changes text. */
 export function resetJoined(roomId: string): void {
   transaction((database) => {
-    database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
+    makeTable(database, "missed_lines", "room_id TEXT PRIMARY KEY, after_seq INTEGER NOT NULL, through_seq INTEGER")
+      .prepare("INSERT INTO missed_lines (room_id, after_seq) SELECT room_id, cursor FROM joined WHERE room_id = ? ON CONFLICT(room_id) DO UPDATE SET through_seq = NULL").run(roomId);
+    dropEntries(database, roomId);
     database.prepare("UPDATE joined SET state = NULL, version = 0, cursor = 0 WHERE room_id = ?").run(roomId);
   });
 }
 
-/** The newest `limit` entries below `before`, oldest first, each with its reactions. */
+/** The newest lines are here: what lies between the ones held before a reset and them still has to be asked for. */
+export function endJoinedGap(roomId: string): void {
+  if (!hasTable(db(), "missed_lines")) return;
+  db().prepare("UPDATE missed_lines SET through_seq = (SELECT COALESCE(MAX(seq), 0) FROM entries WHERE room_id = ?1) WHERE room_id = ?1 AND through_seq IS NULL").run(roomId);
+  db().prepare("DELETE FROM missed_lines WHERE room_id = ? AND after_seq >= through_seq").run(roomId);
+}
+
+export function joinedGap(roomId: string): { after: number; through: number } | undefined {
+  if (!hasTable(db(), "missed_lines")) return undefined;
+  return db().prepare("SELECT after_seq AS after, through_seq AS through FROM missed_lines WHERE room_id = ? AND through_seq IS NOT NULL").get(roomId) as { after: number; through: number } | undefined;
+}
+
+/** The requests up to `seq` are kept as jobs. */
+export function closeJoinedGap(roomId: string, seq: number): void {
+  db().prepare("UPDATE missed_lines SET after_seq = ? WHERE room_id = ?").run(seq, roomId);
+  db().prepare("DELETE FROM missed_lines WHERE room_id = ? AND after_seq >= through_seq").run(roomId);
+}
+
+function dropGap(database: DatabaseSync, roomId: string): void {
+  if (hasTable(database, "missed_lines")) database.prepare("DELETE FROM missed_lines WHERE room_id = ?").run(roomId);
+}
+
+/** The newest `limit` entries below `before`, oldest first, each with its reactions and linked files. */
 export function joinedEntries(roomId: string, limit: number, before = Number.MAX_SAFE_INTEGER): JoinedEntry[] {
   const rows = db().prepare(`
-    SELECT entries.body, reactions.marks FROM entries
+    SELECT entries.body, reactions.marks, entry_links.links FROM entries
     LEFT JOIN reactions ON reactions.room_id = entries.room_id AND reactions.entry_id = json_extract(entries.body, '$.id')
+    LEFT JOIN ${hasTable(db(), "entry_links") ? "entry_links" : "(SELECT NULL AS room_id, NULL AS entry_id, NULL AS links) AS entry_links"} ON entry_links.room_id = entries.room_id AND entry_links.entry_id = json_extract(entries.body, '$.id')
     WHERE entries.room_id = ? AND entries.seq < ? ORDER BY entries.seq DESC LIMIT ?
-  `).all(roomId, before, limit) as Array<{ body: string; marks: string | null }>;
+  `).all(roomId, before, limit) as Array<{ body: string; marks: string | null; links: string | null }>;
   return rows.reverse().map((row) => {
     const entry = botLine(JSON.parse(row.body) as JoinedEntry);
-    return row.marks ? { ...entry, reactions: JSON.parse(row.marks) as JoinedMark[] } : entry;
+    return {
+      ...entry,
+      ...(row.marks ? { reactions: JSON.parse(row.marks) as JoinedMark[] } : {}),
+      ...(row.links ? { links: JSON.parse(row.links) as Record<string, JoinedFile> } : {}),
+    };
+  });
+}
+
+function dropLinks(database: DatabaseSync, roomId: string): void {
+  if (hasTable(database, "entry_links")) database.prepare("DELETE FROM entry_links WHERE room_id = ?").run(roomId);
+}
+
+/** A `reset` set replaces every line's linked files; otherwise only the lines listed. */
+export function setJoinedLinks(roomId: string, lines: ReadonlyArray<{ id: string; links: Record<string, JoinedFile> }>, reset = false): void {
+  // made at the first link, so a drive with no room left still opens the file
+  if (!hasTable(db(), "entry_links") && !lines.some((line) => Object.keys(line.links).length)) return;
+  transaction((database) => {
+    makeTable(database, "entry_links", "room_id TEXT NOT NULL, entry_id TEXT NOT NULL, links TEXT NOT NULL, PRIMARY KEY (room_id, entry_id)");
+    if (reset) dropLinks(database, roomId);
+    const put = database.prepare("INSERT OR REPLACE INTO entry_links (room_id, entry_id, links) VALUES (?, ?, ?)");
+    const drop = database.prepare("DELETE FROM entry_links WHERE room_id = ? AND entry_id = ?");
+    for (const line of lines) {
+      if (Object.keys(line.links).length) put.run(roomId, line.id, JSON.stringify(line.links));
+      else drop.run(roomId, line.id);
+    }
   });
 }
 
@@ -446,30 +637,61 @@ export function readJoined(roomId: string, seq: number): boolean {
   `).run(roomId, seq).changes > 0;
 }
 
+/** A held line, or the copy a waiting question or request keeps of it. */
 export function joinedEntry(roomId: string, entryId: string): JoinedEntry | null {
-  const row = db().prepare("SELECT body FROM entries WHERE room_id = ? AND json_extract(body, '$.id') = ? LIMIT 1")
-    .get(roomId, entryId) as { body: string } | undefined;
+  const row = (db().prepare("SELECT body FROM entries WHERE room_id = ? AND json_extract(body, '$.id') = ? LIMIT 1").get(roomId, entryId)
+    ?? ["owner_asks", "my_bot_jobs"].map((table) => hasTable(db(), table) && db().prepare(`SELECT line.value AS body FROM ${table}, json_each(lines) AS line WHERE room_id = ? AND json_extract(line.value, '$.id') = ? LIMIT 1`).get(roomId, entryId)).find(Boolean)) as { body: string } | undefined;
   return row ? JSON.parse(row.body) as JoinedEntry : null;
+}
+
+/** The newest held line after `after` that is older than `at`; `after` when there is none. */
+export function joinedSeqBefore(roomId: string, after: number, at: number): number {
+  const row = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq > ? AND json_extract(body, '$.at') < ? ORDER BY seq DESC LIMIT 1")
+    .get(roomId, after, at) as { seq: number } | undefined;
+  return row?.seq ?? after;
+}
+
+/** The first held line after `after` that no bot wrote. */
+export function joinedSpoken(roomId: string, after: number): number | undefined {
+  const row = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq > ? AND json_extract(body, '$.author.kind') != 'bot' ORDER BY seq LIMIT 1")
+    .get(roomId, after) as { seq: number } | undefined;
+  return row?.seq;
+}
+
+/** Bot turns since a person last wrote, counted at this line: within the hour before it, or on its own request however long that takes. */
+export function joinedBotTurns(roomId: string, entry: JoinedEntry): number {
+  const { from, has } = requestOf(entry, (id) => joinedEntry(roomId, id));
+  const before = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq <= ? AND (json_extract(body, '$.author.kind') != 'bot' OR (json_extract(body, '$.at') < ? AND seq < ?)) ORDER BY seq DESC LIMIT 1").get(roomId, entry.seq, entry.at - BOT_RUN_MS, from ?? entry.seq) as { seq: number } | undefined;
+  const rows = db().prepare("SELECT body FROM entries WHERE room_id = ? AND seq > ? AND seq <= ? ORDER BY seq").all(roomId, before?.seq ?? 0, entry.seq) as Array<{ body: string }>;
+  return botTurns(rows.map((row) => JSON.parse(row.body) as JoinedEntry), has);
 }
 
 export function joinedBotReplies(roomId: string, botId: string, after: number): JoinedEntry[] {
   const rows = db().prepare(`SELECT body FROM entries WHERE room_id = ? AND seq > ?
-    AND json_extract(body, '$.author.kind') = 'bot' AND json_extract(body, '$.author.id') = ?`)
+    AND json_extract(body, '$.author.kind') = 'bot' AND json_extract(body, '$.author.id') = ? ORDER BY seq`)
     .all(roomId, after, botId) as Array<{ body: string }>;
   return rows.map((row) => JSON.parse(row.body) as JoinedEntry);
 }
 
-export function joinedTranslation(roomId: string, entryId: string, lang: string): string | undefined {
-  return (db().prepare("SELECT text FROM translations WHERE room_id = ? AND entry_id = ? AND lang = ?")
-    .get(roomId, entryId, lang) as { text: string } | undefined)?.text;
+export const joinedTranslations = translationStore(db);
+
+/** The host's copies of the files a held line links, by the href as written. */
+export function joinedLinks(roomId: string, entryId: string): Record<string, JoinedFile> {
+  if (!hasTable(db(), "entry_links")) return {};
+  const row = db().prepare("SELECT links FROM entry_links WHERE room_id = ? AND entry_id = ?").get(roomId, entryId) as { links: string } | undefined;
+  return row ? JSON.parse(row.links) as Record<string, JoinedFile> : {};
 }
 
-export function saveJoinedTranslation(roomId: string, entryId: string, lang: string, text: string): void {
-  db().prepare("INSERT OR IGNORE INTO translations (room_id, entry_id, lang, text, at) VALUES (?, ?, ?, ?, ?)")
-    .run(roomId, entryId, lang, text, Date.now());
+export function joinedLinkedFile(roomId: string, fileId: string): JoinedFile | null {
+  if (!hasTable(db(), "entry_links")) return null;
+  const row = db().prepare(`
+    SELECT file.value AS file FROM entry_links JOIN json_each(entry_links.links) AS file
+    WHERE entry_links.room_id = ? AND json_extract(file.value, '$.id') = ? LIMIT 1
+  `).get(roomId, fileId) as { file: string } | undefined;
+  return row ? JSON.parse(row.file) as JoinedFile : null;
 }
 
-/** A file some held entry of this room carries; nothing else can be fetched. */
+/** A file some held entry of this room carries or links; nothing else can be fetched. */
 export function joinedFile(roomId: string, fileId: string): JoinedFile | null {
   const row = db().prepare(`
     SELECT file.value AS file FROM entry_files AS ref
@@ -477,7 +699,7 @@ export function joinedFile(roomId: string, fileId: string): JoinedFile | null {
     JOIN json_each(entries.body, '$.files') AS file
     WHERE ref.room_id = ? AND ref.file_id = ? AND json_extract(file.value, '$.id') = ref.file_id LIMIT 1
   `).get(roomId, fileId) as { file: string } | undefined;
-  const file = row ? (JSON.parse(row.file) as JoinedFile) : null;
+  const file = row ? (JSON.parse(row.file) as JoinedFile) : joinedLinkedFile(roomId, fileId);
   return file?.deleted ? null : file;
 }
 
@@ -497,6 +719,17 @@ export function joinedCursor(roomId: string): number {
   return (db().prepare("SELECT cursor FROM joined WHERE room_id = ?").get(roomId) as { cursor: number } | undefined)?.cursor ?? 0;
 }
 
+/** The last held line with no gap after the stream cursor: this PC's own answers are held before the stream sends them. */
+export function joinedHeldThrough(roomId: string): number {
+  // SAFETY: MAX without GROUP BY always gives exactly one row.
+  return (db().prepare(`
+    WITH RECURSIVE held(seq) AS (
+      SELECT cursor FROM joined WHERE room_id = ?
+      UNION ALL SELECT held.seq + 1 FROM held WHERE EXISTS (SELECT 1 FROM entries WHERE room_id = ? AND seq = held.seq + 1)
+    ) SELECT MAX(seq) AS seq FROM held
+  `).get(roomId, roomId) as { seq: number | null }).seq ?? 0;
+}
+
 /** Equal versions can fill fields an older build did not keep. */
 export function setJoinedState(roomId: string, state: JoinedState): boolean {
   return transaction((database) => {
@@ -507,7 +740,8 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
     const previous = held?.me.host && held.me.id === state.me.id ? held.me.pinned : undefined;
     let pinned = state.me.host ? state.me.pinned ?? previous : undefined;
     if (held && row.version === state.version) {
-      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots);
+      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots) || (!held.botSyncIds && state.botSyncIds) || (!held.workers && state.workers)
+        || (state.bots.some((bot) => bot.photo) && !held.bots.some((bot) => bot.photo));
       const fillsPin = held.me.host && previous === undefined && pinned !== undefined;
       if (!fillsRoster && !fillsPin) return false;
       if (!fillsRoster) state = held;
@@ -521,7 +755,28 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
       WHERE room_id = ? AND json_extract(body, '$.author.kind') = 'person'
         AND json_extract(body, '$.author.id') IN (SELECT value FROM json_each(?))
     `).run(state.host, roomId, JSON.stringify(state.hostSeats));
+    if (changed) dropSettledAsks(roomId);
     return changed;
+  });
+}
+
+/** This PC's own record decides for a bot it brought, except where the same person's other PC hosts: only their own sync brings an owner's code. */
+export const keepsBotShare = (roomId: string, botId: string): boolean =>
+  !isOwnerRoomCode(joinedCode(roomId)) && myRoomBots(roomId).some((bot) => bot.id === botId);
+
+/** The owner's own change holds here at once: in this PC's own record, or else until the host's next state carries it too. */
+export function setJoinedBotShared(roomId: string, botId: string, on: boolean): void {
+  transaction((database) => {
+    if (keepsBotShare(roomId, botId)) {
+      makeTable(database, "my_bot_shares", "room_id TEXT NOT NULL, id TEXT NOT NULL, shared INTEGER NOT NULL, PRIMARY KEY (room_id, id), FOREIGN KEY (room_id, id) REFERENCES my_room_bots(room_id, id) ON DELETE CASCADE")
+        .prepare("INSERT OR REPLACE INTO my_bot_shares (room_id, id, shared) VALUES (?, ?, ?)").run(roomId, botId, Number(on));
+      return;
+    }
+    const state = joinedRoom(roomId)?.state;
+    const bot = [...(state?.bots ?? []), ...(state?.teamBots ?? [])].find((each) => each.id === botId);
+    if (!bot) return;
+    bot.shared = on;
+    database.prepare("UPDATE joined SET state = ? WHERE room_id = ?").run(JSON.stringify(state), roomId);
   });
 }
 
@@ -529,6 +784,7 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
 export function endJoined(roomId: string, status: "removed" | "left"): boolean {
   return transaction((database) => {
     const ended = database.prepare("UPDATE joined SET status = ?, key = NULL WHERE room_id = ? AND status = 'joined'").run(status, roomId).changes > 0;
+    if (ended) database.prepare("DELETE FROM bot_answers WHERE room_id = ? AND json_extract(body, '$.owed') IS NULL").run(roomId);
     if (ended && status === "left") database.prepare("INSERT OR IGNORE INTO left_rooms (room_id) VALUES (?)").run(roomId);
     return ended;
   });
@@ -556,14 +812,17 @@ export function removeJoined(roomId: string): boolean {
   return transaction((database) => {
     const removed = database.prepare("DELETE FROM joined WHERE room_id = ? AND status != 'joined'").run(roomId).changes > 0;
     if (removed) {
+      deleteGroupLessons(roomId);
       database.prepare("DELETE FROM entries WHERE room_id = ?").run(roomId);
+      database.prepare("DELETE FROM joined_receipts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM room_reads WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM joined_codes WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM sent_names WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
+      dropLinks(database, roomId);
+      dropGap(database, roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
-      database.prepare("DELETE FROM finished_requests WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
     }
     return removed;
@@ -575,12 +834,49 @@ export function joinedWorks(roomId: string): Set<string> {
   return new Set((db().prepare("SELECT person_id FROM people_works WHERE room_id = ? AND works = 1").all(roomId) as Array<{ person_id: string }>).map((row) => row.person_id));
 }
 
-/** This PC's "Can make bots work" switch for the host or someone else in the room. */
+/** This PC's older per-person switch for the host or someone else in the room. */
 export function setJoinedWorks(roomId: string, personId: string, on: boolean): boolean {
   const room = joinedRoom(roomId);
   if (room?.status !== "joined" || personId === room.me.id || (personId !== "host" && !room.state?.people.some((person) => person.id === personId))) return false;
   db().prepare("INSERT OR REPLACE INTO people_works (room_id, person_id, works) VALUES (?, ?, ?)").run(roomId, personId, Number(on));
   return true;
+}
+
+export interface JoinedBotGroup {
+  roomId: string;
+  name: string;
+  roomBotId: string;
+  syncId?: string;
+  status: JoinedStatus;
+}
+
+/** Joined rooms this PC's `botId` belongs to, active and read-only, by the host's room name and bot id. */
+export function joinedBotGroups(botId: string, localBotId?: (syncId: string) => string | undefined): JoinedBotGroup[] {
+  if (!existsSync(DB_FILE())) return [];
+  const out: JoinedBotGroup[] = [];
+  for (const room of joinedRooms()) {
+    const name = room.state?.roomName?.trim();
+    if (!name) continue;
+    const member = syncedRoomBots(room, localBotId).find((bot) => bot.botId === botId);
+    if (member) {
+      out.push({ roomId: room.roomId, name, roomBotId: member.id, syncId: member.syncId, status: room.status });
+      continue;
+    }
+    const listed = new Set(room.state?.teamBots?.filter((bot) => bot.owner === room.me.id).map((bot) => bot.id));
+    const own = myRoomBots(room.roomId).find((bot) => bot.botId === botId && listed.has(bot.id));
+    if (own) out.push({ roomId: room.roomId, name, roomBotId: own.id, status: room.status });
+  }
+  return out;
+}
+
+export function syncedRoomBots(room: JoinedRoom, localBotId?: (syncId: string) => string | undefined) {
+  const ids = room.state?.botSyncIds;
+  if (!ids || !localBotId || !room.me.host || !room.state?.hostSeats?.includes(room.me.id)) return [];
+  return room.state.bots.flatMap(({ id }) => {
+    const syncId = ids[id];
+    const botId = syncId && localBotId(syncId);
+    return botId ? [{ id, botId, syncId }] : [];
+  });
 }
 
 export function myRoomBots(roomId: string): MyRoomBot[] {
@@ -589,22 +885,208 @@ export function myRoomBots(roomId: string): MyRoomBot[] {
   return rows.map((row) => ({ id: row.id, botId: row.bot_id, threadId: row.thread_id, seenSeq: row.seen_seq }));
 }
 
+/** The room whose turns run in this task thread, with the host's id for the bot. */
+export function threadRoom(threadId: string): { room: JoinedRoom; id: string } | undefined {
+  // SAFETY: the query names these two text columns.
+  const row = db().prepare("SELECT room_id, id FROM my_room_bots WHERE thread_id = ?").get(threadId) as { room_id: string; id: string } | undefined;
+  const room = row && joinedRoom(row.room_id);
+  return room ? { room, id: row!.id } : undefined;
+}
+
 export function saveMyRoomBot(roomId: string, id: string, botId: string): void {
   db().prepare("INSERT OR REPLACE INTO my_room_bots (room_id, id, bot_id) VALUES (?, ?, ?)").run(roomId, id, botId);
 }
 
 export function dropMyRoomBot(roomId: string, id: string): void {
   db().prepare("DELETE FROM my_room_bots WHERE room_id = ? AND id = ?").run(roomId, id);
-  db().prepare("DELETE FROM finished_requests WHERE room_id = ? AND id = ?").run(roomId, id);
+  keepLessonsOf(roomId, myRoomBots(roomId).map((bot) => bot.id));
 }
 
-/** The bot is done with the request: answered, refused, stopped or failed. */
-export function finishRequest(roomId: string, id: string, entryId: string): void {
-  db().prepare("INSERT OR IGNORE INTO finished_requests (room_id, id, entry_id) VALUES (?, ?, ?)").run(roomId, id, entryId);
+// `waiting` names the queued answer, so a refused one takes its echo along; NULL once the host took it.
+const echoTable = (database: DatabaseSync) => makeTable(database, "answer_echoes", "send_id TEXT PRIMARY KEY, waiting TEXT REFERENCES bot_answers(send_id) ON DELETE CASCADE, echo TEXT NOT NULL");
+
+/** A teammate's question to my bot that waits for my yes; one for a person and a bot. */
+export function holdMyBotAsk(roomId: string, id: string, seat: string, entryId: string): void {
+  const entry = joinedEntry(roomId, entryId);
+  const lines = JSON.stringify([entry, entry?.replyToId ? joinedEntry(roomId, entry.replyToId) : null].filter(Boolean));
+  transaction((database) => {
+    makeTable(database, "owner_asks", `
+      ask_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      seat TEXT NOT NULL,
+      entry_id TEXT NOT NULL,
+      lines TEXT NOT NULL, -- the question and the line it answers: a long catch-up drops both from entries
+      said TEXT NOT NULL DEFAULT '', -- my answer so far: 'share' while the host is told, 'yes' until the turn it starts has ended
+      FOREIGN KEY (room_id, id) REFERENCES my_room_bots(room_id, id) ON DELETE CASCADE
+    `);
+    const older = "room_id = ? AND id = ? AND seat = ?";
+    database.prepare(`DELETE FROM owner_asks WHERE ${older} AND said = ''`).run(roomId, id, seat);
+    database.prepare(`UPDATE owner_asks SET said = 'yes' WHERE ${older} AND said = 'share'`).run(roomId, id, seat);
+    database.prepare("INSERT INTO owner_asks (ask_id, room_id, id, seat, entry_id, lines) VALUES (?, ?, ?, ?, ?, ?)").run(randomUUID(), roomId, id, seat, entryId, lines);
+  });
 }
 
-export function requestFinished(roomId: string, id: string, entryId: string): boolean {
-  return Boolean(db().prepare("SELECT 1 FROM finished_requests WHERE room_id = ? AND id = ? AND entry_id = ?").get(roomId, id, entryId));
+/** What waits for this PC's person about their own bots; a question whose person or line is gone is dropped. */
+export function myBotAsks(room: JoinedRoom): OwnerAsk[] {
+  const { roomId, state } = room;
+  if (room.status !== "joined" || !state || !hasTable(db(), "owner_asks")) return [];
+  const rows = db().prepare("SELECT ask_id, id, seat, entry_id FROM owner_asks WHERE room_id = ? AND said = '' ORDER BY rowid").all(roomId) as Array<{ ask_id: string; id: string; seat: string; entry_id: string }>;
+  return rows.flatMap((row) => {
+    const entry = joinedEntry(roomId, row.entry_id);
+    const bot = state.teamBots?.find((each) => each.id === row.id && each.owner === room.me.id);
+    if (!entry || !bot || !(row.seat === "host" || state.people.some((person) => person.id === row.seat))) {
+      takeMyBotAsk(roomId, row.ask_id, "deny");
+      return [];
+    }
+    return [{ id: row.ask_id, botId: row.id, person: { id: row.seat, name: entry.author.name }, text: questionText(entry, entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null) }];
+  });
+}
+
+/** What teammates taught this PC's bots that are still in the group. */
+export const myBotLessons = ({ roomId, me, state }: JoinedRoom, notesOf: (botId: string) => string): OwnerAsk[] =>
+  openLessons(roomId, (id) => {
+    const bot = myRoomBots(roomId).find((each) => each.id === id);
+    return bot ? notesOf(bot.botId) : "";
+  }).filter((lesson) => state?.teamBots?.some((bot) => bot.id === lesson.botId && bot.owner === me.id));
+
+/** Call as each change is saved: a person who left ends what waits even when they are back before anybody looks. */
+function dropSettledAsks(roomId: string): void {
+  const room = joinedRoom(roomId);
+  if (room) myBotAsks(room);
+}
+
+/** The question an answer is for, once: null when another screen gave one first. */
+export function takeMyBotAsk(roomId: string, askId: string, answer: OwnerAnswer): { id: string; entryId: string } | null {
+  if (!hasTable(db(), "owner_asks")) return null;
+  const take = answer === "deny" ? "DELETE FROM owner_asks" : `UPDATE owner_asks SET said = '${answer === "share" ? "share" : "yes"}'`;
+  const row = db().prepare(`${take} WHERE room_id = ? AND ask_id = ? AND said = '' RETURNING id, entry_id`).get(roomId, askId) as { id: string; entry_id: string } | undefined;
+  return row ? { id: row.id, entryId: row.entry_id } : null;
+}
+
+/** Sharing these bots is my yes to every question that waits for one, oldest first; `askId` is the one I shared from. */
+export function takeSharedAsks(roomId: string, ids: readonly string[], askId = ""): Array<{ id: string; entryId: string }> {
+  if (!ids.length || !hasTable(db(), "owner_asks")) return [];
+  const rows = db().prepare("UPDATE owner_asks SET said = 'yes' WHERE room_id = ? AND id IN (SELECT value FROM json_each(?)) AND (said = '' OR ask_id = ?) RETURNING rowid AS place, id, entry_id")
+    .all(roomId, JSON.stringify(ids), askId) as Array<{ place: number; id: string; entry_id: string }>;
+  return rows.sort((a, b) => a.place - b.place).map((row) => ({ id: row.id, entryId: row.entry_id }));
+}
+
+/** The host's word on my Share: a refused one waits again, unless a newer question of that person took its place. */
+export function endMyShare(askId: string, shared: boolean): void {
+  if (!shared) db().prepare("DELETE FROM owner_asks WHERE ask_id = ? AND said = 'yes'").run(askId);
+  db().prepare("UPDATE owner_asks SET said = ? WHERE ask_id = ?").run(shared ? "yes" : "", askId);
+}
+
+/** Questions I said yes to whose turn has not ended. */
+export function myYeses(): Array<{ roomId: string; id: string; entryId: string }> {
+  if (!hasTable(db(), "owner_asks")) return [];
+  const rows = db().prepare("SELECT room_id, id, entry_id FROM owner_asks WHERE said != '' ORDER BY rowid").all() as Array<{ room_id: string; id: string; entry_id: string }>;
+  return rows.map((row) => ({ roomId: row.room_id, id: row.id, entryId: row.entry_id }));
+}
+
+export function dropMyYes(roomId: string, id: string, entryId: string): void {
+  if (hasTable(db(), "owner_asks")) db().prepare("DELETE FROM owner_asks WHERE room_id = ? AND id = ? AND entry_id = ? AND said != ''").run(roomId, id, entryId);
+}
+
+/** A request one of my bots has not ended, so the next start knows of it. */
+export function keepMyBotJob(roomId: string, id: string, entry: JoinedEntry, running: boolean, came: readonly JoinedEntry[] = []): void {
+  const lines = JSON.stringify([entry, ...came, came.length || !entry.replyToId ? null : joinedEntry(roomId, entry.replyToId)].filter(Boolean));
+  makeTable(db(), "my_bot_jobs", `
+    room_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    lines TEXT NOT NULL, -- the request and the line it answers, as in owner_asks; a missed one's with the lines before it
+    running INTEGER NOT NULL,
+    PRIMARY KEY (room_id, id, entry_id),
+    FOREIGN KEY (room_id, id) REFERENCES my_room_bots(room_id, id) ON DELETE CASCADE
+  `).prepare("INSERT INTO my_bot_jobs (room_id, id, entry_id, lines, running) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET running = excluded.running")
+    .run(roomId, id, entry.id, lines, Number(running));
+}
+
+/** Requests the last run left, oldest first. */
+export function myBotJobs(): Array<{ roomId: string; id: string; entry: JoinedEntry; running: boolean }> {
+  if (!hasTable(db(), "my_bot_jobs")) return [];
+  const rows = db().prepare("SELECT room_id, id, json_extract(lines, '$[0]') AS entry, running FROM my_bot_jobs ORDER BY rowid").all() as Array<{ room_id: string; id: string; entry: string; running: number }>;
+  return rows.map((row) => ({ roomId: row.room_id, id: row.id, entry: JSON.parse(row.entry) as JoinedEntry, running: row.running === 1 }));
+}
+
+/** The lines kept with a request, without it. */
+export function myBotJobLines(roomId: string, id: string, entryId: string): JoinedEntry[] {
+  if (!hasTable(db(), "my_bot_jobs")) return [];
+  const row = db().prepare("SELECT lines FROM my_bot_jobs WHERE room_id = ? AND id = ? AND entry_id = ?").get(roomId, id, entryId) as { lines: string } | undefined;
+  return row ? (JSON.parse(row.lines) as JoinedEntry[]).slice(1) : [];
+}
+
+/** An answer to the request is saved here and has not reached the host. */
+export const myAnswerWaits = (roomId: string, id: string, entryId: string) =>
+  Boolean(db().prepare("SELECT 1 FROM bot_answers WHERE room_id = ? AND id = ? AND json_extract(body, '$.replyToId') = ?").get(roomId, id, entryId));
+
+export function dropMyBotJob(roomId: string, id: string, entryId: string): void {
+  if (hasTable(db(), "my_bot_jobs")) db().prepare("DELETE FROM my_bot_jobs WHERE room_id = ? AND id = ? AND entry_id = ?").run(roomId, id, entryId);
+}
+
+/** Keep every part and mark the question taken together, before the first post. `allowed` ends my yes with it: the turn that asked me answers the same question. */
+export function keepBotAnswer(roomId: string, id: string, replyToId: string | undefined, parts: { sendId: string; text: string; askEnd?: string }[], starterLimited?: boolean, unshared = false, echo?: string, allowed?: boolean, asOwner?: boolean): boolean {
+  const keep = (noted?: "own table" | "answer's row") => transaction((database) => {
+    if (!joinedKey(roomId) || !myRoomBots(roomId).some((bot) => bot.id === id)) return false;
+    const add = database.prepare("INSERT INTO bot_answers (room_id, id, send_id, body) VALUES (?, ?, ?, ?)");
+    for (const part of parts) add.run(roomId, id, part.sendId, JSON.stringify({ botId: id, replyToId, starterLimited, unshared, asOwner, ...part, ...(noted === "answer's row" && part === parts[0] && { echo }) }));
+    if (noted === "own table") echoTable(database).prepare("INSERT INTO answer_echoes (send_id, waiting, echo) VALUES (?1, ?1, ?2)").run(parts[0]!.sendId, echo!);
+    const ask = replyToId && joinedEntry(roomId, replyToId);
+    // an end line's turn did not take in what was said up to it
+    if (ask && !parts[0]!.askEnd) database.prepare("UPDATE my_room_bots SET seen_seq = MAX(seen_seq, ?) WHERE room_id = ? AND id = ?").run(ask.seq, roomId, id);
+    if (allowed && replyToId) dropMyYes(roomId, id, replyToId);
+    if (replyToId) dropMyBotJob(roomId, id, replyToId);
+    return true;
+  });
+  if (!echo) return keep();
+  try {
+    return keep("own table");
+  } catch {
+    // a full drive can still have room in the answer's own row
+    try {
+      return keep("answer's row");
+    } catch (error) {
+      const kept = keep();
+      console.warn("[rooms] no room to keep an answer's note for the bot's 1:1", error);
+      return kept;
+    }
+  }
+}
+
+export function nextBotAnswer(roomId: string) {
+  const echo = hasTable(db(), "answer_echoes") ? "(SELECT echo FROM answer_echoes WHERE send_id = bot_answers.send_id)" : "NULL";
+  return db().prepare(`SELECT send_id AS sendId, json_remove(body, '$.echo') AS body, COALESCE(${echo}, json_extract(body, '$.echo')) AS echo
+    FROM bot_answers WHERE room_id = ? AND json_extract(body, '$.owed') IS NULL ORDER BY rowid LIMIT 1`)
+    .get(roomId) as { sendId: string; body: string; echo: string | null } | undefined;
+}
+
+export const botAnswerWaits = (sendId: string) => Boolean(db().prepare("SELECT 1 FROM bot_answers WHERE send_id = ?").get(sendId));
+
+/** `echo` when the host took the answer: from here on it is owed to the bot's 1:1, also when leaving the room emptied the queue. */
+export function finishBotAnswer(sendId: string, seq?: number, echo?: string | null): void {
+  transaction((database) => {
+    // Only room-ask replies advance seen_seq; a post_to_group line never read the room up to seq.
+    if (seq) database.prepare(`UPDATE my_room_bots SET seen_seq = MAX(seen_seq, ?)
+      WHERE (room_id, id) IN (SELECT room_id, id FROM bot_answers WHERE send_id = ? AND json_extract(body, '$.replyToId') IS NOT NULL AND json_extract(body, '$.askEnd') IS NULL)`).run(seq, sendId);
+    // a note in the answer's own row waits there, under a name of the same length: a full drive has no room to move it
+    if (echo && database.prepare("UPDATE bot_answers SET body = json_set(json_remove(body, '$.echo'), '$.owed', ?) WHERE send_id = ? AND json_extract(body, '$.echo') IS NOT NULL").run(echo, sendId).changes) return;
+    if (echo) echoTable(database).prepare("INSERT INTO answer_echoes (send_id, echo) VALUES (?, ?) ON CONFLICT(send_id) DO UPDATE SET waiting = NULL").run(sendId, echo);
+    database.prepare("DELETE FROM bot_answers WHERE send_id = ?").run(sendId);
+  });
+}
+
+/** Echoes of answers a host took that are not in their bot's 1:1 yet. */
+export function takenEchoes(): Array<{ sendId: string; echo: string }> {
+  const inRows = "SELECT send_id AS sendId, json_extract(body, '$.owed') AS echo FROM bot_answers WHERE json_extract(body, '$.owed') IS NOT NULL";
+  // SAFETY: This projection selects the two TEXT columns.
+  return db().prepare(hasTable(db(), "answer_echoes") ? `SELECT * FROM (SELECT send_id AS sendId, echo FROM answer_echoes WHERE waiting IS NULL ORDER BY rowid) UNION ALL ${inRows}` : inRows).all() as Array<{ sendId: string; echo: string }>;
+}
+
+export function strikeEcho(sendId: string): void {
+  db().prepare("DELETE FROM bot_answers WHERE send_id = ? AND json_extract(body, '$.owed') IS NOT NULL").run(sendId);
+  if (hasTable(db(), "answer_echoes")) db().prepare("DELETE FROM answer_echoes WHERE send_id = ? AND waiting IS NULL").run(sendId);
 }
 
 export function setMyRoomBotTurn(roomId: string, id: string, threadId: string, seenSeq: number): void {

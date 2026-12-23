@@ -166,6 +166,8 @@ describe("thread sync", () => {
     const a = pc("device-a", folder);
     a.say("t1", "m1", "hello");
     a.say("t1", "m2", "world");
+    const turnModel = { instanceId: "codex", model: "gpt-6.2-sol", effort: "high" } as const;
+    a.threads.get("t1")!.messages[0]!.turnModel = turnModel;
     expect(uploadThread(a.host, BOT_SYNC_ID, "t1")).toBe("written");
 
     const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
@@ -216,6 +218,7 @@ describe("thread sync", () => {
     closeMessageDb();
     const reopened = new Store(selection);
     expect(reopened.messagesFor("t1").map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
+    expect(reopened.messagesFor("t1")[0]?.turnModel).toEqual(turnModel);
     expect(reopened.activeLeaf("t1")).toBe("m3");
 
     const file = JSON.parse(readFileSync(remotePath(folder, "t1"), "utf8"));

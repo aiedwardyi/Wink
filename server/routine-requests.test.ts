@@ -18,8 +18,6 @@ import { setWake } from "./self-wake.ts";
 import type { JsonValue } from "./schema.ts";
 
 class MemoryStore implements RoutineRequestStore {
-  autoApprove = false;
-  bot() { return { autoApprove: this.autoApprove }; }
   readonly threads = new Map<string, RoutineRequestMessage[]>();
   private sequence = 0;
 
@@ -111,24 +109,33 @@ function cardFingerprint(card: RoutineRequestOptionCard, messageId: string): str
 }
 
 describe("RoutineRequestService", () => {
-  it("confirms an interval schedule and keeps it after a restart", async () => {
-    const { service, clock, options } = harness();
+  it.each(["opened", "checks", "comment"] as const)("confirms a GitHub %s start and resumes it without a clock", async (event) => {
+    const { service, routines } = harness();
     const source = { botId: "bot-a", threadId: "thread-a" };
-    const schedule = { type: "interval", minutes: 120 } as const;
+    const schedule = { type: "github", repo: "org/app", event } as const;
     const card = await service.propose({ ...source, proposal: createProposal({ schedule }) });
-    expect(card.nextRunAt).toBe(clock.now + 7_200_000);
-    expect(card.summary).toContain("Every 2 hours");
-    expect(service.resolve({ ...source, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
-    expect(new RoutineManager(options).listRoutines()[0]?.schedule).toEqual(schedule);
+    expect(card.summary).toContain("org/app");
+    expect(card.nextRunAt).toBeNull();
+    expect(routines.listRoutines()).toHaveLength(0);
+    service.resolve({ ...source, requestId: card.requestId, behavior: "allow" });
+    const [routine] = routines.listRoutines();
+    expect(routine.schedule).toEqual(schedule);
+    routines.update(routine.id, { enabled: false });
+    const resume = await service.propose({ ...source, proposal: { action: "resume", routineId: routine.id } });
+    service.resolve({ ...source, requestId: resume.requestId, behavior: "allow" });
+    expect(routines.listRoutines()[0].enabled).toBe(true);
   });
 
-  it("honors a switch to Ask during a cloud check", async () => {
-    const { service, routines, store } = harness(undefined, async () => ({ ready: true }));
-    store.autoApprove = true;
-    const pending = service.propose({ botId: "bot-a", threadId: "thread-a", proposal: createProposal({ runOn: "cloud" }) });
-    store.autoApprove = false;
-    expect((await pending).messageId).toBeTruthy();
-    expect(routines.listRoutines()).toHaveLength(0);
+  it("keeps webhook instructions on a confirmed routine and its run after restart", async () => {
+    const { service, store, options } = harness();
+    const owner = { botId: "bot-a", threadId: "thread-a" };
+    const card = await service.propose({ ...owner, proposal: createProposal(), webhook: true });
+    expect(store.messagesFor(owner.threadId)[0]!.card!.routineRequest?.webhook).toBe(true);
+    expect(service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    const reloaded = new RoutineManager(options);
+    const routine = reloaded.listRoutines()[0]!;
+    expect(routine.webhook).toBe(true);
+    expect(reloaded.runNow(routine.id)?.webhook).toBe(true);
   });
 
   it("normalizes weekly input, scrubs hidden payload text, and creates a durable confirmation card", async () => {
@@ -166,9 +173,9 @@ describe("RoutineRequestService", () => {
       operation: {
         routine: {
           durationMinutes: routine.durationMinutes,
-          schedule: routine.schedule.type === "daily"
-            ? { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" }
-            : { ...routine.schedule },
+          schedule: routine.schedule.type !== "daily"
+            ? routine.schedule
+            : { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" },
           instructions: routine.instructions,
           runOn: routine.runOn,
           name: routine.name,
@@ -560,6 +567,52 @@ describe("RoutineRequestService", () => {
       requestId: proposal.requestId,
       behavior: "allow",
     })).toMatchObject({ claimed: true, state: "invalid", status: 403 });
+  });
+
+  it("refuses a card that is not this chat's own, also when this PC knows its bots", async () => {
+    const { service, routines, store } = harness();
+    // The names of the bots on this PC; "elsewhere" is an id from the person's other PC.
+    Object.assign(store, { bot: (id: string) => (["bot-a", "bot-b"].includes(id) ? { id } : null) });
+    const routine = routines.create({ botId: "bot-a", name: "Old", prompt: "Old", schedule: { type: "daily", time: "10:00", weekdays: [1] }, durationMinutes: 30 });
+    const press = async (botId: string, proposal: RoutineProposalInput, patch: (message: RoutineRequestMessage) => void = () => {}) => {
+      const { requestId } = await service.propose({ botId, threadId: "thread-a", proposal });
+      patch(store.messagesFor("thread-a").find((message) => message.card?.requestId === requestId)!);
+      return service.resolve({ botId: "bot-a", threadId: "thread-a", requestId, behavior: "allow" });
+    };
+    const refused = { state: "invalid", status: 403 };
+    expect(await press("bot-b", createProposal())).toMatchObject(refused);
+    expect(await press("elsewhere", createProposal(), (message) => { message.card!.routineRequest!.threadId = "thread-b"; })).toMatchObject(refused);
+    expect(await press("elsewhere", createProposal(), (message) => { message.from = { botId: "elsewhere" }; })).toMatchObject(refused);
+    expect(await press("elsewhere", { action: "pause", routineId: routine.id })).toMatchObject(refused);
+    expect(routines.listRoutines()).toHaveLength(1);
+    expect(await press("elsewhere", createProposal())).toMatchObject({ state: "applied" });
+    expect(routines.listRoutines().map((item) => item.botId)).toEqual(["bot-a", "bot-a"]);
+  });
+
+  it("makes a routine from the other PC's card only in the time zone the card names", async () => {
+    const press = async (made: string, here: string, routine: Partial<RoutineToolDefinitionInput> = {}, behavior: "allow" | "deny" = "allow") => {
+      const { service, routines, store, options } = harness();
+      Object.assign(store, { bot: (id: string) => (id === "bot-here" ? { id } : null) });
+      const zoned = (timeZone: string) => new RoutineRequestService({ store, routines, now: options.now, timeZone: () => timeZone });
+      const { requestId } = await zoned(made).propose({ botId: "bot-there", threadId: "thread-a", proposal: createProposal(routine) });
+      const result = zoned(here).resolve({ botId: "bot-here", threadId: "thread-a", requestId, behavior });
+      const { answered, held } = store.messagesFor("thread-a")[0]!.card!;
+      // The PC that made the card can still answer one that was refused here.
+      const back = service.resolve({ botId: "bot-there", threadId: "thread-a", requestId, behavior: "allow" }).state;
+      return { result, card: { answered, held }, routines: routines.listRoutines().length, back };
+    };
+    const refused = {
+      result: { claimed: true, state: "invalid", error: "This routine request belongs to another conversation", status: 403 },
+      card: { answered: undefined, held: undefined }, routines: 1, back: "applied",
+    };
+    expect(await press("Asia/Seoul", "UTC")).toEqual(refused);
+    // Words in the name or the instructions are not the card's own schedule line.
+    const line = "Schedule: Monday, Wednesday at 09:00 (UTC)";
+    expect(await press("Asia/Seoul", "UTC", { name: `Brief\n${line}`, instructions: `Name: Brief\n${line}\n` })).toEqual(refused);
+    expect(await press("Asia/Seoul", "Asia/Seoul")).toMatchObject({ result: { state: "applied" }, routines: 1 });
+    // A one-time card carries the exact moment, and a card can be cancelled from anywhere.
+    expect(await press("Asia/Seoul", "UTC", { schedule: { type: "once", at: "2026-09-01T09:00:00+09:00" } })).toMatchObject({ result: { state: "applied" }, routines: 1 });
+    expect(await press("Asia/Seoul", "UTC", {}, "deny")).toMatchObject({ result: { state: "denied" }, card: { answered: "deny" }, routines: 0 });
   });
 
   it("lets any of the user's bots update, pause, run and delete another bot's routine", async () => {
@@ -956,4 +1009,28 @@ describe("RoutineRequestService", () => {
       proposal: { action: "resume", routineId: routine.id },
     })).rejects.toThrow(/new future time/);
   });
+});
+
+it("checks the guest who asked even if the host confirms after the turn ends", async () => {
+  const { clock, routines, store, options } = harness();
+  const owner = { botId: "bot-a", threadId: "room" };
+  let guests = ["guest"];
+  let off = true;
+  const started: string[] = [];
+  options.botState = () => "ready";
+  options.startChatTurn = async (run) => { started.push(run.routineId); };
+  options.switchedOff = (_, ids) => off && ids.includes("guest");
+  const service = new RoutineRequestService({ store, routines, now: () => clock.now, roomRequesters: () => guests });
+  const proposal = createProposal({ schedule: { type: "once", at: new Date(clock.now + 120_000).toISOString() } });
+  const card = await service.propose({ ...owner, proposal });
+  guests = [];
+  expect(service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+  const routine = routines.listRoutines()[0]!;
+  const reloaded = new RoutineManager(options);
+  clock.now = routine.nextRunAt!;
+  await reloaded.tick();
+  expect(started).toEqual([]);
+  off = false;
+  await reloaded.tick();
+  expect(started).toEqual([routine.id]);
 });

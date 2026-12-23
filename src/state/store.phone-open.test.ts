@@ -39,7 +39,12 @@ async function mount(cached = false) {
     ? new Promise<Response>((resolve) => requests.push(resolve))
     : Promise.resolve(Response.json({ instances: [], routines: [], runs: [] })));
   vi.stubGlobal("fetch", fetchMock);
-  function Probe() { store = useStore(); stream = useStreaming(); return createElement(ReconnectingCue); }
+  function Probe() {
+    store = useStore();
+    stream = useStreaming();
+    const id = store.state.selectedId;
+    return id ? createElement(ReconnectingCue, { key: id }) : null;
+  }
   host = document.createElement("div"); document.body.append(host);
   root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
@@ -57,6 +62,49 @@ afterEach(async () => {
 });
 
 describe("phone cold open", () => {
+  const snapshot = (index: number, cursor: string, busy: boolean) => act(async () =>
+    requests[index](Response.json({ bots: [{ ...bot(), busy }], groups: [], cursor })));
+
+  it.each(["turn.started", "turn.retrying"])("keeps %s newer than the idle snapshot and clears it on the next idle snapshot", async (type) => {
+    await mount();
+    await hello();
+    const event = { type, threadId: "tb1", turnId: "live", createdAt: new Date().toISOString() };
+    await emit({ kind: "runtime", seq: 3, event }, "s:3");
+    await snapshot(0, "s:2", false);
+    expect(stream.signal.tb1).toBe(type === "turn.started" ? "started" : "retrying");
+    await hello("s:4");
+    await snapshot(1, "s:4", false);
+    expect(stream.signal.tb1).toBeUndefined();
+    await emit({ kind: "hello", resumed: true, cursor: "s:5" });
+    await emit({ kind: "runtime", seq: 5, event: { type: "content.delta", threadId: "tb1", turnId: "next", streamKind: "assistant_text", delta: "Next" } }, "s:5");
+    expect(stream.streaming.tb1).toBe("Next");
+  });
+
+  it("does not restart a turn already covered by an idle snapshot", async () => {
+    await mount();
+    await hello();
+    const createdAt = new Date().toISOString();
+    await emit({ kind: "turn.dispatch", seq: 2, threadId: "tb1", createdAt }, "s:2");
+    await emit({ kind: "runtime", seq: 3, event: { type: "turn.started", threadId: "tb1", turnId: "old", createdAt } }, "s:3");
+    await emit({ kind: "bot", seq: 4, bot: { ...bot(), busy: false } }, "s:4");
+    await snapshot(0, "s:4", false);
+    expect(stream.signal.tb1).toBeUndefined();
+    expect(store.turnOrigin("tb1")).toBeUndefined();
+  });
+
+  it("preserves a retry through a busy snapshot and honors its completion", async () => {
+    await mount();
+    await hello();
+    const event = { threadId: "tb1", turnId: "retry", createdAt: new Date().toISOString() };
+    await emit({ kind: "runtime", seq: 2, event: { ...event, type: "turn.retrying" } }, "s:2");
+    await snapshot(0, "s:2", true);
+    await hello("s:3");
+    await snapshot(1, "s:3", true);
+    expect(stream.signal.tb1).toBe("retrying");
+    await emit({ kind: "runtime", seq: 4, event: { ...event, type: "turn.completed" } }, "s:4");
+    expect(stream.signal.tb1).toBeUndefined();
+  });
+
   it.each(["text", "activity"] as const)("resets covered %s streams without clearing later deltas or replaying transcript state", async (kind) => {
     await mount(true);
     await hello();
@@ -123,6 +171,34 @@ describe("phone cold open", () => {
     expect(botsCalls()[0]![0]).toBe("/api/bots?messages=200");
     await act(async () => FakeEventSource.last.onopen?.());
     expect(botsCalls()).toHaveLength(1);
+  });
+
+  it("counts the wait before a first chat mounts on HTTP fallback", async () => {
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await finish(0, "s:1");
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(host.textContent).toBe("Reconnecting");
+  });
+
+  it("keeps a first connection's deadlines when switching chats remounts the cue", async () => {
+    const group = { id: "g1", threadId: "tg1", memberIds: ["b1"], messages: [] };
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [bot()], groups: [group], selectedId: "b1" }));
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(host.textContent).toBe("Updating");
+    await act(async () => store.dispatch({ type: "select", id: "g1" }));
+    expect(host.textContent).toBe("Updating");
+    await act(async () => vi.advanceTimersByTimeAsync(7000));
+    await act(async () => requests[0]!(Response.json({ bots: [bot()], groups: [group], cursor: "s:1" })));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => FakeEventSource.last.onopen?.());
+    expect(host.textContent).toBe("");
   });
 
   it("refetches an old snapshot and applies buffered messages once in order", async () => {

@@ -17,11 +17,14 @@ import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts"
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { createQuietEnd } from "../quiet-end.ts";
+import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
+import { resetFromText } from "./rate-limits.ts";
 import { accessRules } from "./turn-access.ts";
+import { warmPool } from "./warm-pool.ts";
 import { retireAppServer } from "./codex-catalog.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { AGENTS_IDENTITY, AGENTS_PROXY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
@@ -31,6 +34,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
   return { ...actual, warmPool: actual.createWarmPool({ totalmem: () => 32 * 1024 ** 3, freemem: () => 16 * 1024 ** 3, cpus: () => 16 }) };
 });
 
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
 const ASTRA_REJECTION_MESSAGE = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
 
@@ -78,6 +82,9 @@ const STREAM_RECONNECTS = [2, 3, 4].map((n) => ({
     turnId: "01a172c9-7be2-7832-8c46-c890904f750e",
   },
 }));
+
+// codex 0.178.0's own line once a ChatGPT plan has ended
+const PLAN_ENDED = "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.";
 
 const USAGE_LIMIT = {
   method: "error",
@@ -141,6 +148,24 @@ describe("CodexDriver turns (fake app-server)", () => {
       requests: () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)),
     };
   };
+
+  it("does not substitute an older Astra after a quota rotation", async () => {
+    const fixture = astraFixture();
+    await create({ environment: { ...fixture.environment, FAKE_CODEX_VERSION: "0.177.0" } });
+    const model = "gpt-6.3-astra";
+    await instance.adapter.sendTurn({ threadId: "quota", model, exactModel: model, text: "resume", canContinue: () => true });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(fixture.requests().map(request => request.model)).toEqual([model]);
+    expect(recorder.events.some(event => event.type === "runtime.error" && event.usageLimit)).toBe(false);
+  });
+
+  it("checks the live Codex login before writing a continuation", async () => {
+    await create({ mode: "bench-quiet", environment: { CODEX_HOME: scratch } });
+    const sent = vi.fn();
+    await instance.adapter.sendTurn({ threadId: "quota", text: "resume", expectedIdentity: "swapped", canContinue: () => true, onPromptSent: sent });
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(sent).not.toHaveBeenCalled();
+  });
 
   it("keeps both transient retries after a GPT-6.3 Astra rejection", async () => {
     const fixture = astraFixture();
@@ -344,21 +369,6 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(row.engine).toBe("codex");
   });
 
-  it("marks the first chunk of a replacement reply when a draft was abandoned", async () => {
-    await create({ mode: "steer" });
-    const spawn = vi.spyOn(procs, "spawnCli");
-    await instance.adapter.sendTurn({ threadId: "t-rewrite", text: "first" });
-    await recorder.until(e => e.type === "content.delta");
-    const stdout = spawn.mock.results.at(-1)!.value.stdout;
-    for (const [itemId, delta] of [["a", "Apple"], ["a", "Ban"], ["b", "Pear"], ["b", "Plum"]]) {
-      stdout.emit("data", JSON.stringify({ method: "item/agentMessage/delta", params: { itemId, delta } }) + "\n");
-    }
-    const chunks = recorder.events.filter(e => e.type === "content.delta").slice(-4);
-    expect(chunks.map(chunk => "replace" in chunk && chunk.replace)).toEqual([false, false, true, false]);
-    await instance.adapter.steer!("t-rewrite", "finish");
-    await recorder.until(e => e.type === "turn.completed");
-  });
-
   it("steers the native running turn without starting another turn", async () => {
     await create({ mode: "steer" });
     expect(instance.adapter.capabilities.queueing).toBe(true);
@@ -396,7 +406,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
     expect(calls.find((call) => call.method === "turn/start")?.params.input).toEqual([{ type: "text", text: recorded.stamp.prompt }]);
     expect(calls.find((call) => call.method === "turn/steer")?.params).toEqual({
-      threadId: "codex-thread-1", expectedTurnId: "native-turn-1", input: recorded.reply.steer.params.input,
+      threadId: "codex-thread-1", expectedTurnId: "native-turn-1", clientUserMessageId: expect.any(String), input: recorded.reply.steer.params.input,
     });
     expect(recorded.reply.steer.params.input[0].text).toContain("earlier final answer");
     expect(recorded.reply.steer.params.input[0].text).toContain("stays visible");
@@ -423,6 +433,79 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await instance.adapter.steer!("t-before-answer", recorded.stamp.steer)).toBe(true);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(sentCalls(dump).find((call) => call.method === "turn/steer")?.params.input).toEqual([{ type: "text", text: recorded.stamp.steer }]);
+  });
+
+  /** Steers into a working turn, logging each read as it is reported. */
+  const steerReads = async (steers: string[][], environment: Record<string, string> = {}) => {
+    await create({ mode: "steer", environment: { FAKE_CODEX_STEERS: JSON.stringify(steers), ...environment } });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-reads", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const reads: string[] = [];
+    const steer = (name: string, text = name) => instance.adapter.steer!("t-reads", text, (taken) => reads.push(`${name}:${taken}`));
+    const done = () => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    const child: ChildProcess = spawn.mock.results.at(-1)!.value;
+    return { child, reads, steer, done };
+  };
+
+  it("matches each read to its own steer by id, whatever order the server reads them in", async () => {
+    const { reads, steer, done } = await steerReads([["accept"], ["accept", "read:1", "read:0", "done"]]);
+    expect(instance.adapter.capabilities.steerConsumed).toBe(true);
+    expect(await steer("a", "same")).toBe(true);
+    expect(reads).toEqual([]);
+    expect(await steer("b", "same")).toBe(true);
+    expect(await done()).toMatchObject({ ok: true });
+    expect(reads).toEqual(["b:true", "a:true"]);
+  });
+
+  it("matches reads by text, oldest first, when the server echoes no id", async () => {
+    const { reads, steer, done } = await steerReads([["accept"], ["accept", "read:0"], ["accept", "done"]], { FAKE_CODEX_READS: "text" });
+    expect(await steer("a", "same")).toBe(true);
+    expect(await steer("b", "same")).toBe(true);
+    await vi.waitFor(() => expect(reads).toEqual(["a:true"]));
+    expect(await steer("c")).toBe(true);
+    await done();
+    expect(reads).toEqual(["a:true", "b:false", "c:false"]);
+  });
+
+  it("reports a read that beats its own acceptance once", async () => {
+    const { reads, steer, done } = await steerReads([["read:0", "accept", "done"]]);
+    expect(await steer("a")).toBe(true);
+    await done();
+    expect(reads).toEqual(["a:true"]);
+  });
+
+  it("refuses a steer the turn ended on, so the caller sends it once itself", async () => {
+    const { child, reads, steer, done } = await steerReads([[], []]);
+    const write = vi.spyOn(child.stdin!, "write");
+    const ended = steer("a");
+    const { id } = JSON.parse(String(write.mock.calls.at(-1)![0]));
+    child.stdout!.emit("data", [{ id, result: { turnId: "native-turn-1" } }, { method: "turn/completed", params: { turn: { status: "completed" } } }]
+      .map((frame) => `${JSON.stringify(frame)}\n`).join(""));
+    expect(await ended).toBe(false);
+    await done();
+
+    await instance.adapter.sendTurn({ threadId: "t-unanswered", text: "first" });
+    await recorder.until((e) => e.type === "content.delta" && e.threadId === "t-unanswered");
+    const unanswered = instance.adapter.steer!("t-unanswered", "b", (taken) => reads.push(`b:${taken}`));
+    await instance.adapter.interruptTurn("t-unanswered");
+    expect(await unanswered).toBe(false);
+    expect(reads).toEqual([]);
+  });
+
+  it("drops an accepted steer when the turn restarts on another model", async () => {
+    await create({ mode: "steer-quiet", environment: { FAKE_CODEX_STEERS: JSON.stringify([["accept"]]), FAKE_CODEX_VERSION: "0.177.0" } });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    await instance.adapter.sendTurn({ threadId: "t-restart", text: "first", model: "gpt-6.3-astra" });
+    await recorder.until((e) => e.type === "thread.token-usage.updated");
+    const reads: boolean[] = [];
+    expect(await instance.adapter.steer!("t-restart", "extra", (taken) => reads.push(taken))).toBe(true);
+    const stdout = spawn.mock.results.at(-1)!.value.stdout;
+    stdout.emit("data", `${JSON.stringify({ method: "error", params: { error: { message: ASTRA_REJECTION_MESSAGE }, willRetry: false } })}\n`);
+    expect(reads).toEqual([false]);
+    await instance.adapter.interruptTurn("t-restart");
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(reads).toEqual([false]);
   });
 
   it("falls back when native steering rejects the turn", async () => {
@@ -774,7 +857,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       type: "item.started",
       title: command,
     });
-    expect(opened).toMatchObject({ requestType: "permission", summary: command });
+    expect(opened).toMatchObject({ requestType: "permission", summary: command.slice(0, 200), full: command });
 
     await instance.adapter.respondToRequest("t-windows-command", opened.requestId!, { behavior: "allow" });
     await recorder.until((event) => event.type === "turn.completed");
@@ -1047,6 +1130,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.dispose();
     // no app-server outlives its instance: the stale one died at the first respawn, the idle one on dispose
     await Promise.all([warm, last].map((child) => (child.exitCode !== null || child.signalCode !== null ? undefined : once(child, "close"))));
+  });
+
+  it("starts the thread's next turn on a new app-server when an AI update installed during the first", async () => {
+    await create({ mode: "resume" });
+    const spawnCli = procs.spawnCli;
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementationOnce((...args) => {
+      const child = spawnCli(...args);
+      warmPool.update("codex", "CLI update")();
+      return child;
+    });
+    const turn = async (extra: Partial<SendTurnInput> = {}) => {
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-update", text: "hi", model: "gpt-6.2-sol", cwd: scratch, ...extra });
+      return recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    };
+    expect(await turn()).toMatchObject({ ok: true });
+    expect(await turn({ resumeCursor: "codex-thread-1" })).toMatchObject({ ok: true });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const first = spawn.mock.results[0]!.value as ChildProcess;
+    await (first.exitCode !== null || first.signalCode !== null ? undefined : once(first, "close"));
   });
 
   it.each([-32601, -32603])("starts the turn when plugin/reconcile returns %s", async (code) => {
@@ -1431,6 +1533,31 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
   });
 
+  describe("five approval asks in one turn", () => {
+    const opening = `cd /made/up/folder && ${"--quiet ".repeat(30)}`;
+    const command = (n: number, text: string) => ({ method: "item/commandExecution/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `cmd-${n}`, approvalId: `ask-${n}`, startedAtMs: n, command: text, cwd: "/made/up" } });
+    const edit = (n: number, diff: string) => ({ item: { id: `edit-${n}`, type: "fileChange", changes: [{ path: "a.txt", kind: "update", diff }] },
+      method: "item/fileChange/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `edit-${n}`, reason: "write outside the folder" } });
+    const tool = (_n: number, page: string) => ({ method: "mcpServer/elicitation/request", params: { serverName: "notes", mode: "form", message: 'Allow the notes MCP server to run tool "save"?',
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { page } } } });
+
+    it.each([["commands", command], ["edits", edit], ["tool calls", tool]])("counts %s that differ past their short line apart, and the same one as a repeat", async (_kind, ask) => {
+      for (const [same, chips] of [[false, 0], [true, 1]] as const) {
+        await create({ environment: { FAKE_CODEX_ASKS: JSON.stringify([1, 2, 3, 4, 5].map((n) => ask(n, `${opening}test ${same ? 1 : n}`))) } });
+        const threadId = `t-five-${same}`;
+        await instance.adapter.sendTurn({ threadId, text: "go" });
+        await recorder.until(() => recorder.events.filter((e) => e.type === "request.opened").length === 5);
+        const detector = new RepeatDetector({ thresholds: [5] });
+        const opened = recorder.events.filter((e) => e.type === "request.opened");
+        expect(opened.filter((e) => detector.record(threadId, repeatCall(e)!.key).threshold)).toHaveLength(chips);
+        for (const e of opened) await instance.adapter.respondToRequest(threadId, e.requestId!, { behavior: "allow" });
+        await recorder.until((e) => e.type === "turn.completed");
+        recorder.stop();
+        await instance.dispose?.();
+      }
+    });
+  });
+
   it("answers Codex 0.149 MCP elicitation with the MCP result shape", async () => {
     await create({ mode: "mcp-elicitation" });
     const dump = join(scratch, "mcp-elicitation.json");
@@ -1626,6 +1753,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(instance.adapter.hasSession("t-dying-stop")).toBe(false);
   });
 
+  it.each(["steer-quiet", "steer-no-completion"])("Send now interrupts the native turn once and frees the thread (%s)", async (mode) => {
+    const dump = join(scratch, "interrupt.json");
+    await create({ mode, environment: { FAKE_CODEX_DUMP: dump } });
+    const { adapter } = instance;
+    await adapter.sendTurn({ threadId: "chat", text: "work" });
+    await recorder.until(e => e.type === "content.delta" || e.type === "thread.token-usage.updated");
+    await adapter.interruptTurn("chat", undefined, "sendNow");
+    await recorder.until(e => e.type === "turn.completed", 2000);
+    expect(adapter.hasSession("chat")).toBe(false);
+    expect(recorder.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "interrupted" }]);
+    expect(sentCalls(dump).filter(call => call.method.startsWith("turn/")).slice(1)).toEqual([
+      { method: "turn/interrupt", params: { threadId: "codex-thread-1", turnId: "native-turn-1" } },
+    ]);
+  });
+
   it("settles a mid-turn Stop as interrupted with no error chip", async () => {
     await create({ mode: "steer" });
     await instance.adapter.sendTurn({ threadId: "t-stop-mid-turn", text: "hi" });
@@ -1650,7 +1792,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-missing", text: "go" });
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false });
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await CodexDriver.create({
+        instanceId: "codex-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, fullAuto: false },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
   });
 
   it("reports whether the installed Codex CLI is signed in", async () => {
@@ -1888,7 +2048,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-codex-reconnect", text: "hi" });
     await recorder.until((e) => e.type === "turn.completed");
 
-    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: { resetsAt: null } }]);
+    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: { resetsAt: resetFromText(USAGE_LIMIT.params.error.message) } }]);
     expect(recorder.events.filter((e) => e.type === "turn.retrying")).toMatchObject([
       { attempt: 2, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },
       { attempt: 3, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },
@@ -1941,6 +2101,40 @@ describe("CodexDriver turns (fake app-server)", () => {
     ]);
     expect(recorder.events.filter((e) => e.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "usage_limit" }]);
     expect(recorder.events.findIndex((e) => e.type === "runtime.error")).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));
+  });
+
+  it.each(["notification", "completion", "both"])("marks a ChatGPT plan that has ended as unpaid once: %s", async (source) => {
+    const error = { message: PLAN_ENDED, codexErrorInfo: "usageLimitExceeded" };
+    const fixture = join(scratch, "plan-ended.json");
+    writeFileSync(fixture, JSON.stringify([
+      ...(source !== "completion" ? [{ method: "error", params: { error, willRetry: false } }] : []),
+      { method: "turn/completed", params: { turn: { status: "failed", ...(source !== "notification" ? { error } : {}) } } },
+    ]));
+    await create({ environment: { FAKE_CODEX_TOOL_FIXTURE: fixture } });
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-codex-ended", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const failures = recorder.events.filter((e) => e.type === "runtime.error");
+    expect(failures).toMatchObject([{ turnId, message: PLAN_ENDED, paymentDue: true }]);
+    expect(failures[0]).not.toHaveProperty("usageLimit");
+    expect(recorder.events.filter((e) => e.type === "turn.completed")).toMatchObject([{ ok: false }]);
+  });
+
+  it.each([
+    ["an API key", { auth_mode: "apikey", OPENAI_API_KEY: "fake-key" }, undefined],
+    ["another provider's model", undefined, "ollama::qwen"],
+  ])("never calls %s an ended ChatGPT plan", async (_case, auth, model) => {
+    if (auth) writeFileSync(join(scratch, "auth.json"), JSON.stringify(auth));
+    const fixture = join(scratch, "plan-ended-negative.json");
+    writeFileSync(fixture, JSON.stringify([
+      { method: "error", params: { error: { message: PLAN_ENDED }, willRetry: false } },
+      { method: "turn/completed", params: { turn: { status: "failed" } } },
+    ]));
+    await create({ environment: { CODEX_HOME: scratch, FAKE_CODEX_TOOL_FIXTURE: fixture } });
+    await instance.adapter.sendTurn({ threadId: "t-codex-not-ended", text: "hi", model });
+    await recorder.until((e) => e.type === "turn.completed");
+    const failures = recorder.events.filter((e) => e.type === "runtime.error");
+    expect(failures).toMatchObject([{ message: PLAN_ENDED }]);
+    expect(failures[0]).not.toHaveProperty("paymentDue");
   });
 
   it.each([

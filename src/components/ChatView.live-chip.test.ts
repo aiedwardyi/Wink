@@ -50,9 +50,9 @@ const answer = async (resolvers: Map<string, (snapshot: Snapshot) => void>, botI
   });
 };
 
-const launch = (id: string, nick: string, session: string): Message => ({
+const launch = (id: string, nick: string, session: string, model = "Grok"): Message => ({
   id, at: 1, role: "bot", kind: "launch",
-  text: `Launched ${nick} | script\nLabel: ${nick} | script\nSession: ${session}`,
+  text: `Launched ${nick} | ${model}\nLabel: ${nick} | ${model}\nSession: ${session}`,
 });
 
 const bot = (id: string, name: string, messages: Message[]) =>
@@ -112,12 +112,12 @@ const chipLabel = (host: HTMLElement) => host.querySelector("[data-show-pane-but
 describe("worker chip liveness", () => {
   it("lists nothing on a first desktop visit until readBot answers", async () => {
     const { resolvers } = stubBridge();
-    const fresh = bot("chip-fresh", "Fresh", [launch("l1", "F1", "f1ffffff-1"), launch("l2", "F2", "f2ffffff-2")]);
+    const fresh = bot("chip-fresh", "Fresh", [launch("l1", "F1", "f1ffffff-1"), launch("l2", "F2", "f2ffffff-2", "script")]);
     const { host, unmount } = await mountChat(fresh);
     try {
       await vi.waitFor(() => expect(resolvers.has("chip-fresh")).toBe(true));
       expect(chipLabel(host)).toBe("Side pane");
-      await answer(resolvers, "chip-fresh", ["f1ffffff-1"]);
+      await answer(resolvers, "chip-fresh", ["f1ffffff-1", "f2ffffff-2"]);
       await vi.waitFor(() => expect(chipLabel(host)).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers"));
     } finally {
       await unmount();
@@ -149,7 +149,7 @@ describe("worker chip liveness", () => {
     const { host, unmount } = await mountChat(seven);
     try {
       await answer(resolvers, "chip-seven", ids);
-      await vi.waitFor(() => expect(chipLabel(host)).toBe("6 Working, 1 Unknown. Show workers"));
+      await vi.waitFor(() => expect(chipLabel(host)).toBe("7 working, 0 waiting, 0 failed, 0 done. Show workers"));
       await act(async () => {
         for (const cb of exits) cb({ botId: "chip-seven", id: ids[6]! });
         await sleep(10);
@@ -189,7 +189,7 @@ describe("worker chip liveness", () => {
       const { host, unmount } = await mountChat(wide, remoteTerminal("chip-wide", { ids: many }));
       try {
         await act(async () => seedBadge({ "chip-wide": many.map((id) => `L-${id}`) }));
-        await vi.waitFor(() => expect(chipLabel(host)).toBe("24 Unknown. Show workers"));
+        await vi.waitFor(() => expect(chipLabel(host)).toBe("24 working, 0 waiting, 0 failed, 0 done. Show workers"));
         expect(badgeOf("chip-wide")).toHaveLength(24);
       } finally {
         await unmount();
@@ -201,7 +201,7 @@ describe("worker chip liveness", () => {
       const { host, unmount } = await mountChat(bare, remoteTerminal("chip-bare", { ids }));
       try {
         await act(async () => seedBadge({ "chip-bare": ids.map((id) => `L-${id}`) }));
-        await vi.waitFor(() => expect(chipLabel(host)).toBe("3 Unknown. Show workers"));
+        await vi.waitFor(() => expect(chipLabel(host)).toBe("3 working, 0 waiting, 0 failed, 0 done. Show workers"));
       } finally {
         await unmount();
       }

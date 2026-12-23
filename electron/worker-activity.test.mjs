@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, appendFileSync } from "node:fs";
+import { mkdtempSync, rmSync, appendFileSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
+import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
+import { turnOpen, workerActivity, workerModelEvent } from "./worker-activity.mjs";
 import { capturedSession, captureWorkerSession, createWorkerSession } from "./worker-session.mjs";
 
 const nativeId = "00000000-0000-4000-8000-000000000000";
@@ -26,12 +27,37 @@ function stream(engine) {
   return { session, write };
 }
 
+function listed(session, launched) {
+  const sessionId = "aaaaaaaa-1";
+  const label = "Build | " + session.engine;
+  const messages = launched ? [{ id: "launch", at: 1000, role: "bot", kind: "launch", text: `Launched ${label}\nLabel: ${label}\nSession: ${sessionId}` }] : [];
+  const pane = { sessionId, label, exited: session.exitCode !== null, workerActivity: workerActivity(session) };
+  const chip = rosterChip(workerRuns(messages), [pane]);
+  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes, chip.activities)[0]?.state;
+}
+
+it.each(["claude", "codex", "gemini", "grok", "muse", "script"])("shows a running %s command before session events and after adoption", engine => {
+  const run = ["claude", "codex", "grok"].includes(engine) ? { engine } : null;
+  const session = { botPane: true, engine, spawnedAt: 1000, exitCode: null, typed: true, shellExecuting: true, workerSession: run && { run } };
+  expect.soft(listed(session, engine !== "script")).toBe(engine === "script" ? undefined : "working");
+  expect.soft(listed({ ...session, workerSession: run && { run }, workerFinished: false }, false)).toBe(engine === "script" ? undefined : "working");
+  expect(listed({ ...session, exitCode: 0 }, false)).toBe(engine === "script" ? undefined : "ended");
+});
+
+it("does not count an empty shell or a command back at its prompt as working", () => {
+  const session = { botPane: true, spawnedAt: 1000, exitCode: null, shellExecuting: false, engine: "script" };
+  expect(listed({ ...session, typed: false }, false)).toBeUndefined();
+  expect(workerActivity({ ...session, typed: false }).state).toBe("waiting");
+  expect(listed({ ...session, typed: true, workerFinished: true }, false)).toBeUndefined();
+  expect(workerActivity({ ...session, typed: true, workerFinished: true }).state).toBe("ended");
+});
+
 it("marks Claude launches with file settings as unavailable for activity reads", () => {
   const worker = { args: ["--settings", "settings.json"], session: { engine: "claude" } };
   const workerSession = createWorkerSession(worker, "pane", tmpdir(), null);
   expect(workerSession).toBeNull();
   const session = { workerSession, botPane: true, engine: "claude", spawnedAt: 1000, exitCode: null };
-  expect(workerActivity(session)).toEqual({ state: "unknown", at: 1000, unavailable: true });
+  expect(workerActivity(session)).toEqual({ state: "working", at: 1000, unavailable: true });
   expect(workerActivity({ ...session, exitCode: 0 })).toBeUndefined();
   expect(workerActivity({ ...session, botPane: false })).toBeUndefined();
 });
@@ -66,7 +92,7 @@ it("tracks a Codex turn and only waits for an outstanding helper call", async ()
   expect(await item("function_call", "wait", "wait_agent")).toBe("helpers");
   expect(await item("function_call_output", "spawn")).toBe("helpers");
   expect(await item("function_call_output", "wait")).toBe("working");
-  expect(await event("task_complete")).toBe("unknown");
+  expect(await event("task_complete")).toBe("ended");
 });
 
 it("ignores old turns and quoted events in the session stream", async () => {
@@ -78,13 +104,13 @@ it("ignores old turns and quoted events in the session stream", async () => {
 it("uses model hook order without treating a permission hook as a user prompt", () => {
   const { session } = stream("codex");
   session.workerSession.run.transcriptPath = null;
-  expect(workerActivity(session).state).toBe("starting");
+  expect(workerActivity(session).state).toBe("working");
   workerModelEvent(session, { source: "PreModelRequest", started: 2000 });
   workerModelEvent(session, { source: "PermissionRequest", started: 2100 });
   expect(workerActivity(session).state).toBe("working");
   workerModelEvent(session, { source: "Interrupt", started: 2300 });
   workerModelEvent(session, { source: "PreModelRequest", started: 2200 });
-  expect(workerActivity(session).state).toBe("unknown");
+  expect(workerActivity(session).state).toBe("ended");
 });
 
 it("keeps parallel foreground Claude agents distinct from background work", async () => {
@@ -96,5 +122,57 @@ it("keeps parallel foreground Claude agents distinct from background work", asyn
   expect(await write({ type: "assistant", message: { content: [agent("b"), agent("c")] } })).toBe("helpers");
   expect(await result("b")).toBe("helpers");
   expect(await result("c")).toBe("working");
-  expect(await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } })).toBe("unknown");
+  expect(await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } })).toBe("ended");
+});
+
+it("keeps a finished Claude turn ended when the idle session is compacted or was stopped by hand", async () => {
+  const { write } = stream("claude");
+  const end = () => write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } });
+  expect(await end()).toBe("ended");
+  expect(await write({ type: "user", isCompactSummary: true, message: { content: "Summary" } }, 3000)).toBe("ended");
+  expect(await write({ type: "user", message: { content: "Next" } }, 4000)).toBe("working");
+  expect(await write({ type: "user", message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } }, 5000)).toBe("ended");
+});
+
+it("ends a reported helper's turn that stops on an API error, not one that may be continued", async () => {
+  const { session, write } = stream("claude");
+  const limit = { type: "assistant", isApiErrorMessage: true, message: { content: [{ type: "text", text: "You've hit your weekly limit" }], stop_reason: "stop_sequence" } };
+  expect(await write({ type: "user", message: { content: "Check" } })).toBe("working");
+  expect(await write(limit, 3000)).toBe("working");
+  session.doneReported = true;
+  expect(await write({ type: "user", message: { content: "Next" } }, 4000)).toBe("working");
+  expect(await write(limit, 5000)).toBe("ended");
+});
+
+it("keeps working through a record too large to read", async () => {
+  const { session, write } = stream("claude");
+  expect(await write({ type: "user", message: { content: "Check" } })).toBe("working");
+  expect(await write({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "x".repeat(300 * 1024) }] } })).toBe("working");
+  expect(workerActivity(session)).toEqual({ state: "working", at: 2000 });
+});
+
+it("does not call its state the AI's own record after skipping or starting over, until the next row says so", async () => {
+  for (const jump of ["skipped", "emptied"]) {
+    const { session, write } = stream("claude");
+    const shared = [];
+    session.shareActivity = activity => shared.push([activity.state, activity.recorded]);
+    await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } });
+    if (jump === "emptied") truncateSync(session.workerSession.run.transcriptPath);
+    await write({ type: "user", isCompactSummary: true, message: { content: "x".repeat(300 * 1024) } }, 3000);
+    expect(shared).toEqual([["ended", true], ["working", false]]);
+    expect(turnOpen(session)).toBe(false);
+    await write({ type: "user", message: { content: "Next" } }, 4000);
+    expect(shared.at(-1)).toEqual(["working", true]);
+    expect(turnOpen(session)).toBe(true);
+  }
+});
+
+it("does not call a guess the AI's own record while its session file is missing", async () => {
+  const { session } = stream("claude");
+  const shared = [];
+  session.shareActivity = activity => shared.push(activity);
+  session.workerSession.run.transcriptPath = join(tmpdir(), "missing", nativeId + ".jsonl");
+  expect(workerActivity(session).state).toBe("working");
+  await session.workerSession.activity.reading;
+  expect(shared).toEqual([{ state: "working", at: 1000 }]);
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, askPartSchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -54,6 +54,7 @@ const blockerItemSchema = z.object({
   note: z.string().min(1).max(LIMITS.note),
   /** raised by the running turn, not saved by the bot; the turn's end clears it */
   request: z.literal(true).optional(),
+  cardId: idSchema.optional(),
 }).strict();
 
 const taskResumePacketSchema = z.object({
@@ -96,7 +97,7 @@ const taskResumePacketSchema = z.object({
   lastAskId: z.number().int().nonnegative().optional(),
 }).strict();
 
-export type TaskResumePacket = z.output<typeof taskResumePacketSchema>;
+export type TaskResumePacket = z.output<typeof taskResumePacketSchema> & { checkedAt?: Record<string, number> };
 type TaskArtifact = z.output<typeof artifactItemSchema>;
 
 export interface TaskStateOptions {
@@ -145,6 +146,7 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       if (!note) return [];
       const entry: TaskResumePacket["blockers"][number] = { kind: item.kind, note };
       if (item.request) entry.request = true;
+      if (item.cardId) entry.cardId = item.cardId;
       return [entry];
     }),
     nextAction: clean(packet.nextAction, LIMITS.nextAction),
@@ -180,6 +182,12 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
     };
     if (item.key) kept.key = item.key;
     if (item.matchKey) kept.matchKey = item.matchKey;
+    const parts = item.parts?.flatMap((part) => {
+      const words = clean(part.ask, ASK_LIMITS.ask);
+      const partRef = part.ref ? clean(part.ref, ASK_LIMITS.ref) : "";
+      return words ? [{ ask: words, status: part.status, ...(partRef ? { ref: partRef } : {}), ...(part.until !== undefined ? { until: Math.max(0, Math.trunc(part.until)) } : {}), changedAt: Math.max(0, Math.trunc(part.changedAt)) }] : [];
+    });
+    if (parts?.length) kept.parts = parts;
     return [kept];
   });
   if (asks?.length) normalized.asks = asks;
@@ -221,7 +229,7 @@ const stagedPath = (path: string): string => `${path}.staged`;
 const marksPath = (path: string): string => path.replace(/\.json$/, ".promises.json");
 const marksSchema = z.record(z.string(), z.union([
   z.number().transform((at) => ({ at, promise: true as const, key: undefined })),
-  z.object({ at: z.number(), key: askKeySchema, promise: z.literal(true).optional() }).strict(),
+  z.object({ at: z.number(), key: askKeySchema, promise: z.literal(true).optional() }),
 ]));
 type PromiseMarks = z.output<typeof marksSchema>;
 const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
@@ -230,8 +238,9 @@ const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
 };
 // A staged rename can share the saved ask's id and creation time. Keep both versions until commit.
 const matchSlot = (ask: TaskAsk) => `match:${ask.id}:${ask.changedAt}:${createHash("sha256").update(ask.ask).digest("base64url")}`;
-function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSchema> {
+function marksOf(asks: readonly TaskAsk[] | undefined, checkedAt?: TaskResumePacket["checkedAt"]): z.input<typeof marksSchema> {
   const marks: z.input<typeof marksSchema> = {};
+  for (const [id, time] of Object.entries(checkedAt ?? {})) marks[`check:${id}`] = time;
   for (const ask of asks ?? []) {
     if (ask.kind === "promise" || ask.key) marks[ask.id] = markOf(ask);
     if (ask.matchKey) marks[matchSlot(ask)] = { at: ask.at, key: ask.matchKey };
@@ -239,27 +248,85 @@ function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSche
   return marks;
 }
 
-function readMarks(path: string): PromiseMarks {
-  const text = fileText(marksPath(path)) ?? "{}";
+// an ask's parts ride beside it the same way, so an older build still reads the packet and keeps each ask whole
+const partsPath = (path: string): string => path.replace(/\.json$/, ".parts.json");
+// a later build's field on a part is dropped on read, not the part
+const partsEntrySchema = z.object({ at: z.number(), parts: z.array(askPartSchema.strip()) });
+type PartsFile = Record<string, z.output<typeof partsEntrySchema>>;
+const partsFileOf = (asks: readonly TaskAsk[] | undefined): PartsFile => Object.fromEntries((asks ?? []).filter((ask) => ask.parts?.length).map((ask) => [ask.id, { at: ask.at, parts: ask.parts! }]));
+
+/** A sidecar's entries that parse, each on its own, and the slots that did not; dropped is null when the file is not a JSON object. */
+interface SidecarRead<T> { read: Record<string, T>; dropped: string[] | null }
+const sidecarSchema = z.record(z.string(), z.unknown());
+
+function sidecarEntries<T extends z.ZodType>(text: string, entry: T): SidecarRead<z.output<T>> {
+  const read: Record<string, z.output<T>> = {};
+  const dropped: string[] = [];
   try {
-    const parsed = marksSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : {};
+    const file = sidecarSchema.safeParse(JSON.parse(text));
+    if (!file.success) return { read, dropped: null };
+    for (const [slot, value] of Object.entries(file.data)) {
+      const parsed = entry.safeParse(value);
+      if (parsed.success) read[slot] = parsed.data;
+      else dropped.push(slot);
+    }
   } catch {
-    return {};
+    return { read, dropped: null };
   }
+  return { read, dropped };
 }
 
-function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket {
-  if (!packet.asks || !Object.keys(marks).length) return packet;
+function readSidecar<T extends z.ZodType>(file: string, entry: T): Record<string, z.output<T>> {
+  const text = fileText(file);
+  if (text === null) return {};
+  const { read, dropped } = sidecarEntries(text, entry);
+  if (!dropped) console.error(`task state: ${file} does not parse; read without it until the next save keeps it aside`);
+  else if (dropped.length) console.error(`task state: ${file} entries that do not parse were left out: ${dropped.join(", ")}`);
+  return read;
+}
+
+/** Writes a sidecar, or removes it when empty, keeping a copy aside first of a file this build cannot read whole, so its entries are never lost blind. */
+function replaceSidecar(file: string, text: string, entry: z.ZodType): void {
+  const current = fileText(file) ?? "";
+  if (current === text) return;
+  const { dropped } = sidecarEntries(current, entry);
+  if (current && (!dropped || dropped.length)) {
+    const aside = `${file}.unreadable-${Date.now()}`;
+    retryingBusy(() => copyFileSync(file, aside));
+    console.error(`task state: kept ${file} aside as ${aside}: it does not parse whole`);
+  }
+  if (text) writeFileAtomic(file, text, { mode: 0o600 });
+  else rmSync(file, { force: true });
+}
+
+function readParts(path: string): PartsFile {
+  return readSidecar(partsPath(path), partsEntrySchema);
+}
+
+function setParts(path: string, parts: PartsFile): void {
+  replaceSidecar(partsPath(path), Object.keys(parts).length ? JSON.stringify(parts) : "", partsEntrySchema);
+}
+
+function readMarks(path: string): PromiseMarks {
+  return readSidecar(marksPath(path), marksSchema.valueType);
+}
+
+function marked(packet: TaskResumePacket, marks: PromiseMarks, parts: PartsFile = {}): TaskResumePacket {
+  // Closed asks can fall off immediately, but their check still counts for the day.
+  const checks = Object.entries(marks).filter(([slot]) => slot.startsWith("check:"));
+  if (checks.length) packet = { ...packet, checkedAt: Object.fromEntries(checks.map(([slot, mark]) => [slot.slice(6), mark.at])) };
+  if (!packet.asks || (!Object.keys(marks).length && !Object.keys(parts).length)) return packet;
   return { ...packet, asks: packet.asks.map((ask) => {
     const mark = (slot: string) => marks[slot]?.at === ask.at ? marks[slot] : undefined;
     const found = mark(ask.id);
     const matchKey = mark(matchSlot(ask))?.key;
-    if (!found && !matchKey) return ask;
+    const owned = parts[ask.id]?.at === ask.at ? parts[ask.id]!.parts : undefined;
+    if (!found && !matchKey && !owned) return ask;
     const filed = { ...ask };
     if (found?.promise && !filed.kind) filed.kind = "promise";
     if (found?.key) filed.key = found.key;
     if (matchKey) filed.matchKey = matchKey;
+    if (owned) filed.parts = owned;
     return filed;
   }) };
 }
@@ -267,8 +334,8 @@ function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket
 // The stage includes its header, so even byte-identical packet bodies have separate marks.
 const versionOf = (raw: string) => `pending:${createHash("sha256").update(raw).digest("base64url")}:`;
 
-function marksFor(marks: PromiseMarks, raw: string): PromiseMarks {
-  const current: PromiseMarks = {};
+function marksFor<T>(marks: Record<string, T>, raw: string): Record<string, T> {
+  const current: Record<string, T> = {};
   const prefix = versionOf(raw);
   for (const [slot, mark] of Object.entries(marks)) {
     if (slot.startsWith(prefix)) current[slot.slice(prefix.length)] = mark;
@@ -282,60 +349,70 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
   const header = savedMark(committed);
   const text = staging ? header + raw : raw;
   const stored = readMarks(path);
+  const storedParts = readParts(path);
   const stage = stagedRecord(path, saved.threadId, header);
   const base = committed ? recordOf(committed, saved.threadId) : null;
-  const prior = base && marked(base, marksFor(stored, committed));
-  const pending = stage && marked(stage.packet, marksFor(stored, stage.text));
+  const prior = base && marked(base, marksFor(stored, committed), marksFor(storedParts, committed));
+  const pending = stage && marked(stage.packet, marksFor(stored, stage.text), marksFor(storedParts, stage.text));
   // An exact replay of the saved text restores that version, not a different stage's marks.
   const superseded = stage && raw === committed && stage.raw !== raw;
   const active = superseded ? prior : pending ?? prior;
-  const packet = active?.asks ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks) })) : saved;
-  const next = marksOf(packet.asks);
+  const packet = active ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks, saved.checkedAt ?? active.checkedAt) }), { ...partsFileOf(active.asks), ...partsFileOf(saved.asks) }) : saved;
+  const next = marksOf(packet.asks, packet.checkedAt);
+  const nextParts = partsFileOf(packet.asks);
   // Identical committed bytes cannot signal a rename. The atomic sidecar replacement commits it.
   if (staging || text !== committed) {
-    const kept = marksOf(prior?.asks);
+    const kept = marksOf(prior?.asks, prior?.checkedAt);
+    const keptParts = partsFileOf(prior?.asks);
     const occupied = new Set(prior?.asks?.map((ask) => ask.id));
-    const add = (version: string, asks: readonly TaskAsk[] | undefined) => {
+    const keep = <T>(into: Record<string, T>, slots: Record<string, T>, id: string, prefix: string) => {
+      for (const [slot, mark] of Object.entries(slots)) {
+        // Older readers can still see new rows without replacing a saved row's identity.
+        if (!occupied.has(id)) into[slot] = mark;
+        else if (JSON.stringify(into[slot]) !== JSON.stringify(mark)) into[prefix + slot] = mark;
+      }
+    };
+    const add = (version: string, record: TaskResumePacket) => {
       const prefix = versionOf(version);
-      for (const ask of asks ?? []) {
-        for (const [slot, mark] of Object.entries(marksOf([ask]))) {
-          // Older readers can still see new rows without replacing a saved row's identity.
-          if (!occupied.has(ask.id)) kept[slot] = mark;
-          else if (JSON.stringify(kept[slot]) !== JSON.stringify(mark)) kept[prefix + slot] = mark;
-        }
+      for (const [slot, time] of Object.entries(marksOf(undefined, record.checkedAt))) {
+        if (kept[slot] !== time) kept[prefix + slot] = time;
+      }
+      for (const ask of record.asks ?? []) {
+        keep(kept, marksOf([ask]), ask.id, prefix);
+        keep(keptParts, partsFileOf([ask]), ask.id, prefix);
         occupied.add(ask.id);
       }
     };
-    if (stage && stage.text !== text) add(stage.text, pending?.asks);
-    add(text, packet.asks);
+    if (stage && pending && stage.text !== text) add(stage.text, pending);
+    add(text, packet);
     setMarks(path, kept);
+    setParts(path, keptParts);
   }
-  return { packet, next, text, alreadyStaged: stage?.text === text, superseded, marksPrepared: staging || text !== committed };
+  return { packet, next, nextParts, text, alreadyStaged: stage?.text === text, superseded, marksPrepared: staging || text !== committed };
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
   const text = Object.keys(marks).length ? JSON.stringify(marks) : "";
   if (Buffer.byteLength(text, "utf8") > TASK_STATE_READ_MAX_BYTES) throw new Error("task marks exceed the read limit");
-  if ((fileText(marksPath(path)) ?? "") === text) return;
-  if (text) writeFileAtomic(marksPath(path), text, { mode: 0o600 });
-  else rmSync(marksPath(path), { force: true });
+  replaceSidecar(marksPath(path), text, marksSchema.valueType);
 }
 
 function sealed(packet: TaskResumePacket, dir: string): { path: string; serialized: string; saved: TaskResumePacket } {
   const normalized = normalize(packet);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = taskStatePath(normalized.threadId, dir);
-  const marks = marksOf(normalized.asks);
+  const marks = marksOf(normalized.asks, packet.checkedAt);
   const asks = normalized.asks?.map((ask) => {
-    if (ask.kind !== "promise" && !ask.key && !ask.matchKey) return ask;
+    if (ask.kind !== "promise" && !ask.key && !ask.matchKey && !ask.parts) return ask;
     const plain = { ...ask };
     if (plain.kind === "promise") delete plain.kind;
     delete plain.key;
     delete plain.matchKey;
+    delete plain.parts;
     return plain;
   });
   const serialized = serializeBounded(asks ? { ...normalized, asks } : normalized);
-  return { path, serialized, saved: marked(taskResumePacketSchema.parse(JSON.parse(serialized)), marksSchema.parse(marks)) };
+  return { path, serialized, saved: marked(taskResumePacketSchema.parse(JSON.parse(serialized)), marksSchema.parse(marks), partsFileOf(normalized.asks)) };
 }
 
 function fileText(path: string, maxBytes = TASK_STATE_READ_MAX_BYTES): string | null {
@@ -400,6 +477,7 @@ function commitPacket(path: string, serialized: string, saved: TaskResumePacket)
   if (prepared.superseded) unlinkSync(stagedPath(path));
   try {
     setMarks(path, prepared.next);
+    setParts(path, prepared.nextParts);
   } catch (error) {
     // unchanged bytes: replacing the marks is the commit itself
     if (!prepared.marksPrepared) throw error;
@@ -443,7 +521,7 @@ export function readTaskResumePacket(
   const raw = stage?.text ?? fileText(path);
   if (raw === null) return null;
   const packet = stage?.packet ?? recordOf(raw, threadId);
-  return packet && marked(packet, marksFor(readMarks(path), raw));
+  return packet && marked(packet, marksFor(readMarks(path), raw), marksFor(readParts(path), raw));
 }
 
 export function deleteTaskResumePacket(
@@ -454,6 +532,7 @@ export function deleteTaskResumePacket(
   const staged = existsSync(stagedPath(path));
   rmSync(stagedPath(path), { force: true });
   rmSync(marksPath(path), { force: true });
+  rmSync(partsPath(path), { force: true });
   if (!existsSync(path)) return staged;
   const status = lstatSync(path);
   if (!status.isFile() || status.isSymbolicLink()) return staged;
@@ -645,10 +724,15 @@ function clipText(text: string, max: number): string {
 
 const NETWORK_PATH = /^[\\/]{2}/;
 
-function groundedTaskArtifact(cwd: string, ref: string): string | null {
+function groundedTaskArtifact(cwd: string, ref: string, anywhere: boolean): string | null {
   // a share can block the event loop, so refuse before any fs call
   if (NETWORK_PATH.test(ref)) return null;
   try {
+    if (anywhere && isAbsolute(ref)) {
+      const file = realpathSync(ref);
+      return !NETWORK_PATH.test(file) && statSync(file).isFile() ? file : null;
+    }
+    if (!cwd) return null;
     const root = realpathSync(cwd);
     const candidate = realpathSync(resolve(root, ref));
     const fromRoot = relative(root, candidate);
@@ -659,13 +743,13 @@ function groundedTaskArtifact(cwd: string, ref: string): string | null {
   }
 }
 
-/** Keeps the artifacts that are files inside the task folder, resolved to their real path. */
-export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string) {
+/** Keeps the artifacts that are files inside the task folder, or `anywhere` on this PC, resolved to their real path. */
+export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string, anywhere = false) {
   const kept: TaskArtifact[] = [];
   const dropped: string[] = [];
   for (const artifact of artifacts) {
     if (artifact.ref.length > LIMITS.ref) { dropped.push(artifact.ref); continue; }
-    const ref = groundedTaskArtifact(cwd, artifact.ref);
+    const ref = groundedTaskArtifact(cwd, artifact.ref, anywhere);
     if (ref) kept.push({ ref, label: artifact.label });
     else dropped.push(artifact.ref);
   }
@@ -673,9 +757,9 @@ export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string) {
 }
 
 /** One line for the bot when an update saved with something clipped or dropped. Empty on a clean save. */
-export function taskStateNotice(clipped: string[], dropped: string[], cwd: string): string {
+export function taskStateNotice(clipped: string[], dropped: string[], cwd: string, anywhere = false): string {
   const parts: string[] = [];
   if (clipped.length) parts.push(`Clipped to fit: ${clipped.join(", ")}.`);
-  if (dropped.length) parts.push(`Dropped artifacts that are not files inside ${cwd}: ${dropped.join(", ")}.`);
+  if (dropped.length) parts.push(`Dropped artifacts that are not files ${anywhere ? "on this PC" : `inside ${cwd}`}: ${dropped.join(", ")}.`);
   return parts.join(" ");
 }

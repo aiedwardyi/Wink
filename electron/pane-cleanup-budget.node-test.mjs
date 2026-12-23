@@ -35,6 +35,8 @@ async function until(ready, what) {
 
 async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10, nested = 0, budget = SWEEP_BUDGET, cpu } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-budget-"));
+  assert.equal(path.dirname(home), os.tmpdir());
+  assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   const worktreeRoot = path.join(home, "worktrees");
   const tempRoot = path.join(home, "temp");
   const shared = path.join(home, "shared", "node_modules");
@@ -72,6 +74,7 @@ async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10
     return cleanup;
   };
   let cleanup = start();
+  for (let index = 0; index < 30; index++) cleanup.mark(path.join(tempRoot, `wink-S${index}`));
   let writer = null;
   t.after(async () => {
     writer?.kill();
@@ -100,6 +103,7 @@ async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10
     return closed;
   };
   const rows = await close(0, scratch);
+  await cleanup.flush();
   const roots = () => {
     const found = count(worktreeRoot);
     found.dirs++;
@@ -184,9 +188,28 @@ test("deleting a worktree does not make the sweep walk again", async (t) => {
   assert.deepEqual(f.warnings, []);
 });
 
+test("five rows share one named checkout proof per removal phase", async (t) => {
+  const f = await tree(t, { bystanders: 0, worktrees: 1, scratch: 0, nested: 4 });
+  const [target] = f.targets;
+  git(target, "commit", "-q", "--allow-empty", "-m", "local");
+  let checks = 0;
+  const execFile = childProcess.execFile;
+  t.mock.method(childProcess, "execFile", (...args) => {
+    if (args[0] === "git" && args[1].includes("HEAD^{commit}")) checks++;
+    return execFile(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await f.cleanup.sweep();
+  assert.equal(checks, 3);
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("git runs once per worktree, not once per ledger row", async (t) => {
   const f = await tree(t, { bystanders: 0, worktrees: 1, scratch: 0, nested: 4 });
   const [target] = f.targets;
+  git(target, "switch", "-q", "--detach");
   fs.writeFileSync(path.join(target, "file"), "local");
   git(target, "commit", "--quiet", "-am", "local");
   let spawns = 0;
@@ -195,7 +218,7 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   const execFile = childProcess.execFile;
   t.mock.method(childProcess, "execFile", (...args) => {
     if (args[0] === "git" && args[1][1].endsWith(".git") && args[1].slice(2).join(" ") === "worktree list --porcelain") lists++;
-    else if (args[0] === "git" && args[1].slice(2).join(" ") === "symbolic-ref -q HEAD") headChecks++;
+    else if (args[0] === "git" && args[1].slice(2).join(" ") === "symbolic-ref -q --no-recurse HEAD") headChecks++;
     else if (args[0] === "git") spawns++;
     return execFile(...args);
   });
@@ -206,7 +229,7 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   assert.equal(headChecks, 1, "one HEAD check for 5 rows");
   await f.cleanup.sweep();
   assert.equal(fs.existsSync(target), true);
-  assert.ok(first <= 6, `${first} git spawns for 5 rows`);
+  assert.ok(first <= 7, `${first} git spawns for 5 rows`);
   assert.ok(spawns - first <= 1, `${spawns - first} git spawns on an unchanged sweep`);
   assert.equal(headChecks, 1, "no HEAD check on an unchanged sweep");
   assert.equal(lists, 2, "one worktree list per known repo per pass");
@@ -338,6 +361,8 @@ test("a sweep builds one incoming-link index for an old backup", async (t) => {
   const backup = path.join(f.worktreeRoot, ".pane-cleanup-abcdef");
   fs.mkdirSync(path.join(backup, "tree"), { recursive: true });
   fs.writeFileSync(path.join(backup, "tree", "file"), "saved");
+  const { dev, ino } = fs.lstatSync(backup, { bigint: true });
+  fs.writeFileSync(path.join(f.home, ".orbit", "cleanup-discards.json"), JSON.stringify({ [backup]: `${dev}:${ino}` }));
   const dirs = f.roots().dirs - 2;
 
   await f.cleanup.sweep();
@@ -378,6 +403,9 @@ test("a sweep resumes past a linked folder after a worker restart", async (t) =>
 
 test("a re-pointed link re-reads only the links that resolve through it", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
   const f = await tree(t, { bystanders: 20, worktrees: 0, scratch: 3 });
+  const packages = path.join(f.worktreeRoot, "by-1", "node_modules");
+  fs.mkdirSync(packages);
+  for (let i = 0; i < 25; i++) fs.symlinkSync(path.join(packages, `missing-${i}`), path.join(packages, `link-${i}`), kind);
   await f.cleanup.sweep();
   const later = await f.close(4, 7);
   const moved = path.join(f.worktreeRoot, "by-0", "d0", "link-0");
@@ -462,5 +490,110 @@ test("a resting link index stops hearing a busy folder and still sees a link mad
   await f.cleanup.sweep();
   assert.deepEqual(later.filter((row) => fs.existsSync(row)), [later[0]]);
   assert.equal(f.events().some((line) => line.kind === "kept" && line.reason === "linked"), true);
+  assert.deepEqual(f.warnings, []);
+});
+
+async function looseFolders(f, names) {
+  const folders = names.map((name) => path.join(f.worktreeRoot, name));
+  for (const dir of folders) fs.mkdirSync(dir);
+  const done = () => JSON.parse(fs.readFileSync(path.join(f.home, ".orbit", "cleanup-sweep.json"), "utf8")).done;
+  const pass = async () => {
+    await f.cleanup.sweep();
+    for (let slices = 1; !done(); slices++) {
+      assert.ok(slices < 10, "the pass does not end");
+      f.jobs.at(-1).run();
+      await f.cleanup.flush();
+    }
+  };
+  const builds = () => f.events().filter((line) => line.kind === "links").reduce((sum, line) => sum + line.builds, 0);
+  return { folders, pass, builds };
+}
+
+test("slices go on from the first walk when the root loses events and a folder cannot be read", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 4, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const { folders, pass, builds } = await looseFolders(f, ["a-one", "a-two", "a-three", "a-four"]);
+  const [one, two, three, four] = folders;
+  const heard = [];
+  let missed = null;
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, options, listener) => {
+    if (dir !== f.worktreeRoot) return watch(dir, options, listener);
+    heard.push(listener);
+    return watch(dir, options, (...args) => { if (missed) missed.push(args[1]); else listener(...args); });
+  });
+  const promises = (await import("node:fs/promises")).default;
+  const lstat = promises.lstat;
+  const unreadable = path.join(f.worktreeRoot, "by-1", "d0", "e0");
+  const last = path.join(f.worktreeRoot, "by-3", "d9", "e8");
+  let denied = true;
+  let moved = false;
+  let visits = 0;
+  t.mock.method(promises, "lstat", async (...args) => {
+    if (denied && args[0] === unreadable) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    if (args[0] === last) visits++;
+    if (args[0] === last && !moved) {
+      moved = true;
+      missed = [];
+      fs.renameSync(path.join(f.worktreeRoot, "by-0"), path.join(f.worktreeRoot, "moved"));
+      fs.mkdirSync(path.join(f.worktreeRoot, "by-0"));
+      fs.symlinkSync(two, path.join(f.worktreeRoot, "by-0", "into"), kind);
+      fs.symlinkSync(three, path.join(f.worktreeRoot, "into"), kind);
+      fs.renameSync(path.join(f.worktreeRoot, "by-2"), path.join(f.worktreeRoot, "aside"));
+      fs.symlinkSync(four, path.join(f.worktreeRoot, "aside", "into"), kind);
+      fs.renameSync(path.join(f.worktreeRoot, "aside"), path.join(f.worktreeRoot, "by-2"));
+      fs.mkdirSync(path.join(f.worktreeRoot, "z-end"));
+      await until(() => missed.includes("z-end"), "last missed event");
+      missed = null;
+      heard.at(-1)("change", null);
+    }
+    return lstat(...args);
+  });
+  await pass();
+  assert.equal(moved, true);
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), []);
+  assert.equal(builds(), 1);
+  assert.equal(visits, 1);
+  denied = false;
+  await pass();
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), [one]);
+  assert.equal(builds(), 1);
+  assert.equal(visits, 1);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a walk that cannot be watched is not started again until its folder can be", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const { folders, pass, builds } = await looseFolders(f, ["a-one", "a-two", "a-three"]);
+  let broken = true;
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, ...args) => {
+    if (broken && dir === path.join(f.worktreeRoot, "by-1")) throw Object.assign(new Error("no watch"), { code: "UNKNOWN" });
+    return watch(dir, ...args);
+  });
+  await pass();
+  await pass();
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), []);
+  assert.equal(builds(), 1);
+  broken = false;
+  await pass();
+  assert.deepEqual(folders.filter((dir) => fs.existsSync(dir)), []);
+  assert.equal(builds(), 2);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("links that lead out of the watched folders leave file threads free", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 3 });
+  for (let index = 0; index < 100; index++) fs.symlinkSync(path.join(f.home, "gone", `${index}`), path.join(f.worktreeRoot, "by-0", `out-${index}`), kind);
+  const promises = (await import("node:fs/promises")).default;
+  const realpath = promises.realpath;
+  let open = 0;
+  let most = 0;
+  t.mock.method(promises, "realpath", async (...args) => {
+    most = Math.max(most, ++open);
+    try { return await realpath(...args); } finally { open--; }
+  });
+  await f.cleanup.sweep();
+  assert.deepEqual(f.rows.filter((row) => fs.existsSync(row)), []);
+  assert.ok(most <= 2, `${most} lookups at once`);
   assert.deepEqual(f.warnings, []);
 });

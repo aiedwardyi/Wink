@@ -7,10 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import type { AccountService } from "./accounts.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
+import { modelWindows } from "./limit-rotation.ts";
+import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
-import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, recordGeminiKeyModelUnavailable } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
@@ -29,7 +31,7 @@ function fixture(useDefault = true) {
   const bot = { id: "bot", modelSelection: { instanceId: "claude", model: "picked", mode: "automatic" }, approvePeerComms: false } as BotRecord;
   const instances = ["claude", "added", "other", "codex", "antigravity"].map((instanceId) => ({
     instanceId, driverKind: instanceId === "codex" ? "codex" : instanceId === "antigravity" ? "antigravityAgent" : "claudeAgent", enabled: true,
-    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }, ...REPLACED_MODELS.map((row) => ({ id: row.to }))] },
+    models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-6" }, { id: "old" }, ...REPLACED_MODELS.map((row) => ({ id: row.to }))] },
     adapter: { capabilities: { agentsMcp: true, effortLevels: ["medium"] } },
     ...(["added", "other"].includes(instanceId) ? { account: { of: "claude" } } : {}),
   })) as unknown as ProviderInstance[];
@@ -49,9 +51,10 @@ function fixture(useDefault = true) {
     logins: { state: () => undefined },
   } as unknown as ProviderRegistry;
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
-  const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
+  interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
+  const cfg: FixtureCfg = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
-    automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
+    automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, savedModel, sameModelSelection, rememberAutomaticAvailability: () => {},
@@ -69,6 +72,14 @@ function fixture(useDefault = true) {
 }
 
 describe("server account selection paths", () => {
+  it("honors a sign-out switch on the recovered task without changing another task's continuity", async () => {
+    const f = fixture(false);
+    const task = { threadId: "here", lastInstanceId: "claude", lastModel: "picked" };
+    Object.assign(f.bot, usageMovePatch(f.bot, { instanceId: "codex", model: "picked", mode: "automatic" }, task.threadId));
+    expect((await f.resolvedBotSelection(f.bot, { ...task, threadId: "there" })).instanceId).toBe("claude");
+    expect((await f.resolvedBotSelection(f.bot, task)).instanceId).toBe("codex");
+  });
+
   it.each(["automatic", "pinned"] as const)("invalidates a running %s summary when routing changes or becomes unavailable", async mode => {
     const f = fixture();
     f.bot.modelSelection.mode = mode;
@@ -86,7 +97,7 @@ describe("server account selection paths", () => {
   it("keeps the routed summary when a send saves its automatic choice", async () => {
     const f = fixture();
     f.bot.modelSelection = { instanceId: "codex", model: "picked", mode: "automatic" };
-    const task = { lastInstanceId: "added", lastModel: "claude-opus-5-5" };
+    const task = { lastInstanceId: "added", lastModel: "claude-opus-5-6" };
     const summary = await f.resolvedBotSelection(f.bot, task, "summary");
     expect(f.patch).not.toHaveBeenCalled();
     expect(summary.current?.()).toBe(true);
@@ -104,7 +115,7 @@ describe("server account selection paths", () => {
 
   it("distinguishes an automatic sibling save from the same explicit pick", async () => {
     const f = fixture();
-    const task = { threadId: "first", lastInstanceId: "added", lastModel: "claude-opus-5-5" };
+    const task = { threadId: "first", lastInstanceId: "added", lastModel: "claude-opus-5-6" };
     const sibling = { threadId: "second", lastInstanceId: "added", lastModel: "picked" };
     const original = { ...f.bot.modelSelection, model: task.lastModel, effort: "medium" as const };
     f.bot.modelSelection = original;
@@ -143,6 +154,16 @@ describe("server account selection paths", () => {
     await expect(f.resolvedBotSelection(f.bot, task)).resolves.toMatchObject({ instanceId: "added", mode: "automatic", model: "picked" });
     expect(task.lastInstanceId).toBe("claude");
     expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it.each(["muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"])("moves a saved Muse bot on %s to Ember without losing effort", async (model) => {
+    const f = fixture(false);
+    f.instances.push({ ...f.instances[3]!, instanceId: "muse", driverKind: "museAgent" });
+    f.bot.modelSelection = { instanceId: "muse", model, mode: "pinned", effort: "high" };
+    const next = { ...f.bot.modelSelection, model: "muse-ember-1.1" };
+    await expect(f.resolvedBotSelection(f.bot)).resolves.toEqual(next);
+    expect(f.bot.modelSelection).toEqual(next);
+    expect(f.patch).toHaveBeenCalledOnce();
   });
 
   it("maps old account continuity back to its engine before resolving the default", async () => {
@@ -243,6 +264,28 @@ describe("server account selection paths", () => {
     expect(f.patch).not.toHaveBeenCalled();
   });
 
+  it("moves a Gemini key bot off a model Google answered limit: 0 for on that key, without affecting another key", async () => {
+    const freeKey = "account-selection-free-key";
+    const paidKey = "account-selection-paid-key";
+    recordGeminiKeyModelUnavailable(freeKey, "gemini-4-neon");
+
+    const fFree = fixture(false);
+    fFree.cfg.gemini = { apiKey: freeKey, chatAuth: "key" };
+    fFree.availability.set("antigravity", true);
+    fFree.bot.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon-high", mode: "pinned" };
+    expect((await fFree.resolvedBotSelection(fFree.bot)).model).toBe(GEMINI_KEY_MODEL);
+    expect(fFree.append).toHaveBeenCalledTimes(1);
+    expect(fFree.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: GEMINI_KEY_MODEL_MOVED } });
+
+    const fPaid = fixture(false);
+    fPaid.cfg.gemini = { apiKey: paidKey, chatAuth: "key" };
+    fPaid.availability.set("antigravity", true);
+    fPaid.bot.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon-high", mode: "pinned" };
+    expect((await fPaid.resolvedBotSelection(fPaid.bot)).model).toBe("gemini-4-neon-high");
+    expect(fPaid.patch).not.toHaveBeenCalled();
+    expect(fPaid.append).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["gemini-4-argon-high", "gemini-4-neon-high", "Gemini 4 Argon (High) was replaced by Gemini 4 Neon (High)"],
     ["gemini-3.8-flash-low", "gemini-4-hydrogen-low", "Gemini 3.8 Flash (Low) was replaced by Gemini 4 Hydrogen (Low)"],
@@ -294,7 +337,7 @@ describe("server account selection paths", () => {
   });
 
   it.each([
-    ["claudeAgent", "claude-sonnet-5-5", "claude-opus-5-5"],
+    ["claudeAgent", "claude-sonnet-5-6", "claude-opus-5-6"],
     ["codex", "gpt-6.2-sol", "gpt-6-luna"],
     ["grokAgent", "grok-4.7", "grok-4.5"],
     ["museAgent", "muse-ember-1.1", "muse-spark-1.3"],

@@ -9,7 +9,7 @@ import { FrameError, PERSON_NAME_MAX, PHONE_RELAY_OFF, PC_NAME_MAX, encodeFrame,
 import { ACCOUNT_TOKEN_MAX_AGE_MS, idTokenClaims, registerAccount } from "./account.ts";
 import { CertManager, SECOND_ACME_DIRECTORY, type CertManagerOptions, type CertSnapshot } from "./acme.ts";
 import { RelayClient, defaultConnector, type RelayConnector } from "./client.ts";
-import { realClock, type Cancel, type Clock } from "./clock.ts";
+import { ACCOUNT_RETRY_MS, realClock, type Cancel, type Clock } from "./clock.ts";
 import { CtWatch, crtShSource, type CtSource } from "./ct-watch.ts";
 import { requestEab } from "./eab.ts";
 import type { HttpsDeps } from "./https.ts";
@@ -70,8 +70,7 @@ export function createPhoneRelay(options: PhoneRelayOptions, deps: PhoneRelayDep
   };
 }
 
-/** At most one registration attempt, or ID token refresh, per PC this often. */
-export const ACCOUNT_RETRY_MS = 60_000;
+export { ACCOUNT_RETRY_MS };
 
 /** Ed25519 signature length in base64url, for sizing the auth frame a ticket must fit. */
 const AUTH_SIG_CHARS = 86;
@@ -140,7 +139,7 @@ class RelayRuntime {
     if (identity.kind === "missing") return this.fixed({ state: "enrolling", lastError: null });
     if (identity.kind === "invalid") return this.fixed({ state: "rejected", lastError: `identity: ${identity.reason}` });
     this.host = hostFor(identity.value.label, base);
-    const ticket = readTicket(dataDir);
+    const ticket = readTicket(this.options.ticketDir ?? dataDir);
     if (ticket.kind !== "ok") {
       return this.fixed({ state: "enrolling", lastError: ticket.kind === "invalid" ? ticket.reason : null });
     }
@@ -193,7 +192,7 @@ class RelayRuntime {
       onGo: (socket, head, peer) => ingress.accept(socket, head, peer),
       onTicket: (next) => {
         if (this.stopped || !refreshAcceptable(next, this.ticket, identity, clock.now())) return false;
-        writeTicket(dataDir, next);
+        writeTicket(this.options.ticketDir ?? dataDir, next);
         this.ticket = next;
         return true;
       },

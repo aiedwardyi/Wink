@@ -67,7 +67,7 @@ export function recordTaskInstruction(
   const next = stamped(packet, "progress", input);
   next.instructionId = input.messageId;
   // The engine blocker marks the failed instruction; kept, it hides Resume for this one. A new message answers an input blocker.
-  next.blockers = next.blockers.filter((item) => item.kind !== "engine" && item.kind !== "input");
+  next.blockers = next.blockers.filter((item) => item.kind !== "engine" && (item.kind !== "input" || item.cardId));
   const action = firstLine(input.text);
   // An empty instruction keeps the prior anchor on purpose: clearing it falls through to the always-blank path.
   if (action && (!next.nextAction || (next.instructionAction && next.nextAction === next.instructionAction))) {
@@ -124,13 +124,15 @@ export function recordTaskBlocker(
     kind: TaskResumePacket["blockers"][number]["kind"];
     note: string;
     request?: true;
+    cardId?: string;
   } & StampInput,
 ): TaskResumePacket {
   const next = stamped(packet, recoveryReason(packet) ?? "approval", input);
   const note = input.note.trim();
-  if (note && !next.blockers.some((item) => item.kind === input.kind && item.note === note)) {
+  if (note && !next.blockers.some((item) => item.kind === input.kind && item.note === note && item.cardId === input.cardId)) {
     const blocker: TaskResumePacket["blockers"][number] = { kind: input.kind, note };
     if (input.request) blocker.request = true;
+    if (input.cardId) blocker.cardId = input.cardId;
     next.blockers.push(blocker);
   }
   return next;
@@ -138,10 +140,12 @@ export function recordTaskBlocker(
 
 export function clearTaskBlockers(
   packet: TaskResumePacket,
-  input: { kind: TaskResumePacket["blockers"][number]["kind"]; request?: true } & StampInput,
+  input: { kind: TaskResumePacket["blockers"][number]["kind"]; request?: true; cardId?: string } & StampInput,
 ): TaskResumePacket {
   const next = stamped(packet, recoveryReason(packet) ?? "approval", input);
-  next.blockers = next.blockers.filter((item) => item.kind !== input.kind || (input.request && !item.request));
+  next.blockers = next.blockers.filter((item) =>
+    item.kind !== input.kind || item.cardId !== input.cardId || (input.request && !item.request),
+  );
   return next;
 }
 

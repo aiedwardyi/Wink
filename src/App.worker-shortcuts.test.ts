@@ -29,7 +29,10 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class { dispose() {} } }));
 
 const mount = async (desktop = true, alert = "STALLED: no screen change for 2 min and no report.", changedAt = 41_000, phone = false) => {
-  const panes = [1, 2].map((n) => ({ sessionId: `${n === 1 ? "aaaaaaaa" : "bbbbbbbb"}-pane`, label: `WORK-${n}`, main: false, changedAt }));
+  const panes = [1, 2].map((n) => ({
+    sessionId: `${n === 1 ? "aaaaaaaa" : "bbbbbbbb"}-pane`, label: `WORK-${n}`, main: false, changedAt,
+    workerActivity: { state: "working", at: changedAt },
+  }));
   const messages = [
     ...panes.map((pane, index) => ({ id: `l${index}`, at: (index + 1) * 1_000, role: "bot", kind: "launch", text: `Launched ${pane.label}\nLabel: ${pane.label}\nSession: ${pane.sessionId}` })),
     { id: "n1", at: 10_000, role: "bot", kind: "note", text: `[pane bbbbbbbb] [WORK-2] from Wink (b1): ${alert}` },

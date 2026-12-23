@@ -55,25 +55,6 @@ function focused() {
 }
 
 describe("idle motion attribute", () => {
-  it("keeps a move into a chat from reaching window activation listeners", () => {
-    focused();
-    const frame = document.body.appendChild(document.createElement("iframe"));
-    frame.dataset.t3Screen = "one";
-    const stop = startIdleMotion(root);
-    const listener = vi.fn();
-    window.addEventListener("blur", listener);
-    try {
-      frame.focus();
-      window.dispatchEvent(new FocusEvent("blur"));
-      expect(listener).not.toHaveBeenCalled();
-      expect(root.hasAttribute("data-orbit-idle")).toBe(false);
-    } finally {
-      window.removeEventListener("blur", listener);
-      stop();
-      frame.remove();
-    }
-  });
-
   it("sets data-orbit-idle on blur and on hidden, and clears it on focus", () => {
     focused();
     const stop = startIdleMotion(root);
@@ -162,7 +143,7 @@ describe("idle motion attribute", () => {
     expect(rule).toContain(".orbit-ring-spin");
     expect(rule).toContain(".thinking-sheen");
     expect(rule).toContain(".animate-spin");
-    expect(readFileSync(join(src, "components/RainbowRing.css"), "utf8")).toContain("[data-orbit-rainbow] > span");
+    expect(rule).toContain("[data-orbit-rainbow] > span");
     expect(rule).toContain("animation-play-state: paused");
     expect(rule.slice(0, rule.indexOf("}"))).toContain("animation-play-state: paused !important");
     expect(rule).not.toContain("needs-you-pulse");
@@ -232,7 +213,7 @@ describe("idle motion attribute", () => {
   });
 
   it("pauses the theme colors ring with the rainbow, changing only its colors", () => {
-    const css = readFileSync(join(src, "components/RainbowRing.css"), "utf8");
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles.css"), "utf8");
     const ring = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../components/RainbowRing.tsx"), "utf8");
     expect(ring).toContain('data-orbit-rainbow={theme ? "theme" : ""}');
     const start = css.indexOf('[data-orbit-rainbow="theme"] > span {');

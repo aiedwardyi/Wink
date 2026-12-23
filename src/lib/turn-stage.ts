@@ -10,7 +10,9 @@ import { gfm } from "micromark-extension-gfm";
 
 import type { Message } from "@/state/store";
 import { isRetryRow } from "./activity-runs";
+import { worksInGroup, type Speakers } from "./group-speakers";
 import { t } from "./i18n";
+import { snapshotCoversHello } from "./live-events";
 
 /** Last turn-lifecycle runtime event seen on a thread. Cleared each turn. */
 export type TurnSignal = "preparing" | "started" | "retrying";
@@ -35,14 +37,17 @@ export type StreamKind = "assistant_text" | "reasoning_text";
 
 export type StreamBuffers = {
   streaming?: string;
+  replyTurnId?: string;
   reasoning?: string;
 };
 
 export type TurnStreamState = {
   streaming: Record<string, string>;
+  replyTurnId?: Record<string, string>;
   reasoning: Record<string, string>;
   signal: TurnSignals;
-  reveal?: Record<string, { whole: number; ended?: boolean }>;
+  /** `peerAt`: the text is another PC's answer, not this PC's turn, and began then. */
+  reveal?: Record<string, { whole: number; ended?: boolean; peerAt?: number }>;
   /** Client wait generation. Bumped when a turn starts before the tail moves. */
   gen?: Record<string, number>;
   /** Identity the current buffers were written under, per thread. */
@@ -77,6 +82,7 @@ export function buffersForTurn(
 /** A thread's turn without its typed text: it changes per stage, not per frame. */
 export type ThreadTurn = {
   signal?: TurnSignal;
+  replyTurnId?: string;
   turnId: string;
   heard: number;
   /** "" once that stream kind arrived, as turnPhase reads it. */
@@ -84,24 +90,29 @@ export type ThreadTurn = {
   reasoning?: "";
   replying: boolean;
   ended: boolean;
+  /** The live row holds another PC's answer, begun then: it says nothing about a turn running here. */
+  peerAt?: number;
 };
 
 export function threadTurn(state: TurnStreamState, threadId: string, lastMessageId?: string): ThreadTurn {
   const live = buffersForTurn(state, threadId, lastMessageId);
+  const peerAt = state.reveal?.[threadId]?.peerAt;
   return {
     signal: state.signal[threadId],
+    replyTurnId: state.replyTurnId?.[threadId],
     turnId: currentTurnId(state, threadId, lastMessageId),
     heard: state.heard?.[threadId] ?? 0,
-    streaming: live.streaming === undefined ? undefined : "",
+    streaming: peerAt !== undefined || live.streaming === undefined ? undefined : "",
     reasoning: live.reasoning === undefined ? undefined : "",
     replying: Boolean(live.streaming),
     ended: state.reveal?.[threadId]?.ended === true,
+    peerAt,
   };
 }
 
 export function sameThreadTurn(a: ThreadTurn, b: ThreadTurn): boolean {
-  return a.signal === b.signal && a.turnId === b.turnId && a.heard === b.heard && a.streaming === b.streaming
-    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended;
+  return a.signal === b.signal && a.turnId === b.turnId && a.replyTurnId === b.replyTurnId && a.heard === b.heard && a.streaming === b.streaming
+    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended && a.peerAt === b.peerAt;
 }
 
 export type LiveReply = { text: string; whole?: number };
@@ -118,31 +129,43 @@ export function sameLiveReply(a: LiveReply | null, b: LiveReply | null): boolean
 /** Thread to backfill from a busy snapshot, or none if the work may be elsewhere. */
 export function hydrationTurnThread(
   bot: { id?: string; busy?: boolean; threadId: string; workingThreadId?: string | null },
-  groups: readonly { busyBotId?: string | null }[] = [],
+  groups: readonly Speakers[] = [],
 ): string | undefined {
   if (!bot.busy) return undefined;
   if (bot.workingThreadId) return bot.workingThreadId;
-  if (bot.id && groups.some((group) => group.busyBotId === bot.id)) return undefined;
+  if (bot.id && groups.some((group) => worksInGroup(group, bot.id))) return undefined;
   return bot.threadId;
+}
+
+/** An idle snapshot supersedes earlier starts, even when the completion was lost. */
+export function idleSnapshotCoversStart(
+  snapshot: { cursor?: string; bots: readonly { threadId: string; busy?: boolean }[] },
+  threadId: string,
+  seq?: number,
+): boolean {
+  const { cursor, bots } = snapshot;
+  if (!cursor || !Number.isSafeInteger(seq)) return false;
+  return snapshotCoversHello(cursor, `${cursor.slice(0, cursor.lastIndexOf(":"))}:${seq}`) &&
+    bots.some(bot => bot.threadId === threadId && bot.busy === false);
 }
 
 /** Where a busy bot's turn runs when that is not its own open chat. */
 export function turnElsewhere(
   bot: { id?: string; busy?: boolean; threadId: string; workingThreadId?: string | null },
-  groups: readonly { name: string; threadId: string; busyBotId?: string | null; tasks?: readonly { threadId: string }[] }[] = [],
+  groups: readonly (Speakers & { name: string; threadId: string; tasks?: readonly { threadId: string }[] })[] = [],
   runs: readonly { routineName: string; status: string; threadId?: string }[] = [],
   joined: readonly { state: { roomName: string } | null; myBots?: readonly { botId: string; working?: boolean }[] }[] = [],
 ): { kind: "room" | "routine"; name: string } | null {
-  if (!bot.busy) return null;
+  if (!bot.busy && !bot.id) return null;
   const thread = hydrationTurnThread(bot, groups);
   if (thread === bot.threadId) return null;
   const group = groups.find((candidate) =>
     thread
       ? candidate.threadId === thread || candidate.tasks?.some((task) => task.threadId === thread)
-      : candidate.busyBotId === bot.id,
+      : worksInGroup(candidate, bot.id),
   );
   if (group) return { kind: "room", name: group.name };
-  const run = runs.find((candidate) => candidate.threadId === thread && isActiveRunStatus(candidate.status));
+  const run = thread && runs.find((candidate) => candidate.threadId === thread && isActiveRunStatus(candidate.status));
   if (run) return { kind: "routine", name: run.routineName };
   // A joined room's turn runs in a hidden task, so only the room's own flag names it.
   const room = joined.find((candidate) => candidate.myBots?.some((mine) => mine.botId === bot.id && mine.working));
@@ -471,10 +494,11 @@ function withoutThreadBuffers(
     return prev;
   }
   const { [threadId]: _s, ...streaming } = prev.streaming;
+  const { [threadId]: _id, ...replyTurnId } = prev.replyTurnId ?? {};
   const { [threadId]: _r, ...reasoning } = prev.reasoning;
   const { [threadId]: _t, ...turn } = prev.turn ?? {};
   const { [threadId]: _v, ...reveal } = prev.reveal ?? {};
-  return { ...prev, streaming, reasoning, turn, signal, gen, ...(prev.reveal ? { reveal } : {}) };
+  return { ...prev, streaming, reasoning, replyTurnId, turn, signal, gen, reveal: prev.reveal && reveal };
 }
 
 /**
@@ -530,7 +554,9 @@ export function writeStreamDelta(
     delete reasoning[threadId];
   }
   const { [threadId]: _v, ...reveal } = prev.reveal ?? {};
-  return { ...prev, streaming, reasoning, turn: { ...prev.turn, [threadId]: currentTurn }, ...(!same && prev.reveal ? { reveal } : {}) };
+  const replyTurnId = delta.replyTurnId && prev.replyTurnId?.[threadId] !== delta.replyTurnId
+    ? { ...prev.replyTurnId, [threadId]: delta.replyTurnId } : prev.replyTurnId;
+  return { ...prev, streaming, reasoning, replyTurnId, turn: { ...prev.turn, [threadId]: currentTurn }, reveal: same ? prev.reveal : prev.reveal && reveal };
 }
 
 /** Move the current wait onto a new tail without dropping its buffers. */

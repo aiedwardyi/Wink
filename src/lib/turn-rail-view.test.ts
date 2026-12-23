@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Turns } from "./turn-index";
-import { createTurnRail, type TurnRailHooks } from "./turn-rail-view";
+import { createTurnRail } from "./turn-rail-view";
 
 const at = (day: number, hour: number) => new Date(2026, 9, day, hour).getTime();
 
@@ -55,7 +55,7 @@ describe("card day headers", () => {
 });
 
 describe("hover intent", () => {
-  async function mount(page?: TurnRailHooks["page"]) {
+  async function mount() {
     vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", class {
       observe() {}
@@ -73,7 +73,6 @@ describe("hover intent", () => {
     const turns: Turns = { ids: times.map((_, t) => `m${t}`), at: times, words: times.map((_, t) => `turn ${t}`), media: times.map(() => 0), first: "m0", version: 1, stale: false, seen: { count: 0 } };
     const jumps: string[] = [];
     const rail = createTurnRail(host, scroller, {
-      page,
       turns: async () => turns,
       catchUp: () => false,
       jump: (id) => jumps.push(id),
@@ -115,26 +114,10 @@ describe("hover intent", () => {
       }
       return Infinity;
     };
-    return { rail, strip, card, scroller, jumps, mouse, open, path, wait };
+    return { rail, strip, card, jumps, mouse, open, path, wait };
   }
 
   afterEach(() => vi.useRealTimers());
-
-  it("moves the reading mark when the virtual row mounts after the drag ends", async () => {
-    let current = "m2";
-    const { rail, scroller, strip } = await mount({ current: () => current, messageId: id => id });
-    rail.setFollowing(false);
-    scroller.dispatchEvent(new Event("scroll"));
-    scroller.dispatchEvent(new Event("scrollend"));
-    await vi.advanceTimersByTimeAsync(800);
-    const mark = strip.parentElement!.querySelector<HTMLElement>(".turn-rail-here")!;
-    const before = mark.style.transform;
-    current = "m22";
-    scroller.append(document.createElement("div"));
-    await vi.advanceTimersByTimeAsync(800);
-    expect(mark.style.transform).not.toBe(before);
-    rail.destroy();
-  });
 
   it.each([0.3, 1, 3])("opens nothing for a mouse that crosses the strip at %s px/ms", async (speed) => {
     const ui = await mount();
@@ -321,7 +304,7 @@ describe("zoom grab", () => {
 
 describe("touch", () => {
   it("loads the turns when a scroll wakes the rail, so the first quick tap opens the card", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(hover: none)", media: query, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "not all and (hover: hover) and (pointer: fine)", media: query, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("ResizeObserver", class {
       observe() {}
       disconnect() {}

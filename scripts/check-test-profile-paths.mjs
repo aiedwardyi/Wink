@@ -15,6 +15,7 @@ const allowed = new Map([
   ["server/testing/fake-acp-cli.ts", ["homedir", "homedir()"]],
   ["server/testing/fake-agy-cli.ts", ["process.env.HOME", "process.env.USERPROFILE"]],
   ["server/testing/fake-claude-cli.ts", ["homedir", "homedir()"]],
+  ["server/testing/memory-sync-1.0.345.ts", ["homedir", "homedir()"]], // shipped 1.0.345 code: its machine id hashes the real home, like the live module
   ["server/testing/setup.ts", ["homedir", "homedir()", "homedir()"]],
 ]);
 

@@ -12,7 +12,7 @@ function Probe({ dispatch, terminalOpen = false }: { dispatch: (action: Action) 
   return null;
 }
 
-type PaneCountBody = { counts?: Record<string, number>; panes?: Record<string, string[]> };
+type PaneCountBody = { threads?: Record<string, { sessionId: string; label: string }[]>; counts?: Record<string, number>; panes?: Record<string, string[]> };
 
 function jsonResponse(body: PaneCountBody, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -34,20 +34,22 @@ describe("useTerminalPanes", () => {
       return () => listeners.delete(name);
     };
     let reads = 0;
-    const paneLabels = vi.fn(async () => ({ "bot-1": [`w${++reads}`] }));
+    const threads = { room: [{ sessionId: "session", label: "room helper" }] };
+    const paneLabels = vi.fn(async () => jsonResponse({ panes: { "bot-1": [`w${++reads}`] }, threads }));
+    vi.stubGlobal("fetch", paneLabels);
     vi.stubGlobal("ogb", {
       platform: "win32",
-      terminal: { paneLabels, onOpened: listen("opened"), onClosed: listen("closed"), onExit: listen("exit") },
+      terminal: { onOpened: listen("opened"), onClosed: listen("closed"), onExit: listen("exit") },
     });
     const dispatch = vi.fn();
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(Probe, { dispatch })));
-      expect(dispatch).toHaveBeenLastCalledWith({ type: "setTerminalPanes", panes: { "bot-1": ["w1"] } });
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "setTerminalPanes", threads, panes: { "bot-1": ["w1"] } });
       for (const name of ["opened", "closed", "exit"]) await act(async () => listeners.get(name)!());
       expect(paneLabels).toHaveBeenCalledTimes(4);
-      expect(dispatch).toHaveBeenLastCalledWith({ type: "setTerminalPanes", panes: { "bot-1": ["w4"] } });
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "setTerminalPanes", threads, panes: { "bot-1": ["w4"] } });
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -62,17 +64,17 @@ describe("useTerminalPanes", () => {
       return () => listeners.delete(name);
     };
     const reads: ((panes: Record<string, string[]>) => void)[] = [];
-    const paneLabels = vi.fn(() => new Promise<Record<string, string[]>>((resolve) => reads.push(resolve)));
+    vi.stubGlobal("fetch", () => new Promise<Response>(resolve => reads.push(panes => resolve(jsonResponse({ panes })))));
     vi.stubGlobal("ogb", {
       platform: "win32",
-      terminal: { paneLabels, onOpened: listen("opened"), onClosed: listen("closed"), onExit: listen("exit") },
+      terminal: { onOpened: listen("opened"), onClosed: listen("closed"), onExit: listen("exit") },
     });
     const dispatch = vi.fn();
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(Probe, { dispatch })));
-      await act(async () => listeners.get("opened")!());
+      await act(async () => { listeners.get("opened")!(); });
       await act(async () => reads[1]!({ "bot-1": ["w1", "w2"] }));
       await act(async () => reads[0]!({}));
       expect(dispatch).toHaveBeenCalledTimes(1);

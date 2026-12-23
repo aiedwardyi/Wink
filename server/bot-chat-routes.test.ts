@@ -1,10 +1,19 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { answerText } from "../shared/open-question.ts";
+import { settledAsk } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
-import { Store } from "./store.ts";
+import { DATA_DIR } from "./config.ts";
+import { createCardClaims, type CardClaims } from "./live-sync/card-claims.ts";
+import type { LiveCardFrame } from "./live-sync/protocol.ts";
+import { SendSequencer } from "./send-idempotency.ts";
+import { _resetSteerQueue, drainSteeredMessages, queuedSteeredMessage, waitingSends } from "./steer-queue.ts";
+import { Store, type Message } from "./store.ts";
+import { syncHold } from "./sync-hold.ts";
 
 describe("prewarm route", () => {
   it("prepares the bot's thread with its model, effort and approval", async () => {
@@ -95,4 +104,178 @@ describe("send to an unloaded chat", () => {
     expect(await sentAt(fresh(), bot.id, now + 5)).toBe(now);
     expect(await sentAt(writer, bot.id, now + 5)).toBe(now);
   });
+});
+
+afterEach(() => {
+  _resetSteerQueue();
+  syncHold.reset();
+});
+
+const selection = () => ({ instanceId: "claude", model: "opus", effort: "max" as const });
+const question = (subtitle: string): Pick<Message, "role" | "kind" | "card"> => ({
+  role: "bot", kind: "options",
+  card: { title: "Q", subtitle, options: ["Yes", "No"], askUser: true, staysOpen: true },
+});
+
+function client(store: Store, botId: string, threadId: string, cardClaims?: CardClaims) {
+  type Deps = Parameters<typeof createBotChatRoutes>[0];
+  const noop = () => {};
+  const starts: string[] = [];
+  const deps: Partial<Deps> = {
+    store, cardClaims, sendSequencer: new SendSequencer(),
+    botHasActiveTurn: () => false, resolveReplyTarget: () => undefined,
+    noteTalked: noop, pullSyncedThread: noop, clearUnattended: noop, resumePaneWakes: noop,
+    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
+    ensureChatLatency: noop, markChatLatency: noop, clientMessage: m => m,
+    startTurn: async (_botId, text, opts) => {
+      starts.push(text);
+      return { message: store.appendMessage(threadId, {
+        role: "user", kind: "text", text, sendId: opts?.sendId, answersCard: opts?.answersCard, waited: opts?.waited,
+        actedAt: opts?.actedAt, sendSeq: opts?.sendSeq, sentAfterId: opts?.sentAfterId,
+      }) };
+    },
+  };
+  Object.assign(deps, {
+    cfg: {}, threadSyncGate: { enabled: true },
+    instanceForBot: () => ({ adapter: { capabilities: { queueing: true } } }),
+  });
+  // Only the message route runs. Substitute the transcript write for a live engine.
+  const routes = createBotChatRoutes(deps as Deps);
+  async function post(body: { text: string; cardId?: string; answered?: string; queueId?: string; sendId: string }) {
+    const req = new IncomingMessage(new Socket());
+    req.push(Buffer.from(JSON.stringify({ threadId, actedAt: Date.now(), sendSeq: 1, sentAfterId: body.cardId, ...body })));
+    req.push(null);
+    const res = new ServerResponse(req);
+    const end = vi.spyOn(res, "end").mockReturnValue(res);
+    await routes.send(req, res, ["", botId]);
+    const data: { message?: Message; queued?: boolean; queueId?: string; error?: string } = JSON.parse(String(end.mock.calls[0]![0]));
+    return { status: res.statusCode, ...data };
+  }
+  return { starts, post };
+}
+
+it("allows the current PC's answer if the peer that wins the claim rejects its stale phone POST", async () => {
+  const a = new Store(selection);
+  const { id, threadId } = a.createBot({}, { seedMessages: false });
+  const card = a.appendMessage(threadId, question("Book lunch?"));
+  // Load two snapshots of the same task before A switches. The task stays synced.
+  const b = new Store(selection);
+  expect(b.messagesFor(threadId).at(-1)?.id).toBe(card.id);
+  a.createTask(id, "Another task");
+  expect(a.bot(id)?.threadId).not.toBe(threadId);
+  expect(a.botByThread(threadId)?.id).toBe(id);
+  expect(b.bot(id)?.threadId).toBe(threadId);
+
+  const pcs: Record<string, CardClaims> = {};
+  const inFlight: Array<() => void> = [];
+  const send = (peer: string, frame: LiveCardFrame) => {
+    const deliver = () => pcs[peer]!.receive(frame);
+    // Two taps in one network round trip. No dropped frames or timeouts.
+    if (frame.kind === "card.claim") {
+      inFlight.push(deliver);
+      if (inFlight.length === 2) inFlight.splice(0).forEach(fn => queueMicrotask(fn));
+    } else queueMicrotask(deliver);
+    return true;
+  };
+  pcs.a = createCardClaims(a, () => "a", () => ["b"], send, t => !!a.taskByThread(id, t));
+  pcs.b = createCardClaims(b, () => "b", () => ["a"], send, t => !!b.taskByThread(id, t));
+  const phone = client(a, id, threadId, pcs.a);
+  const desktop = client(b, id, threadId, pcs.b);
+  const answer = { cardId: card.id, text: "Yes", answered: "Yes" };
+  const [stale, fresh] = await Promise.all([
+    phone.post({ ...answer, sendId: randomUUID() }).catch((err: Error) => err.message),
+    desktop.post({ ...answer, sendId: randomUUID() }),
+  ]);
+  expect(stale).toMatch(/switched tasks/);
+  expect(inFlight).toHaveLength(0);
+  expect({
+    status: fresh.status, error: fresh.error, projected: fresh.message?.card?.answered,
+    phoneStarts: phone.starts, desktopStarts: desktop.starts,
+  }).toEqual({ status: 202, error: undefined, projected: undefined, phoneStarts: [], desktopStarts: ["Yes"] });
+});
+
+it.each([
+  ["accepted", "a", "b", 0], ["rejected", "a", "b", 0],
+  ["accepted", "b", "a", 100], ["rejected", "b", "a", 100],
+] as const)("waits for a competing send to be %s on %s before resolving a later pick on %s", async (outcome, sender, peer, prior) => {
+  const sending = new Store(selection);
+  const { threadId } = sending.createBot({}, { seedMessages: false });
+  const card = sending.appendMessage(threadId, question("Book lunch?"));
+  const waiting = new Store(selection);
+  waiting.messagesFor(threadId);
+  const pcs: Record<string, CardClaims> = {};
+  const send = (peer: string, frame: LiveCardFrame) => {
+    pcs[peer]!.receive(frame);
+    return true;
+  };
+  pcs[sender] = createCardClaims(sending, () => sender, () => [], send, () => true);
+  pcs[peer] = createCardClaims(waiting, () => peer, () => [sender], send, () => true);
+  const firstPC = pcs[sender];
+  const secondPC = pcs[peer];
+  for (let i = 0; i < prior; i++) await firstPC.run(threadId, card.id, async () => {});
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
+  const first = firstPC.run(threadId, card.id, async () => {
+    await paused;
+    if (outcome === "rejected") throw new Error("send refused");
+    sending.appendMessage(threadId, { role: "user", kind: "text", text: "Yes", answersCard: card.id });
+  }, "Yes");
+  const next = vi.fn(async (remote?: Message) => remote?.card?.answered);
+  vi.useFakeTimers();
+  try {
+    const second = secondPC.run(threadId, card.id, next, "No");
+    await vi.runOnlyPendingTimersAsync();
+    expect(next).not.toHaveBeenCalled();
+    resume();
+    if (outcome === "rejected") await expect(first).rejects.toThrow("send refused");
+    else await first;
+    expect(await second).toBe(outcome === "accepted" ? "Yes" : undefined);
+    expect(next).toHaveBeenCalledOnce();
+  } finally {
+    resume();
+    await first.catch(() => {});
+    vi.useRealTimers();
+  }
+});
+
+it.each(["Send now", "drain"])("keeps a sync-held answer on its original card through %s when another question arrives", async (delivery) => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  const first = store.appendMessage(threadId, question("Book lunch?"));
+  const screen = client(store, id, threadId);
+  const head = `threads-v2/bot/${threadId}/peer-writer/head.json`;
+  syncHold.feed(DATA_DIR, new Map([[head, [{
+    id: "head", name: "head.json", md5Checksum: "a".repeat(32), trashed: false,
+    createdTime: "2026-12-20T00:00:00Z", modifiedTime: "2026-12-20T00:00:00Z",
+  }]]]), { profileDeviceId: "local", writerId: "local-writer", memoryDeviceId: "a".repeat(12) });
+  const text = answerText(store.messagesFor(threadId), first, "Yes");
+  const receipt = await screen.post({ cardId: first.id, text, answered: "Yes", sendId: randomUUID() });
+  expect(receipt.queued).toBe(true);
+  expect(screen.starts).toEqual([]);
+  // A second card lands before the outstanding peer head is fully applied.
+  const next = store.appendMessage(threadId, question("Book dinner?"));
+  const held = waitingSends()[threadId]![0]!;
+  expect(held).toMatchObject({ reason: "sync", queueId: receipt.queueId, text: "Yes", sendId: expect.any(String) });
+  expect(held.answersCard).toBe(first.id);
+  expect(queuedSteeredMessage(id, threadId, held.sendId!)?.answersCard).toBe(first.id);
+  let message: Message | undefined;
+  if (delivery === "Send now") {
+    const sent = await screen.post({ text: held.text, queueId: held.queueId, sendId: held.sendId! });
+    expect(sent.status).toBe(202);
+    message = sent.message;
+  } else {
+    syncHold.release(threadId);
+    drainSteeredMessages(store, (_bot, _thread, prompt, row) => {
+      screen.starts.push(prompt);
+      message = row ?? undefined;
+    });
+  }
+  expect(screen.starts).toEqual(["Yes"]);
+  expect(waitingSends()[threadId]).toBeUndefined();
+  const rows = store.messagesFor(threadId);
+  expect({
+    linked: message?.answersCard === first.id,
+    lunch: settledAsk(rows, first.id)?.message.card?.answered,
+    dinner: settledAsk(rows, next.id)?.message.card?.answered,
+  }).toEqual({ linked: true, lunch: "Yes", dinner: undefined });
 });
