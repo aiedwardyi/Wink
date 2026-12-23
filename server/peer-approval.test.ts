@@ -46,6 +46,15 @@ describe("peer approval card lifecycle", () => {
     removeTestData(DATA_DIR);
   });
 
+  it("names the asking bot on a card in a group, where another bot may be at work", () => {
+    const group = store.createGroup("Room", [from.id, target.id]);
+    void requestPeerApproval(bus, from, target, "ping", "ask_bot", group.threadId);
+    void requestPeerApproval(bus, from, target, "ping", "ask_bot");
+    expect(store.messagesFor(group.threadId).at(-1)?.card?.askerId).toBe(from.id);
+    expect(pendingCard(store, from)?.card).not.toHaveProperty("askerId");
+    cancelPeerApprovalsFor(from.id);
+  });
+
   it("settles the card when the user allows, so the composer unblocks", async () => {
     const verdict = requestPeerApproval(bus, from, target, "ping", "ask_bot");
     const card = pendingCard(store, from);

@@ -10,6 +10,7 @@ import type { Message } from "../store.ts";
 import { stillListed, type DeviceListItem } from "../device-sync.ts";
 import type { LiveIngestResult, LivePacketBatch, LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
 import { seatKey } from "../rooms/seat-key.ts";
+import { awakeSince } from "../pc-wake.ts";
 import type { Store } from "../store.ts";
 import { createCardClaims, type CardClaims } from "./card-claims.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, refuseLiveSync } from "./auth.ts";
@@ -30,7 +31,7 @@ export interface LiveSyncStore {
 
 /** What this PC's windows get: the other PC's answer so far, or the end of it. Never saved. */
 export type PeerPreviewBroadcast =
-  | { kind: "peer.preview"; threadId: string; delta: Omit<LiveSyncDeltaFrame, "v" | "kind"> }
+  | { kind: "peer.preview"; threadId: string; delta: Omit<LiveSyncDeltaFrame, "v" | "kind"> & { at?: number } }
   | { kind: "peer.preview"; threadId: string; clear: Omit<LiveSyncPreviewClearFrame, "v" | "kind"> };
 
 /** The runtime events live sync reads, as the app's runtime handler sees them. */
@@ -73,6 +74,8 @@ export interface LiveSyncWire {
   devicesChanged(): void;
   /** Other PCs this PC receives from, with each feed's state. */
   peers(): Array<{ deviceId: string; state: string }>;
+  /** Whether the PC behind a chat sync writer has been off live sync for a minute that this PC spent awake and signed in. */
+  away(writerId: string): boolean;
   /** Other PCs' answers so far, whole, for a window that opens mid-answer. Never saved. */
   previews(): PeerPreviewBroadcast[];
   close(): Promise<void>;
@@ -81,6 +84,8 @@ export interface LiveSyncWire {
 const TAILNET_HOST = /^[a-z0-9-]+\.([a-z0-9-]+\.ts\.net)$/;
 // A newly added PC's first try can land before its record does; reread the list at most this often for it.
 const UNKNOWN_PEER_REREAD_MS = 5_000;
+// A short network drop, a start or a wake is over by then; a PC still not back has left.
+const AWAY_MS = 60_000;
 
 /** Exactly the two live sync routes, query aside. */
 export function isLiveSyncPath(target: string | undefined): boolean {
@@ -118,13 +123,14 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
   let keysReadAt = 0;
   const peers = new Map<string, PeerEntry>();
   const pulledTo = new Map<string, number>();
+  const lostAt = new Map<string, number>();
+  let contextSince = 0;
   let recheckFailed = false;
   let recheckSoon: ReturnType<typeof setImmediate> | null = null;
 
   const previewSnapshot = createPeerPreviewSnapshot();
   const showPreview = (frame: PeerPreviewBroadcast) => {
-    previewSnapshot.note(frame);
-    host.preview(frame);
+    host.preview(previewSnapshot.note(frame));
   };
 
   const ready = () => !closed && host.sync() !== null && host.ownerSub() !== null && host.workspaceId() !== null;
@@ -140,6 +146,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     const next = contextKey();
     if (next === context) return;
     context = next;
+    contextSince = performance.now();
     feed?.close();
     feed = null;
     for (const deviceId of [...peers.keys()]) stopPeer(deviceId);
@@ -206,6 +213,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     const deviceId = host.deviceId();
     const started = context;
     let receiver: LiveSyncReceiver;
+    let linked = false;
     try {
       receiver = createLiveSyncReceiver({
         url: urls[0]!,
@@ -230,7 +238,9 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         onProgress,
         onCard: cardClaims?.receive,
         onStateChange: state => {
-          if (state !== "connected") cardClaims?.disconnected(device.deviceId, false);
+          if (linked && state !== "connected") lostAt.set(writerId, performance.now());
+          linked = state === "connected";
+          if (!linked) cardClaims?.disconnected(device.deviceId, false);
         },
         ...host.receiverOptions,
       });
@@ -324,6 +334,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       });
     },
     peers: () => [...peers].map(([deviceId, entry]) => ({ deviceId, state: entry.receiver.state() })),
+    away(writerId) {
+      if ([...peers.values()].some((peer) => peer.writerId === writerId && peer.receiver.state() === "connected")) return false;
+      return performance.now() - Math.max(contextSince, awakeSince(), lostAt.get(writerId) ?? 0) >= AWAY_MS;
+    },
     previews: () => previewSnapshot.frames(),
     async close() {
       closed = true;

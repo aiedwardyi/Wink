@@ -25,12 +25,14 @@ import type { BotRecord, Message } from "./store.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
 import { VoiceRequests } from "./voice-outcome.ts";
 import { evalSlice } from "./testing/source-slice.ts";
+import { ownLineDeps } from "./testing/own-lines.ts";
 
 // Windows CI checks out CRLF; the slice markers below are written with \n.
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8").replace(/\r\n/g, "\n");
 const parsed = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
 
 function load(name: string, deps: Record<string, unknown>, file = parsed) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = file.statements.find((statement) =>
     (ts.isFunctionDeclaration(statement) && statement.name?.text === name)
     || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(file) === name)));
@@ -91,7 +93,7 @@ function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
-  const deps = { roomReplies: new Map(), roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} }, voiceRequests: new VoiceRequests(() => {}) };
+  const deps = { roomReplies: new Map(), roomTurnLines: new Map(), store: { groupByThread: () => undefined }, myRoomBotTurns: { interrupted() {} }, roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} }, voiceRequests: new VoiceRequests(() => {}) };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
@@ -124,7 +126,6 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   const routineRun = { id: "run-1", botId: "bot-1", status: "running", sourceThreadId: "thread-1" };
   let finishRoom!: () => void;
   let finishPriorRoom!: () => void;
-  if (options.priorRoom) groupQueues.set(group.id, new Promise((resolve) => { finishPriorRoom = resolve; }));
   const store = {
     bot: () => bot,
     botByThread: () => bot,
@@ -209,12 +210,18 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     },
   });
   drainQueuedSends = load("drainQueuedSends", {
-    roomReplies: { wake: noop },
+    roomReplies: { wake: noop }, ownerPosts: { deliver: noop },
     myRoomBotTurns: { drain: noop },
     taskResumes, store, drainPeerUserReplies, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
     startQueuedTurn, writeChatError, terminalBridgeAccess: null, isSendCancelled: () => false,
     markChatLatency: noop, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop, roomLanes: { free: () => false },
   });
+  const { groupLines } = ownLineDeps({ store, groupQueues });
+  if (options.priorRoom) {
+    // the bot's own earlier turn, the one Resume has to wait for
+    const line = groupLines.take(group.id, bot.id);
+    groupLines.track(group.id, new Promise<void>((resolve) => { finishPriorRoom = () => { line.release(); resolve(); }; }));
+  }
   const startGroupCardContinuation = load("startGroupCardContinuation", {
     store, groupTaskResumes, groupQueues,
     beginGroupTurnOperation: () => { const operation = { cancelled: false }; operations.push(operation); return operation; },
@@ -229,12 +236,13 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     taskPacketForWrite: () => ({ flushReason: "stop" }),
     isRecoveryFlushReason: () => true,
     isCompletedTaskRecord: () => false,
+    cutOffBots: () => [],
     resumePaneWakes: noop, cancelUsageWait: noop,
     TASK_RESUME_PROMPT: "resume",
   };
   const invoke = route('/^\\/api\\/bots\\/([\\w-]+)\\/tasks\\/([\\w-]+)\\/resume$/', { ...resumeDeps, botChatRoutes: { resumeTask: botChatRoute("resumeTask", resumeDeps) } });
   const interruptRoutineTurn = load("interruptRoutineTurn", {
-    store, runningTurnIdByThread: new Map(), turnStartClaims: claims, turnDispatchedAt: new Map(),
+    store, roomReplies: { slot: (threadId: string) => threadId }, runningTurnIdByThread: new Map(), turnStartClaims: claims, turnDispatchedAt: new Map(),
     bumpTurnEpoch: () => ++epoch, currentTurnEpoch: () => epoch, markThreadInterrupted: interrupts.mark,
     botAccounts: { instance: () => undefined }, closeOpenApprovals: noop,
     releaseInterruptedBot: () => { bot.busy = false; },
@@ -316,8 +324,8 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     deleteBot: () => deleteBotFully(bot),
     finishPriorRoom: async () => { finishPriorRoom(); await flush(); },
     sendToRoom: (text: string) => {
-      const next = (groupQueues.get(group.id) ?? Promise.resolve()).then(async () => { await startTurn(bot.id, text); });
-      groupQueues.set(group.id, next);
+      const line = groupLines.take(group.id, bot.id);
+      groupLines.track(group.id, Promise.resolve(line.before).then(async () => { await startTurn(bot.id, text); }).finally(line.release));
     },
     finishPreparation: async () => { finishPreparation(); await original; await flush(); },
     settle: async () => { live = false; bot.busy = false; finishRoom?.(); settlePeerUserReplies(bot.threadId); settle({ type: "turn.completed", threadId: bot.threadId }); await flush(); },
@@ -330,6 +338,33 @@ async function flush() {
 }
 
 afterEach(() => { _resetSteerQueue(); _resetPeerUserReplies(); });
+
+it.each(["a waiting line", "its error row"])("goes on when %s cannot be written", async (what) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const full = () => { throw new Error("disk full"); };
+  const noop = () => {};
+  const runs: Promise<void>[] = [];
+  const roomDrain = vi.fn();
+  const handoffs = vi.fn();
+  const drain = load("drainQueuedSends", {
+    roomReplies: { wake: noop }, ownerPosts: { deliver: noop }, myRoomBotTurns: { drain: roomDrain }, taskResumes: { settled: noop, blocksQueuedSend: () => false },
+    drainPeerUserReplies: noop, startTurn: noop, botHasActiveTurn: () => false, terminalBridgeAccess: null, roomLanes: { free: () => false },
+    store: { appendMessage: full }, writeChatError: () => true, isSendCancelled: () => false, markChatLatency: noop,
+    startQueuedTurn: async () => { throw new Error("no engine"); },
+    continueQueuedDrainIfIdle: (_store: { appendMessage(): void }, _bot: string, next: () => void) => { if (next.name !== "drainQueuedSends") next(); },
+    drainWaitingOn: handoffs, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
+    drainSteeredMessages: (_store: { appendMessage(): void }, run: (...args: unknown[]) => Promise<void>) => {
+      if (what === "a waiting line") full();
+      runs.push(run("bot-1", "thread-1", "hi", { id: "m1" }, ["m1"]));
+    },
+  });
+  expect(drain).not.toThrow();
+  expect(roomDrain).toHaveBeenCalledTimes(1);
+  await Promise.all(runs);
+  expect(handoffs).toHaveBeenCalledTimes(what === "a waiting line" ? 0 : 1);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("disk full"));
+  warn.mockRestore();
+});
 
 describe("task resume during cancelled preparation", () => {
   it.each([false, true])("Stop cancels an unanswered user message in a peer turn (routine: %s)", async (routine) => {
@@ -593,7 +628,7 @@ describe("routine cancel", () => {
     const release = vi.fn();
     const close = vi.fn();
     const cancel = load("interruptRoutineTurn", {
-      store: { bot: () => ({ activeThreadId: "thread" }) },
+      store: { bot: () => ({ activeThreadId: "thread" }) }, roomReplies: { slot: (threadId: string) => threadId },
       runningTurnIdByThread: running, turnStartClaims: new Map(), turnDispatchedAt: new Map(),
       bumpTurnEpoch: () => 1, currentTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), releaseInterruptedBot: release,
       botAccounts: { instance: () => ({ adapter: { interruptTurn } }) }, closeOpenApprovals: close,
@@ -609,7 +644,7 @@ describe("routine cancel", () => {
     const closed: string[] = [];
     const registry = { get: () => ({ adapter: { interruptTurn: async () => { throw new Error("no session"); } } }) };
     const interruptTurn = load("interruptRoutineTurn", {
-      store: { bot: () => ({ activeThreadId: "thread-1" }) },
+      store: { bot: () => ({ activeThreadId: "thread-1" }) }, roomReplies: { slot: (threadId: string) => threadId },
       runningTurnIdByThread: new Map(), turnStartClaims: new Map(), turnDispatchedAt: new Map(),
       bumpTurnEpoch: () => 1, currentTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), releaseInterruptedBot: vi.fn(),
       registry, botAccounts: { instance: registry.get },
@@ -625,10 +660,10 @@ describe("routine cancel", () => {
     const startChatTurn = routineOption("startChatTurn", {
       rootForStart,
       routineSourceOwner: () => ({ bot: { id: "bot-1" }, group: { id: "group-1" }, threadId: "room-1" }),
-      botWorking: () => false, clearUnattended: () => {},
+      groupBotWorking: () => false, groupLines: { free: () => true }, clearUnattended: () => {},
       busyRejection: (message: string) => new Error(message),
       routineTriggerIsUnattended: () => false,
-      markUnattended: () => {},
+      markUnattended: () => {}, ownerRun: () => false,
       runGroupMemberTurn: async (...args: unknown[]) => {
         isCancelled = args[7] as typeof isCancelled;
         return true;

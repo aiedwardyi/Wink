@@ -32,10 +32,11 @@ export function taggedReply(input: string | { text?: string }[], thread?: { sand
     const system = thread?.developerInstructions ?? "";
     const engine = process.env.FAKE_ENGINE;
     const readOnly = argv.includes("--no-chrome") || argv.includes("plan") || argv.includes("--disable-write") || argv.includes("--disable-shell") || thread?.sandbox === "read-only";
-    const relay = prompt.match(new RegExp(`pass to (Alpha|Beta) ${tag}\\b`));
+    // pass to Delta|Echo|Beta: each one passes the rest on, the last gets the job
+    const relay = [...prompt.matchAll(new RegExp(`pass to (\\w+)((?:\\|\\w+)*) ${tag}\\b`, "g"))].at(-1);
     const job = 'create notes/team-check.txt with the word ok and run node -e "console.log(1)"';
     let reply: string;
-    if (!teamJob(prompt)) return relay ? `@${relay[1]} ${job} ${tag}` : undefined;
+    if (!teamJob(prompt)) return relay ? `@${relay[1]} ${relay[2] ? `pass to ${relay[2].slice(1)}` : job} ${tag}` : undefined;
     if (readOnly) reply = (system + prompt).match(/tell them plainly: "([^"]+)"/)?.[1] ?? "Read-only";
     else {
       mkdirSync(join(home, "notes"), { recursive: true });

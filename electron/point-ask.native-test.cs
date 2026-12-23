@@ -312,6 +312,7 @@ partial class PickerTest {
         release = new EventWaitHandle(false, EventResetMode.ManualReset, desktop + "Release");
         key = new Mutex(false, desktop + "Key");
         taken = new EventWaitHandle(false, EventResetMode.AutoReset, desktop + "Taken");
+        passed = new EventWaitHandle(false, EventResetMode.AutoReset, desktop + "Passed");
     }
 
     static void CheckReturned(Point point) {
@@ -523,6 +524,7 @@ partial class PickerTest {
             Check(IsWindowVisible(own.Handle), "No window to point at");
             CheckArea(new Point(own.Left + 30, own.Top + 60));
             CheckEscape(new Point(own.Left + 30, own.Top + 60));
+            CheckLeaves(new Point(own.Left + 30, own.Top + 60));
             CheckReturned(new Point(own.Left + 30, own.Top + 60));
             CheckNext(new Point(own.Left + 30, own.Top + 60));
             own.Controls.Add(new Button { Text = "Private", Bounds = new Rectangle(0, 0, 150, 60) });

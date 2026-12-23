@@ -84,8 +84,8 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
-      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
-      webhook: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
+      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
+      webhook: false, reportTurn: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] }, lane: false, myRoomBotTurns: { workerAsk: () => undefined }, crossChatPause: { orderOf: () => undefined, pauseFor: () => null },
     });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
@@ -104,7 +104,7 @@ it.each([...turns.ENGINE_NAMES])("sends quiet asks alongside the sprint on %s (%
   const { send, threadId } = summarizedChat(driver, taskRecord, true);
   const inRoom = () => room({
     asksNudge: taskAsks.asksNudge, taskRecord, typed: false, latestUser: undefined, prepared: { transcript: [] },
-    roomMail: [], workers: { text: [] }, member: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
+    roomMail: [], workers: { text: [] }, vote: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
     memberClosedAskNotes: () => [], closes: { notes: () => [] },
   });
   const dispatched = (sent: string) => stamp({

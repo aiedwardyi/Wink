@@ -26,7 +26,7 @@ function pager() {
   vi.useFakeTimers();
   const messagePage = vi.fn(() => ({ messages: [], hasMore: true }));
   const route = createThreadRoutes({
-    dataDir: DATA_DIR, store: { botByThread: () => ({}), loaded: () => true, messagesFor: () => [{ id: "cursor" }] },
+    dataDir: DATA_DIR, store: { botByThread: () => ({}), loaded: () => true, messagesFor: () => [{ id: "cursor" }], oldFileWaits: () => false },
     threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn(), DEFAULT_PAGE: 50,
     pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), messagePage, messageWindow: vi.fn(() => ({ messages: [], hasMore: false })),
   } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -159,6 +159,16 @@ describe("pages of an unloaded chat", () => {
     expect(warn).toHaveBeenCalledWith("chat sync v2: pull failed", failure);
     expect(await request("before=missing")).toMatchObject({ status: 404 });
     expect(pullSyncedThread).toHaveBeenCalledTimes(3);
+  });
+
+  it("answers with an error while an old chat file does not read", async () => {
+    const { threadId, request, rows } = savedChat();
+    deleteThread(threadId);
+    const file = join(DATA_DIR, `messages-${threadId}.json`);
+    writeFileSync(file, "[{");
+    expect(await request("limit=50")).toMatchObject({ status: 500, error: "Could not read chat history." });
+    writeFileSync(file, JSON.stringify(rows.slice(0, 3)));
+    expect(await request("limit=50")).toMatchObject({ status: 200, ids: ["r0", "r1", "r2"], hasMore: false });
   });
 
   function duringPage(write: () => void) {

@@ -4,9 +4,11 @@ import type { ProviderAdapter, ProviderInstance, RuntimeEvent, SendTurnInput } f
 import { EventBus } from "./harness/bus.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
-export function webhookSession(botId: string, threadId: string) {
+/** `threadId` is where the turn runs. Beside another bot in a group that isn't the chat `room`, so the tools that act on the chat get a token of their own. */
+export function webhookSession(botId: string, threadId: string, room = threadId) {
   const key = "webhook-" + randomUUID();
-  return { key, botId, threadId, token: new CommsCallers().token(botId, key) };
+  const callers = new CommsCallers();
+  return { key, botId, threadId, room, token: callers.token(botId, key), roomToken: callers.token(botId, room === threadId ? key : key + "-room") };
 }
 
 type Session = ReturnType<typeof webhookSession> & {
@@ -25,13 +27,16 @@ export interface CommsSource {
   readOnly?: true;
 }
 
+/** A turn that ended leaves its place beside another bot; what goes on in the background belongs to the chat. */
+const placeOf = (session: Session) => session.background ? session.room : session.threadId;
+
 class SessionCallers extends CommsCallers {
   readonly helpers = new Map<string, Session>();
 
   override resolve(header: string | string[] | undefined): CommsSource | undefined {
     const session = header && !Array.isArray(header) && this.helpers.get(header);
     if (!session) return super.resolve(header);
-    return { botId: session.botId, threadId: session.threadId, webhook: true, readOnly: session.readOnly, backgroundKey: session.background ? session.key : undefined };
+    return { botId: session.botId, threadId: header === "Bearer " + session.roomToken ? session.room : placeOf(session), webhook: true, readOnly: session.readOnly, backgroundKey: session.background ? session.key : undefined };
   }
 }
 
@@ -47,7 +52,7 @@ export class WebhookSessions extends EventBus {
   async send(adapter: ProviderAdapter, input: SendTurnInput, credentials: ReturnType<typeof webhookSession>) {
     const session = { ...credentials, adapter, cwd: input.cwd, readOnly: input.readOnly, requests: new Set<string>(), background: false };
     this.sessions.set(session.key, session);
-    this.callers.helpers.set("Bearer " + session.token, session);
+    for (const token of [session.token, session.roomToken]) this.callers.helpers.set("Bearer " + token, session);
     try {
       return await adapter.sendTurn({ ...input, threadId: session.key, hosted: true, resumeCursor: undefined, resumeFallback: undefined, attended: false, webhook: true });
     } catch (error) {
@@ -58,10 +63,10 @@ export class WebhookSessions extends EventBus {
 
   private close(session: Session, ok = false) {
     this.sessions.delete(session.key);
-    this.callers.helpers.delete("Bearer " + session.token);
+    for (const token of [session.token, session.roomToken]) this.callers.helpers.delete("Bearer " + token);
     if (session.background) {
       turnRegistry.settle(session.key);
-      this.backgroundSettled?.(session.threadId, session.key, ok);
+      this.backgroundSettled?.(session.room, session.key, ok);
     }
   }
 
@@ -79,7 +84,7 @@ export class WebhookSessions extends EventBus {
       const respond = adapter.respondToRequest.bind(adapter);
       adapter.respondToRequest = (thread, id, decision) => {
         for (const session of this.sessions.values()) {
-          if (session.adapter === adapter && session.threadId === thread && session.requests.delete(id)) return respond(session.key, id, decision);
+          if (session.adapter === adapter && (session.threadId === thread || session.room === thread) && session.requests.delete(id)) return respond(session.key, id, decision);
         }
         return respond(thread, id, decision);
       };
@@ -106,11 +111,11 @@ export class WebhookSessions extends EventBus {
     if (event.type === "session.exited") return this.close(session, !event.reason);
     if (session.background && event.type !== "request.opened" && event.type !== "turn.completed") {
       if (event.type === "item.completed" && event.itemType === "assistant_text" && !event.summarized) {
-        this.backgroundReply?.(session.threadId, session.botId, event.text);
+        this.backgroundReply?.(session.room, session.botId, event.text);
       }
       return;
     }
-    const mapped = { ...event, threadId: session.threadId };
+    const mapped = { ...event, threadId: placeOf(session) };
     if (mapped.type === "request.opened") {
       if (mapped.requestId) session.requests.add(mapped.requestId);
       mapped.webhook = mapped.unattended = true;

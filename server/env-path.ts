@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
-import { parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
+import { ownGitDirs, parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
 
@@ -157,6 +157,7 @@ export async function refreshPathCache(names: readonly string[]): Promise<void> 
   const dirs = process.platform === "win32" ? windowsKnownDirs() : knownDirs();
   const known = await Promise.all(dirs.map(async (dir) => (await stat(dir).catch(() => null)) ? dir : ""));
   const path = mergePaths([
+    ...(process.platform === "win32" ? ownGitDirs() : []),
     ...(process.env.OMB_EXTRA_PATH ?? "").split(delimiter),
     ...(process.env.PATH ?? "").split(delimiter),
     ...(loginShellPath ?? "").split(delimiter),
@@ -228,6 +229,7 @@ export function augmentedPath(): string {
   loadPathCache();
   if (cached === null) {
     cached = mergePaths([
+      ...(process.platform === "win32" ? ownGitDirs() : []),
       ...(process.env.OMB_EXTRA_PATH ? process.env.OMB_EXTRA_PATH.split(delimiter) : []),
       ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
       // Keep the last successful login-shell result while a rescan starts a

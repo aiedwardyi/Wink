@@ -1366,6 +1366,30 @@ describe("phone removal that fails to save", () => {
     expect(new PhoneDevices(dir, clock).authenticate(paired.token)).toBeNull();
   });
 
+  it("answers Remove of a Tailscale phone with success while nothing can be saved, and saves it once that works", async () => {
+    const { dir, cleanup } = tempDataDir();
+    worlds.push(async () => cleanup());
+    const clock = new FakeClock();
+    const onTailnetRemoved = vi.fn();
+    const access = new PhoneAccess({ dataDir: dir, env: {}, staticDir: null, config: () => undefined, saveEnabled: () => {}, clock, onTailnetRemoved });
+    expect(access.admitTailnet("iPhone", "wkt_made-up")).toBe(true);
+    const id = access.tailnetPhone("wkt_made-up")!.id;
+    addPushSubscription(dir, { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "BA", auth: "AA" } }, id);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const full = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => {
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    const path = `/api/phone/devices/${id}`;
+    const remove = exchange(path, "DELETE");
+    expect(await access.handle(remove.req, remove.res, path, "DELETE", true)).toBe(true);
+    expect(remove.res.statusCode).toBe(200);
+    expect(onTailnetRemoved).toHaveBeenCalledOnce();
+    expect(access.tailnetPhone("wkt_made-up")).toBeNull();
+    full.mockRestore();
+    clock.advance(60_000);
+    expect(new PhoneDevices(dir, clock).list()).toEqual([]);
+  });
+
   it("ends a linked page's grant even when the sign-out write fails", async () => {
     const w = await world();
     const session = await pairPhone(w);

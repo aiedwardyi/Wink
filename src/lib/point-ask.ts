@@ -5,6 +5,7 @@ import { isOpenRequest } from "../../shared/open-question";
 import { typedText } from "../../shared/room-routing";
 import { busyRetryLabel } from "./activity-runs";
 import { detectChatOptions } from "./chat-options";
+import { uploadPicture } from "./chip-upload";
 import { composeMessage, pasteImageAttachment, type Attachment } from "./composer-attachments";
 import { showToolCallsEnabled } from "./feature-flags";
 import { t as translate, useI18n } from "./i18n";
@@ -120,7 +121,7 @@ export function PointAsk({ bot, state, dispatch }: { bot?: Bot; state: Chats; di
       try {
         const attachments: Attachment[] = [];
         for (const image of images ?? []) {
-          const attachment = await pasteImageAttachment(new File([new Uint8Array(image)], "screen.png", { type: "image/png" }));
+          const attachment = await pasteImageAttachment(new File([new Uint8Array(image)], "screen.png", { type: "image/png" }), true, uploadPicture);
           if (!attachment || !available()) return failed();
           attachments.push(attachment);
         }

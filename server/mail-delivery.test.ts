@@ -47,7 +47,7 @@ it.each(["reply", "question", "room"])("restores a folded %s before retry only i
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
       paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { sendTurn: async () => ({ turnId }) } },
       wordlessReply: { dispatched: vi.fn() }, typed: false, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
-      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, roomSystem: "", access: {}, webhook: false, attended: true,
+      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
     };
@@ -84,8 +84,8 @@ function liveChat() {
   const adapter = { capabilities: { queueing: true, steerConsumed: true }, steer };
   const steerer = evalSlice<NoteSteerer>({
     ...mail, store, NoteSteerer, steerUntilTaken, webhookWork: (row: Message) => "webhook" in row && row.webhook === true,
-    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]),
-    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => true,
+    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]), reportTurnThreads: new Set(),
+    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => true, ownerNotes: () => true,
   }, section("const noteSteer = new NoteSteerer(", "\n});") + "\n}); return noteSteer;", "steer");
   const report = (text: string, webhook = false) => store.appendMessage(threadId, { role: "bot", kind: "note", text, ...(webhook && { webhook }) });
   return { store, bot, threadId, reply, report, steer, arrive: () => steerer.noteArrived(bot.id, threadId) };

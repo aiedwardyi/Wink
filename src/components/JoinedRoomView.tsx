@@ -1,5 +1,6 @@
 // A room joined on someone else's Wink. Only its lines and files reach this screen.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { hostBotWorks } from "../../shared/bot-sharing";
 import { roomAuthorIsMine } from "../../shared/room-routing";
 
 import { request } from "@/lib/api-request";
@@ -7,7 +8,7 @@ import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { useChatPreview } from "@/lib/chat-preview";
 import { cn } from "@/lib/cn";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { useI18n } from "@/lib/i18n";
+import { localeTag, useI18n } from "@/lib/i18n";
 import { PAGE, useJoinedRoom } from "@/lib/joined-rooms";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
@@ -17,10 +18,12 @@ import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { roomStepClock } from "@/lib/turn-origin";
 import { joinedActivity } from "@/lib/activity-pages";
 import { helperJobs, roomAway, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
-import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, workingLine, type JoinedEntry, type RoomLine } from "@/lib/team-rooms";
+import { answerOwnerAsk, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, workingLine, type JoinedEntry, type RoomLine } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore, type Message } from "@/state/store";
+import type { OwnerAsk } from "@/state/store-types";
 
 import { AppErrorBanner } from "./AppErrorBanner";
+import { ReconnectingCue } from "./ReconnectingCue";
 import { RoomBotAvatar } from "./Avatar";
 import { roomCallBot, useCallControls } from "./CallControls";
 import { ChatScene, sceneOf } from "./ChatScene";
@@ -29,11 +32,13 @@ import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { buildPeopleRoster, type MentionPeer, type PeopleRosterIdentity, type ShownRun } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
+import { useOwnerAsks } from "./OwnerAsk";
 import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence, roomTurnDriver } from "./TurnPresence";
 
 const NO_RUNS: ShownRun[] = [];
+const NO_ASKS: OwnerAsk[] = [];
 
 export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hidden?: boolean }) {
   const preview = useChatPreview();
@@ -122,16 +127,18 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const name = room?.state?.roomName ?? "";
   const phase = room ? joinedPhase(room) : room === null ? null : "connecting";
   const status =
-    phase === null ? t("teamRoom.gone")
+    phase === null || room?.gone ? t("teamRoom.gone")
     : phase === "connecting" ? t("teamRoom.connecting")
     : phase === "offline" ? t("teamRoom.offline", { host: room?.state?.host ?? "" })
     : phase === "removed" ? t("teamRoom.removed")
-    : phase === "left" ? t(room?.gone ? "teamRoom.gone" : "teamRoom.left")
+    : phase === "left" ? t("teamRoom.left")
     : null;
   const me = room?.me.id;
   const composerPeople = room?.state ? roomMentionPeople(room.state.people.filter((person) => person.id !== me), room.state.host) : undefined;
   // an older host sends neither the switch nor Who answers
-  const readOnly = room?.state && !meHost && room.state.people.find((person) => person.id === me)?.works === false ? { host: room.state.host, rule: room.state.answers ?? { kind: "mentions" as const } } : undefined;
+  const onlyAnswer = room?.state && me && !meHost ? (room.state.bots ?? []).filter((bot) => !hostBotWorks(room.state!, bot, me)).map((bot) => bot.id) : [];
+  const readOnly = room?.state && onlyAnswer.length ? { host: room.state.host, rule: room.state.answers ?? { kind: "mentions" as const }, bots: onlyAnswer, canShare: Boolean(room.state.workers) } : undefined;
+  const theyWork = onlyAnswer.length ? (room?.state?.bots ?? []).filter((bot) => !onlyAnswer.includes(bot.id)).map((bot) => bot.name) : [];
   const joined = phase === "connecting" || phase === "live" || phase === "offline";
   // a teammate's first look: what they can do here, until they say something
   const myWorks = room?.state?.people.find((person) => person.id === me)?.works;
@@ -188,6 +195,15 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const photoBase = roomPhotoBase(roomId);
   const hostPhoto = room?.state?.hostPhoto;
   const myPhoto = state.config?.profile?.avatarUrl;
+  const ownerAsks = useOwnerAsks({
+    asks: room?.ownerAsks ?? NO_ASKS, lessons: room?.lessons ?? NO_ASKS, group: name, picture, bots: bots ?? [], localBot: (id) => myBots?.find((bot) => bot.id === id)?.botId,
+    canShare: !meHost || Boolean(room?.state?.workers),
+    photo: (personId) => {
+      const version = personId === "host" ? hostPhoto : people?.find((person) => person.id === personId)?.photo;
+      return version ? `${photoBase}/${personId}?v=${version}` : undefined;
+    },
+    answer: (askId, answer) => answerOwnerAsk(base, askId, answer),
+  });
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
     activeIds: readMembers().working.map(bot => bot.id), waitingIds: room?.waiting, photos: { base: photoBase, host: hostPhoto, mine: myPhoto },
     name, face, leadId, members: bots, people, host, hostSeats, meId, meName, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
@@ -207,6 +223,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
+  const [heldSlot, setHeldSlot] = useState<HTMLDivElement | null>(null);
   const seq = entries?.at(-1)?.seq;
   const call = useCallControls(status === null ? roomCallBot(state.bots) : undefined, hidden, { id: roomId, kind: "joined", name });
   useEffect(() => {
@@ -223,9 +240,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       document.removeEventListener("visibilitychange", read);
     };
   }, [base, roomId, room?.unread, seq, state.selectedId, state.workspaceOpen, state.appSettingsOpen, state.pluginsOpen, preview]);
+  const working = myTurns.some((bot) => bot.working) || Boolean(chain);
   return (
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
         <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} disabled={!room?.state} />
         {room && joined && (
@@ -236,10 +254,13 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       </div>
       {!preview && <PlayBar />}
       <AppErrorBanner />
+      <ReconnectingCue />
       <TeamRoomTranscript
         key={base}
+        paneId={joinedSelection(roomId)}
         jumpRef={jumpRef}
         atEndRef={atEnd}
+        working={working && !hidden}
         lines={lines}
         loading={room === undefined}
         hasMore={Boolean(room?.hasMore && first !== exhausted)}
@@ -254,6 +275,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         onReact={onReact}
         notice={noticeControl}
         empty={entries && room?.state ? { name, members: [room.state.host, ...room.state.people.map((person) => person.name)], picture: roomPictureUrl(base, room.state.picture), retry: room.link } : undefined}
+        heldRef={setHeldSlot}
         presence={myTurns.map((bot) => (
           <TurnPresence
             key={bot.id}
@@ -278,7 +300,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         {joined ? (
           <>
             {status !== null && <div role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{status}</div>}
-            {firstLook && <div data-room-can role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{t(myWorks ? "teamRoom.joinedCanWork" : "teamRoom.joinedReadOnly", { host: host ?? "" })}</div>}
+            {firstLook && <div data-room-can role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{myWorks && theyWork.length
+              ? t("teamRoom.joinedSomeWork", { names: new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(theyWork) })
+              : t(myWorks ? "teamRoom.joinedCanWork" : "teamRoom.joinedReadOnly", { host: host ?? "" })}</div>}
             <TeamRoomComposer
               key={roomId}
               name={name}
@@ -299,10 +323,13 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               call={call}
               mentionRef={mentionRef}
               away={away}
+              ownerAsks={ownerAsks.pins}
+              heldSlot={heldSlot}
             />
           </>
         ) : <TeamRoomStatus text={status ?? ""} />}
       </div>
+      {ownerAsks.dialog}
     </main>
   );
 }

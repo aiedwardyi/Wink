@@ -42,12 +42,14 @@
 .code-pick > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-pick > svg { flex: none; color: var(--color-ink-secondary); }
 .code-pick[aria-expanded="true"] { background: var(--color-raised); }
-@media (hover: hover) { .code-pick:hover { background: var(--color-raised-hover); } }
+@media (hover: hover) and (pointer: fine) { .code-pick:hover { background: var(--color-raised-hover); } }
 .code-toggle { flex: none; color: var(--color-ink-secondary); font-size: 12.5px; font-weight: 500; }
 .code-toggle[aria-pressed="true"] > svg { color: var(--color-accent-text); }
 .code-pick-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 12px; color: var(--color-ink); font-size: 13px; text-align: left; }
 .code-pick-row > svg, .code-pick-none { flex: none; width: 14px; color: var(--color-accent); }
 
+.code-changes { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.code-changes[data-kept] { position: absolute; inset: 0; visibility: hidden; content-visibility: hidden; }
 .code-body { display: flex; flex: 1; min-height: 0; }
 .code-rail { display: flex; flex: none; flex-direction: column; width: clamp(176px, 36%, 260px); min-height: 0; padding: 12px 10px 0; border-left: 1px solid var(--tray-groove); background: color-mix(in oklab, var(--color-inset) 40%, var(--tray-well)); box-shadow: inset 1px 0 0 var(--tray-hi-soft); }
 .code-rail:only-child { width: 100%; border: 0; }
@@ -101,6 +103,98 @@
   .code-rail-file, .code-commit { padding-inline: 6px; }
   .code-stream-file { margin-inline: 6px; }
 }
+/* The open pull requests. */
+.pr-switch { display: inline-flex; margin-left: 12px; }
+.pr-switch [role="radio"] { padding-block: 3px; line-height: 18px; }
+.pr-switch-row { flex: none; padding: 10px 12px; }
+.pr-switch-row > [role="radiogroup"] { width: 100%; }
+.pr-switch-row [role="radio"] { flex: 1; }
+
+.code-bar.pr-bar { min-height: 44px; }
+.pr-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink-secondary); font-size: 13px; }
+.pr-facts { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.pr-facts > a { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px 0 8px; background: color-mix(in oklab, var(--color-ink) 6%, transparent); color: var(--color-ink-secondary); font-size: 12.5px; text-decoration: none; white-space: nowrap; cursor: default; }
+.pr-facts > a:focus-visible { outline: 2px solid var(--color-focus); }
+
+.code-stream.pr-page { padding: 12px; }
+.pr-old { padding: 0 2px 10px; color: var(--color-ink-secondary); font-size: 12.5px; }
+.pr-old > button, .pr-more > a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.pr-more { padding: 12px 2px 0; color: var(--color-ink-secondary); font-size: 12.5px; text-align: center; }
+.pr-card { overflow: clip; border: 1px solid var(--tray-slot-edge); border-radius: min(var(--radius-lg), 8px); background: var(--color-card); box-shadow: var(--tray-slot-shadow), 0 10px 18px -12px var(--tray-shade-deep); }
+.pr-rows { margin: 0; padding: 0; list-style: none; }
+
+/* sign or ring | title and name | last change | checks */
+.pr-row { position: relative; display: grid; grid-template-columns: 15px minmax(0, 1fr) minmax(120px, auto) minmax(70px, auto); align-items: center; height: 38px; padding: 0 6px 0 12px; }
+.pr-row + .pr-row { border-top: 1px solid var(--color-hairline); }
+.pr-row > svg { color: var(--map-green); }
+.pr-row[data-draft] > svg { color: var(--color-ink-secondary); }
+.pr-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 12px 0 9px; }
+.pr-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); font-size: 13px; font-weight: 500; line-height: 20px; text-decoration: none; outline: 0; cursor: default; }
+/* The whole row is the title's link; the checks lie on top with their own. */
+.pr-title::after { content: ""; position: absolute; inset: 0; }
+.pr-title:focus-visible::after { inset: 3px; border-radius: min(var(--radius-lg), 8px); outline: 2px solid var(--color-focus); }
+.pr-name > small { flex: none; color: var(--color-ink-secondary); font-size: 11.5px; line-height: 20px; }
+.pr-time { margin-right: 12px; color: var(--color-ink-secondary); font-size: 12.5px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pr-checks { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 70px; height: 26px; padding: 0 8px; background: color-mix(in oklab, var(--color-ink) 6%, transparent); color: var(--color-ink-secondary); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; text-decoration: none; outline-offset: -2px; cursor: default; }
+.pr-checks:focus-visible { outline: 2px solid var(--color-focus); }
+.pr-checks[data-ci="pass"] > svg { color: var(--map-green); }
+.pr-checks[data-ci="fail"] { background: color-mix(in oklab, var(--color-danger) 13%, transparent); color: var(--color-danger); }
+.pr-checks[data-ci="run"] > i { width: 8px; height: 8px; margin: 0 3px; border-radius: 50%; background: var(--code-run); }
+@media (hover: hover) and (pointer: fine) {
+  .pr-row:hover { background: color-mix(in oklab, var(--color-ink) 5%, transparent); }
+  .pr-checks:hover, .pr-facts > a:hover { background: color-mix(in oklab, var(--color-ink) 16%, transparent); color: var(--color-ink); }
+  .pr-checks[data-ci="fail"]:hover { background: color-mix(in oklab, var(--color-danger) 22%, transparent); color: var(--color-danger); }
+}
+
+/* Checks while they run: a ring for the sign. With minutes nothing else in the row tells a time, and the title gets the room. */
+.pr-ring { position: relative; display: grid; place-items: center; width: 27px; height: 27px; margin: 0 -4px 0 -8px; color: var(--color-ink); text-decoration: none; cursor: default; }
+a.pr-ring { z-index: 1; }
+.pr-ring > * { grid-area: 1 / 1; }
+.pr-ring circle { fill: none; stroke: color-mix(in oklab, var(--color-ink) 13%, transparent); stroke-width: 2; }
+.pr-ring .pr-arc { stroke: var(--code-run); stroke-linecap: round; }
+.pr-ring > b { font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: -0.35px; }
+.pr-ring > i { width: 8px; height: 8px; border-radius: 50%; background: var(--code-run); }
+.pr-ring[data-ci="fail"] .pr-arc { stroke: var(--color-danger); }
+.pr-ring[data-ci="fail"] > i { background: var(--color-danger); }
+
+/* Audit stands in the place of the time: under the mouse, with the keyboard in the row, on a phone after a hold. --asks: 1 while it shows. */
+.pr-row > svg, .pr-row > .pr-ring { grid-area: 1 / 1; }
+.pr-row > .pr-name { grid-area: 1 / 2; }
+.pr-row > .pr-time { grid-area: 1 / 3; }
+.pr-row > .pr-checks { grid-area: 1 / 4; }
+.pr-row { --asks-room: 62px; }
+.pr-row:has(:focus-visible), .pr-row[data-held] { --asks: 1; }
+.pr-audit { position: relative; z-index: 1; grid-area: 1 / 3; justify-self: end; height: 26px; margin-right: 8px; padding: 0 10px; background: color-mix(in oklab, var(--color-ink) 6%, transparent); color: var(--color-ink); font-size: 12.5px; font-weight: 500; white-space: nowrap; outline-offset: -2px; opacity: var(--asks, 0); pointer-events: none; cursor: default; }
+.pr-audit + .pr-time { opacity: calc(1 - var(--asks, 0)); }
+.pr-audit:focus-visible { outline: 2px solid var(--color-focus); }
+.pr-audit[aria-disabled] { color: var(--color-ink-secondary); }
+.pr-row:has(:focus-visible) > .pr-audit, .pr-row[data-held] > .pr-audit { pointer-events: auto; }
+.pr-row[data-run="minutes"] > .pr-name { grid-column: 2 / 4; margin-right: calc(12px + var(--asks, 0) * var(--asks-room)); }
+.pr-row[data-held] { background: color-mix(in oklab, var(--color-ink) 5%, transparent); }
+.pr-row[data-hold-menu] a[href] { -webkit-touch-callout: none; }
+@media (hover: hover) and (pointer: fine) {
+  .pr-row:hover { --asks: 1; }
+  .pr-row:hover > .pr-audit { pointer-events: auto; }
+  .pr-audit:not([aria-disabled]):hover { background: color-mix(in oklab, var(--color-ink) 16%, transparent); }
+}
+
+/* Narrow pane and phone: title above, time and name below, the checks at the right over both lines. */
+@container code-pane (max-width: 500px) {
+  .code-stream.pr-page { padding-inline: 6px; }
+  .pr-row { grid-template-columns: 15px auto minmax(0, 1fr) minmax(70px, auto); grid-template-rows: 20px 18px; align-content: center; row-gap: 1px; height: 56px; padding: 0 8px 0 12px; }
+  .pr-row > svg { grid-area: 1 / 1; }
+  .pr-row > .pr-ring { grid-area: 1 / 1 / 3 / 2; }
+  .pr-row > .pr-name { display: contents; }
+  .pr-row .pr-title { grid-area: 1 / 2 / 2 / 4; margin: 0 calc(10px + var(--asks, 0) * var(--asks-room)) 0 9px; }
+  .pr-row > .pr-time { grid-area: 2 / 2; margin: 0 10px 0 9px; line-height: 18px; opacity: 1; }
+  .pr-row > .pr-audit { grid-area: 1 / 3 / 3 / 4; align-self: center; }
+  .pr-row small { grid-area: 2 / 3; overflow: hidden; margin-right: calc(10px + var(--asks, 0) * var(--asks-room)); font-size: 12.5px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+  .pr-row > .pr-checks { grid-area: 1 / 4 / 3 / 5; }
+  /* A ring with minutes leaves the second line to the name, or puts the title in the middle. */
+  .pr-row[data-run="minutes"] .pr-title:only-child { grid-row: 1 / 3; }
+  .pr-row[data-run="minutes"] small { grid-area: 2 / 2 / 3 / 4; margin-left: 9px; }
+}
+@media (pointer: coarse) { .pr-row { --asks-room: 72px; } .pr-checks { height: 38px; } .pr-audit { height: 38px; padding: 0 14px; } .pr-facts > a { height: 32px; } .pr-switch-row [role="radio"] { min-height: 34px; } }
 /* Desktop only: this file loads after ShowPane.css and would beat its phone frame rule. */
 @media (min-width: 768px) {
   .show-pane > .code-pane { min-height: calc(100% - var(--head) - 20px); }

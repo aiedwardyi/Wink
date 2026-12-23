@@ -117,12 +117,14 @@ export type TurnOriginState = {
   active: boolean;
 };
 
+type OriginRow = Pick<Message, "id" | "at" | "steered">;
+
 type Event =
   | { type: "dispatch"; turnKey: string; dispatchKey: string; now: number }
   | { type: "started"; turnKey: string; now: number; row?: Message; retry?: boolean }
   | { type: "row"; row: Message; now: number }
-  | { type: "history"; row?: Message }
-  | { type: "hydrated"; turnKey: string; row?: Message; now: number }
+  | { type: "history"; row?: OriginRow }
+  | { type: "hydrated"; turnKey: string; row?: OriginRow; now: number }
   | { type: "completed" };
 
 export function turnOriginRow(messages: readonly Message[]): Message | undefined {
@@ -130,7 +132,7 @@ export function turnOriginRow(messages: readonly Message[]): Message | undefined
   return users.findLast((row) => !row.steered) ?? users[0];
 }
 
-function fromRow(turnKey: string, row: Message | undefined, now: number): TurnOrigin {
+function fromRow(turnKey: string, row: OriginRow | undefined, now: number): TurnOrigin {
   const valid = row && Number.isFinite(row.at);
   const at = valid ? row.at : now;
   // A full reload cannot recover clock offset, so future rows start at first observation.

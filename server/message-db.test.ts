@@ -573,11 +573,13 @@ describe("message-db", () => {
 
   it("opens a chat database without the five read-speedup indexes when the file cannot grow, then builds them once space returns", () => {
     const optionalIndexes = [
+      "messages_compaction",
       "messages_note",
       "messages_note_at",
       "messages_quick_ask",
       "messages_quick_answer",
       "messages_wake_reply",
+      "messages_turn_end",
     ];
     insertMessage("t-full", msg("m1", "saved before upgrade"));
     insertMessage("t-full", msg("m2", "a saved note", { role: "bot", kind: "note" }));
@@ -589,7 +591,7 @@ describe("message-db", () => {
     let pages: number;
     try {
       for (const name of optionalIndexes) raw.exec(`DROP INDEX IF EXISTS ${name}`);
-      raw.exec("VACUUM");
+      raw.exec("DROP TABLE IF EXISTS owner_posts; VACUUM");
       pages = Number(raw.prepare("PRAGMA page_count").get()?.page_count);
     } finally {
       raw.close();

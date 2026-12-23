@@ -34,7 +34,7 @@ const grokAccountSchema = z.record(z.string(), z.object({
   key: z.string().optional(), refresh_token: z.string().optional(), email: z.unknown().optional(), first_name: z.unknown().optional(), last_name: z.unknown().optional(),
 }));
 
-function grokHome(env: Record<string, string | undefined>): string {
+export function grokHome(env: Record<string, string | undefined>): string {
   if (env.GROK_HOME) return env.GROK_HOME;
   return join(env.HOME || env.USERPROFILE || homedir(), ".grok");
 }

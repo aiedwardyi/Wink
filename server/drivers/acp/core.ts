@@ -32,7 +32,7 @@ import type { CliText, CliTextContext } from "../cli-text.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { QUIET_TOOL } from "../../quiet-turn.ts";
 import { inputDigest } from "../../repeat-detector.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
 import { billingThrottle } from "./billing-throttle.ts";
@@ -1190,7 +1190,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const kind = String(toolCall.kind ?? "");
           const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
-          const args = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
+          const args = String(toolCall.rawInput?.command ?? (kind === "execute" && typeof toolCall.rawInput === "string" ? toolCall.rawInput : toolCall.title) ?? tool);
           const summary = args.slice(0, 200);
           const requestId = newId();
           const finish = (behavior: string, source: "user" | "timeout" | "system" = "user") => {
@@ -1227,6 +1227,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             inputDigest: inputDigest(toolCall.rawInput ?? args),
             ...(controlsHost && turn.attended ? {} : guardInput(toolCall.rawInput)),
             approvalScope: controlsHost ? "local-computer" : undefined,

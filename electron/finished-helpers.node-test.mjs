@@ -961,3 +961,91 @@ test("a line to a closed helper during an AI update is held at once and never se
   assert.equal(f.children.length, 1);
   assert.ok(f.pane((await send()).sessionId));
 });
+
+// A real list of three agents below Claude's box, wrapped as in the narrowest panel.
+const agentList = (cols) => `✻ Waiting for 3 background agents to finish\r\n\r\n${"─".repeat(cols)}\r\n> \r\n${"─".repeat(cols)}\r\n  ◆ Opus 5.5 │ site-motion/feat/motion\r\n  ▰▰▰▱▱ 60% │ ↑121.5k ↓41 │ 5h: ▰▰▰▱▱ 63% (3h56m) │ 7d: ▰▰▰▱▱ 69% (4h36m) │ 11h41m\r\n  ctx 121k/300k\r\n  ⏵⏵ bypass permissions on\r\n${" ".repeat(54)}new task? /clear to save 121.5k tokens\r\n${" ".repeat(82)}/rc failed\r\n\r\n  ● main\r\n${"  ( ) general-purpose  Waiting on BUILD.lock for convert.py      1h 22m 4s · ↓ 253.6k tokens\r\n".repeat(3)}`;
+for (const [what, engine, screen] of [
+  ["Claude question", "claude", () => CHOICE_QUESTION],
+  ["Claude permission", "claude", () => BOXED_QUESTION],
+  ["Codex question", "codex", () => CODEX_QUESTION],
+  ["Codex list of models", "codex", () => CODEX_CHOOSER],
+  ["list of running Claude agents", "claude", agentList],
+]) {
+  test(`no height or width of the screen makes a helper with an open ${what} finished`, async (t) => {
+    const f = desk(t);
+    const one = await f.helper({ engine });
+    const named = [];
+    for (const cols of [45, 80, 120]) for (let rows = 1; rows <= 40; rows++) {
+      await f.host.resizeBot("bot", { sessionId: one.id, generation: one.generation, cols, rows });
+      one.child.data("\x1b[2J\x1b[H" + screen(cols));
+      if (f.pane(one.id).finished) named.push(`${cols}x${rows}`);
+    }
+    assert.deepEqual(named, []);
+  });
+}
+
+test("a helper at rest is finished on a screen of 24 rows, not on a shorter one", async (t) => {
+  const f = desk(t);
+  const one = await f.helper();
+  const finished = [];
+  for (const rows of [30, 23, 24]) {
+    await f.host.resizeBot("bot", { sessionId: one.id, generation: one.generation, cols: 120, rows });
+    one.child.data(REST);
+    finished.push(f.pane(one.id).finished);
+  }
+  assert.deepEqual(finished, [true, undefined, true]);
+});
+
+test("a finished helper somebody looks at, on this PC, over a stream or on a phone, is named only after they left", async (t) => {
+  const f = desk(t, { closesFinished: undefined });
+  const one = await f.helper();
+  const twin = await f.helper({ label: "TWIN" });
+  const finished = () => [one, twin].map((helper) => f.pane(helper.id).finished === true);
+  const views = {
+    desktop: () => { f.watch(one); return () => f.watch(null); },
+    stream: () => f.host.watchBot("bot", one.id, { send: () => 0, end() {}, drop() {} }).stop,
+    phone: () => { f.host.readBot("bot", { sessionId: one.id, viewed: true }); return () => {}; },
+  };
+  for (const [where, look] of Object.entries(views)) {
+    assert.deepEqual(finished(), [true, true], where);
+    const leave = look();
+    assert.deepEqual(finished(), [false, true], where);
+    leave();
+    f.at += 15_000;
+  }
+  assert.deepEqual(finished(), [true, true]);
+});
+
+const noRoom = async (t) => {
+  let free = 64 * 1024 ** 3;
+  const f = desk(t, { closesFinished: undefined, freeMemory: () => free, botNames: async () => ({ bot: "Nemo", ace: "Ace" }) });
+  f.refusal = async (bot) => {
+    f.at += 2 * MINUTE;
+    free = 0.2 * 1024 ** 3;
+    return f.host.openForBot(bot, { label: "NEXT", command: "claude task" }).then(() => null, (error) => error.message);
+  };
+  return f;
+};
+
+test("without room for a new helper the bot reads which of its own finished ones it can close, and only how many others have", async (t) => {
+  const f = await noRoom(t);
+  const one = await f.helper({ label: "ROW-WAIT | fixture | high" });
+  const two = await f.helper({ label: "SCENE", engine: "codex" });
+  await f.helper({ label: "WORKS", report: "" });
+  f.write(await f.helper({ label: "THEIRS" }), "hello");
+  const other = await f.helper({ bot: "ace", label: "SECRET" });
+  const short = (helper) => helper.id.slice(0, 8);
+  const start = "Not enough free memory for another terminal (0.2 GB free, 0.6 GB needed).";
+  const end = "Open: Nemo 4 (2 finished), Ace 1 (1 finished). Close a finished pane with terminal_close or open it on another PC with host.";
+  assert.equal(await f.refusal("bot"), `${start} Finished: ROW-WAIT (${short(one)}), SCENE (${short(two)}). ${end}`);
+  assert.equal(await f.refusal("ace"), `${start} Finished: SECRET (${short(other)}). ${end}`);
+  assert.equal(await f.refusal("third"), `${start} ${end}`);
+  await f.host.closeForBot("bot", short(one));
+  assert.deepEqual([f.pane(one.id), f.pane(two.id).finished], [undefined, true]);
+});
+
+test("without room and with nothing finished the refusal reads as before", async (t) => {
+  const f = await noRoom(t);
+  await f.helper({ label: "WORKS", report: "" });
+  assert.equal(await f.refusal("bot"), "Not enough free memory for another terminal (0.2 GB free, 0.6 GB needed). Open: Nemo 1. Close a finished pane with terminal_close or open it on another PC with host.");
+});

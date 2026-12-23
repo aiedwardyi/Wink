@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { FileCheck, Play } from "lucide-react";
 import { LIVE_VERIFY_V0, verifyCardStale, type VerifyCardData } from "../../shared/live-verify";
 import { VERIFY_DOC_KINDS, type VerifyDocFinding, type VerifyDocKind } from "../../shared/verify-doc";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { revealInChat } from "@/lib/reveal-on-open";
 import { lazyView } from "@/lib/stale-build";
@@ -59,7 +60,7 @@ export function VerifyDocCard({ card, threadId, messageId }: { card: VerifyCardD
         <FileCheck size={14} />
         <span className="verify-card-title">Live Verify · {card.site}</span>
         <span className="verify-card-side">
-          {action && <button type="button" data-verify-watch={action} aria-expanded={phone ? inline !== null : undefined} onClick={watch}>{action === "watch" && <Play size={13} />}{c.watch}</button>}
+          {action && <button type="button" className={CARD_BUTTON} data-verify-watch={action} aria-expanded={phone ? inline !== null : undefined} onClick={watch}>{action === "watch" && <Play size={13} />}{c.watch}</button>}
         </span>
       </div>
       <Fold open={running} keep>

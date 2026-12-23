@@ -272,7 +272,7 @@ describe("skins", () => {
     ]);
     expect(LIGHT_SKIN_IDS.has("precision-arcade")).toBe(false);
     expect(LIGHT_SKIN_IDS.has("precision-arcade-light")).toBe(true);
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
     expect(SKINS.some((s) => s.id === "atelier" && s.name === "Atelier")).toBe(true);
     expect(SKIN_IDS).not.toContain("letelier");
   });
@@ -906,7 +906,7 @@ describe("Inkwell, Graphite and Merlot", () => {
       expect(LIGHT_SKIN_IDS.has(skin.id)).toBe(false);
     }
     for (const id of ["wink-violet", "wink-black", "pewter"]) expect(SKIN_IDS).toContain(id);
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
   });
 
   it("keeps the picked bot text, user text and bubble contrast", () => {
@@ -1066,7 +1066,7 @@ describe("Wink family", () => {
   it("leads the picker without changing the default", () => {
     expect(SKIN_IDS.slice(0, 5)).toEqual(WINK_SKINS.map((s) => s.id));
     expect(SKINS.slice(0, 5).map((s) => s.name)).toEqual(WINK_SKINS.map((s) => s.name));
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
   });
 
   it("sets each in its own bundled face with its lead and caret", () => {
@@ -1859,8 +1859,8 @@ describe("skin persistence", () => {
     expect(readSkin()).toBe("precision");
   });
 
-  it("uses Precision Arcade when nothing is saved and the system setting is unknown", () => {
-    expect(readSkin()).toBe("precision-arcade");
+  it("uses Astra Dark when nothing is saved and the system setting is unknown", () => {
+    expect(readSkin()).toBe("astra-dark");
     expect(readSkin()).toBe(DEFAULT_SKIN);
   });
 
@@ -1868,14 +1868,14 @@ describe("skin persistence", () => {
     const scheme = (light: boolean) =>
       vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: light)" && light }) });
 
-    it("gives Precision Arcade Light when nothing is saved and the system is light", () => {
+    it("gives Astra when nothing is saved and the system is light", () => {
       scheme(true);
-      expect(readSkin()).toBe("precision-arcade-light");
+      expect(readSkin()).toBe("astra");
     });
 
-    it("gives Precision Arcade when nothing is saved and the system is dark", () => {
+    it("gives Astra Dark when nothing is saved and the system is dark", () => {
       scheme(false);
-      expect(readSkin()).toBe("precision-arcade");
+      expect(readSkin()).toBe("astra-dark");
     });
 
     it("lets a saved skin win in both", () => {
@@ -1889,9 +1889,9 @@ describe("skin persistence", () => {
       expect(readSkin()).toBe("precision");
     });
 
-    it.each(["precision", "messenger"] as const)("keeps the old first-run pick %s across startup", (id) => {
+    it.each(["precision", "messenger", "precision-arcade", "precision-arcade-light"] as const)("keeps the old first-run pick %s across startup", (id) => {
       store.set("omb-skin", id);
-      scheme(id === "precision");
+      scheme(!LIGHT_SKIN_IDS.has(id));
       applySkin(readSkin());
       expect(store.get("omb-skin")).toBe(id);
       expect(dataset.skin).toBe(id);
@@ -1906,7 +1906,7 @@ describe("skin persistence", () => {
     it("saves the pick, so picking another skin later still saves as before", () => {
       scheme(true);
       applySkin(readSkin());
-      expect(store.get("omb-skin")).toBe("precision-arcade-light");
+      expect(store.get("omb-skin")).toBe("astra");
       applySkin("ledger");
       expect(readSkin()).toBe("ledger");
     });
@@ -2050,6 +2050,11 @@ describe("Lagoon and Snow scene themes", () => {
     expect((hue + 360) % 360).toBeGreaterThanOrEqual(230);
     expect((hue + 360) % 360).toBeLessThanOrEqual(260);
     expect(contrast(cssToken("night-rain", "--color-ink")!, bubble)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps the time under a message at full strength on Night Rain, in a group too", () => {
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selector]) => selector.includes('[data-skin="night-rain"] [data-orbit-message] button.cursor-default.tabular-nums'));
+    expect(rule?.[2]).toContain("color: var(--color-ink-secondary);");
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {

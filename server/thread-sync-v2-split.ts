@@ -10,11 +10,115 @@ import type { Message } from "./store.ts";
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2, isConflictNotice } from "./thread-sync.ts";
 import { noticesOnPath, pathHolds } from "./thread-sync-path.ts";
 import type { createSyncEngine } from "./thread-sync-v2-engine.ts";
-import type { SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
+import type { SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
 
 const JOIN_TURNS = 3;
 
 const packetSchema = z.object({ seq: z.number(), value: z.unknown(), baseStamp: z.string().nullable().optional() });
+
+interface PlacedRow { parent: string | null; notice: boolean; user: boolean }
+
+const placed = `json_type(json, '$.parentId') IS NULL AS flat, json_extract(json, '$.parentId') AS parent, role = 'user' AS user,
+  kind = 'activity' AND json_extract(json, '$.tool.name') IN (?, ?) AS notice`;
+const noticeNames = [`error: ${CONFLICT_NOTICE}`, `error: ${CONFLICT_NOTICE_V2}`];
+
+function placedRows(db: DatabaseSync, threadId: string): Map<string, PlacedRow> {
+  const byId = new Map<string, PlacedRow>();
+  let previous: string | null = null;
+  // SAFETY: The projection selects a message's id and parentId TEXT and three 0/1 flags.
+  for (const row of db.prepare(`SELECT id, ${placed} FROM messages WHERE thread_id = ? ORDER BY rowid`)
+    .iterate(...noticeNames, threadId) as Iterable<{ id: string; parent: string | null; flat: number; notice: number; user: number }>) {
+    byId.set(row.id, { parent: row.flat ? previous : row.parent, notice: row.notice === 1, user: row.user === 1 });
+    previous = row.id;
+  }
+  return byId;
+}
+
+/** Which of `ends`, taken off the screen by the PCs, still hide a line a person wrote on this PC, and whether one has no notice on the path to `leaf`. A line left behind by a choice on another PC needs none, unless its notice was given. It climbs only to where the two lines meet. */
+export function findUnseen(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string; deviceId: string }, task: SyncScope, leaf: string | null, ends: Array<{ end: string; fresh: boolean }>): SyncUnseen {
+  const { threadId } = task;
+  const above = db.prepare(`SELECT ${placed}, (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1) AS previous FROM messages m WHERE thread_id = ? AND id = ?`);
+  let near = 20_000;
+  let all: Map<string, PlacedRow> | undefined;
+  const rowOf = (id: string): PlacedRow | undefined => {
+    if (near-- <= 0) return (all ??= placedRows(db, threadId)).get(id);
+    // SAFETY: The projection selects two nullable ids and three 0/1 flags.
+    const row = above.get(...noticeNames, threadId, id) as { parent: string | null; previous: string | null; flat: number; notice: number; user: number } | undefined;
+    return row && { parent: row.flat ? row.previous : row.parent, notice: row.notice === 1, user: row.user === 1 };
+  };
+  /** The rows of each line below the one they share, newest first. */
+  const apart = (a: string | null, b: string | null) => {
+    const sides = [a, b].map((id) => ({ at: id, seen: new Set<string>() }));
+    let fork: string | null = null;
+    while (!fork && sides.some((side) => side.at)) {
+      for (const [index, side] of sides.entries()) {
+        if (!side.at || fork) continue;
+        if (sides[1 - index]!.seen.has(side.at)) fork = side.at;
+        const known = side.seen.has(side.at);
+        side.seen.add(side.at);
+        side.at = known ? null : rowOf(side.at)?.parent ?? null;
+      }
+    }
+    const [left, right] = sides.map(({ seen }) => {
+      const ids = [...seen];
+      return fork ? ids.slice(0, ids.indexOf(fork)) : ids;
+    });
+    return { fork, left: left!, right: right! };
+  };
+  const kept: string[] = [];
+  let bare = false;
+  for (const { end, fresh } of ends) {
+    const { fork, left: branch, right: path } = apart(end, leaf);
+    let lines = branch.filter((id) => {
+      const row = rowOf(id)?.user ? readMessage(threadId, id) : undefined;
+      return row && !isBotInitiated(row) && engine.variants(task, "row", id)[0]?.version.origin === device.deviceId;
+    });
+    if (!lines.length) continue;
+    const shown = new Set(fork ? [...path, fork] : path);
+    const noticed = [...shown].some((id) => rowOf(id)?.notice);
+    const from = fresh && !noticed ? leftFor(db, engine, device, task, shown) : undefined;
+    if (from) {
+      const at = branch.indexOf(apart(from, end).fork ?? "");
+      const after = new Set(branch.slice(0, at));
+      if (at >= 0) lines = lines.filter((id) => after.has(id));
+      if (!lines.length) continue;
+    }
+    kept.push(end);
+    bare ||= !noticed;
+  }
+  return { ends: kept, bare };
+}
+
+/** The end a person left on another PC for the one `shown` here. */
+function leftFor(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string }, task: SyncScope, shown: ReadonlySet<string>): string | undefined {
+  let head = engine.variants(task, "head")[0];
+  while (head?.version.baseStamp) {
+    const ref = parseStamp(head.version.baseStamp);
+    const base = ref && readStoredVersion(db, task.threadId, ref.writer, ref.seq);
+    const value = z.string().nullish().parse(base?.value);
+    if (!base || !value) return undefined;
+    if (shown.has(value)) {
+      head = { writerId: ref.writer, version: base };
+      continue;
+    }
+    const { writerId, version } = head;
+    if (writerId === device.writer || movedRow(db, task.threadId, writerId, version.seq - 1)) return undefined;
+    const row = readStoredVersion(db, task.threadId, writerId, version.seq - 1);
+    // a late PC's first head of its own is its automatic choice
+    return (row?.kind === "row" && row.rowId === version.value) || db.prepare(`SELECT 1 FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq < ?
+      AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 1`).get(task.threadId, writerId, version.seq) ? value : undefined;
+  }
+  return undefined;
+}
+
+/** The row a PC put elsewhere by itself in this update. */
+function movedRow(db: DatabaseSync, threadId: string, writer: string, seq: number): string | undefined {
+  const row = readStoredVersion(db, threadId, writer, seq);
+  const ref = row?.kind === "row" && row.baseStamp ? parseStamp(row.baseStamp) : undefined;
+  const base = ref && readStoredVersion(db, threadId, ref.writer, ref.seq);
+  // SAFETY: Stored row packet values are validated Message envelopes.
+  return base && ((row!.value as Message).parentId ?? null) !== ((base.value as Message).parentId ?? null) ? row!.rowId : undefined;
+}
 
 /** The branch this PC last picked, once `main` hid it, with the reason it stays split if it can't join. It reads the whole chat, so only the sync worker calls it. */
 export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, device: { writer: string; deviceId: string }, task: SyncScope, main: string, own: string, leaf: string | null): SyncSplit | undefined {
@@ -22,17 +126,10 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   const picks = db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ?
     AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`).all(task.threadId, writer);
   const pick = picks.map((row) => ({ writerId: writer, version: JSON.parse(String(row.json)) })).find((item) => !engine.automatic(task, item));
-  const tip = pick ? z.string().nullable().parse(pick.version.value) : null;
-  if (!pick || tip !== own || tip === main) return;
-  const byId = new Map<string, { parent: string | null; notice: boolean }>();
-  let previous: string | null = null;
-  // SAFETY: The projection selects a message's id and parentId TEXT and two 0/1 flags.
-  for (const row of db.prepare(`SELECT id, json_extract(json, '$.parentId') AS parent, json_type(json, '$.parentId') IS NULL AS flat,
-    kind = 'activity' AND json_extract(json, '$.tool.name') IN (?, ?) AS notice FROM messages WHERE thread_id = ? ORDER BY rowid`)
-    .iterate(`error: ${CONFLICT_NOTICE}`, `error: ${CONFLICT_NOTICE_V2}`, task.threadId) as Iterable<{ id: string; parent: string | null; flat: number; notice: number }>) {
-    byId.set(row.id, { parent: row.flat ? previous : row.parent, notice: row.notice === 1 });
-    previous = row.id;
-  }
+  const late = !picks.length;
+  const tip = pick ? z.string().nullable().parse(pick.version.value) : late ? own : null;
+  if (tip !== own || tip === main) return;
+  const byId = placedRows(db, task.threadId);
   // Local conflict notices never sync, so a row under one belongs to the notice's parent.
   const parentOf = (id: string): string | null | undefined => {
     let parent = byId.get(id)?.parent ?? null;
@@ -55,11 +152,15 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   const trunk = chain(main);
   const branch = chain(tip);
   if (!trunk || !branch || trunk.includes(tip)) return;
-  const at = branch.findIndex((id, i) => id !== trunk[i]);
-  if (trunk[at] === undefined) return;
+  const fork = branch.findIndex((id, i) => id !== trunk[i]);
+  if (trunk[fork] === undefined && !late) return;
+  // rows this PC joined to the end before by itself go along to the new one
+  const joined = picks.map((row) => packetSchema.parse(JSON.parse(String(row.json)))).filter((head) => head.value === tip)
+    .map((head) => movedRow(db, task.threadId, writer, head.seq - 1)).find(Boolean);
+  const at = Math.max(fork, joined ? branch.indexOf(joined) : 0);
   const read = (ids: string[]): Message[] => ids.map((id) => readMessage(task.threadId, id)!);
   const rows = read(branch.slice(at));
-  const hidden = read(trunk.slice(at));
+  const hidden = read(trunk.slice(fork));
   const kids = new Map<string | null | undefined, string[]>();
   for (const [id, { notice }] of byId) {
     if (notice) continue;
@@ -68,10 +169,20 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
     if (siblings) siblings.push(id);
     else kids.set(parent, [id]);
   }
+  // A PC with a head of its own never shows old-format lines that come in later, so only what the first such head had seen counts as seen.
+  const known = late ? new Set(db.prepare(`WITH heads AS (SELECT writer, seq, json FROM sync_v2_packets
+      WHERE thread = ?1 AND writer != ?2 AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL),
+    seen AS (SELECT p.writer, (SELECT MIN(CASE writer WHEN p.writer THEN seq ELSE COALESCE(json_extract(json, '$.seen."' || p.writer || '"'), 0) END) FROM heads) AS through
+      FROM sync_v2_progress p WHERE thread = ?1)
+    SELECT DISTINCT json_extract(json, '$.rowId') AS id FROM sync_v2_packets JOIN seen USING (writer) WHERE thread = ?1
+      AND (seq <= through OR (writer != ?2 AND (through IS NULL OR json_extract(json, '$.legacy') IS NULL)))`)
+    .all(task.threadId, writer).map((row) => row.id)) : undefined;
   const mine = (id: string) => {
+    if (known) return !known.has(id);
     const variants = engine.variants(task, "row", id);
     return variants.length === 1 && variants[0].writerId === writer && variants[0].version.origin === deviceId;
   };
+  if (late && !rows.some((row) => mine(row.id))) return;
   const packet = (stamp: string) => {
     const [seq, writerId] = stamp.split(":");
     const row = db.prepare("SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?").get(task.threadId, writerId, Number(seq));
@@ -80,6 +191,7 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   const based = (stamp: string | null | undefined) => stamp ? packet(stamp)?.value : null;
   // An append bases its head on the new row's parent; an edit or a branch switch bases it on the old leaf.
   const appended = (id: string, parent: string | null) => {
+    if (late) return !hidden.length || !db.prepare("SELECT 1 FROM sync_v2_snapshot WHERE thread = ? AND row_id = ?").get(task.threadId, hidden[0].id);
     let version = packet(`${engine.variants(task, "row", id)[0].version.seq}:${writer}`);
     while (version?.baseStamp) version = packet(version.baseStamp);
     const head = version && db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ?
@@ -95,13 +207,17 @@ export function findSplit(db: DatabaseSync, engine: ReturnType<typeof createSync
   const final = pending.slice(pending.findLastIndex((row) => row.kind === "activity") + 1)
     .some((row) => row.role === "bot" && row.kind === "text" && row.text?.trim() && !row.summarized && !isVoiceLine(row));
   const reason = !rows.every((row) => mine(row.id)) ? "another writer"
-    : edited || !appended(rows[0].id, branch[at - 1] ?? null) ? "edit or regenerate"
-    : based(pick.version.baseStamp) !== parentOf(tip) || (kids.get(parentOf(rows[0].id)) ?? []).some((id) => id !== rows[0].id && mine(id)) ? "branch switch"
+    : edited || (!joined && !appended(rows[0].id, branch[at - 1] ?? null)) ? "edit or regenerate"
+    : (pick && !joined && based(pick.version.baseStamp) !== parentOf(tip)) || (kids.get(parentOf(rows[0].id)) ?? []).some((id) => id !== rows[0].id && mine(id)) ? "branch switch"
     : turns > JOIN_TURNS ? `${turns} user turns` : undefined;
   const lateReason = rows.some((row) => row.kind === "compaction") ? "compaction"
     : duplicate ? "duplicate user text"
     : pending.some((row) => row.role === "bot") && !final ? "unfinished bot turn" : undefined;
-  return { first: { ...rows[0], parentId: main }, tip, missed: hidden.filter((row) => row.kind === "text").length, reason, lateReason, noticed: noticesOnPath(db, task.threadId, leaf).length > 0 };
+  const longer = branch.length > trunk.length || (branch.length === trunk.length && rows.at(-1)!.at > hidden.at(-1)!.at);
+  return {
+    first: { ...rows[0], parentId: main }, tip, missed: hidden.filter((row) => row.kind === "text").length, reason, lateReason,
+    noticed: noticesOnPath(db, task.threadId, leaf).length > 0, end: late ? longer ? tip : main : undefined,
+  };
 }
 
 const fragmentPartSchema = z.object({
@@ -157,6 +273,21 @@ function versionSaw(version: SyncVersion, writer: string, otherWriter: string, o
   return (writer === otherWriter && version.seq >= otherSeq) || (version.seen[otherWriter] ?? 0) >= otherSeq;
 }
 
+/** What a run changes on its card. A row that differs in nothing else is the same card. */
+function besideRun({ text: _text, routineRun, ...message }: Message) {
+  return { ...withoutParent(message), runId: routineRun?.runId };
+}
+
+/** The card of a routine run that has ended, among versions of it that have not: a run never starts again. */
+function endedRun(native: readonly SyncVariant[]): SyncVariant | undefined {
+  // SAFETY: Frontier row values are validated Message envelopes.
+  const cards = native.map((item) => ({ item, message: item.version.value as Message }));
+  const ended = cards.filter(({ message }) => message.routineRun && !["queued", "running", "waiting"].includes(message.routineRun.status));
+  const end = ended[0];
+  if (!end || ended.length === cards.length || !cards.every(({ message }) => message.kind === "routine.run" && isDeepStrictEqual(besideRun(message), besideRun(end.message)))) return undefined;
+  return ended.every(({ message }) => isDeepStrictEqual(withoutParent(message), withoutParent(end.message))) ? end.item : undefined;
+}
+
 /** Auto-merges row frontier conflicts where one writer changed only `parentId` and the other patched only content. */
 export function findReparentConflictResolutions(
   db: DatabaseSync,
@@ -169,6 +300,8 @@ export function findReparentConflictResolutions(
   for (const id of rowIds) {
     const native = engine.variants(task, "row", id).filter((item) => !item.version.legacy);
     if (native.length < 2) continue;
+    const end = endedRun(native);
+    const bare = end ? besideRun : withoutParent;
     const parentOnly: Array<{ item: SyncVariant; baseWriter: string; baseSeq: number; baseParent: string | null; targetParent: string | null }> = [];
     const others: SyncVariant[] = [];
     for (const item of native) {
@@ -188,7 +321,7 @@ export function findReparentConflictResolutions(
         if (!prior || prior.kind !== "row") break;
         // SAFETY: Stored row packet values are validated Message envelopes.
         const priorMsg = prior.value as Message;
-        if (!isDeepStrictEqual(withoutParent(msg), withoutParent(priorMsg))) break;
+        if (!isDeepStrictEqual(bare(msg), bare(priorMsg))) break;
         cur = prior;
         baseWriter = ref.writer;
         baseSeq = ref.seq;
@@ -200,12 +333,12 @@ export function findReparentConflictResolutions(
         others.push(item);
       }
     }
-    if (!parentOnly.length || !others.length) continue;
+    if (!parentOnly.length || (!others.length && !end)) continue;
     // Content edits must agree on one content and keep the pre-reparent parentId from the common base.
     // SAFETY: Frontier row values are validated Message envelopes.
-    const contentRef = others[0]!.version.value as Message;
+    const contentRef = (end ?? others[0]!).version.value as Message;
     // SAFETY: Frontier row values are validated Message envelopes.
-    const sameContent = others.every((item) => isDeepStrictEqual(withoutParent(item.version.value as Message), withoutParent(contentRef)));
+    const sameContent = others.every((item) => isDeepStrictEqual(bare(item.version.value as Message), bare(contentRef)));
     if (!sameContent) continue;
     const compatible = parentOnly.every((entry) =>
       others.every((content) => {
@@ -219,7 +352,7 @@ export function findReparentConflictResolutions(
     const picked = [...parentOnly].sort((a, b) => (a.item.writerId < b.item.writerId ? 1 : a.item.writerId > b.item.writerId ? -1 : b.item.version.seq - a.item.version.seq))[0]!;
     resolved.push({
       message: { ...contentRef, parentId: picked.targetParent },
-      origin: others[0]!.version.origin,
+      origin: (end ?? others[0]!).version.origin,
     });
   }
   return resolved;
@@ -244,6 +377,8 @@ export function findConcurrentMerge(
   const prevStmt = db.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
   const headQuery = db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ?
     AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`);
+  // What this PC brought from the old format is never merged by time, and another merge would hide it for good: it joins first.
+  if (own && others.includes(own) && !headQuery.get(task.threadId, device.writer)) return undefined;
   const creationHeadStmt = db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ?
     AND json_extract(json, '$.kind') = 'head' ORDER BY seq LIMIT 1`);
   const prevPacketStmt = db.prepare("SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?");
@@ -569,19 +704,27 @@ export function findConcurrentMerge(
       // Keep intentional edit/retry siblings sharing the same parentId so version switching stays intact.
       const createdRow = creationOf(row.id);
       if (createdRow) {
-        // SAFETY: Both statements select the messages.json TEXT column.
-        const rawSiblings = (currentParent === null
-          ? rootChildrenStmt.all(task.threadId)
-          : childrenStmt.all(task.threadId, currentParent)) as Array<{ json: string }>;
-        for (const sibRow of rawSiblings) {
-          const sib = rowToMessage(sibRow);
-          if (sib.id === row.id || positions.has(sib.id) || sib.role !== row.role || isConflictNotice(sib)) continue;
-          const sibParent = parentOf(sib.id);
-          if (sibParent !== currentParent) continue;
-          const createdSib = creationOf(sib.id);
-          if (!createdSib || concurrentCreations(createdRow, createdSib)) continue;
-          move(sib, expected, sib.answersCard, compactionAt(sib, k));
-          positions.set(sib.id, k);
+        // A version written on this PC can hang under a notice of its own below that parent.
+        const parents = new Set([currentParent]);
+        for (const parent of parents) {
+          // SAFETY: Both statements select the messages.json TEXT column.
+          const rawSiblings = (parent === null
+            ? rootChildrenStmt.all(task.threadId)
+            : childrenStmt.all(task.threadId, parent)) as Array<{ json: string }>;
+          for (const sibRow of rawSiblings) {
+            const sib = rowToMessage(sibRow);
+            if (isConflictNotice(sib)) {
+              parents.add(sib.id);
+              continue;
+            }
+            if (sib.id === row.id || positions.has(sib.id) || sib.role !== row.role) continue;
+            const sibParent = parentOf(sib.id);
+            if (sibParent !== currentParent) continue;
+            const createdSib = creationOf(sib.id);
+            if (!createdSib || concurrentCreations(createdRow, createdSib)) continue;
+            move(sib, expected, sib.answersCard, compactionAt(sib, k));
+            positions.set(sib.id, k);
+          }
         }
       }
     }
@@ -593,7 +736,8 @@ export function findConcurrentMerge(
         positions.set(id, index);
         if (child.kind !== "compaction") continue;
         const row = touched.get(id)?.message ?? readEntry(id)!.message;
-        move(row, parent, row.answersCard, compactionAt(row, index));
+        // the other PCs know its parent without this PC's notices
+        move(row, lift(parent) ?? null, row.answersCard, compactionAt(row, index));
       }
     }
     currentTip = merged.at(-1)!.id;

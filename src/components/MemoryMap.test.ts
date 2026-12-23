@@ -72,6 +72,19 @@ describe("MemoryMap", () => {
     expect(host.querySelector(".mm-task-meta")!.textContent).toBe(`${statuses.filter((each) => each === "done").length} of ${statuses.length} steps done`);
   });
 
+  it.each([["en", "From Mina · Dec 23", "Undo"], ["ko", "Mina 님이 알려 줌 · 12월 23일", "되돌리기"]] as const)("a taught line says who and when, and its Undo names that line (%s)", async (locale, from, undo) => {
+    const line = "- Write dates like 12월 26일. (from Mina, noted 2026-12-23)";
+    const onUndoLesson = vi.fn();
+    applyLocale(locale);
+    await mount({ text: `${text}\n${line}`, onUndoLesson });
+    await act(async () => host.querySelector<HTMLButtonElement>('button.mm-panel[data-kind="muscle"]')!.click());
+    const rows = [...host.querySelectorAll(".mm-list li")];
+    expect(rows.map((row) => row.textContent)).toEqual([`Write dates like 12월 26일.${from}${undo}`, expect.stringContaining("Feedback style")]);
+    expect(host.querySelectorAll(".mm-list .mm-undo")).toHaveLength(1);
+    await act(async () => rows[0]!.querySelector("button")!.click());
+    expect(onUndoLesson.mock.calls).toEqual([[line]]);
+  });
+
   it("draws the rings as soft glows behind the badge, never a line", () => {
     const ring = rule(".mm-orbit");
     expect(ring).toContain("z-index: -1");

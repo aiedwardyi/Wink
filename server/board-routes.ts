@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { z } from "zod";
 
+import { readOnlyRefusal } from "../shared/bot-sharing.ts";
 import { BOARD_KINDS, BOARD_USER, boardLine, fromRoom, ownReply, removable, REPLY_REF, ROOM_REF, SEARCH_SHOWN, type Board, type BoardPost } from "./board.ts";
 import { json, readBody } from "./http-helpers.ts";
 import type { ForumToolTurn } from "./rooms/guards.ts";
@@ -58,7 +59,7 @@ export interface BoardRouteDeps {
   caller(header: string | string[] | undefined): { botId: string; threadId: string } | undefined;
   known(botId: string): boolean;
   projectOf(threadId: string): string;
-  /** "read-only" while someone without "Can make bots work" asked for the caller's turn; "room" (or scoped room) on any group/room turn; "skip" for unknown-source peer turns. */
+  /** "read-only" while someone the bot only answers asked for the caller's turn; "room" (or scoped room) on any group/room turn; "skip" for unknown-source peer turns. */
   roomTurn(from: { botId: string; threadId: string }): ForumToolTurn;
   /** Called when a bot manually posts a fix, so automatic fix-posting skips the same turn. */
   onFixPosted?(threadId: string): void;
@@ -107,7 +108,7 @@ export function createBoardRoutes(deps: BoardRouteDeps) {
       if (!from) return json(res, 403, { error: "unknown sender" });
       const scope = normalizeRoomTurn(deps.roomTurn(from), from.threadId);
       if (scope.skip) return json(res, 403, { error: "board_post is unavailable while the requesting conversation is unknown" });
-      if (scope.readOnly) return json(res, 403, { error: "board_post is unavailable: the host has to turn on \"Can make bots work\" for whoever asked" });
+      if (scope.readOnly) return json(res, 403, { error: readOnlyRefusal("board_post") });
       const body = postSchema.safeParse(await readBody(req));
       if (!body.success) return json(res, 400, { error: "board_post needs kind (stuck, fix, tip or handoff), title and body" });
       const { kind, title, body: text, parent_id, helped } = body.data;

@@ -1,6 +1,6 @@
 import { messageDatabase } from "./message-db.ts";
 import type { HelperActivity } from "../shared/helper-job.ts";
-import type { Store } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 import { paneLaunch } from "./worker-permissions.ts";
 import type { PaneCounts } from "./terminal-snapshot.ts";
 import type { PaneRequest } from "./worker-panes.ts";
@@ -16,6 +16,8 @@ interface PaneDeps {
   guest?(botId: string, room: string): boolean;
   /** Whether this turn runs on the owner's own request. */
   asked?(botId: string, slot: string): boolean;
+  /** Whether only the owner is behind this turn. */
+  asOwner?(botId: string, slot: string): boolean;
 }
 
 function database() {
@@ -23,6 +25,7 @@ function database() {
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS owner_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
   return db;
 }
@@ -37,6 +40,12 @@ export function guestPanes(bot: string, panes: readonly string[]): boolean {
 export function ownPanes(bot: string, panes: readonly string[]): boolean {
   const query = database().prepare("SELECT 1 FROM own_panes WHERE pane = ? AND bot = ?");
   return panes.every((pane) => query.get(pane, bot));
+}
+
+/** Whether each of these notes comes from a helper only the owner's own turns ever gave work. */
+export function ownerNotes(bot: string, notes: readonly (Pick<Message, "workerSessionId"> | undefined)[]): boolean {
+  const query = database().prepare("SELECT 1 FROM owner_panes WHERE pane = ? AND bot = ?");
+  return notes.every((note) => note?.workerSessionId && query.get(note.workerSessionId, bot));
 }
 
 export function panesReported(bot: string, panes: readonly string[], before: number) {
@@ -109,7 +118,7 @@ export function createPaneOwners(deps: PaneDeps) {
         const origin = paneOrigin(botId, recoveredFrom);
         if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
         database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
-        database().prepare("INSERT OR REPLACE INTO own_panes SELECT ?, bot FROM own_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
+        for (const table of ["own_panes", "owner_panes"]) database().prepare(`INSERT OR REPLACE INTO ${table} SELECT ?, bot FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, recoveredFrom, botId);
         return;
       }
       const source = caller && deps.caller(caller);
@@ -120,8 +129,10 @@ export function createPaneOwners(deps: PaneDeps) {
       const room = deps.room(source.threadId);
       const guest = deps.guest?.(botId, room);
       const own = deps.asked?.(botId, source.threadId) && !guest && !source.webhook;
-      if (!own) database().prepare("DELETE FROM own_panes WHERE pane = ? AND bot = ?").run(paneId, botId);
-      else if (!paneOrigin(botId, paneId)) database().prepare("INSERT OR IGNORE INTO own_panes VALUES (?, ?)").run(paneId, botId);
+      for (const [table, holds] of [["own_panes", own], ["owner_panes", own && deps.asOwner?.(botId, source.threadId)]] as const) {
+        if (!holds) database().prepare(`DELETE FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, botId);
+        else if (!paneOrigin(botId, paneId)) database().prepare(`INSERT OR IGNORE INTO ${table} VALUES (?, ?)`).run(paneId, botId);
+      }
       if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, room, deps.ask?.(source.threadId), source.webhook);
       if (guest) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
       writers.set(paneId, source.threadId);

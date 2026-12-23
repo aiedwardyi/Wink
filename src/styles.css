@@ -3,6 +3,21 @@
 @import "./skins/fresh-dark.css";
 @import "./skins/tui.css";
 
+/* A computer's window too low for the first setup in full. */
+@custom-variant short { @media (min-width: 768px) and (max-height: 795px) { @slot; } }
+
+/* Samsung phones say they can hover, so a hover look also needs a fine pointer; group-hover: and peer-hover: follow. */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+/* The Mac app, whose three window buttons lie over the page. */
+@custom-variant mac (html[data-orbit-caption="darwin"] &);
+
 [data-media-viewer] header {
   padding-top: env(safe-area-inset-top, 0px);
   min-height: calc(56px + env(safe-area-inset-top, 0px));
@@ -18,7 +33,7 @@
   background: rgb(0 0 0 / 65%);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .media-viewer-button:hover {
     background: rgb(38 38 38 / 90%);
   }
@@ -722,7 +737,8 @@ html:lang(ko) {
   --color-ink-secondary: var(--color-ink);
 }
 
-[data-skin="night-rain"] [data-orbit-message] > .text-ink-secondary\/70 {
+[data-skin="night-rain"] [data-orbit-message] > .text-ink-secondary\/70,
+[data-skin="night-rain"] [data-orbit-message] button.cursor-default.tabular-nums {
   color: var(--color-ink-secondary);
 }
 
@@ -983,7 +999,7 @@ html:lang(ko) {
   transition-delay: 0s;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-skin="sky-palace"] main[data-scene] [data-orbit-message]:hover [data-message-hover-actions] {
     backdrop-filter: var(--glass);
     transition-delay: 0s;
@@ -2396,7 +2412,7 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .term-search:hover {
       color: var(--color-ink);
     }
@@ -2471,7 +2487,7 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     [data-orbit-composer-stop]:hover {
       background: var(--color-control);
       color: var(--color-ink);
@@ -2524,7 +2540,7 @@ html:lang(ko) {
     color: var(--color-ink);
   }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     [data-term-choices] > button:hover {
       background: transparent;
       color: var(--color-accent-text);
@@ -4983,6 +4999,39 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
   top: var(--orbit-caption-height);
 }
 
+/* On a narrow Mac window the bot list, with the only drag strip, is away, so the page header moves the window.
+   A drag area takes every click over its box, also from what lies on top of it. */
+@media (width < 48rem) {
+  html[data-orbit-caption="darwin"]:not(:has([aria-modal="true"], [data-phone-menu][aria-expanded="true"])) .orbit-page-header:not([data-call-cover] ~ *) {
+    -webkit-app-region: drag;
+  }
+
+  html[data-orbit-caption="darwin"] :is(.orbit-page-header :is(a, button, input, [role], [tabindex]), [data-side-panel], [role="dialog"], [role="menu"], [role="listbox"]) {
+    -webkit-app-region: no-drag;
+  }
+
+  html[data-orbit-caption="darwin"] .show-pane-head {
+    padding-left: 80px;
+  }
+
+  /* The menu button comes before the header in the page, and the last area over a point wins. */
+  html[data-orbit-caption="darwin"] [data-menu-shell]:has(> [data-phone-menu])::after {
+    content: "";
+    position: absolute;
+    top: 15px;
+    left: 80px;
+    width: 30px;
+    height: 30px;
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+  }
+
+  html[data-orbit-caption="darwin"] [data-menu-shell]:has(> [data-phone-menu][data-side="right"])::after {
+    right: 14px;
+    left: auto;
+  }
+}
+
 
 .orbit-mark-rings {
   transform-box: fill-box;
@@ -5197,7 +5246,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
     border-radius: 4px;
   }
   /* the thumb was inert — it never acknowledged the pointer */
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     ::-webkit-scrollbar-thumb:hover {
       background: var(--color-raised-hover);
     }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, assert, expect, it, vi } from "vitest";
@@ -288,10 +288,10 @@ async function setup(options: FixtureOptions = {}) {
     });
     child!.send({ id, action, args });
   });
-  const api = async (path: string, method = "GET", body?: JsonObject) => {
+  const api = async (path: string, method = "GET", body?: JsonObject, headers: Record<string, string> = {}) => {
     const res = await harnessFetch(`http://127.0.0.1:${port}/api/${path}`, {
       method,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
       body: body && JSON.stringify(body),
     });
     const result = await res.json();
@@ -348,7 +348,8 @@ async function setup(options: FixtureOptions = {}) {
   }));
 
   const currentBot = async () => z.object({ bots: z.array(botSchema) }).parse(await api("bots?messages=0")).bots.find((b) => b.id === bot.id)!;
-  const currentGroup = async () => z.object({ groups: z.array(groupSchema) }).parse(await api("bots?messages=0")).groups.find((g) => g.id === group.id)!;
+  // bots that write to each other get a chat of their own, which is not shared
+  const currentGroup = async () => groupSchema.parse(z.object({ groups: z.array(z.looseObject({ id: z.string() })) }).parse(await api("bots?messages=0")).groups.find((g) => g.id === group.id));
   const messages = async (threadId: string) => z.object({ messages: z.array(messageSchema) }).parse(await api(`threads/${threadId}/messages`)).messages;
   const addPerson = (name: string, works = true) => rpc<{ id: string; name: string }>("addPerson", { roomId: group.hosted.roomId, name, works });
   const teammateSend = (personId: string, text: string) => rpc<{ entry: { id: string; seq: number }; ask: { id: string; state: string } | null }>("hostedSend", { groupId: group.id, personId, text });
@@ -576,4 +577,118 @@ it("continues a host room ask on the next Claude sign-in after usage_limit_reach
   expect(promptEntries(h.claude)).toHaveLength(1);
   expect(promptEntries(h.profiles[0]!.home)).toHaveLength(1);
   expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[0]!.id);
+}, 60_000);
+
+/** A second bot in the group. `fail` sets what a Claude process started from now on does on the first sign-in, the only one that holds a turn. */
+async function beside(options: FixtureOptions) {
+  const h = await setup(options);
+  const holds = join(h.home, "holds");
+  mkdirSync(holds);
+  const fail = (limit: boolean) => {
+    const path = join(h.claude, "fixture.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(read(path)), FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_MODE: limit ? "usage-limit-result" : "happy" }));
+  };
+  const { bot: bolt } = z.object({ bot: botSchema }).parse(await h.api("bots", "POST", { name: "Bolt" }));
+  await h.api(`bots/${bolt.id}`, "PATCH", { modelSelection: { instanceId: "deskClaude", model: "claude-opus-5-5", mode: "pinned" }, notifications: false });
+  await h.api(`groups/${h.group.id}`, "PATCH", { memberIds: [h.bot.id, bolt.id] });
+  const post = (text: string) => h.api(`groups/${h.group.id}/messages`, "POST", { text });
+  const held = (name: string) => until(async () => JSON.parse(read(join(holds, name + ".argv")))).then((entry) => z.object({ pid: z.number(), argv: z.array(z.string()) }).parse(entry));
+  const open = (name: string) => writeFileSync(join(holds, name), "");
+  const lines = async () => (await h.entries()).filter((entry) => entry.author.kind === "bot").map((entry) => [entry.author.name, entry.text]);
+  const asked = (folder: string, words: string) => promptEntries(folder).filter((entry) => entry.text.includes(words)).length;
+  const idle = () => until(async () => expect((await h.currentGroup()).working).toBeFalsy());
+  return { ...h, bolt, fail, post, held, open, lines, asked, idle };
+}
+
+it("moves a bot to the next sign-in while another keeps working on the first, untouched", async () => {
+  const h = await beside({ alternatives: 1, spent: true, happyFirst: true });
+  h.fail(false);
+  await h.post("@Scout hold:video cut the long video");
+  const { pid } = await h.held("video");
+  h.fail(true);
+  h.open("avatar");
+  await h.post("@Bolt hold:avatar draw the avatar");
+  await until(async () => expect(await h.lines()).toEqual([["Bolt", "hello from fake claude"]]));
+
+  expect(h.asked(h.claude, "draw the avatar")).toBe(1);
+  expect(h.asked(h.profiles[0]!.home, "draw the avatar")).toBe(1);
+  expect((await h.currentGroup()).working).toBe(true);
+  expect(() => process.kill(pid, 0)).not.toThrow();
+  h.open("video");
+  await h.idle();
+  expect(await h.lines()).toEqual([["Bolt", "hello from fake claude"], ["Scout", "hello from fake claude"]]);
+  expect(promptEntries(h.claude).filter((entry) => entry.text.includes("cut the long video") && !entry.text.includes("draw the avatar"))).toHaveLength(1);
+}, 60_000);
+
+it("moves the bot in the long job to the next sign-in while the one beside it keeps working", async () => {
+  const h = await beside({ alternatives: 1, spent: true, happyFirst: true });
+  h.fail(true);
+  await h.post("@Scout hold:video cut the long video");
+  await h.held("video");
+  h.fail(false);
+  await h.post("@Bolt hold:avatar draw the avatar");
+  const { pid } = await h.held("avatar");
+  h.open("video");
+  await until(async () => expect(await h.lines()).toEqual([["Scout", "hello from fake claude"]]));
+
+  expect(promptEntries(h.profiles[0]!.home)).toHaveLength(1);
+  expect((await h.currentGroup()).working).toBe(true);
+  expect(() => process.kill(pid, 0)).not.toThrow();
+  h.open("avatar");
+  await h.idle();
+  expect(await h.lines()).toEqual([["Scout", "hello from fake claude"], ["Bolt", "hello from fake claude"]]);
+  expect(h.asked(h.claude, "draw the avatar")).toBe(1);
+}, 60_000);
+
+it("starts a free bot for a read-only teammate while the owner's job runs, still read-only", async () => {
+  const h = await beside({ happyFirst: true });
+  h.fail(false);
+  const mina = await h.addPerson("Mina", false);
+  await h.post("@Scout hold:video cut the long video");
+  await h.held("video");
+  const sent = await h.teammateSend(mina.id, "@Bolt hold:config inspect the config");
+  assert(sent.ask);
+  const { argv } = await h.held("config");
+  expect(argv[argv.indexOf("--disallowedTools") + 1]).toMatch(/Bash.*Edit.*Write/);
+  h.open("config");
+  expect((await h.waitAskSettled(sent.ask.id)).state).toBe("done");
+  expect((await h.currentGroup()).working).toBe(true);
+  expect(await h.lines()).toEqual([["Bolt", "hello from fake claude"]]);
+  h.open("video");
+  await h.idle();
+  expect(await h.lines()).toHaveLength(2);
+}, 60_000);
+
+it.each([["the owner's", "a teammate's"], ["a teammate's", "the owner's"]])("keeps %s turn who asked for it when it moves to the next sign-in beside %s", async (moved) => {
+  const h = await beside({ alternatives: 1, spent: true, happyFirst: true });
+  const next = join(h.home, "next");
+  mkdirSync(next);
+  const path = join(h.profiles[0]!.home, "fixture.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(read(path)), FAKE_CLAUDE_HOLD_DIR: next }));
+  const mina = await h.addPerson("Mina", true);
+  const says = (owner: boolean, text: string) => owner ? h.post(text) : h.teammateSend(mina.id, text);
+  /** What a held turn hears when it hands another bot work. */
+  const hands = async (argv: string[], toBotId: string) => {
+    const token = JSON.parse(read(argv[argv.indexOf("--mcp-config") + 1]!)).mcpServers.agents.env.OMB_COMMS_TOKEN;
+    return h.api("internal/delegate-bot", "POST", { toBotId, message: "count the files" }, { authorization: "Bearer " + token }).then(() => "sent", (error: Error) => error.message);
+  };
+  const refused = expect.stringContaining("Only the owner can ask you to message other bots.");
+  const owners = moved === "the owner's";
+
+  h.fail(true);
+  await says(owners, "@Scout hold:video cut the long video");
+  await h.held("video");
+  h.fail(false);
+  await says(!owners, "@Bolt hold:avatar draw the avatar");
+  const bolt = await h.held("avatar");
+  h.open("video");
+  // the moved turn also reads the other bot's line, so it can wait under either name
+  const waits = await until(async () => { const file = readdirSync(next).find((name) => name.endsWith(".argv")); assert(file); return join(next, file); });
+  const scout = z.object({ argv: z.array(z.string()) }).parse(JSON.parse(read(waits)));
+
+  expect(await hands(scout.argv, h.bolt.id)).toEqual(owners ? "sent" : refused);
+  expect(await hands(bolt.argv, h.bot.id)).toEqual(owners ? refused : "sent");
+  writeFileSync(waits.slice(0, -".argv".length), "");
+  h.open("avatar");
+  await h.idle();
 }, 60_000);

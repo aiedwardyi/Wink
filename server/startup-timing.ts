@@ -78,16 +78,24 @@ export function createStartupTiming(options: {
       tasks.set(name, task);
       void task.catch(() => console.error(`startup task failed: ${name}`));
     },
+    /** Work already running that the server did not wait for before it answered. */
+    background(name: string, work: Promise<unknown>): void { tasks.set(name, track(name, () => work)); },
     /** Every after-paint job has finished; never resolves when startup closed first. */
     settled(): Promise<void> { return settled; },
     waitFor(name: string): Promise<unknown> {
       return tasks.get(name)?.then(() => {}, () => {}) ?? Promise.resolve();
     },
     beforeRequest(method: string, path: string): Promise<unknown> | undefined {
+      const waits = (...names: string[]) => {
+        const held = names.flatMap((name) => tasks.get(name) ?? []);
+        return held.length ? Promise.allSettled(held) : undefined;
+      };
+      // Pickers show the engines' live model lists.
+      if (method === "GET" && ["/api/instances", "/api/accounts"].includes(path)) return waits("models");
       if (["GET", "HEAD", "OPTIONS"].includes(method) || ["/api/diag/cold-open", "/api/internal/google-account", "/api/internal/terminal-bridge", "/api/attachments"].includes(path)) return;
       // The bot edit route waits on its own, per account for a model switch.
       if (method === "PATCH" && /^\/api\/bots\/[\w-]+$/.test(path)) return;
-      return tasks.get("accounts")?.then(() => {}, () => {});
+      return waits("accounts", "models");
     },
     close(): void {
       closed = true;

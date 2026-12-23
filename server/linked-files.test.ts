@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { linkedFileGrant, ownChat, PC_HOLDER, serveLinkedFile, serveLinkedFolder, type LinkedMessage, type ServeLinkedFileOptions } from "./linked-files.ts";
+import { linkedFileGrant, ownChat, PC_HOLDER, serveLinkedFile, serveLinkedFolder, serveSharedPage, type LinkedMessage, type ServeLinkedFileOptions } from "./linked-files.ts";
+import { siteTail } from "./page-site.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { closeJoinedDb, setMyRoomBotTurn } from "./rooms/joined.ts";
 import {
@@ -620,6 +621,21 @@ describe("linked files", () => {
     }
   });
 
+  it("says which state of a linked file it serves, so an open page knows when its bot changed it", async () => {
+    const { root, server, open } = await linkedSite({ "week.html": "<p>red</p>" });
+    try {
+      const mark = async () => (await open("week.html")).headers.get("x-file-mark");
+      const first = await mark();
+      expect(first).toMatch(/^\d+-10$/);
+      expect(await mark()).toBe(first);
+      writeFileSync(join(root, "week.html"), "<p>tan</p>");
+      utimesSync(join(root, "week.html"), new Date(), new Date(Date.now() + 5000));
+      expect(await mark()).not.toBe(first);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("keeps skin values that are not plain colors, fonts or sizes out of the page kit", async () => {
     const { server, open } = await linkedSite({ "week.html": "<body class='wink'><p>hi</p></body>" });
     try {
@@ -713,10 +729,202 @@ describe("linked files", () => {
     }
   });
 
+  it("ends a page's address when its pane closes", async () => {
+    const { server, open } = await linkedSite({ "index.html": "<p>page</p>", "style.css": "body {}" });
+    try {
+      // the second address is made a moment later, so it is not the same one
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const closed = (await open("index.html")).url;
+      vi.setSystemTime(Date.now() + 1);
+      const other = (await open("index.html")).url;
+      expect(other).not.toBe(closed);
+      expect((await fetch(`${closed}?wink-end=1`)).status).toBe(204);
+      expect([(await fetch(closed)).status, (await fetch(`${closed}style.css`)).status]).toEqual([404, 404]);
+      expect(linkedFileGrant("GET", new URL(closed).pathname, () => true)).toBe(false);
+      expect((await fetch(`${other}style.css`)).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it("opens a tapped link outside, and first ends the page's address when the file does not hold that link", async () => {
+    const { server, open } = await linkedSite({ "index.html": '<a href="https://example.com/a?b=1&amp;c=2">out</a><a href=https://example.com>home</a>' });
+    try {
+      const page = (await open("index.html")).url;
+      const tap = (to: string) => fetch(`${page}?wink-to=${encodeURIComponent(to)}`, { redirect: "manual" });
+      for (const to of ["https://example.com/a?b=1&c=2", "https://example.com/"]) {
+        const res = await tap(to);
+        expect([res.status, res.headers.get("location"), res.headers.get("referrer-policy")]).toEqual([302, to, "no-referrer"]);
+      }
+      expect(await (await tap("javascript:alert(1)")).text()).toContain("out</a>");
+      expect((await fetch(page)).status).toBe(200);
+      expect((await tap(`https://example.com/?${encodeURIComponent(page)}`)).status).toBe(302);
+      expect((await fetch(page)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hands a page's tapped links to Wink only inside a frame, and leaves the file's own bytes elsewhere", async () => {
+    const body = "<!doctype html><p>page</p>";
+    const { server, open } = await linkedSite({ "index.html": body, "next.html": body });
+    const ask = (url: string, dest: string) => new Promise<string>((resolve, reject) => {
+      get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve(text)); }).on("error", reject);
+    });
+    try {
+      const page = (await open("index.html")).url;
+      for (const url of [page, `${page}next.html`]) {
+        expect(await ask(url, "iframe")).toMatch(/^<!doctype html><script>.*winkLink.*<\/script><p>page<\/p>$/);
+        for (const dest of ["empty", "document"]) expect(await ask(url, dest), dest).toBe(body);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("holds a group's shared page the same way: links outside, a frame of Wink's on a phone, and an address that ends", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-page-")));
+    roots.push(dir);
+    const file = { id: "A".repeat(24), name: "plan.html", bytes: 0 };
+    const body = '<!doctype html><a href="https://example.com/">out</a>';
+    writeFileSync(join(dir, "copy"), body);
+    file.bytes = body.length;
+    let holder = "phone-1";
+    const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy"), holder));
+    try {
+      const open = async () => (await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`)).url;
+      const ask = (url: string, dest: string) => new Promise<string>((resolve, reject) => {
+        get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve(text)); }).on("error", reject);
+      });
+      const page = await open();
+      expect(await ask(page, "iframe")).toContain("winkLink");
+      const tab = await ask(page, "document");
+      expect(tab).toContain('<iframe sandbox="allow-scripts" src="/api/rooms/r1/files/');
+      const word = (await fetch(page)).headers.get("x-page-word")!;
+      expect([tab.includes(`<script data-word="${word}">`), (await ask(page, "iframe")).includes(`word="${word}"`)]).toEqual([true, true]);
+      expect((await fetch(`${page}?wink-to=https%3A%2F%2Fexample.com%2F`, { redirect: "manual" })).headers.get("location")).toBe("https://example.com/");
+      expect((await fetch(page)).status).toBe(200);
+      await fetch(`${page}?wink-end=1`);
+      expect((await fetch(page)).status).toBe(404);
+      holder = PC_HOLDER;
+      expect(await ask(await open(), "document")).toBe(body);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("tells only the window around a page the word its links go with, before any script of the page runs", async () => {
+    const plain = "<!doctype html><p>page</p>";
+    const hidden = "<!--><script>first()</script>--><!doctype html><p>page</p>";
+    const { server, open } = await linkedSite({ "index.html": plain, "hidden.html": hidden });
+    const ask = (url: string, dest: string) => new Promise<{ word?: string | string[]; text: string }>((resolve, reject) => {
+      get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve({ word: res.headers["x-page-word"], text })); }).on("error", reject);
+    });
+    try {
+      const [page, again] = [(await open("index.html")).url, (await open("hidden.html")).url];
+      const told = await ask(page, "empty");
+      expect(told.word).toMatch(/^[\w-]{43}$/);
+      expect(told.text).toBe(plain);
+      const inside = await ask(page, "iframe");
+      expect([inside.word, inside.text.split(String(told.word)).length]).toEqual([undefined, 2]);
+      expect((await ask(again, "empty")).word).not.toBe(told.word);
+      expect((await ask(again, "iframe")).text).toMatch(/^<script>"use strict";document\.currentScript\.remove\(\)/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("opens the pages a shared page brought at their own places, and says in words that a link was not shared", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-site-")));
+    roots.push(dir);
+    const main = '<!doctype html><a href="../second page.html">next</a><a href="https://example.com/">out</a>';
+    const body = Buffer.concat([Buffer.from(main), siteTail("docs/index.html", new Map([["second page.html", "<!doctype html><p>second</p>"], ["docs/deep/last.html", "last"]]))]);
+    writeFileSync(join(dir, "copy"), body);
+    const file = { id: "A".repeat(24), name: "index.html", bytes: body.length };
+    const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy")));
+    const ask = (url: string, headers: Record<string, string> = {}) => new Promise<{ status: number; type: string; policy: string; text: string }>((resolve, reject) => {
+      get(url, { headers }, (res) => {
+        let text = "";
+        res.on("data", (part) => { text += part; }).on("end", () => resolve({ status: res.statusCode!, type: res.headers["content-type"]!, policy: String(res.headers["content-security-policy"]), text }));
+      }).on("error", reject);
+    });
+    try {
+      const page = (await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`)).url;
+      expect(page).toMatch(/\/page\/[^/]+\/docs\/index\.html$/);
+      expect((await ask(page)).text).toBe(main);
+      const second = await ask(new URL("../second page.html", page).href, { "sec-fetch-dest": "iframe" });
+      expect([second.status, second.text.endsWith("<p>second</p>"), second.text.includes("winkLink")]).toEqual([200, true, true]);
+      expect(second.policy).toBe((await ask(page)).policy);
+      expect((await ask(new URL("deep/last.html", page).href)).text).toBe("last");
+      const lost = new URL("gone.html", page).href;
+      for (const [language, words] of [["en-US", "wasn't shared"], ["ko-KR,ko;q=0.9", "공유되지 않았거나"]]) {
+        const gone = await ask(lost, { "sec-fetch-dest": "iframe", "accept-language": language! });
+        expect([gone.status, gone.type, gone.text.includes(words!), gone.text.includes('{"error"')]).toEqual([404, "text/html; charset=utf-8", true, false]);
+      }
+      expect((await ask(lost)).text).toBe('{"error":"not found"}');
+      await fetch(`${page}?wink-end=1`);
+      expect((await ask(new URL("deep/last.html", page).href)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads no place outside the page out of a file a person made by hand", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-site-")));
+    roots.push(dir);
+    for (const at of ["../../../../bots", "", "a//b.html", "./a.html"]) {
+      const body = Buffer.concat([Buffer.from("<p>hi</p>"), siteTail(at, new Map([["b.html", "b"]]))]);
+      writeFileSync(join(dir, "copy"), body);
+      const file = { id: "A".repeat(24), name: "index.html", bytes: body.length };
+      const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy")));
+      const page = await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`);
+      expect([at, page.status, new URL(page.url).pathname.split("/page/")[1]!.split("/")[1]]).toEqual([at, 200, "index.html"]);
+      await server.close();
+    }
+  });
+
+  it("opens a file whose link has plain spaces in its path", async () => {
+    const root = temp("linked-spaces-");
+    const file = join(root, "Trip plan (draft) 1.pdf");
+    writeFileSync(file, "plan");
+    for (const target of [file, file.replaceAll("\\", "/"), "Trip plan (draft) 1.pdf"]) {
+      const server = await listen((req, res) => serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home", messages: () => [{ id: "m1", text: `See [the plan](${target}) now` }], writerDeviceId: () => null, rootsFor: () => [root] }));
+      const res = await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(file)}`);
+      expect([target, res.status, await res.text()]).toEqual([target, 200, "plan"]);
+      await server.close();
+    }
+  });
+
+  it("sends the owner's linked drawing as a picture that runs nothing", async () => {
+    const { root, server } = await linkedSite({ "a.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>', "index.html": "" });
+    const own = await listen((req, res) => serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home", messages: () => [{ id: "m1", text: `[a](${join(root, "a.svg")})` }], writerDeviceId: () => null, rootsFor: () => [root] }));
+    try {
+      const res = await fetch(`${own.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "a.svg"))}`);
+      expect([res.status, res.headers.get("content-type"), res.headers.get("access-control-allow-origin")]).toEqual([200, "image/svg+xml", null]);
+      expect(res.headers.get("content-security-policy")).toMatch(/^sandbox; default-src 'none'/);
+    } finally {
+      await own.close();
+      await server.close();
+    }
+  });
+
+  it("keeps sign-in files closed to a page's address", async () => {
+    const { server, open } = await linkedSite({ "index.html": "<p>page</p>", "data.json": "{}", "credentials.json": "{}", "service-account.json": "{}" });
+    try {
+      const page = (await open("index.html")).url;
+      const status = async (name: string) => (await fetch(page + name)).status;
+      expect([await status("data.json"), await status("credentials.json"), await status("service-account.json")]).toEqual([200, 404, 404]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("admits a page's grant at the server's Origin and sign-in gates", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(source.includes('!originAllowedByRemote(origin, REMOTE_HOST) && !(origin === "null" && linkedFileGrant(method, path, (holder) => holder === PC_HOLDER))'), "Origin gate").toBe(true);
-    expect(source.includes("!apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)"), "sign-in gate").toBe(true);
+    expect(source.includes('!originAllowedByRemote(origin, REMOTE_HOST) && !(origin === "null" && linkedFileGrant(method, path, localHolder))'), "Origin gate").toBe(true);
+    expect(source.includes("!apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, relay ? (holder) => holder !== PC_HOLDER : localHolder)"), "sign-in gate").toBe(true);
+    expect(source).toContain("const localHolder = (holder: string) => holder === PC_HOLDER || phoneAccess.paired(holder, true);");
   });
 
   it("refuses an unlinked path, escapes, a file outside the roots, and an unauthenticated request", async () => {

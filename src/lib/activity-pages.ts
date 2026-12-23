@@ -3,8 +3,11 @@ import { needsYou, openRequests } from "./open-question";
 import { request } from "./api-request";
 import { hostJobLines, joinedJobLines, type GroupJobsInput, type JobPage } from "./group-jobs";
 import { fetchOlderPage } from "./message-pages";
+import { mainSpeakerId } from "./group-speakers";
 import { messageMedia } from "./show-media";
-import { isRoomPicture, roomFileUrl, type JoinedEntry } from "./team-rooms";
+import { isRoomImage, sharedFileUrl } from "./chat-media";
+import type { JoinedEntry } from "./team-rooms";
+import { slotStep } from "../../shared/tool-step";
 
 export function hostActivity(threadId: string, messages: readonly Message[], host: string, more = false, roomId?: string, end = messages.length): JobPage {
   const start = Math.max(0, end - MESSAGE_PAGE);
@@ -23,17 +26,18 @@ export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">,
   const open = needsYou(group);
   const questions = [...open.questions, ...(open.request ? openRequests(group.messages) : [])];
   const pending = new Map(questions.flatMap(row => row.from ? [[row.from.botId, row] as const] : []));
-  const { busyBotId, taskState } = group;
-  const turn = !group.replying?.length && busyBotId && group.messages.findLast(row => row.from?.botId === busyBotId && row.turnLineId);
+  const { taskState } = group;
+  const mainId = mainSpeakerId(group);
+  const turn = mainId && group.messages.findLast(row => row.from?.botId === mainId && row.turnLineId);
   const instruction = taskState?.instructionId !== taskState?.settledInstructionId ? taskState?.instructionId : undefined;
-  const askId = turn && !turn.turnEnd && !turn.roomEntryId && !turn.askEnd ? turn.turnLineId : instruction;
+  const askId = group.mainTurn ? group.mainTurn.lineId : turn && !turn.turnEnd && !turn.roomEntryId && !turn.askEnd ? turn.turnLineId : instruction;
   const working = room.working.map(bot => {
     const reply = group.replying?.find(work => work.id === bot.id);
     if (reply) {
       const posted = group.messages.findLast(row => row.roomReplyId && "room-reply-" + row.roomReplyId === reply.slot);
-      return { ...bot, askId: posted?.turnLineId };
+      return { ...bot, askId: posted?.turnLineId ?? reply.lineId, step: slotStep(group.messages, reply.slot, bot.id) };
     }
-    return bot.id === busyBotId ? { ...bot, askId, label } : bot;
+    return bot.id === mainId ? { ...bot, askId, label } : bot;
   });
   // A question without a text answer belongs to its own ask, even if an earlier turn posted a reply.
   for (const [id, row] of pending) {
@@ -63,10 +67,9 @@ export function joinedActivity(base: string, entries: readonly JoinedEntry[], mo
     const cut = rows.findIndex(row => row.seq >= before!);
     return joinedActivity(base, rows, room.hasMore, cut < 0 ? rows.length : cut);
   };
-  const files = (entry: JoinedEntry) => (entry.files ?? []).filter(file => !file.deleted).map(file => {
-    const image = isRoomPicture(file);
-    return { name: file.name, src: roomFileUrl(base, file, image), image, video: file.type.startsWith("video/") };
-  });
+  const files = (entry: JoinedEntry) => [...(entry.files ?? []).filter(file => !file.deleted), ...Object.values(entry.links ?? {})].map(file => ({
+    name: file.name, src: sharedFileUrl(base, file), image: isRoomImage(file), video: file.type.startsWith("video/"),
+  }));
   return { lines: joinedJobLines(page, files), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
 }
 

@@ -135,6 +135,13 @@ describe("inSendOrder", () => {
     expect(ids(stored)).toEqual(["start", "second", "reply", "first"]);
   });
 
+  it("follows the newest row, not another PC's answer that waits while a turn runs here", () => {
+    const root = row("start", 1);
+    const stream = { streaming: { t: "Theirs" }, reasoning: {}, signal: { t: "started" as const }, turn: { t: "0:start" }, replyTurnId: { t: "theirs" }, reveal: { t: { whole: 0, ended: true, peerAt: 1 } } };
+    expect(sendAnchor([root], stream, "t")).toBe("start");
+    expect(sendAnchor([root], { ...stream, signal: {} }, "t")).toBe("stream:theirs:start");
+  });
+
   it("leaves the send in place when typing stops and a different turn replies", () => {
     const root = row("start", 1);
     const stream = { streaming: { t: "Checking" }, reasoning: {}, signal: {}, turn: { t: "0:start" }, replyTurnId: { t: "old" } };

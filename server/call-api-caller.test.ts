@@ -87,7 +87,7 @@ describe("call_api caller", () => {
     const h = harness(true);
     const result = await h.post(tokenOf("bot-a"), { fromBotId: "bot-a", fromThreadId: "chat-a" });
     expect(result.status).toBe(403);
-    expect(result.body.error).toContain("Can make bots work");
+    expect(result.body.error).toContain("your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.");
     expect(h.fetchSpy).not.toHaveBeenCalled();
   });
 

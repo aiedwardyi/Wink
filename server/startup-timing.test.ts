@@ -140,6 +140,38 @@ describe("startup timing", () => {
     log.mockRestore();
   });
 
+  it("holds writes and the pickers, not the chat list, for work the server started without", async () => {
+    let listed!: () => void;
+    const startup = createStartupTiming({ write: () => {} });
+    startup.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    expect(startup.beforeRequest("GET", "/api/bots")).toBeUndefined();
+    const done = vi.fn();
+    const held = [startup.waitFor("models"), ...[["POST", "/api/bots"], ["GET", "/api/instances"], ["GET", "/api/accounts"]].map(([method, path]) => startup.beforeRequest(method!, path!)!)]
+      .map((wait) => wait.then(done));
+    await new Promise(setImmediate);
+    expect(done).not.toHaveBeenCalled();
+    listed();
+    await Promise.all(held);
+    expect(done).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads another PC's changes only once the model lists are in", async () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const start = source.indexOf("async function importProfileChanges()");
+    let listed!: () => void;
+    const startupTiming = createStartupTiming({ write: () => {} });
+    startupTiming.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    const folder = vi.fn(() => null);
+    const pass: Promise<void> = runInNewContext(ts.transpile(`${source.slice(start, source.indexOf("\n}\n", start) + 2)}\nimportProfileChanges();`, { target: ts.ScriptTarget.ES2022 }), {
+      startupTiming, profileSyncSettings: { get folder() { return folder(); } },
+    });
+    await new Promise(setImmediate);
+    expect(folder).not.toHaveBeenCalled();
+    listed();
+    await pass;
+    expect(folder).toHaveBeenCalledOnce();
+  });
+
   it("holds immediate actions while snapshots and the paint signal stay available", async () => {
     let release!: () => void;
     const recovery = new Promise<void>((resolve) => { release = resolve; });
@@ -421,7 +453,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
       currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;

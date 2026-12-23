@@ -174,7 +174,6 @@ const joinedRoomView = (opts: { owner?: boolean; helpers?: Array<{ id: string; b
   },
   online: opts.owner ? ["p-owner", "p-mina"] : ["p-ben", "p-mina"],
   myBots: opts.owner ? [] : [{ id: "tb-own", botId: "scout" }],
-  works: [] as string[],
   ...(opts.helpers ? { helpers: opts.helpers } : {}),
 });
 

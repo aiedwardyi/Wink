@@ -98,7 +98,7 @@ const SKIN_CHROME = Object.freeze({
 const DEFAULT_SKIN = "ledger";
 // Mirrors the first-run system pick in src/lib/skins.ts.
 function systemSkin(dark) {
-  return dark === false ? "precision-arcade-light" : "precision-arcade";
+  return dark === false ? "astra" : "astra-dark";
 }
 
 const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "astra", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow", "sky-palace"]);

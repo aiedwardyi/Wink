@@ -8,8 +8,8 @@ const OPENING_MS = 120_000;
 const RESTARTS = { grok: "Grok", agy: "Gemini" };
 
 /** Keeps a moved pane where it was: same row, same place, same open views. */
-export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn }) {
-  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn });
+export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped }) {
+  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped });
 }
 
 /** Moves a worker at its usage limit to the next sign-in of the same AI, in its own pane. */

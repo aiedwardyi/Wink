@@ -2,11 +2,21 @@
 // after it is a slip, unless the user wrote to that turn and must get a reply.
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
+import { webhookWork } from "./webhook-work.ts";
 
 // Claude names it mcp__agents__no_reply_needed, Codex bare; a shell command quoting it must not match.
 export const QUIET_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/;
 
-const typed = (m: Message) => m.role === "user" && m.kind === "text" && !m.from?.botId;
+const REACT_TOOL = /^(?:(?:mcp[_./:]+)?agents[_./:]+)?react$/;
+
+/** A turn's rows without words that still answered: it chose to stay silent or left a card, or it only reacted and ended `ok`. */
+export const choseSilence = (rows: readonly Message[], ok: boolean): boolean => rows.some((m) =>
+  m.kind === "connector" || m.kind === "secret" || m.card?.askUser ||
+  (m.tool?.ok !== false && (QUIET_TOOL.test(m.tool?.name ?? "") || (ok && REACT_TOOL.test(m.tool?.name ?? "")))));
+
+export const failedRow = (m: Message) => m.kind === "activity" && Boolean(m.tool?.name.startsWith("error:"));
+
+const typed = (m: Message) => m.role === "user" && m.kind === "text" && !webhookWork(m) && !m.from?.botId;
 
 /** Started by, or joined by, a message the user typed. Notes can land between a send and its start, so they are skipped. */
 export function userInTurn(messages: readonly Message[], startedAt: number): boolean {

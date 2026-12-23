@@ -1,5 +1,7 @@
-import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { EASE_STANDARD, MOTION_LARGE_MS, MOTION_MODERATE_MS } from "@/lib/motion";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
+import { startScene } from "@/scenes/scene-host";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -17,19 +19,135 @@ const STROKE_TOP = 5.5;
 const STROKE_BOTTOM = 25;
 const STROKE_COLS = 26;
 const MIN_CELL = 6;
+const FONT = { fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace', fontWeight: 700 };
 const openedTranscripts = new Set<string>();
 
-export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false }: {
+/** Ms until the light that starts at the left reaches a mark. */
+const reach = (row: number, col: number) => Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
+
+// While a bot works the light of the opening comes again every ROUND_MS, for as long as the scenes roll in one turn.
+const ROUND_MS = 2000;
+const ROLL_CAP_MS = 30000;
+// One mark's turn, as prompt-banner-twinkle has it.
+const SWELL = 1.7;
+const FLASH_MS = MOTION_LARGE_MS + MOTION_MODERATE_MS;
+const LIGHT_MS = 1120 + FLASH_MS;
+const single = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => [row, from + offset]);
+const INKS = [
+  { fill: "var(--prompt-chevron)", fillOpacity: 0.6, marks: SOFT_STARS },
+  { fill: "var(--prompt-chevron)", fillOpacity: 1, marks: [...STARS, ...CHEVRON.flatMap(single)] },
+  { fill: "var(--prompt-cursor)", fillOpacity: 1, marks: CURSOR.flatMap(single) },
+];
+// Marks the light reaches together share a strip. A strip is a layer of its own that only fades, so a light costs the page no work per frame.
+const STRIP_MS = 32;
+const STRIPS = Array.from({ length: 1120 / STRIP_MS + 1 }, (_, turn) => ({ delay: turn * STRIP_MS, inks: INKS.map((): number[][] => []) }));
+INKS.forEach(({ marks }, ink) => marks.forEach((mark) => STRIPS[Math.round(reach(mark[0], mark[1]) / STRIP_MS)].inks[ink].push(mark)));
+const LIGHT = STRIPS.filter(({ inks }) => inks.some((marks) => marks.length)).map(({ delay, inks }) => {
+  const marks = inks.flat();
+  const rows = marks.map(([row]) => row);
+  const cols = marks.map(([, col]) => col);
+  const top = Math.min(...rows);
+  // A swollen mark reaches into the cell before its own.
+  const left = Math.min(...cols) - 1;
+  // All strips share one clock: with its own delay each would wake the page when its turn starts and when it ends.
+  const flash = [
+    { opacity: 0 },
+    { opacity: 0, offset: delay / LIGHT_MS, easing: EASE_STANDARD },
+    { opacity: 1, offset: (delay + FLASH_MS * 0.32) / LIGHT_MS, easing: EASE_STANDARD },
+    { opacity: 0, offset: (delay + FLASH_MS) / LIGHT_MS },
+    { opacity: 0 },
+  ];
+  return { delay, flash, inks, marks, top, left, height: Math.max(...rows) + 1 - top, width: Math.max(...cols) + 1 - left };
+});
+
+/** Apart from the light, so that its rounds never draw the marks again. */
+const LightStrips = memo(function LightStrips({ cell }: { cell: number }) {
+  const size = cell * 0.56;
+  // A mark swells around its middle: 0.6em in, 0.36em above the baseline.
+  const glyphs = (marks: number[][], swell: number) => ({
+    fontSize: size * swell,
+    x: marks.flatMap(([, col]) => [-0.6, 0].map((glyph) => col * cell + size * (0.6 + glyph * swell))).join(" "),
+    y: marks.map(([row]) => row * cell + cell * 0.72 + size * 0.36 * (swell - 1)).flatMap((y) => [y, y]).join(" "),
+    children: ">.".repeat(marks.length),
+  });
+  return LIGHT.map(({ delay, inks, marks, top, left, height, width }) => (
+    <svg
+      key={delay}
+      viewBox={`${left * cell} ${top * cell} ${width * cell} ${height * cell}`}
+      className="absolute"
+      style={{ top: `${top / ROWS * 100}%`, left: `${left / COLS * 100}%`, width: `${width / COLS * 100}%`, height: `${height / ROWS * 100}%` }}
+      {...FONT}
+    >
+      <text className="prompt-light-rest" {...glyphs(marks, 1)} />
+      {INKS.map(({ fill, fillOpacity }, ink) => inks[ink].length > 0 && <text key={ink} className="prompt-light-mark" fill={fill} fillOpacity={fillOpacity} {...glyphs(inks[ink], SWELL)} />)}
+    </svg>
+  ));
+});
+
+/** Mounted only while a bot works or its last light is on its way: at rest the art stands alone. */
+const PromptLight = memo(function PromptLight({ cell, working, opening, art, boxRef }: {
+  cell: number;
+  working: boolean;
+  /** The art plays its own first light now, so the next one waits for it. */
+  opening: boolean;
+  art: RefObject<SVGSVGElement | null>;
+  boxRef: RefObject<HTMLDivElement | null>;
+}) {
+  const [passing, setPassing] = useState(false);
+  const next = useRef(0);
+  const shown = working || passing;
+  useLayoutEffect(() => {
+    if (opening) next.current = performance.now() + ROUND_MS;
+  }, [opening]);
+  useLayoutEffect(() => {
+    if (shown && boxRef.current && art.current) boxRef.current.style.cssText = art.current.style.cssText;
+  }, [shown, art, boxRef]);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!working || !box) return;
+    let rounds = ROLL_CAP_MS / ROUND_MS;
+    const host = startScene(box, {
+      pauseOnBlur: true,
+      create: (api) => ({
+        frame() {
+          const now = performance.now();
+          if (now >= next.current) {
+            next.current = now + ROUND_MS;
+            rounds--;
+            const light = LIGHT.map(({ flash }, strip) => box.children[strip].animate(flash, LIGHT_MS));
+            light[0].onfinish = () => setPassing(false);
+            setPassing(true);
+          }
+          return rounds > 0;
+        },
+        idle: () => next.current - performance.now(),
+        event: ({ name }) => {
+          if (name === "busy") api.wake();
+        },
+        dispose: () => undefined,
+      }),
+    });
+    host.emit({ name: "busy" });
+    // Only the next light is called off; the one on its way finishes.
+    return () => host.stop();
+  }, [working, boxRef]);
+  return shown ? <div ref={boxRef} data-prompt-light className="absolute"><LightStrips cell={cell} /></div> : null;
+});
+
+export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false, working = false }: {
   transcriptKey: string;
   cell: number;
   intro: HTMLDivElement | null;
   backdrop?: boolean;
+  /** A bot of this chat works and the chat is on screen. */
+  working?: boolean;
 }) {
   const [openedWithMessages] = useState(backdrop);
   const [firstOpen] = useState(() => !openedTranscripts.has(transcriptKey));
   const light = LIGHT_SKIN_IDS.has(useSkin());
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const lightRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     openedTranscripts.add(transcriptKey);
   }, [transcriptKey]);
@@ -54,10 +172,13 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
       // Keep the original center until the chevron or cursor needs more room.
       const centered = box.height / 2 - FOCUS[1] * pitch - top;
       const y = Math.min(height - STROKE_BOTTOM * pitch, Math.max(-STROKE_TOP * pitch, centered));
-      svg.style.top = `${y}px`;
-      svg.style.left = `calc(50% - ${FOCUS[0] * pitch}px)`;
-      svg.style.width = `${COLS * pitch}px`;
-      svg.style.height = `${ROWS * pitch}px`;
+      for (const box of [svg, lightRef.current]) {
+        if (!box) continue;
+        box.style.top = `${y}px`;
+        box.style.left = `calc(50% - ${FOCUS[0] * pitch}px)`;
+        box.style.width = `${COLS * pitch}px`;
+        box.style.height = `${ROWS * pitch}px`;
+      }
     };
     if (typeof ResizeObserver === "undefined") {
       fit();
@@ -82,12 +203,9 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
   const run = (row: number, from: number, to: number) => (
     <text key={`${row}:${from}`} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
   );
-  const mark = (row: number, col: number) => {
-    const delay = Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
-    return (
-      <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${delay}ms` }}>{">."}</text>
-    );
-  };
+  const mark = (row: number, col: number) => (
+    <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${reach(row, col)}ms` }}>{">."}</text>
+  );
   const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
   const tile = (color: string) => `url(#${id}-${color}-tile)`;
   const cells = (ranges: number[][]) => ranges.map(([row, from, to = from]) =>
@@ -103,8 +221,7 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
         height={h}
         viewBox={`0 0 ${w} ${h}`}
         className="absolute"
-        fontFamily='"JetBrains Mono", "Cascadia Mono", Consolas, monospace'
-        fontWeight={700}
+        {...FONT}
         fontSize={size}
       >
         <defs>
@@ -146,6 +263,7 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
           </>
         )}
       </svg>
+      <PromptLight cell={cell} working={working} opening={!openedWithMessages && firstOpen} art={svgRef} boxRef={lightRef} />
     </div>
   );
 });

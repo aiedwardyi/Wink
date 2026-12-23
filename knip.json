@@ -25,6 +25,7 @@
     "server/testing/clock-hook.ts",
     "server/testing/cold-turn-hook.ts",
     "server/testing/engine-update-hook.ts",
+    "server/testing/first-install-hook.ts",
     "server/testing/fake-acp-cli.ts",
     "server/testing/fake-agy-cli.ts",
     "server/testing/fake-codex-app-server.ts",

@@ -13,6 +13,7 @@ import { Store, type BotRecord, type Message } from "../../store.ts";
 import { testBootReads } from "../../testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "../../thread-sync-v2-store.ts";
 import type { RawSyncPacket } from "../../thread-sync-v2-engine.ts";
+import { isConflictNotice } from "../../thread-sync.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient } from "../auth.ts";
 import { createLiveSyncFeed } from "../feed.ts";
 import type { LiveCardFrame, LiveSyncDeltaFrame, LiveSyncHelloFrame, LiveSyncPreviewClearFrame } from "../protocol.ts";
@@ -100,6 +101,7 @@ export interface PeerSnapshot {
   leaf: string | null;
   activePath: Array<{ id: string; role: string; kind: string; text?: string; toolOk?: boolean }>;
   allIds: string[];
+  rows: Array<{ id: string; parentId: string | null; text: string | null; notice: boolean }>;
   gzipFiles: string[];
   deltas: RecordedDelta[];
   clears: LiveSyncPreviewClearFrame[];
@@ -169,6 +171,7 @@ const sync = createThreadSyncV2Store({
   imported: () => {},
   maintenance: () => {},
   bootReads: testBootReads(init.dataDir),
+  away: (writerId) => wire?.away(writerId) ?? true,
   onLocalCommit: (commit) => {
     if (!autoBroadcastCommits) return;
     if (wire) wire.localCommit(commit);
@@ -353,6 +356,7 @@ function snapshot(threadId: string): PeerSnapshot {
     leaf: store.activeLeaf(threadId),
     activePath: active,
     allIds,
+    rows: store.messagesFor(threadId).map((row) => ({ id: row.id, parentId: row.parentId ?? null, text: row.text ?? null, notice: isConflictNotice(row) })),
     gzipFiles: [...walkGzip(init.dataDir, "data"), ...walkGzip(init.mirrorDir, "mirror")],
     deltas: [...deltas],
     clears: [...clears],
@@ -471,6 +475,13 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "joins":
         value = relay!.relay.googleEnrollBodies.length;
         break;
+      case "later":
+      case "clock": {
+        const [now, running] = [Date.now, performance.now.bind(performance)];
+        Date.now = () => now() + args.at!;
+        if (method === "later") performance.now = () => running() + args.at!;
+        break;
+      }
       case "recheck":
         wire!.recheck();
         break;

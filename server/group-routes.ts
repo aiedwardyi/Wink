@@ -13,18 +13,20 @@ import { laneKey } from "./room-lane.ts";
 import { steerRoomSend } from "./room-steer.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { finishEnd, stopRoomAsks, type HostedGroup } from "./rooms/asks.ts";
+import { unshareLeft } from "./rooms/bot-sharing.ts";
 import { createRoom, noticeText, roomEntry, roomPeople } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
 import { groupPictureRoom } from "../shared/group-picture.ts";
 import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { groupOthers } from "./group-responders.ts";
-import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
+import { hostRoomFiles, stopBotChain, type HostFiles } from "./rooms/send.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, type SendSequencer } from "./send-idempotency.ts";
 import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { ANSWERED_IN_CHAT, answerPrefix, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
-import { EVERYONE_MENTION } from "../shared/room-routing.ts";
+import { offersChoice, pickedList } from "../shared/chat-options.ts";
+import { EVERYONE_MENTION, type BoxFile } from "../shared/room-routing.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { coldLoad } from "./cold-thread.ts";
 import type { BotRecord, GroupDefaultResponder, GroupRecord, Message, Store } from "./store.ts";
@@ -51,7 +53,7 @@ type GroupRouteDeps = {
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
-  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean, pasted?: Message["pasted"]) => Message;
+  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFiles?: HostFiles, actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean, pasted?: Message["pasted"]) => Message;
   replies?: import("./rooms/question-replies.ts").RoomReplies;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
   botCaller?: (req: IncomingMessage) => boolean;
@@ -61,7 +63,7 @@ type GroupRouteDeps = {
   bumpTurnEpoch: (botId: string) => number;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => void;
-  closeOpenApprovals: (threadId: string, replyId?: string) => void;
+  closeOpenApprovals: (threadId: string, replyId?: string, botId?: string) => void;
   releaseInterruptedBot: (botId: string, threadId: string, lane?: boolean) => void;
   /** Profile sync hears each user edit; `edited` runs before the patch lands. */
   rooms?: {
@@ -72,7 +74,7 @@ type GroupRouteDeps = {
   /** A send waits here while chat sync is fetching this thread's newer rows. */
   syncSettled?: (threadId: string) => Promise<void>;
   nextOwnerOrder?: () => number;
-  onOwnerSteer?: (botId: string, group: GroupRecord, threadId: string, text: string, order: number, messageId: string) => void;
+  onOwnerSteer?: (botId: string, group: GroupRecord, threadId: string, text: string, order: number, messageId: string, slot: string) => void;
   onOwnerGroupSend?: (group: GroupRecord, threadId: string, text: string, order: number, messageId: string, replyTo?: Message, askerId?: string, answersCard?: string, mentionIds?: string[]) => void;
 };
 
@@ -99,19 +101,20 @@ export function groupEdits(
     return checked;
   };
   const save = async (existing: GroupRecord, patch: Partial<GroupRecord>, removeId?: string, allowed?: () => boolean) => {
-    const leaving = existing.busyBotId;
     const members = patch.memberIds;
     if (members) {
-      const runs = replies?.active(existing.threadId) ?? [];
-      if (runs.length) await Promise.all(runs.filter(run => !members.includes(run.bot.id)).map(run => stopMember(existing.threadId, run.bot.id)));
-      else if (leaving && !members.includes(leaving)) await stopMember(existing.threadId, leaving);
+      const leaving = new Set([...(replies?.active(existing.threadId) ?? []).map(run => run.bot.id), ...(existing.busyBotId ? [existing.busyBotId] : [])]);
+      await Promise.all([...leaving].filter(id => !members.includes(id)).map(id => stopMember(existing.threadId, id)));
     }
     // Another device can edit the roster while the interrupt is pending.
     const current = removeId === undefined ? existing : store.group(existing.id);
     if (!current || (allowed && !allowed())) return null;
     if (removeId !== undefined) patch.memberIds = current.memberIds.filter(id => id !== removeId);
     if ("cwd" in patch) repinRoomCwd(store, current, patch.cwd);
-    if (current.hosted && patch.memberIds) setPeopleOnly(current.hosted.roomId, !patch.memberIds.length);
+    if (current.hosted && patch.memberIds) {
+      setPeopleOnly(current.hosted.roomId, !patch.memberIds.length);
+      unshareLeft(current.hosted.roomId, current.memberIds.filter((id) => !patch.memberIds!.includes(id)));
+    }
     rooms?.edited(current, patch);
     const group = store.patchGroup(current.id, patch);
     if (patch.memberIds) replies?.wake();
@@ -165,7 +168,15 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
   /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. */
   const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>) => {
-    const member = deps.replies?.active(threadId).find(run => run.bot.id === botId);
+    // one still preparing has its slot already, and must not be taken for the main chat's bot
+    const beside = deps.replies?.in(threadId) ?? [];
+    const member = beside.findLast(run => run.bot.id === botId);
+    const main = store.groupByThread(threadId)?.busyBotId;
+    if (!member && main && main !== botId && !beside.some(run => run.bot.id === main)) {
+      closeOpenApprovals(threadId, undefined, botId);
+      await ended?.().catch(() => {});
+      return;
+    }
     const slot = member?.slot ?? threadId;
     member?.finish("cancelled");
     const busy = store.bot(botId);
@@ -178,9 +189,9 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       markThreadInterrupted(slot, key, epoch);
       if (!member || store.groupByThread(threadId)?.busyBotId === botId) flushInterruptedTask(threadId, busy.id, "stop");
     }
-    if (member) closeOpenApprovals(threadId, member.id);
+    if (member) closeOpenApprovals(threadId, undefined, botId);
     await instance?.adapter.interruptTurn(slot).catch(() => {});
-    if (!member) closeOpenApprovals(threadId);
+    if (!member) closeOpenApprovals(threadId, undefined, botId);
     if (ended) await ended().catch(() => {});
     if (busy && !member) releaseInterruptedBot(busy.id, threadId, lane);
   };
@@ -512,38 +523,56 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       }
       const sendId = parseSendId(body.sendId);
       const pasted = parsePasted(body.pasted, text);
+      const attached = Array.isArray(body.attached) ? body.attached.filter((file: Partial<BoxFile> | null): file is BoxFile => typeof file?.path === "string" && typeof file.name === "string") : undefined;
       const cardId = typeof body.cardId === "string" && body.cardId ? body.cardId : undefined;
       // Previous clients send only cardId and the (possibly quoted) option text.
       const choice = cardId && shownAnswer({ role: "user", kind: "text", text, answersCard: cardId });
       const answered = body.answered === undefined ? choice : typeof body.answered === "string" ? choiceLabel(body.answered) : undefined;
-      if ((body.cardId !== undefined || body.answered !== undefined) &&
-          (!cardId || answered === undefined || body.replyToId || (text !== answered && choice !== answered))) {
-        return json(res, 400, { error: "send a question card and one of its choices together" });
-      }
-      const replyTo = resolveReplyTarget(threadId, body.replyToId);
+      const quoted = resolveReplyTarget(threadId, body.replyToId);
       const stops = roomStops.get(group.id);
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to
       const cap = acted === undefined ? undefined : serverClockCap();
-      // the card, the clock, the sendId match and the room's turn read the chat: an unloaded one loads off the server thread rather than be read here
+      // the choice, the card, the clock, the sendId match and the room's turn read the chat: an unloaded one loads off the server thread rather than be read here
       if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      const sent = store.messagesFor(threadId);
+      const own = sendId ? sent.findIndex((row) => row.sendId === sendId) : -1;
+      const tap = body.cardId === undefined && answered === text;
+      // a numbered choice goes to the bot that offered it, also when a tapped one's words hold a tag
+      const before = own < 0 ? sent : sent.slice(0, own);
+      const typed = cardId || tap ? undefined : pickedList(before, text, Array.isArray(body.mentionIds) && body.mentionIds.length > 0, quoted);
+      // the app names the list it shows, so of two with this choice the sender may never have seen the newer one
+      const unsure = typed && !quoted && body.sentAfterId !== undefined && pickedList(before.slice(0, before.indexOf(typed)), text, false);
+      const offered = tap ? (quoted?.role === "bot" && offersChoice(quoted.text, text) ? quoted : undefined) : unsure ? undefined : typed;
+      const tapped = tap && offered;
+      if (!tapped && (body.cardId !== undefined || body.answered !== undefined) &&
+          (!cardId || answered === undefined || body.replyToId || (text !== answered && choice !== answered))) {
+        return json(res, 400, { error: "send a question card and one of its choices together" });
+      }
+      const offererId = offered?.from?.botId;
+      const offerer = offererId && group.memberIds.includes(offererId) ? store.bot(offererId) : undefined;
+      // one whose bot has left is a plain line again
+      const pick = offered && (offered.author?.owner || (offerer && !offerer.hidden)) ? offered : undefined;
+      // a tap shows no quote; a teammate's bot is found by it
+      const replyTo = pick && !offerer ? pick : tapped ? undefined : quoted;
+      const answers = cardId ?? pick?.id;
       // capped by the client's own rule, so a row stamped ahead of this clock cannot reorder the line on reload
       const actedAt = acted === undefined ? undefined : Math.min(acted, serverSendClock(store.messagesFor(threadId), cap));
       const waited = body.waited === true || undefined;
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
-      const mentionIds = !cardId && Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
+      const mentionIds = !answers && Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string =>
         typeof id === "string" && (id === EVERYONE_MENTION.id || group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : undefined;
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
       const receipt = await sendSequencer.run(
         sendId ? `group:${group.id}:${threadId}:${sendId}` : undefined,
-        JSON.stringify([text, replyTo?.id, cardId, answered]),
+        JSON.stringify([text, replyTo?.id, answers, answered]),
         () => cardAnswers.answer(threadId, cardId, answered, async (remote) => {
           if (sendId) {
             const accepted = acceptedSendMatch(store.messagesFor(threadId), sendId, text, replyTo?.id);
-            if (accepted.kind === "conflict" || (accepted.kind === "match" && accepted.message.answersCard !== cardId)) {
+            if (accepted.kind === "conflict" || (accepted.kind === "match" && accepted.message.answersCard !== answers)) {
               throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
             }
             if (accepted.kind === "match") {
@@ -552,7 +581,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           }
           await deps.syncSettled?.(threadId);
           const human = !deps.botCaller?.(req);
-          const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !cardId && human) : [];
+          const roomFiles = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !answers && human, attached) : undefined;
           const activeGroup = () => {
             const current = store.group(group.id);
             if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
@@ -562,7 +591,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             return current;
           };
           const choiceAsker = (current: GroupRecord) => {
-            if (!cardId) return undefined;
+            if (!cardId) return pick && offerer?.id;
             const rows = store.messagesFor(threadId);
             const asked = rows.find((message) => message.id === cardId);
             if (!asked || !isAskUserCard(asked)) throw Object.assign(new Error("no such question card"), { status: 404 });
@@ -583,26 +612,27 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           const askerId = choiceAsker(current);
           if (typeof askerId === "object") return askerId;
           if (cardId && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
-          const canSteer = Boolean(!deps.replies?.in(threadId).length && current.busyBotId && (!askerId || askerId === current.busyBotId));
+          const canSteer = Boolean(current.busyBotId) && !(pick && !offerer);
+          let taker: { botId: string; slot: string } | undefined;
           const ownerOrder = human ? deps.nextOwnerOrder?.() : undefined;
           const steered = canSteer
-            ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId, pasted)
+            ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName, replies: deps.replies, taken: (botId, slot) => { taker = { botId, slot }; } }, current, text, replyTo, sendId, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId, pasted)
             : null;
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
-          if (steered && ownerOrder !== undefined && current.busyBotId) {
-            deps.onOwnerSteer?.(current.busyBotId, current, threadId, text, ownerOrder, steered.id);
+          if (steered && ownerOrder !== undefined && taker) {
+            deps.onOwnerSteer?.(taker.botId, current, threadId, text, ownerOrder, steered.id, taker.slot);
           }
           let message = steered;
           if (!message) {
             const ready = canSteer ? activeGroup() : current;
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.
-            const asker = (canSteer ? choiceAsker(ready) : askerId) ?? scanQuestion(store.messagesFor(threadId))?.from?.botId;
+            const asker = (canSteer ? choiceAsker(ready) : askerId) ?? (pick ? undefined : scanQuestion(store.messagesFor(threadId))?.from?.botId);
             if (typeof asker === "object") return asker;
             const marks: [boolean?, Message["pasted"]?] = pasted ? [human, pasted] : human ? [] : [false];
-            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...marks);
+            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...marks);
             if (human && ownerOrder !== undefined) {
-              deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message.id, replyTo, asker, cardId, mentionIds);
+              deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message.id, replyTo, asker, answers, mentionIds);
             }
           }
           // Only a recorded reply settles the card. Older peers and bounded reads need the choice on the card itself.
@@ -648,18 +678,17 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         broadcast({ kind: "group", group: publicGroupState(group) });
       }
       const stopping = group.hosted ? stopRoomAsks(group.hosted.roomId) : [];
-      const busy = group.busyBotId ? store.bot(group.busyBotId) : undefined;
-      const ended = stopping.length ? () => Promise.all(stopping.map((askId) => finishEnd(askId))) : undefined;
       const active = deps.replies?.active(group.threadId) ?? [];
+      const busy = group.busyBotId && !active.some(run => run.bot.id === group.busyBotId) ? store.bot(group.busyBotId) : undefined;
+      const ended = stopping.length ? () => Promise.all(stopping.map((askId) => finishEnd(askId))) : undefined;
       deps.replies?.wake();
-      if (active.length) {
-        await Promise.all(active.map(run => stopMember(group.threadId, run.bot.id)));
+      const beside = Promise.all(active.map(run => stopMember(group.threadId, run.bot.id)));
+      if (busy) await stopMember(group.threadId, busy.id, async () => { await beside; await ended?.(); });
+      else if (active.length) {
+        await beside;
         await ended?.();
-      } else if (busy) await stopMember(group.threadId, busy.id, ended);
-      else {
-        closeOpenApprovals(group.threadId);
-        void ended?.();
-      }
+      } else void ended?.();
+      closeOpenApprovals(group.threadId);
       return json(res, 200, { ok: true });
     },
     stopMember,

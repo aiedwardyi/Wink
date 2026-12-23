@@ -18,6 +18,8 @@ export interface PeerPreviewDelta {
   offset: number;
   text: string;
   replace?: boolean;
+  /** When this PC first had text of this answer, by its own clock. */
+  at?: number;
 }
 
 export interface PeerPreviewClear {
@@ -36,6 +38,8 @@ export interface PeerPreview {
   text: string;
   /** Exclusive end offset of the text accumulated so far. */
   nextOffset: number;
+  /** When the text began; Infinity when the frame did not say, which draws it last. */
+  at: number;
   /** Message id this preview renders after; advances across tool rows without flickering. */
   anchorId: string | null;
   /** Latest known active leaf on the same branch as `anchorId`. */
@@ -118,6 +122,7 @@ export function applyPeerPreviewDelta(
       itemId: delta.itemId,
       text: delta.text,
       nextOffset: end,
+      at: delta.at ?? Infinity,
       anchorId,
       branchLeafId: anchorId,
     };
@@ -204,7 +209,8 @@ export function reconcilePeerPreviewRow(
 
   const reset = streamResetFor(row);
   const afterTurn = streamAnchor(row.sentAfterId)?.turn;
-  const carries = row.kind === "activity"
+  // tool rows, helpers' notes, launches: a bot row with no answer text never ends the typing
+  const carries = (row.role === "bot" && row.kind !== "text")
     || row.quick?.state === "answer"
     || (row.role === "user" && (row.steered === true || row.quick?.state === "asked"));
   const clearsOnUser = row.role === "user" && row.steered !== true && row.quick?.state !== "asked";

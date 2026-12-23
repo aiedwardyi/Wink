@@ -1435,7 +1435,7 @@ describe("user messages during a delegated turn", () => {
     expect(body.indexOf("const rerunIfIdle")).toBeLessThan(body.indexOf("if (room) {"));
     expect(body).toMatch(/if \(room\) \{\r?\n(\s*\/\/.*\r?\n)?\s*void enqueueDrainedRoomTurn\(botId, threadId, room\)\.then\(rerunIfIdle\);/);
     const enqueue = index.slice(index.indexOf("function enqueueDrainedRoomTurn("));
-    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/return groupQueues\.get\(room\.groupId\) \?\? Promise\.resolve\(\);\r?$/);
+    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/ {2}return run;\r?$/);
   });
 
   it("fails a dispatched handoff whose target has no thread to watch", async () => {

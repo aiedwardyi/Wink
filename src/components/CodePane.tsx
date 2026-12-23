@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { sameName } from "../../shared/folders-pane";
 import type { MapFile, MapRepo, MapSnapshot, MapWorker } from "../../shared/map-pane";
 import type { MapFlow } from "../../shared/map-flow";
 import { agoText } from "@/lib/ago";
@@ -14,6 +15,7 @@ import { chipEffortLabel } from "@/lib/model-chip";
 import { fileOpen, openFile } from "@/lib/open-file";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
+import { PrPage, PrSwitch, usePrs, type CodePage } from "./CodePrs";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { Segmented } from "./Segmented";
 import { WORKER_STATUS, useSharedWorkers, type ShownRun } from "./WorkerRows";
@@ -59,7 +61,7 @@ function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: Read
     if (query && out.length === at + 1) out.pop();
     else if (!shown) out.length = at + 1;
   }
-  for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
+  for (const path of dir.files) if (!query || sameName(path).includes(query)) out.push({ path, depth });
   return out;
 }
 
@@ -74,37 +76,37 @@ async function readsAsText(src: string) {
   } catch { return false; }
 }
 
-function useSnapshot(base: string, active: boolean) {
+function useSnapshot(url: string, active: boolean) {
   const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
-  const [live, setLive] = useState(false);
+  const [live, setLive] = useState<string | null>(null);
   const [link, setLink] = useState(0);
   useEffect(() => {
     if (!active) return;
     let stream: EventSource;
     let reopen: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
-      stream = new EventSource(`${base}/live`);
+      stream = new EventSource(url);
       stream.onmessage = event => {
         try {
           const data: MapSnapshot = JSON.parse(event.data);
           setSnapshot(data);
           setFailed(Boolean(data.error));
-          setLive(true);
+          setLive(url);
         } catch { setFailed(true); }
       };
       stream.onerror = () => {
         setFailed(true);
-        setLive(false);
+        setLive(null);
         // A refused stream stays closed: only a dropped one reconnects by itself.
         if (stream.readyState === 2) reopen = setTimeout(connect, RECONNECT);
       };
     };
     connect();
-    return () => { clearTimeout(reopen); stream.close(); setLive(false); };
-  }, [base, active, link]);
+    return () => { clearTimeout(reopen); stream.close(); setLive(null); };
+  }, [url, active, link]);
   // The server knows a helper only while a stream is open: reads wait for its first snapshot.
-  return { snapshot, failed, live, retry: () => setLink(link + 1) };
+  return { snapshot, failed, live: live === url, retry: () => setLink(link + 1) };
 }
 
 function useFlow(base: string, worker: string, active: boolean) {
@@ -139,16 +141,20 @@ function useRead<T>(url: string | null, active: boolean, revision?: string) {
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
-export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
+export function CodePane({ botId, threadId, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean; viewSlot?: HTMLElement | null }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const base = `/api/bots/${encodeURIComponent(botId)}/map`;
-  const { snapshot, failed, live, retry } = useSnapshot(base, active);
+  const { snapshot, failed, live, retry } = useSnapshot(`${base}/live${threadId ? `?${new URLSearchParams({ thread: threadId })}` : ""}`, active);
   const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
   const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
   if (helper && helper.id !== picked) setPicked(helper.id);
+  const [page, setPage] = useState<CodePage | null>(null);
+  const { prs, retry: retryPrs } = usePrs(base, threadId, helper?.id ?? "", reading, page === "prs");
+  // It opens on the list when no helper works, and stays where it opened.
+  if (!page && prs?.total && snapshot && !failed && !helper) setPage("prs");
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
   const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
   const [view, setView] = useState<View>("changed");
@@ -191,7 +197,12 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     };
   });
 
-  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
+  const listing = Boolean(prs) && page === "prs";
+  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>
+    {prs && <PrSwitch total={prs.total} page={page ?? "changes"} onPage={setPage} slot={phone ? null : viewSlot} />}
+    {prs && listing && <PrPage prs={prs} chat={{ botId, threadId, botName, phone }} onRetry={retryPrs} />}
+    {(helper || !listing) && <div className="code-changes" data-kept={listing || undefined}>{body}</div>}
+  </section>;
   if (!helper) {
     return frame(
       <p className="code-empty">
@@ -257,7 +268,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading} root={stream} onOpen={path => tap(path, sha)} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading && !listing} root={stream} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
@@ -265,7 +276,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading && !listing} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {phone && note && <p className="code-empty">{note}</p>}
@@ -326,7 +337,7 @@ function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: st
   const { got, retry } = useRead<MapRepo>(url, active, repoRevision);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const query = filter.trim().toLowerCase();
+  const query = sameName(filter.trim());
   const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
   if (shut.query !== query) setShut({ query, paths: new Set() });
   const listed = got?.data?.paths;

@@ -205,6 +205,20 @@ describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) =>
     expect(next.child.writes.at(-1)).toBe("go on\r");
   });
 
+  it("a person typed in stays theirs on the next sign-in, one nobody typed in is finished with its report", async () => {
+    const f = await fixture(engine);
+    const theirs = await f.open("THEIRS");
+    const twin = await f.open("TWIN");
+    await f.host.inputBot("bot", { sessionId: theirs.sessionId, generation: theirs.generation, data: "Try this too\r" });
+    await f.limit(theirs, twin);
+    await f.starts(4);
+    for (const pane of [theirs, twin]) {
+      await f.show(pane, "● All done\r\n\r\n❯ \r\n");
+      f.host.attendBot("bot", pane.sessionId, "report", "DONE All good");
+    }
+    expect(f.listed().filter((row) => row.finished).map((row) => row.label)).toEqual(["TWIN"]);
+  });
+
   it("starts again on its card when the conversation may not open on the other sign-in", async () => {
     const f = await fixture(engine);
     const pane = await f.open("ONE");

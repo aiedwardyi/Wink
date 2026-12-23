@@ -774,7 +774,7 @@ function routineRunText(card: RoutineRunCardData): string | null {
   const at = card.scheduledFor === undefined ? null : new Date(card.scheduledFor);
   const when = at ? ` ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}` : "";
   const line = `${card.routineName} ${card.status === "missed" ? "missed" : "fired"}${when}${card.instruction ? `: ${card.instruction}` : ""}`;
-  const result = card.runOn === "cloud" && card.status === "completed" && card.summary
+  const result = card.runOn === "cloud" && card.status === "completed" && card.summary && !card.outside
     ? ` [result: ${replyExcerpt(redactSecretsInText(card.summary), CARD_TEXT_CHARS)}]`
     : "";
   const failed = card.status === "failed"
@@ -833,6 +833,7 @@ export function replayUnits(
   const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
   const rows = messages.slice(from);
   const duplicates = duplicateReplies(rows, excludeIds);
+  const ownerPosts = new Set(rows.flatMap((row) => row.roomEcho?.post ?? []));
   const units = rows.flatMap((message, index): ReplayUnit[] => {
     const pathIndex = from + index;
     if (pathIndex < offset && !pending.has(message.id)) return [];
@@ -857,6 +858,7 @@ export function replayUnits(
         label: message.role === "user" ? (includeSpeakers ? "User " : "User: ") : includeSpeakers ? "" : "Assistant: ",
       };
       if (message.role === "user") unit.turn = true;
+      if (ownerPosts.has(message.id)) unit.ownerPost = message.id;
       if (message.role === "bot" && message.engine) {
         unit.engine = message.engine;
         if (includeSpeakers && message.from) unit.speaker = { botId: message.from.botId, name: message.from.name };
@@ -944,11 +946,12 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
   return folded;
 }
 
-function replayMessage({ role, text, engine, speaker, day }: ReplayUnit): ReplayMessage {
+function replayMessage({ role, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
   if (engine) message.engine = engine;
   if (speaker) message.speaker = speaker;
   if (day) message.day = day;
+  if (ownerPost) message.ownerPost = ownerPost;
   return message;
 }
 

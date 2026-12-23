@@ -11,6 +11,7 @@ import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers, createReplayPacer, keptNoteText } from "./worker-host-adopt.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { sweepWorkerHostRuntime } from "./worker-host-runtime.mjs";
+import { WORKER_HOST_PROTOCOL } from "./worker-host-protocol.mjs";
 import { hostLockReleased } from "./worker-host.test.fixture.mjs";
 import { recoverWorkers } from "./worker-resume.mjs";
 
@@ -290,6 +291,101 @@ async function finishedPane(t, wrongFirst) {
 }
 
 test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, (t) => finishedPane(t));
+
+// Each takes the finished helper's host away in its own way before the app starts again.
+const ENDS = {
+  "its host died with the shell still open": { command: SHORT, after: (before) => process.kill(before.host) },
+  "an older host took the slot over": { command: GONE, taken: (slot) => fs.writeFileSync(path.join(slot, "panes.json"), JSON.stringify({ host: 1, nonce: "older", panes: [] })) },
+  "another app of the same slot looked first": { command: GONE, taken: (slot, second) => adoptWorkers({ client: second.client, runs: createPaneRuns(path.join(path.dirname(slot), "other-runs.json")), host: second.host }) },
+  "the app crashed once the next host was up": { command: GONE, taken: (slot, second) => second.client.prewarm() },
+};
+for (const [name, { command, after = () => {}, taken = () => {} }] of Object.entries(ENDS)) {
+  test(`a finished helper is not started again when ${name}`, { ...windows, timeout: 120_000 }, async (t) => {
+    const before = await left(t, { command, typed: null });
+    const [pane] = before.panes;
+    const slot = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`);
+    if (command === SHORT) {
+      const look = createWorkerHostClient({ root: path.join(before.root, "data"), ptyModule: () => require.resolve("node-pty"), adopt: true });
+      await until(async () => await look.prewarm() && (await look.panes())[0]?.mark?.kind === "D");
+      look.close();
+    }
+    after(before);
+    await until(() => !alive(before.host) && hostLockReleased(before.root));
+    // Only a run that can be resumed would start its job again.
+    const [run] = record(before.root);
+    fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify([{ ...run, session: { engine: "codex", nativeId: run.id, source: "startup", lifecycle: "running", template: { executable: "codex", args: [] } } }]));
+    const second = app(before.root, runtimeRoot);
+    const resume = t.mock.method(second.host, "openForBot", async () => ({}));
+    try {
+      await taken(slot, second);
+      await second.adopt({ wait: async () => { throw new Error("adoption retried"); } });
+      assert.deepEqual([resume.mock.callCount(), second.notes.map((note) => note.text), record(before.root)], [0, [
+        `FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${pane.sessionId.slice(0, 8)}] ${command === GONE ? "exit 3" : "command ended"}, no report: its pane closed with the worker host.`,
+      ], []]);
+      assert.equal(fs.existsSync(path.join(slot, "ended", pane.sessionId)), false);
+    } finally {
+      await second.client.prewarm();
+      await second.host.dispose();
+      second.client.close();
+    }
+  });
+}
+
+test("a finished helper is neither started again nor called over while Windows holds its end, and is told once it can be read", { ...windows, timeout: 120_000 }, async (t) => {
+  const before = await left(t, { command: GONE, typed: null });
+  const [pane] = before.panes;
+  await until(() => !alive(before.host) && hostLockReleased(before.root));
+  const [run] = record(before.root);
+  fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify([{ ...run, session: { engine: "codex", nativeId: run.id, source: "startup", lifecycle: "running", template: { executable: "codex", args: [] } } }]));
+  const folder = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`, "ended");
+  const locks = [folder, path.join(folder, pane.sessionId)].map((file) => fs.openSync(file, fs.constants.O_RDONLY | 0x10000000));
+  const release = () => { for (const lock of locks.splice(0)) fs.closeSync(lock); };
+  const second = app(before.root, runtimeRoot);
+  const resume = t.mock.method(second.host, "openForBot", async () => ({}));
+  const waits = [];
+  try {
+    await second.adopt({ wait: async () => {
+      waits.push([resume.mock.callCount(), second.notes.length, record(before.root).map((run) => run.id)]);
+      release();
+    } });
+    assert.deepEqual(waits, [[0, 0, [pane.sessionId]]]);
+    assert.deepEqual([resume.mock.callCount(), second.notes.map((note) => note.text), record(before.root)], [0, [
+      `FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${pane.sessionId.slice(0, 8)}] exit 3, no report: its pane closed with the worker host.`,
+    ], []]);
+  } finally {
+    release();
+    await second.client.prewarm();
+    await second.host.dispose();
+    second.client.close();
+  }
+});
+
+test("a helper whose end cannot be read waits alone: once known it is offered again, and one its bot closed meanwhile is not told", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
+  try {
+    const file = path.join(root, "pane-runs.json");
+    const [cut, held, closed] = [1, 2, 3].map((n) => `${n}1111111-aaaa-4bbb-8ccc-00000000000${n}`);
+    fs.writeFileSync(file, JSON.stringify([cut, held, closed].map((id) => ({ id, botId: "bot-1", teacher: "bot-1", label: "RUN", cwd: root, spawnedAt: 1, state: "running", kept: true }))));
+    const runs = createPaneRuns(file);
+    const answers = [
+      new Map([[held, "unknown"], [closed, "unknown"]]),
+      new Map([[held, "unknown"], [closed, "unknown"]]),
+      new Map([[closed, 3]]),
+    ];
+    const asked = [];
+    const client = { left: () => "none", ended: (ids) => { asked.push(ids); return answers.shift(); }, clearEnded() {}, prewarm: async () => true, panes: async () => [], state: () => ({}) };
+    const told = [];
+    let waits = 0;
+    await adoptWorkers({ client, runs, host: {}, recover: async (notes) => {
+      told.push([[...notes].map(([, note]) => note.text), [...runs.restarted().values()].flat().map((run) => run.id)]);
+      runs.forget("bot-1");
+    }, wait: async () => { if (++waits === 2) runs.closed(closed); } });
+    assert.deepEqual(told, [[[], [cut]], [[], [held]]]);
+    assert.deepEqual(asked, [[cut, held, closed], [held, closed], [held, closed]]);
+  } finally {
+    await remove(root);
+  }
+});
 
 for (const first of ["unknown", "kept"]) {
   test(`the finished pane check catches a wrong first "${first}" with no reachable host`, { ...windows, timeout: 120_000 }, async (t) => {

@@ -7,6 +7,8 @@ import type { MigrationCrash, MigrationProgress } from "./thread-sync-v2-migrati
 
 export const THREAD_SYNC_V2_HEAD_BYTES = 512 * 1024;
 export const DRIVE_HEAD_COPY = /^head\.drive-([a-f0-9]{32})\.json$/;
+/** Another writer's updates, handed on in this PC's own folder: that writer, first and last update. */
+export const SYNC_RELAY_FILE = /^from-([A-Za-z0-9][A-Za-z0-9._-]{0,95})-([1-9]\d*)-([1-9]\d*)\.json\.gz$/;
 export type SyncSeen = Record<string, number>;
 export type SyncKind = "row" | "metadata" | "head" | "delete";
 export type SealCrash = "before-publish" | "after-publish" | "after-journal" | "after-trim";
@@ -62,6 +64,12 @@ export interface SyncOptions {
   staged?: boolean;
 }
 
+export interface SyncGap {
+  writer: string;
+  first: number;
+  last: number;
+}
+
 export interface SyncApplyResult {
   applied: number;
   rowsTouched: number;
@@ -70,6 +78,10 @@ export interface SyncApplyResult {
   quarantined: number;
   rejected: number;
   heads?: Array<{ path: string; hash: string; writer: string; lastSeq: number; seen: SyncSeen; older?: boolean; refused?: boolean }>;
+  /** The updates of each writer the folder holds, as first and last pairs; only a pull sets it. */
+  held?: Record<string, Array<[number, number]>>;
+  /** The updates of each other writer those build on, whether the folder holds them or not. */
+  named?: SyncSeen;
 }
 
 export interface SyncFlushResult {
@@ -104,6 +116,8 @@ export interface SyncChange {
 export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
 
 /** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
+export interface SyncUnseen { ends: string[]; bare: boolean }
+
 export interface SyncSplit {
   first: Message;
   tip: string;
@@ -113,6 +127,8 @@ export interface SyncSplit {
   lateReason?: string;
   /** Whether the path this PC will show already has a conflict notice. */
   noticed: boolean;
+  /** Only for a branch from the old format, which no head leads to: where the chat goes on if it can't join. */
+  end?: string;
 }
 
 export interface SyncMergeRow {
@@ -136,6 +152,7 @@ export type SyncRequest =
   | { method: "recover"; args: [SyncScope, SyncRecovery[], ("before-commit" | "after-commit")?] }
   | { method: "flush"; args: [SyncScope, SealCrash?, number?] }
   | { method: "pull" | "state"; args: [SyncScope] }
+  | { method: "relay"; args: [SyncScope, SyncGap[]] }
   | { method: "scan"; args: [string, number, number] }
   | { method: "variants"; args: [SyncScope, SyncKind, string] }
   | { method: "changes"; args: [SyncScope, number, number] }
@@ -144,12 +161,13 @@ export type SyncRequest =
   | { method: "onPath"; args: [string, string[]] }
   | { method: "notices"; args: [SyncScope, number, number] }
   | { method: "split"; args: [SyncScope, string, string, string | null] }
+  | { method: "unseen"; args: [SyncScope, string | null, Array<{ end: string; fresh: boolean }>] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncMerge | SyncNotices | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncNotices | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -218,6 +236,11 @@ export class ThreadSyncV2 {
     return this.request({ method: "pull", args: [scope] });
   }
 
+  /** Writes other writers' updates the folder lacks into this PC's own folder. */
+  relay(scope: SyncScope, gaps: SyncGap[]): Promise<undefined> {
+    return this.request({ method: "relay", args: [scope, gaps] });
+  }
+
   scan(threadId: string, after = 0, limit = 256): Promise<ThreadRowPage> {
     return this.request({ method: "scan", args: [threadId, after, limit] });
   }
@@ -255,6 +278,11 @@ export class ThreadSyncV2 {
   /** The branch `own` ends once `main` hid it; `leaf` is the head this PC will show. */
   split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined> {
     return this.request({ method: "split", args: [scope, main, own, leaf] });
+  }
+
+  /** Which of the ends taken off the screen still hide a line written on this PC. */
+  unseen(scope: SyncScope, leaf: string | null, ends: Array<{ end: string; fresh: boolean }>): Promise<SyncUnseen> {
+    return this.request({ method: "unseen", args: [scope, leaf, ends] });
   }
 
   /** Time-ordered merge for concurrent multi-PC bot/routine branches under `main` and `others`. */

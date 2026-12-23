@@ -6,7 +6,7 @@ import { saveJoinedRoomPin } from "@/lib/sidebar-order";
 import { useSidebarRooms } from "./SidebarRooms";
 
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { groups: [] }, dispatch: vi.fn() }) }));
-vi.mock("@/lib/i18n", () => ({ useI18n: () => ({ t: String }) }));
+vi.mock("@/lib/i18n", async (original) => ({ ...await original<object>(), useI18n: () => ({ t: (key: string, values?: object) => [key, ...Object.values(values ?? {})].join(" ") }) }));
 vi.mock("./SidebarConversations", () => ({ GroupListItem: () => null }));
 vi.mock("@/lib/joined-rooms", () => ({ useJoinedRooms: () => rooms }));
 
@@ -57,6 +57,12 @@ afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   rooms = [room("one"), room("two")];
+});
+
+it("shows a teammate's bot's link as its words, not the folder on their PC", () => {
+  const text = "Here is [the plan](C:/Users/ada/work/plan.pdf)";
+  rooms = [{ ...room("one"), lastEntry: { author: { kind: "bot", id: "b", name: "Atlas" }, text } } as (typeof rooms)[number]];
+  expect(openView().row().bulletin).toBe("chrome.speakerPrefix Atlas Here is the plan");
 });
 
 it("uses a delayed host pin on a fresh phone only for its owner, without caching it as a choice", () => {

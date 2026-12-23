@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
@@ -15,6 +15,7 @@ import { CONFLICT_NOTICE } from "./thread-sync.ts";
 import { ThreadSyncV2, type SyncMutation } from "./thread-sync-v2.ts";
 import { writeDeviceRecord } from "./device-sync.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import type { LivePacketBatch } from "./thread-sync-v2-store.ts";
 import type { Snapshot, TestArgs, TestResult } from "./testing/thread-sync-v2-pc.ts";
 import { bootRowsNow, testBootReads } from "./testing/boot-rows.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
@@ -174,6 +175,112 @@ async function behind() {
   return { a, c, main: (await a.snapshot()).leaf };
 }
 
+function shown(snapshot: Snapshot): string[] {
+  return path(snapshot).flatMap((id) => snapshot.rows.find((row) => row.id === id)?.text ?? []);
+}
+
+const DAY = 86400_000;
+
+// Both PCs shared the chat in the old format; home moved to this sync alone once the laptop had been off for days.
+async function homeMoved([home, laptop]: readonly string[], shared?: (a: ReturnType<typeof pc>) => Promise<void>) {
+  const folder = temp();
+  const now = Date.now();
+  const seen = (deviceId: string, at: number, moved = false) => {
+    const record = { deviceId, name: deviceId, host: `${deviceId}.example.com` };
+    writeDeviceRecord(folder, moved ? { ...record, chatSync: 2 } : record, at);
+  };
+  const a = pc(folder, "home", true, false, true, home);
+  const c = pc(folder, "laptop", true, false, true, laptop);
+  await a.call("append", { text: "base", at: now - 5 * DAY });
+  await a.call("append", { text: "answer", role: "bot", at: now - 5 * DAY + 1 });
+  await shared?.(a);
+  seen("home", now);
+  seen("laptop", now);
+  await a.call("poll");
+  await c.call("poll");
+  seen("home", now, true);
+  seen("laptop", now - 4 * DAY);
+  await a.call("poll");
+  await a.call("flush");
+  expect((await a.snapshot()).hasSync).toBe(true);
+  seen("laptop", now);
+  const say = async (peer: typeof a, at: number, turns: string[]) => {
+    for (const [i, text] of turns.entries()) {
+      await peer.call("append", { text, at: at + 2 * i });
+      await peer.call("append", { text: `${text}, answered`, role: "bot", at: at + 2 * i + 1 });
+    }
+  };
+  return {
+    folder, a, c,
+    home: (...turns: string[]) => say(a, now - 2 * DAY, turns),
+    laptop: (...turns: string[]) => say(c, now - DAY / 24, turns),
+    /** The laptop's last pass on the old format, then its update. */
+    async move() {
+      await c.call("poll");
+      expect((await c.snapshot()).hasSync).toBe(false);
+      seen("laptop", now, true);
+      await c.call("restart");
+      await c.call("poll");
+      await c.call("flush");
+      expect((await c.snapshot()).hasSync).toBe(true);
+    },
+    async settle() {
+      for (const peer of [a, c, a, c]) {
+        await peer.call("poll");
+        await peer.call("flush");
+      }
+      return [await a.snapshot(), await c.snapshot()];
+    },
+    /** The laptop moves before home's files are in its folder; home has the laptop's by then and goes on. */
+    async moveAhead(...turns: string[]) {
+      const files = join(folder, "threads-v2", "bot", "thread", home);
+      const later = join(temp(), "later");
+      renameSync(files, later);
+      await this.move();
+      renameSync(later, files);
+      await a.call("poll");
+      await this.home(...turns);
+    },
+  };
+}
+
+const RAN = ["Webhook fired", "Looking", "Found it", "Run complete"];
+
+// This PC's routine ran in a chat that had shared its title before the run held it.
+async function ranHere(folder: string) {
+  const { Store } = await import("./store.ts");
+  const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+  const selection = () => ({ instanceId: "test", model: "test" });
+  let store = new Store(selection);
+  const bot = store.createBot({}, { seedMessages: false });
+  const target = { botId: bot.id, botSyncId: "bot" };
+  const runs = new Set<string>();
+  const open = () => createThreadSyncV2Store({
+    store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+    target: (id) => !runs.has(id) && store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
+    running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {},
+  })!;
+  let sync = open();
+  const { threadId } = store.createTask(bot.id, "Webhook", true)!;
+  runs.add(threadId);
+  for (const text of RAN) store.appendMessage(threadId, { role: text === RAN[0] ? "user" : "bot", kind: "text", text });
+  await sync.flush(threadId);
+  return {
+    threadId, runs,
+    poll: () => sync.poll(),
+    ingest: (batch: LivePacketBatch) => sync.ingestLivePackets(batch),
+    has: () => Boolean(store.taskByThread(bot.id, threadId)),
+    rows: () => store.messagesFor(threadId).map((row) => row.text),
+    shown: () => store.activePath(threadId).map((row) => row.text),
+    async restart() {
+      await sync.close();
+      store = new Store(selection);
+      sync = open();
+    },
+    close: () => sync.close(),
+  };
+}
+
 async function exchange(a: ReturnType<typeof pc>, c: ReturnType<typeof pc>): Promise<void> {
   await c.call("flush");
   await a.call("pull");
@@ -198,6 +305,82 @@ afterEach(async () => {
 });
 
 describe("store delta sync", { timeout: 60_000 }, () => {
+  it("shows a message a bot left from a group once on the owner's other PC", async () => {
+    const { Store } = await import("./store.ts");
+    const { createOwnerPosts } = await import("./owner-post.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const folder = temp();
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
+      running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    try {
+      const { threadId } = bot;
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "hi" });
+      createOwnerPosts({ store, sideThreads: () => new Set(), writing: () => false }).post({ botId: bot.id, group: { id: "g1", name: "Crew" }, text: "It is live." });
+      await sync.flush(threadId);
+      const b = pc(folder, "b");
+      await b.call("poll");
+      await b.call("open", { threadId });
+      await b.call("poll");
+      await b.call("poll");
+      const shown = (await b.call<Snapshot>("snapshot", { threadId })).rows.filter((row) => row.kind === "text").map((row) => row.text);
+      expect(shown).toEqual(["hi", "Crew: It is live."]);
+      await sync.poll();
+      expect(store.messagesFor(threadId).filter((row) => row.text?.includes("It is live."))).toHaveLength(2);
+    } finally {
+      await sync.close();
+    }
+  });
+
+  it("keeps a message a bot left from a group while the owner's other PC was writing a reply", async () => {
+    const { Store } = await import("./store.ts");
+    const { createOwnerPosts } = await import("./owner-post.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const folder = temp();
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "a", folder: () => folder, enabled: () => true,
+      target: id => store.taskByThread(bot.id, id) ? target : null, bots: () => [target],
+      running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    try {
+      const { threadId } = bot;
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "hi" });
+      await sync.flush(threadId);
+      const b = pc(folder, "b");
+      await b.call("poll");
+      await b.call("open", { threadId });
+      await b.call("pull", { threadId });
+      await b.call("live", { value: true });
+      await b.call("append", { threadId, text: "question" });
+      createOwnerPosts({ store, sideThreads: () => new Set(), writing: () => false }).post({ botId: bot.id, group: { id: "g1", name: "Crew" }, text: "It is live." });
+      await sync.flush(threadId);
+      await b.call("append", { threadId, role: "bot", text: "answer" });
+      await b.call("live", { value: false });
+      await b.call("settle", { threadId });
+      for (let round = 0; round < 2; round++) {
+        await b.call("flush", { threadId });
+        await sync.pull(threadId);
+        await sync.flush(threadId);
+        await b.call("pull", { threadId });
+      }
+      const snapshot = await b.call<Snapshot>("snapshot", { threadId });
+      const there = path(snapshot).map((id) => snapshot.rows.find((row) => row.id === id)!);
+      for (const rows of [store.activePath(threadId), there]) {
+        expect(rows.filter((row) => row.kind === "text").map((row) => row.text).sort()).toEqual(["Crew: It is live.", "answer", "hi", "question"]);
+      }
+    } finally {
+      await sync.close();
+    }
+  });
+
   it("receives a reply to a webhook chat and all six chats started after it", async () => {
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
@@ -236,6 +419,58 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       await sync.poll();
       expect(store.messagesFor(threadId)).toHaveLength(2);
     } finally { await sync.close(); }
+  });
+
+  it.each(["in the folder", "live", "after the run left the list"])("keeps a routine's chat when another PC deletes the empty copy of it (%s)", async (how) => {
+    const folder = temp();
+    const a = await ranHere(folder);
+    try {
+      const { threadId } = a;
+      const b = pc(folder, "b");
+      await b.call("poll");
+      const listed = async () => (await b.snapshot()).tasks.some((task) => task.threadId === threadId);
+      expect(await listed()).toBe(true);
+      await b.call("delete", { threadId });
+      if (how === "after the run left the list") a.runs.clear();
+      if (how === "live") await a.ingest(await b.call<LivePacketBatch>("packets", { threadId }));
+      await b.call("flush", { threadId });
+      for (const step of ["arrived", "again", "restarted"]) {
+        if (step === "restarted") await a.restart();
+        await a.poll();
+        expect(a.has(), step).toBe(true);
+        expect(a.rows(), step).toEqual(RAN);
+        expect(a.shown(), step).toEqual(RAN);
+      }
+      await b.call("poll");
+      expect(await listed()).toBe(false);
+    } finally { await a.close(); }
+  });
+
+  it.each([1, 2])("keeps a routine's own lines shown when %i other PCs type into the empty copy of it", async (count) => {
+    const folder = temp();
+    const a = await ranHere(folder);
+    try {
+      const { threadId } = a;
+      const others = Array.from({ length: count }, (_, i) => pc(folder, `other${i}`));
+      for (const other of others) await other.call("poll");
+      const typed = others.map((_, i) => `Typed on ${i}`);
+      for (const [i, other] of others.entries()) await other.call("append", { threadId, text: typed[i] });
+      for (const other of others) await other.call("flush", { threadId });
+      for (const step of ["arrived", "again", "restarted"]) {
+        if (step === "restarted") await a.restart();
+        await a.poll();
+        expect(a.shown(), step).toEqual(RAN);
+        expect(a.rows().sort(), step).toEqual([...RAN, ...typed].sort());
+      }
+      for (const other of others) {
+        await other.call("poll");
+        expect((await other.call<Snapshot>("snapshot", { threadId })).rows.map((row) => row.text)).toEqual(expect.arrayContaining(typed));
+      }
+      await others[0].call("delete", { threadId });
+      await others[0].call("flush", { threadId });
+      await a.poll();
+      expect(a.shown()).toEqual(RAN);
+    } finally { await a.close(); }
   });
 
   it.each(["reply", "repeat"])("keeps a question open when its only %s is on a discarded branch", async kind => {
@@ -1012,6 +1247,132 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     }
   });
 
+  for (const [length, home, laptop] of [["shorter", ["Home one", "Home two"], ["Laptop one"]], ["longer", ["Home one"], ["Laptop one", "Laptop two", "Laptop three"]]] as const) {
+    for (const [first, writers] of [["home", [LOW, HIGH]], ["laptop", [HIGH, LOW]], ["home", [HIGH, LOW]], ["laptop", [LOW, HIGH]], ["laptop, and home saw its files", [LOW, HIGH]]] as const) {
+      it(`shows both lines after a late laptop with the ${length} one moves over (${first} first, writer ${writers[1]})`, async () => {
+        const pcs = await homeMoved(writers);
+        await pcs.laptop(...laptop);
+        await pcs.c.call("continuity");
+        if (first === "home") {
+          await pcs.home(...home);
+          await pcs.a.call("flush");
+          await pcs.move();
+        } else if (first === "laptop") {
+          await pcs.move();
+          await pcs.home(...home);
+        } else {
+          await pcs.home(home[0]);
+          await pcs.a.call("flush");
+          await pcs.moveAhead(...home.slice(1));
+        }
+        const settled = await pcs.settle();
+        const lines = ["base", "answer", ...[...home, ...laptop].flatMap((text) => [text, `${text}, answered`])];
+        for (const snapshot of settled) {
+          expect(shown(snapshot)).toEqual(lines);
+          expect(snapshot.rows).toHaveLength(lines.length);
+        }
+        expect(settled[1].tasks.find((task) => task.threadId === "thread")?.resumeCursors).toEqual({});
+        expect(await pcs.c.call("note")).toBe(`[Chat sync] ${home.length * 2} messages from the other PC arrived before your last reply.`);
+        for (const [i, peer] of [pcs.a, pcs.c].entries()) {
+          expect(heads(peer.dataDir).map((head) => head.value)).toEqual([settled[i].leaf]);
+          await peer.call("restart");
+          await peer.call("poll");
+        }
+        for (const [i, snapshot] of (await pcs.settle()).entries()) {
+          expect(shown(snapshot)).toEqual(lines);
+          expect(snapshot.outbox).toBe(settled[i].outbox);
+        }
+      });
+    }
+  }
+
+  for (const [edit, notices, end] of [["home edits its new line", [0, 0], "Laptop one, answered"], ["the laptop edits its new line", [0, 1], "Home one, answered"],
+    ["the laptop edits a line both had", [0, 1], "Home one, answered"], ["the laptop goes on for longer than a join takes", [1, 0], "Laptop four, answered"],
+    ["home only looks at an old version", [0, 0], "Laptop one, answered"], ["home only looks at an old version and the laptop goes on for longer than a join takes", [0, 0], "Laptop four, answered"]] as const) {
+    for (const first of ["home", "laptop"]) {
+      it(`shows a late laptop's line or the notice when ${edit} (${first} first)`, async () => {
+        const looks = edit.startsWith("home only looks");
+        const pcs = await homeMoved([LOW, HIGH], looks ? async (a) => { await a.call("branch", { id: (await a.snapshot()).rows[0].id, text: "base, edited" }); } : undefined);
+        const row = async (peer: typeof pcs.a, text: string) => (await peer.snapshot()).rows.find((message) => message.text === text)!.id;
+        const home = async () => {
+          if (looks) {
+            await pcs.a.call("head", { id: await row(pcs.a, "answer") });
+            await pcs.a.call("head", { id: await row(pcs.a, "base, edited") });
+            return;
+          }
+          await pcs.home("Home one");
+          if (edit !== "home edits its new line") return;
+          await pcs.a.call("branch", { id: await row(pcs.a, "Home one"), text: "Home one, edited" });
+          await pcs.a.call("append", { role: "bot", text: "Answer to the edit" });
+        };
+        if (edit === "the laptop edits a line both had") await pcs.c.call("branch", { id: await row(pcs.c, "base"), text: "base, edited" });
+        else await pcs.laptop("Laptop one", ...edit.endsWith("takes") ? ["Laptop two", "Laptop three", "Laptop four"] : []);
+        if (edit === "the laptop edits its new line") await pcs.c.call("branch", { id: await row(pcs.c, "Laptop one"), text: "Laptop one, edited" });
+        if (first === "home") {
+          await home();
+          await pcs.a.call("flush");
+          await pcs.move();
+        } else {
+          await pcs.move();
+          await home();
+        }
+        const settled = await pcs.settle();
+        const all = new Set(settled.flatMap((snapshot) => snapshot.rows.flatMap((message) => message.text ?? [])));
+        for (const [i, snapshot] of settled.entries()) {
+          expect(shown(snapshot).at(-1)).toBe(end);
+          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(notices[i]);
+          expect(snapshot.rows.flatMap((message) => message.text ?? []).sort()).toEqual([...all].sort());
+        }
+        for (const peer of [pcs.a, pcs.c]) await peer.call("restart");
+        for (const [i, snapshot] of (await pcs.settle()).entries()) {
+          expect(shown(snapshot).at(-1)).toBe(end);
+          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(notices[i]);
+          expect(snapshot.outbox).toBe(settled[i].outbox);
+        }
+      });
+    }
+  }
+
+  for (const last of ["home", "a third PC"]) {
+    it(`shows a late laptop's line when home and a third PC have routine lines open (${last} last)`, async () => {
+      const pcs = await homeMoved([LOW, HIGH]);
+      const third = pc(pcs.folder, "third");
+      await third.call("poll");
+      await pcs.laptop("Laptop one");
+      const routines = last === "home" ? [third, pcs.a] : [pcs.a, third];
+      for (const [i, peer] of routines.entries()) await peer.call("append", { text: `Routine ${i}`, role: "bot", at: Date.now() - DAY + i });
+      for (const peer of routines) await peer.call("flush");
+      await pcs.move();
+      for (const peer of [pcs.a, third, pcs.c, pcs.a, third]) {
+        await peer.call("poll");
+        await peer.call("flush");
+      }
+      const lines = ["base", "answer", "Routine 0", "Routine 1", "Laptop one", "Laptop one, answered"];
+      for (const snapshot of [await third.snapshot(), ...await pcs.settle()]) {
+        expect(shown(snapshot)).toEqual(lines);
+        expect(snapshot.rows).toHaveLength(lines.length);
+      }
+    });
+  }
+
+  for (const wrote of ["nothing", "nothing, and home edited an old line", "nothing, and it had an old version open"]) {
+    it(`shows no notice when a late laptop wrote ${wrote}`, async () => {
+      const editBase = async (peer: ReturnType<typeof pc>) => { await peer.call("branch", { id: (await peer.snapshot()).rows[0].id, text: "base, edited" }); };
+      const pcs = await homeMoved([LOW, HIGH], wrote.endsWith("open") ? editBase : undefined);
+      if (wrote.endsWith("open")) await pcs.c.call("head", { id: (await pcs.c.snapshot()).rows[1].id });
+      if (wrote.endsWith("line")) await editBase(pcs.a);
+      await pcs.home("Home one");
+      await pcs.a.call("flush");
+      await pcs.move();
+      const outbox = (await pcs.c.snapshot()).outbox;
+      await pcs.c.call("restart");
+      const settled = await pcs.settle();
+      expect(settled.map((snapshot) => shown(snapshot).at(-1))).toEqual(["Home one, answered", "Home one, answered"]);
+      expect(settled.flatMap((snapshot) => snapshot.rows.filter(isConflictNotice))).toEqual([]);
+      expect(settled[1].outbox).toBe(outbox);
+    });
+  }
+
   for (const [setup, home, laptop, pick] of [["edit of the stale send", LOW, HIGH], ["edit of the stale send", HIGH, LOW],
     ["outside wake window", LOW, HIGH], ["outside wake window", HIGH, LOW], ["edit of the stale send", LOW, HIGH, "pick main"]]) {
     it(`keeps the split notice on the active path after a late same-tip head and 60 seconds of polls (${setup}, ${laptop}${pick ? `, ${pick}` : ""})`, async () => {
@@ -1780,7 +2141,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await b.call("pull");
     const second = await b.snapshot();
     expect(second.rows[0]).toMatchObject({ text: "edited", engine: "grokAgent" });
-    expect(second.events).toContainEqual(expect.objectContaining({ type: "message.patch", importing: true }));
+    expect(second.events).toContainEqual(expect.objectContaining({ type: "message.patch", imported: true, importing: true }));
     expect(second.tasks.find((task) => task.threadId === "thread")?.title).toBe("Renamed");
     expect(second.outbox).toBe(0);
     await b.call("pull");

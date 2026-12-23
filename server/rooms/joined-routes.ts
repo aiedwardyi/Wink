@@ -6,6 +6,8 @@ import type { GuestClient, GuestResult } from "./guest-client.ts";
 const ROOM = /^\/api\/joined\/rooms\/([\w-]{1,64})(?:\/(send|leave|rejoin|read|notice|older|stop))?$/;
 const REACT = /^\/api\/joined\/rooms\/([\w-]{1,64})\/entries\/([\w-]{1,64})\/reactions$/;
 const BOTS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots(?:\/([\w-]{1,64}))?$/;
+const SHARE = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/share$/;
+const OWNER_ASK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/owner-asks\/([\w-]{1,64})$/;
 const WORKS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})\/works$/;
 const PERSON = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})$/;
 const LOOK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/look$/;
@@ -26,7 +28,7 @@ const field = (body: unknown, name: string): unknown =>
   body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>)[name] : undefined;
 
 export async function joinedRoute(
-  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel">, body: () => Promise<unknown>,
+  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "shareBot" | "answerOwnerAsk" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel">, body: () => Promise<unknown>,
   query = new URLSearchParams(),
   localBot: (botId: string) => { id: string; name: string; color: string; mascotStyle?: string | null } | null = () => null,
   stopMine: (roomId: string) => Promise<void> = async () => {},
@@ -49,6 +51,10 @@ export async function joinedRoute(
     const bot = typeof botId === "string" ? localBot(botId) : null;
     return bot ? reply(await client.addBot(bots[1]!, bot.id, bot.name, bot.color, bot.mascotStyle), "bot") : { status: 404, body: { error: "no such bot" } };
   }
+  const share = SHARE.exec(path);
+  if (share) return method === "POST" ? reply(await client.shareBot(share[1]!, share[2]!, field(await body(), "on")), "shared") : notFound;
+  const ownerAsk = OWNER_ASK.exec(path);
+  if (ownerAsk) return method === "POST" ? reply(await client.answerOwnerAsk(ownerAsk[1]!, ownerAsk[2]!, field(await body(), "answer")), "ok") : notFound;
   const look = LOOK.exec(path);
   if (look) {
     if (method !== "POST") return notFound;

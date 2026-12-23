@@ -13,12 +13,12 @@ import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures, pu
 import { isRoomScope, type RoomThreads } from "./room-thread-sync.ts";
 import type { Message, Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
-import { CONFLICT_NOTICE_V2, isConflictNotice, shared, THREAD_SYNC_POLL_MS } from "./thread-sync.ts";
+import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2, isConflictNotice, shared, THREAD_SYNC_POLL_MS } from "./thread-sync.ts";
 import { noticesOnPath, onActivePath, pathHolds, storedLeaf } from "./thread-sync-path.ts";
-import { createSyncEngine, type LivePacketIngestResult, type RawSyncPacket } from "./thread-sync-v2-engine.ts";
+import { createSyncEngine, syncContentHash, type LivePacketIngestResult, type RawSyncPacket } from "./thread-sync-v2-engine.ts";
 import { initializeMigration, registerMigration, type MigrationProgress } from "./thread-sync-v2-migration.ts";
-import { findConcurrentMerge, findReparentConflictResolutions, findSplit } from "./thread-sync-v2-split.ts";
-import { ThreadSyncV2, type SettledQuestions, type SyncChange, type SyncMerge, type SyncMutation, type SyncNotices, type SyncOptions, type SyncScope, type SyncSeen, type SyncSplit } from "./thread-sync-v2.ts";
+import { findConcurrentMerge, findReparentConflictResolutions, findSplit, findUnseen } from "./thread-sync-v2-split.ts";
+import { ThreadSyncV2, type SettledQuestions, type SyncApplyResult, type SyncChange, type SyncGap, type SyncMerge, type SyncMutation, type SyncNotices, type SyncOptions, type SyncScope, type SyncSeen, type SyncSplit, type SyncUnseen } from "./thread-sync-v2.ts";
 
 const FLUSH_DELAY_MS = 3_000;
 const JOIN_WINDOW_MS = 10 * 60_000;
@@ -76,6 +76,7 @@ interface PathReader {
   onPath(threadId: string, ids: string[]): Promise<boolean>;
   notices(scope: SyncScope, after: number, through: number): Promise<SyncNotices>;
   split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined>;
+  unseen(scope: SyncScope, leaf: string | null, ends: Array<{ end: string; fresh: boolean }>): Promise<SyncUnseen>;
   merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined>;
 }
 
@@ -100,6 +101,8 @@ export interface SyncStoreHost {
   painted?(): Promise<unknown>;
   /** Fires after a local transaction commits new packets for an eligible direct chat. */
   onLocalCommit?(commit: LocalCommitNotice): void;
+  /** Whether the PC behind a chat sync writer has left, so its last updates may never reach the folder; without this every other PC has. */
+  away?(writerId: string, threadId: string): boolean;
 }
 
 /** The cutover time v1 notices are cleaned from, or null before a cutover. */
@@ -130,6 +133,8 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const retry = new Set<string>();
   const deferredLive = new Set<string>();
+  /** What the last look at another PC's leftovers went by, per chat. */
+  const looked = new Map<string, string>();
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let worker: ThreadSyncV2 | undefined;
   let workerFolder: string | undefined;
@@ -167,6 +172,30 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     WHERE m.kind = 'activity' AND json_extract(m.json, '$.tool.name') = ?`)
     .all(`error: ${CONFLICT_NOTICE_V2}`))).map((notice) => [notice.threadId, notice]));
 
+  /** The ends the PCs took off the screen, until this PC's lines there show or the person picks a version; true: not checked yet. "" stands for a chat's first look. */
+  let hiddenEnds: Map<string, Map<string, boolean>> | undefined;
+  /** Chats whose hidden ends all have their notice, until the screen changes. */
+  const settledEnds = new Set<string>();
+  /** The notice each chat's screen last moved away from: it comes along to the new end, unless a line hangs below it. */
+  const leftNotices = new Map<string, string>();
+  /** Chats whose first look found nothing hidden, for one write at the end of a poll. */
+  const firstLooks: string[] = [];
+  /** Made on first use, which is after the window shows: at open it would hold that up. */
+  function hiddenTable(): DatabaseSync {
+    const db = messageDatabase();
+    db.exec("CREATE TABLE IF NOT EXISTS sync_v2_hidden (thread TEXT NOT NULL, leaf TEXT NOT NULL, PRIMARY KEY(thread, leaf)) WITHOUT ROWID");
+    return db;
+  }
+  function hidden(threadId: string): Map<string, boolean> {
+    if (!hiddenEnds) {
+      hiddenEnds = new Map();
+      for (const row of hiddenTable().prepare("SELECT thread, leaf FROM sync_v2_hidden").all()) hidden(String(row.thread)).set(String(row.leaf), false);
+    }
+    let ends = hiddenEnds.get(threadId);
+    if (!ends) hiddenEnds.set(threadId, ends = new Map());
+    return ends;
+  }
+
   const room = (target: Target) => host.rooms && isRoomScope(target.botSyncId) ? host.rooms : undefined;
   const fresh = (threadId: string) => lastMessageAt(threadId) === null && !existsSync(join(host.dataDir, `messages-${threadId}.json`));
 
@@ -186,6 +215,33 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
 
   /** `local` rows are this PC's own and skip the bot id mapping. */
   function applyTo(target: Target, threadId: string, changes: SyncChange[], local = false, pathChanged?: boolean): void {
+    withMessageTransaction((db) => {
+      const leaf = storedLeaf(db, threadId);
+      // SAFETY: The sync engine validates each row before adding a change page.
+      const parents = Object.fromEntries(changes.flatMap((change) => change.kind === "row" ? [[change.rowId, (change.value as Message).parentId ?? null]] : []));
+      const moved = leaf ? db.prepare(`SELECT m.id, json_extract(m.json, '$.parentId') AS parent FROM json_each(?) c CROSS JOIN messages m ON m.thread_id = ? AND m.id = c.key
+        WHERE json_extract(m.json, '$.parentId') IS NOT c.value`).all(JSON.stringify(parents), threadId).flatMap((row) => row.parent && pathHolds(db, threadId, leaf, new Set([String(row.id)])) ? [String(row.parent)] : []) : [];
+      write(target, threadId, changes, local, pathChanged);
+      const now = storedLeaf(db, threadId);
+      const off = (id: string | null) => id && id !== now && !pathHolds(db, threadId, now, new Set([id]));
+      if (leaf && off(leaf)) {
+        settledEnds.delete(threadId);
+        const end = aboveNotices(threadId, leaf);
+        if (end && end !== leaf) leftNotices.set(threadId, leaf);
+        if (end) moved.push(end);
+      }
+      for (const id of moved) {
+        if (!off(id)) continue;
+        // read first: after a restart the saved ends load here, and the new one is not checked yet
+        const ends = hidden(threadId);
+        hiddenTable().prepare("INSERT OR IGNORE INTO sync_v2_hidden VALUES (?, ?)").run(threadId, id);
+        if (!ends.has(id!)) ends.set(id!, true);
+        settledEnds.delete(threadId);
+      }
+    });
+  }
+
+  function write(target: Target, threadId: string, changes: SyncChange[], local: boolean, pathChanged?: boolean): void {
     const rooms = room(target);
     if (!rooms) return host.store.applySyncChanges(target.botId, threadId, changes, pathChanged);
     // SAFETY: The sync engine validates each row before adding a change page.
@@ -245,11 +301,25 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     return isAskUserCard(row) && !row.card?.answered && !row.card?.dismissed;
   }
 
+  /** This chat began here and that line never went out, as in a routine's own chat: the other PCs got no more than its name. */
+  function ownChat(task: StoredTask): boolean {
+    return Boolean(task.eligible && !room(task) && withMessageTransaction((db) => db.prepare(`SELECT 1 FROM messages m WHERE thread_id = ?
+      AND json_extract(json, '$.parentId') IS NULL AND COALESCE(json_extract(json, '$.tool.name'), '') NOT IN (?, ?)
+      AND NOT EXISTS (SELECT 1 FROM sync_v2_frontier WHERE thread = m.thread_id AND kind = 'row' AND row_id = m.id) LIMIT 1`)
+      .get(task.threadId, `error: ${CONFLICT_NOTICE}`, `error: ${CONFLICT_NOTICE_V2}`)));
+  }
+
+  function showsOwn(task: StoredTask): boolean {
+    const leaf = aboveNotices(task.threadId, withMessageTransaction((db) => storedLeaf(db, task.threadId)));
+    return Boolean(leaf && !engine.variants(task, "row", leaf).length && ownChat(task));
+  }
+
   function nextPage(task: StoredTask) {
     const page = engine.changes(task, task.cursor);
     if (!page.length) return undefined;
-    const { deleted } = engine.deletion(task);
-    const changes = page.filter((change) => change.kind !== "delete" || deleted);
+    const deleted = engine.deletion(task).deleted && (Boolean(task.deleted) || !ownChat(task));
+    const own = page.some((change) => change.kind === "head") && showsOwn(task);
+    const changes = deleted && task.deleted ? [] : page.filter((change) => change.kind === "delete" ? deleted : change.kind !== "head" || !own);
     const moves = room(task) ? false : host.store.syncPathChange(task.botId, task.threadId, underNotice(task, changes).changes);
     return { changes, cursor: page.at(-1)!.cursor, moves, revive: Boolean(task.deleted && !deleted) };
   }
@@ -365,11 +435,46 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
   async function checkConflict(task: StoredTask, transport: PathReader): Promise<void> {
     while (!host.running(task.threadId)) {
       const unchecked = withMessageTransaction((db) => newConflict(task, db));
-      if (!unchecked) return;
+      if (!unchecked) return checkUnseen(task, transport);
       const stamp = chatStamp(task.threadId);
       const { conflicted, notices } = await transport.notices(task, unchecked.after, unchecked.through);
-      if (chatStamp(task.threadId) === stamp) return notifyConflict(task, notices, () => conflicted);
+      if (chatStamp(task.threadId) === stamp) notifyConflict(task, notices, () => conflicted);
     }
+  }
+
+  async function checkUnseen(task: StoredTask, transport: PathReader): Promise<void> {
+    const { threadId } = task;
+    while (!settledEnds.has(threadId) && !task.deleted && !host.running(threadId)) {
+      const ends = new Map(hidden(threadId));
+      const first = !ends.delete("");
+      const own = first && ownHead(threadId);
+      const leaf = withMessageTransaction((db) => storedLeaf(db, threadId));
+      if (own && own !== leaf && !ends.has(own)) ends.set(own, true);
+      if (!ends.size) {
+        settledEnds.add(threadId);
+        if (!first) return;
+        hidden(threadId).set("", false);
+        firstLooks.push(threadId);
+        return;
+      }
+      const stamp = chatStamp(threadId);
+      const unseen = await transport.unseen(task, leaf, [...ends].map(([end, fresh]) => ({ end, fresh })));
+      if (host.running(threadId) || chatStamp(threadId) !== stamp) continue;
+      withMessageTransaction((db) => {
+        const left = leftNotices.get(threadId);
+        const below = left && db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ?").get(threadId, left);
+        if (unseen.bare) addNotice(task, db, below ? undefined : left);
+        keepHidden(threadId, ["", ...unseen.ends]);
+        afterMessageCommit(() => settledEnds.add(threadId));
+      });
+    }
+  }
+
+  function keepHidden(threadId: string, ends: string[]): void {
+    const db = hiddenTable();
+    db.prepare("DELETE FROM sync_v2_hidden WHERE thread = ?").run(threadId);
+    for (const end of ends) db.prepare("INSERT INTO sync_v2_hidden VALUES (?, ?)").run(threadId, end);
+    afterMessageCommit(() => hiddenEnds?.set(threadId, new Map(ends.map((end) => [end, false]))));
   }
 
   /** `onPath`: a worker already walked the active path; those notice ids are read again by key. A rewind in the seconds before boot's worker replies can leave one off the path; the next row that clashes notices again. */
@@ -380,16 +485,16 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       if (!unchecked) return;
       db.prepare("INSERT INTO sync_v2_notices VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET cursor = excluded.cursor")
         .run(task.threadId, unchecked.through);
-      if (!conflicted(unchecked.after, unchecked.through)) return;
+      if (task.deleted || !conflicted(unchecked.after, unchecked.through)) return;
       if (!onPath.some((id) => host.store.row(task.threadId, id))) addNotice(task, db);
     });
   }
 
-  function addNotice(task: StoredTask, db: DatabaseSync): void {
+  function addNotice(task: StoredTask, db: DatabaseSync, id: string = randomUUID()): void {
     const parent = storedLeaf(db, task.threadId);
     // a notice the head sits on is on the path, also one the worker read before
     if (parent && noticeHeads.get(task.threadId)?.leaf === parent) return;
-    const message: Message = { id: randomUUID(), at: Date.now(), parentId: parent, role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE_V2}`, ok: false } };
+    const message: Message = { id, at: Date.now(), parentId: parent, role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE_V2}`, ok: false } };
     applyTo(task, task.threadId, [
       { cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false },
       { cursor: 0, kind: "head", rowId: "", value: message.id, conflict: false },
@@ -460,20 +565,22 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     return serial(() => flush(threadId));
   };
 
+  /** The row above this PC's own notices: the parent the other PCs know. */
+  function aboveNotices(threadId: string, id: string | null): string | null {
+    const visited = new Set<string>();
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      // by key: a synced write to an unloaded chat must not load the whole transcript
+      const parent = host.store.row(threadId, id);
+      if (!parent || !isConflictNotice(parent)) break;
+      id = parent.parentId ?? null;
+    }
+    return id;
+  }
+
   function project(threadId: string, target: Target, mutations: SyncMutation[], lifted = false): SyncMutation[] {
     if (!mutations.some((mutation) => mutation.kind === "row" || mutation.kind === "head")) return mutations;
-    const lift = (id: string | null) => {
-      if (lifted) return id;
-      const visited = new Set<string>();
-      while (id && !visited.has(id)) {
-        visited.add(id);
-        // by key: a synced write to an unloaded chat must not load the whole transcript
-        const parent = host.store.row(threadId, id);
-        if (!parent || !isConflictNotice(parent)) break;
-        id = parent.parentId ?? null;
-      }
-      return id;
-    };
+    const lift = (id: string | null) => lifted ? id : aboveNotices(threadId, id);
     return mutations.flatMap((mutation): SyncMutation[] => {
       if (mutation.kind === "head") return [{ kind: "head", value: lift(mutation.value) }];
       if (mutation.kind !== "row") return [mutation];
@@ -566,6 +673,11 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     });
     if (mutations.some((mutation) => mutation.kind === "delete"
       || (mutation.kind === "head" && mutation.value !== noticeHeads.get(threadId)?.leaf))) noticeHeads.delete(threadId);
+    if (hidden(threadId).size > 1 && mutations.some((mutation) => mutation.kind === "head")) {
+      settledEnds.delete(threadId);
+      // a head on its own is a version the person picked
+      if (mutations.length === 1) withMessageTransaction(() => keepHidden(threadId, [""]));
+    }
     if (outcome.changed) schedule(threadId);
     notifyLocalCommit(outcome.commit);
   });
@@ -661,11 +773,34 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     const cursor = task.cursor;
     const own = ownHead(threadId);
     await adopt(task, transport);
-    await resolveHeads(task, transport, task.cursor !== cursor, own);
+    await resolveHeads(task, transport, task.cursor !== cursor || !hidden(threadId).has(""), own);
     await checkConflict(task, transport);
     if (!host.running(threadId)) deferredLive.delete(threadId);
     if (task.cursor !== cursor && !room(target)) host.store.applySyncImport(() => host.imported(target.botId));
-    if (host.enabled() && host.folder() === workerFolder) syncHold.pulled(workerFolder!, task, pulled.heads);
+    if (!host.enabled() || host.folder() !== workerFolder) return;
+    const applied = syncHold.pulled(workerFolder!, task, pulled.heads);
+    if (room(target)) return;
+    const gaps = missingUpdates(pulled, applied).filter((gap) => host.away?.(gap.writer, threadId) ?? true);
+    // leftovers no message stands on wait: asked about again only once something came in or went out
+    const look = gaps.length ? JSON.stringify([workerFolder, task.cursor, gaps, pulled.held]) : "";
+    if (look && look !== looked.get(threadId)) await transport.relay(task, gaps);
+    looked.set(threadId, look);
+  }
+
+  /** The applied updates that a message in the folder builds on and no file there holds: other PCs wait for them. */
+  function missingUpdates({ named = {}, held = {} }: SyncApplyResult, applied: Map<string, number>): SyncGap[] {
+    const gaps: SyncGap[] = [];
+    for (const [writer, seq] of Object.entries(named)) {
+      const through = Math.min(seq, applied.get(writer) ?? 0);
+      let next = 1;
+      for (const [first, last] of [...held[writer] ?? []].sort((a, b) => a[0] - b[0])) {
+        if (first > through) break;
+        if (first > next) gaps.push({ writer, first: next, last: first - 1 });
+        next = Math.max(next, last + 1);
+      }
+      if (next <= through) gaps.push({ writer, first: next, last: through });
+    }
+    return gaps;
   }
 
   function resolveReparentConflicts(task: StoredTask): void {
@@ -737,11 +872,16 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       // A local patch or branch selection can land between pages.
       const chunk = rows.slice(offset, offset + MERGE_PAGE).flatMap((entry) => {
         const current = readMessage(threadId, entry.id);
-        if (!current || (current.parentId ?? null) !== entry.oldParent) return [];
+        if (!current) return [];
+        const parent = current.parentId ?? null;
+        // the plan knows a row written under a notice by the parent it was sent with
+        if (parent !== entry.oldParent && aboveNotices(threadId, parent) !== entry.oldParent) return [];
         const message = { ...current, parentId: entry.parentId };
         if (entry.answersCard !== undefined && message.answersCard === undefined) message.answersCard = entry.answersCard;
         if (entry.compaction !== undefined) message.compaction = entry.compaction;
-        return [{ ...entry, message }];
+        // a row that keeps its place stays under this PC's own notice, beside its other versions
+        const local = (entry.parentId ?? null) === entry.oldParent ? { ...message, parentId: current.parentId } : message;
+        return [{ ...entry, message, local }];
       });
       const final = offset + MERGE_PAGE >= rows.length;
       const mutations: SyncMutation[] = chunk.map((entry) => {
@@ -750,7 +890,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         return out;
       });
       const changes: SyncChange[] = chunk.map((entry) => ({
-        cursor: 0, kind: "row", rowId: entry.message.id, value: entry.message, conflict: false,
+        cursor: 0, kind: "row", rowId: entry.message.id, value: entry.local, conflict: false,
       }));
       if (final && storedLeaf(messageDatabase(), threadId) === oldLeaf) {
         mutations.push({ kind: "head", value: tip });
@@ -776,7 +916,23 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     }
   }
 
+  /** A PC on an older version keeps a deleted chat for what others tidied up by themselves meanwhile, until a deletion has seen that too. */
+  function repeatDeletion(task: StoredTask): void {
+    withMessageTransaction(() => {
+      const { deleted, deleteConflicts } = engine.deletion(task);
+      if (!deleted || !deleteConflicts) return;
+      // SAFETY: The sync engine validates each deletion. The same value again is no second opinion.
+      engine.commit(task, [{ kind: "delete", value: engine.variants(task, "delete")[0].version.value as { deletedAt: number } }]);
+      const seq = engine.seen(task.threadId)[writer];
+      afterMessageCommit(() => {
+        schedule(task.threadId);
+        notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: seq, lastSeq: seq, deleted: true });
+      });
+    });
+  }
+
   async function resolveHeads(task: StoredTask, transport: PathReader, changed: boolean, own: string | null | undefined): Promise<void> {
+    if (changed && task.deleted) repeatDeletion(task);
     for (;;) {
       if (host.running(task.threadId) || task.deleted || engine.variants(task, "delete").some((item) => !item.version.legacy) || engine.changes(task, task.cursor, 1).length) return;
       resolveReparentConflicts(task);
@@ -788,7 +944,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         const resolvers = heads.filter((item) => engine.automatic(task, item));
         resolve = (resolvers.length ? resolvers : heads).map((item) => item.writerId).sort()[0] === writer;
       }
-      if (!resolve && !changed) return;
+      if ((!resolve && !changed) || showsOwn(task)) return;
       const value = z.string().nullable().parse(heads[0].version.value);
       if (value) {
         const distinct = new Set<string>();
@@ -814,13 +970,14 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         // the chat moved or a turn began while the worker read
         if (host.running(task.threadId) || chatStamp(task.threadId) !== stamp) continue;
       }
-      const reason = split && (split.reason ?? (soonAfterWake(split.first.at, JOIN_WINDOW_MS) ? split.lateReason : "outside wake window"));
+      const reason = split && (split.reason ?? (split.end || soonAfterWake(split.first.at, JOIN_WINDOW_MS) ? split.lateReason : "outside wake window"));
       if (split && !reason) return joinStale(task, split);
-      if (resolve) {
+      const end = split?.end ?? value;
+      if (resolve || split?.end) {
         // One head that has seen every head lets older builds, which pick by writer id, converge too.
         const beforeSeq = engine.seen(task.threadId)[writer] ?? 0;
-        engine.commit(task, [{ kind: "head", value }], undefined, () => {
-          applyChanges(task, [{ cursor: 0, kind: "head", rowId: "", value, conflict: false }]);
+        engine.commit(task, [{ kind: "head", value: end }], undefined, () => {
+          applyChanges(task, [{ cursor: 0, kind: "head", rowId: "", value: end, conflict: false }]);
         });
         const afterSeq = engine.seen(task.threadId)[writer] ?? 0;
         schedule(task.threadId);
@@ -828,18 +985,22 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
           notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq });
         }
       }
-      if (!split) return;
+      if (!split || end !== value) return;
       if (!split.noticed) withMessageTransaction((db) => addNotice(task, db));
       console.log(`chat sync v2: kept ${task.threadId} split (${reason})`);
       return;
     }
   }
 
+  /** The end this PC last picked, or the one it brought from the old format until a head has seen that. */
   function ownHead(threadId: string): string | null | undefined {
     const row = withMessageTransaction((db) => db.prepare(`SELECT json_extract(json, '$.value') AS value FROM sync_v2_frontier
-      WHERE thread = ? AND kind = 'head' AND row_id = '' AND writer = ? AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 1`)
-      .get(threadId, writer));
-    return row && z.string().nullable().parse(row.value);
+      WHERE thread = ?1 AND kind = 'head' AND row_id = '' AND writer = ?2 AND COALESCE(json_extract(json, '$.legacy.sourceHash'), ?3) = ?3 ORDER BY seq DESC LIMIT 1`)
+      .get(threadId, writer, syncContentHash({ device: host.deviceId, thread: threadId })));
+    if (row || engine.seen(threadId)[writer]) return row && z.string().nullable().parse(row.value);
+    // another PC sent this one's old file first, so nothing went out from here
+    const old = messageDatabase().prepare("SELECT head FROM sync_v2_migration WHERE thread = ?").get(threadId);
+    return old && aboveNotices(threadId, z.string().nullable().parse(JSON.parse(String(old.head))));
   }
 
   function joinStale(task: StoredTask, stale: SyncSplit): void {
@@ -903,6 +1064,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       const transport = await client();
       return transport ? transport.split(scope, main, own, leaf) : findSplit(messageDatabase(), engine, { writer, deviceId: host.deviceId }, scope, main, own, leaf);
     },
+    async unseen(scope, leaf, ends) {
+      const transport = await client();
+      return transport ? transport.unseen(scope, leaf, ends) : findUnseen(messageDatabase(), engine, { writer, deviceId: host.deviceId }, scope, leaf, ends);
+    },
     async merge(scope, main, others, own) {
       const transport = await client();
       return transport ? transport.merge(scope, main, others, own) : findConcurrentMerge(messageDatabase(), engine, { writer }, scope, main, others, own);
@@ -955,7 +1120,9 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       return emptyLiveResult(input.packets.length);
     }
     const ingested = engine.ingestLivePackets({ botSyncId: target.botSyncId, threadId: input.threadId }, input.writerId, input.packets);
-    const result: LiveIngestResult = { ...ingested, deferred: false };
+    // An answer that is on screen already is no news, also when its last piece comes again.
+    const joined = ingested.joined?.filter(({ rowId }) => !host.store.row(input.threadId, rowId));
+    const result: LiveIngestResult = { ...ingested, joined, deferred: false };
     if (result.rejected > 0 && result.staged === 0) return result;
     if (!existing && result.staged === 0) return result;
     const task = existing ?? register(input.threadId, target);
@@ -1016,9 +1183,11 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       if (host.running(task.threadId)) return;
       const progress = await transport.migrate(task, undefined, defer, room(task)?.seedIds(task.botId));
       migrationProgress.set(task.threadId, progress);
-      if ((progress.localReady || progress.phase === "done") && !task.eligible) {
+      if ((progress.localReady || progress.phase === "done") && (!task.eligible || !hidden(task.threadId).has(""))) {
         markReady(task);
         await adopt(task, transport);
+        const own = ownHead(task.threadId);
+        if (own) await resolveHeads(task, transport, true, own);
         await checkConflict(task, transport);
       }
       if (progress.error) {
@@ -1122,6 +1291,9 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         if (threadId !== openThread || !openTarget) await pullOne(threadId, target);
       }
     }
+    if (firstLooks.length) withMessageTransaction(() => {
+      for (const threadId of firstLooks.splice(0)) hiddenTable().prepare("INSERT OR IGNORE INTO sync_v2_hidden VALUES (?, '')").run(threadId);
+    });
     if (failure) throw failure;
     const folder = workerFolder!;
     if (!host.enabled() || host.folder() !== folder) return;

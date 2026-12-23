@@ -1,6 +1,7 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
-import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
-import { formatAskReset, type AskEnd } from "../../shared/ask-end";
+import type { Group, Message, OwnerAsk, RoomJoin, TeamBot } from "@/state/store-types";
+import { formatAskReset, readCantWork, type AskEnd } from "../../shared/ask-end";
+import { BOTS_PAUSED_LINE } from "../../shared/bot-chain";
 import type { RoomModel } from "../../shared/room-model";
 import type { RoomRule } from "../../shared/room-routing";
 import type { ToolStep } from "../../shared/tool-step";
@@ -8,6 +9,7 @@ import type { ToolStep } from "../../shared/tool-step";
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
+import { measurePicture, rememberFile } from "./chat-image";
 import { groupPictureRoom } from "../../shared/group-picture";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { askEndWhy, type roomByName } from "./group-jobs";
@@ -25,6 +27,8 @@ export interface RoomLine {
   author: RoomAuthor;
   text: string;
   files: RoomFile[];
+  /** the room's copies of files the line links, by href */
+  links?: Message["roomLinks"];
   replyToId?: string;
   reactions?: ReactionMark[];
   message?: Message;
@@ -46,10 +50,11 @@ export const roomHostSeats = (group: Group) => (group.room && "people" in group.
 
 /** The host's thread with each ask's end line in the host's words: "You stopped this." */
 export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate, locale: LocaleId = activeLocale()): readonly Message[] {
-  if (!messages.some((message) => message.askWhy)) return messages;
+  const told = (message: Message) => message.askWhy || message.text === BOTS_PAUSED_LINE || (message.role === "bot" && message.text && readCantWork(message.text));
+  if (!messages.some(told)) return messages;
   const names = { me: { id: "", host: true }, people: roomPeople(group), hostSeats: roomHostSeats(group) };
   return messages.map((message) => {
-    if (!message.askWhy || message.role !== "bot" || !message.text) return message;
+    if (!told(message) || message.role !== "bot" || !message.text) return message;
     const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate, locale);
     return text === message.text ? message : { ...message, text };
   });
@@ -64,6 +69,12 @@ export const roomTeamBots = (group: Group) => (group.room && "people" in group.r
 /** "Pete-Coder · Peter's" for a teammate's bot whose owner is still in the room. */
 export const ownerName = (author: RoomAuthor | undefined, people: readonly JoinedPerson[]): string | undefined =>
   author?.kind === "bot" && author.owner ? people.find((person) => person.id === author.owner)?.name : undefined;
+const NO_IDS: string[] = [];
+/** The bots whose owner shares them with everyone in the group. */
+export const roomSharedBots = (group: Group) => (group.room && "people" in group.room ? group.room.shared ?? NO_IDS : NO_IDS);
+const NO_ASKS: OwnerAsk[] = [];
+export const roomOwnerAsks = (group: Group) => (group.room && "people" in group.room ? group.room.ownerAsks ?? NO_ASKS : NO_ASKS);
+export const roomLessons = (group: Group) => (group.room && "people" in group.room ? group.room.lessons ?? NO_ASKS : NO_ASKS);
 export const roomRemoved = (group: Group) => (group.room && "people" in group.room ? group.room.removed ?? [] : []);
 /** The pin's preview stops at the cap; the host's room carries the whole line when it is longer. */
 export const roomNoticeText = (group: Group) => (group.room && "people" in group.room ? group.room.noticeText : undefined) ?? group.notice?.text;
@@ -81,7 +92,7 @@ export const hostLines = (messages: readonly Message[], bots: readonly TeamBot[]
     const look = author?.kind === "bot" ? bots.find((candidate) => candidate.id === author.id) : undefined;
     const mascotStyle = look?.mascotStyle;
     return author && message.roomEntryId
-      ? [{ id: message.id, entryId: message.roomEntryId, at: message.at, author, text: message.text ?? "", files: message.roomFiles ?? [], replyToId: message.replyToId, ...(bot ? { color: bot.color } : {}), ...(mascotStyle ? { mascotStyle } : {}), ...(look?.portrait ? { portrait: look.portrait } : {}), message }]
+      ? [{ id: message.id, entryId: message.roomEntryId, at: message.at, author, text: message.text ?? "", files: message.roomFiles ?? [], links: message.roomLinks, replyToId: message.replyToId, ...(bot ? { color: bot.color } : {}), ...(mascotStyle ? { mascotStyle } : {}), ...(look?.portrait ? { portrait: look.portrait } : {}), message }]
       : [];
   });
 
@@ -98,16 +109,20 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; hostPhoto?: string; people: Array<JoinedPerson & { works?: boolean; photo?: string }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; hostPhoto?: string; people: Array<JoinedPerson & { works?: boolean; photo?: string }>; workers?: string[]; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */
   canReact?: boolean;
-  /** Who may make this PC's bots work: "host" or a person id. */
+  /** Who may make this PC's bots work since before a bot could be shared: "host" or a person id. */
   works?: string[];
   /** This PC's own bots in the room: the host's id and the local bot's. */
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; stepAt?: number; waiting?: boolean; error?: "failed" }>;
   syncedBotIds?: string[];
+  /** Teammates' questions to my bots that wait for my yes. */
+  ownerAsks?: OwnerAsk[];
+  /** What teammates taught my bots, until I say where it counts. */
+  lessons?: OwnerAsk[];
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
   /** Other bots answering now, on the host's PC or a teammate's; a newer host says whose ask and the step. */
@@ -129,6 +144,8 @@ export interface JoinedBot {
   name: string;
   color: string;
   mascotStyle?: string;
+  /** Its owner's Share with everyone; absent until used, and from an older host. */
+  shared?: boolean;
 }
 
 export interface JoinedEntry {
@@ -138,6 +155,7 @@ export interface JoinedEntry {
   author: RoomAuthor;
   text: string;
   files?: RoomFile[];
+  links?: Message["roomLinks"];
   replyToId?: string;
   /** A host bot's answer: the line its turn started from. */
   turnRootId?: string;
@@ -159,7 +177,9 @@ export function workingLine(name: string, asker: string | null | undefined, step
 
 /** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
 function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t, locale: LocaleId = activeLocale()): string {
-  if (!end) return text;
+  const cant = readCantWork(text);
+  if (cant) return translate(cant.onAsk ? "askEnd.onAsk" : "askEnd.notShared", { name: cant.bot, host: cant.host });
+  if (!end) return text === BOTS_PAUSED_LINE ? translate("chat.comms.unavailable") : text;
   const { stoppedBy, failReason, limitReset } = askEndWhy(end, why, names);
   if (limitReset !== undefined) {
     return limitReset === null
@@ -182,7 +202,7 @@ export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly Join
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
     const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate, locale) : entry.text;
-    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
+    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], ...(entry.links ? { links: entry.links } : {}), replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
   });
 
 /** Reactor names by mark `by`, for chip hovers. */
@@ -304,8 +324,20 @@ export function removeFromRoom(roomId: string, personId: string): Promise<{ ok: 
   return request(`${hostRoomBase(roomId)}/people/${personId}`, { method: "DELETE" });
 }
 
-export function setCanWork(roomId: string, personId: string, on: boolean): Promise<{ ok: true }> {
-  return request(`${hostRoomBase(roomId)}/people/${personId}/works`, { method: "POST", body: JSON.stringify({ on }) });
+/** Takes away what 1.0.351 gave one person; sharing a bot took its place, so nothing gives it any more. */
+export function endCanWork(base: string, personId: string): Promise<unknown> {
+  return request(`${base}/people/${personId}/works`, { method: "POST", body: JSON.stringify({ on: false }) });
+}
+
+export function shareHostBot(roomId: string, botId: string, on: boolean): Promise<{ ok: true }> {
+  return request(`${hostRoomBase(roomId)}/bots/${botId}/share`, { method: "POST", body: JSON.stringify({ on }) });
+}
+
+export type OwnerAnswer = "allow" | "share" | "deny" | "everywhere" | "here";
+
+/** `ok` is false when another screen answered first. */
+export function answerOwnerAsk(base: string, askId: string, answer: OwnerAnswer): Promise<{ ok: boolean }> {
+  return request(`${base}/owner-asks/${askId}`, { method: "POST", body: JSON.stringify({ answer }) });
 }
 
 export function removeTeamBot(roomId: string, botId: string): Promise<{ ok: true }> {
@@ -320,8 +352,8 @@ export function removeJoinedPerson(roomId: string, personId: string): Promise<un
   return request(`${joinedRoomBase(roomId)}/people/${personId}`, { method: "DELETE" });
 }
 
-export function setJoinedCanWork(roomId: string, personId: string, on: boolean): Promise<unknown> {
-  return request(`${joinedRoomBase(roomId)}/people/${personId}/works`, { method: "POST", body: JSON.stringify({ on }) });
+export function shareMyBot(roomId: string, id: string, on: boolean): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/bots/${id}/share`, { method: "POST", body: JSON.stringify({ on }) });
 }
 
 export function removeMyBot(roomId: string, id: string): Promise<unknown> {
@@ -352,7 +384,8 @@ export async function rejoinRoom(roomId: string, code?: string): Promise<{ room:
   }
 }
 
-export type RoomProblem = { key: MessageKey; vars?: Record<string, string> };
+/** `lost`: no answer came, so the line may be there. `reached`: this PC answers other requests. */
+export type RoomProblem = { key: MessageKey; vars?: Record<string, string>; lost?: true; reached?: boolean };
 
 /** Size and count checks before any byte leaves this PC; the server checks again. */
 export function filesProblem(files: readonly Pick<File, "name" | "size" | "type">[]): RoomProblem | null {
@@ -385,9 +418,10 @@ export function roomFileRefusal(error: unknown): string | null {
 const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
-export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[] }): Promise<RoomProblem | null> {
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[]; signal?: AbortSignal }): Promise<RoomProblem | null> {
   const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
+  const signal = uploads?.signal;
   try {
     const fileIds: string[] = uploads?.fileIds ?? [];
     for (const file of files) {
@@ -395,15 +429,19 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       if (held?.base !== base) uploaded.set(file, held = { base, uploadId: crypto.randomUUID() });
       if (!held.id) {
         const query = new URLSearchParams({ name: file.name, uploadId: held.uploadId });
-        const res = await fetchResponse(`${base}/files?${query}`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" } });
+        const measuring = isRoomPicture(file) ? measurePicture(file) : undefined;
+        const res = await fetchResponse(`${base}/files?${query}`, { method: "POST", signal, body: file, headers: { "content-type": "application/octet-stream" } });
         const body = await responseBody(res);
         if (!res.ok || typeof body?.file?.id !== "string") return uploadProblem(res.status, file.name, body?.error);
-        held.id = body.file.id;
+        const id: string = body.file.id;
+        held.id = id;
+        await measuring;
+        rememberFile(roomFileUrl(base, { id }, true), file);
       }
       fileIds.push(held.id!);
     }
     if (uploads?.ready && !uploads.ready(fileIds)) return { key: "teamRoom.sendFailed" };
-    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
+    const res = await fetchResponse(`${base}/send`, { method: "POST", signal, body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
     if (res.ok) {
       // an older host PC cuts a line and still answers 200
       const kept = (await responseBody(res))?.entry?.text;
@@ -412,7 +450,10 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
     if (res.status === 404) for (const file of files) uploaded.delete(file);
     return { key: res.status === 429 ? "teamRoom.askLimit" : "teamRoom.sendFailed" };
   } catch {
-    return { key: "teamRoom.sendFailed" };
+    if (!signal) return { key: "teamRoom.sendFailed" };
+    // a file that can no longer be read throws like a lost link
+    const reached = !signal.aborted && await fetchResponse(base).then((res) => res.status < 500, () => false);
+    return { key: "teamRoom.sendFailed", lost: true, reached };
   }
 }
 

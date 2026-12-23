@@ -1,7 +1,7 @@
 import type { Message } from "@/state/store";
-import { linkedFileSrc, mediaKey, messageRefs, showKind, type MediaRef } from "./chat-media";
+import { isRoomImage, linkedFileSrc, mediaKey, messageRefs, sharedFileUrl, showKind, type MediaRef } from "./chat-media";
 import type { FileTap } from "./open-file";
-import { hostRoomBase, isRoomPicture, roomFileUrl, type RoomFile } from "./team-rooms";
+import { hostRoomBase, type RoomFile } from "./team-rooms";
 
 export interface MediaSource {
   threadId: string;
@@ -81,7 +81,7 @@ function roomFile(threadId: string, src: string, file: { name: string; type: str
 export function roomMedia(threadId: string, roomId: string, files: ReadonlyArray<RoomFile & { at: number; sender?: string }>): MediaFile[] {
   const base = hostRoomBase(roomId);
   return files.map((file) => {
-    if (isRoomPicture(file)) return { key: file.id, name: file.name, at: file.at, src: roomFileUrl(base, file, true), image: true };
-    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, roomFileUrl(base, file, false), file) };
+    if (isRoomImage(file)) return { key: file.id, name: file.name, at: file.at, src: sharedFileUrl(base, file), image: true };
+    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, sharedFileUrl(base, file), file) };
   });
 }

@@ -3,7 +3,7 @@ import { readingFor } from "@/lib/tts/reading";
 import { botFace } from "./Avatar";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -15,6 +15,7 @@ import { FileAttachmentRows } from "./FileAttachmentRow";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useThreadMessage } from "@/lib/message-pages";
 import { detectChatOptions } from "@/lib/chat-options";
@@ -145,14 +146,14 @@ function BubbleEditor({
       <div className="mt-2 flex items-center justify-end gap-2">
         <button
           onClick={onCancel}
-          className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
+          className={cn(CARD_BUTTON, "px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink")}
         >
           {t("createBot.cancel")}
         </button>
         <button
           onClick={submit}
           disabled={!draft.trim() && !tags.length}
-          className="rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40"
+          className={cn(CARD_BUTTON, "bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40")}
         >
           {t("composer.send")}
         </button>
@@ -251,7 +252,7 @@ function bubbleBot(bot: Bot) {
     threadId: bot.threadId,
     botName: bot.name,
     picture: botFace(bot),
-    botFolder: pinnedFolder === undefined ? bot.cwd : pinnedFolder,
+    botFolder: (pinnedFolder === undefined ? bot.cwd : pinnedFolder) ?? bot.workspaceDir,
     busy: Boolean(bot.busy),
     hasMore: Boolean(bot.hasMore),
   };
@@ -469,7 +470,7 @@ const Bubble = memo(function Bubble({
           </div>
         )}
         {!choicesOnly && (
-        <MessageSurface user={user} webhook={Boolean(webhookView)}>
+        <MessageSurface user={user} webhook={Boolean(webhookView && !webhookView.pull)}>
           {quoted && (
             <div className="mb-2">
               <ReplyQuote
@@ -482,7 +483,16 @@ const Bubble = memo(function Bubble({
               />
             </div>
           )}
-          {user && webhookView ? (
+          {user && webhookView?.pull ? (
+            <>
+              <div>{webhookView.task}</div>
+              <a href={webhookView.pull.url} target="_blank" rel="noopener noreferrer" className={cn("mt-[7px] flex min-w-0 cursor-default items-center gap-2 whitespace-nowrap border border-ink/14 px-2.5 py-1.5 text-[13px] leading-5 text-ink no-underline", CARD_BUTTON)}>
+                <GitPullRequest size={14} className="flex-none text-ink-secondary" aria-hidden />
+                <span className="min-w-0 truncate">{webhookView.pull.title}</span>
+                <small className="ml-auto flex-none text-[12.5px] text-ink-secondary">#{webhookView.pull.number}</small>
+              </a>
+            </>
+          ) : user && webhookView ? (
             <div className="min-w-[300px] max-w-[520px]">
               <div className="flex items-center gap-2 border-b border-accent/15 bg-accent/[0.055] px-4 py-2.5 text-[11.5px] font-medium text-accent">
                 <Webhook size={13} />

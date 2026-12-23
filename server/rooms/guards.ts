@@ -1,5 +1,10 @@
 // Where team rooms fence off today's paths. Every guard reads `group.hosted`.
 import type { GroupRecord, RoomNotice, Store } from "../store.ts";
+import { openLessons } from "../group-lessons.ts";
+import type { OwnerAsk } from "../owner-search.ts";
+import { memoryFileRaw } from "../workspace.ts";
+import { ownerAsks } from "./asks.ts";
+import { botShares } from "./bot-sharing.ts";
 import { hostSteps, onlinePeople, teamBotsWorking, type RoomWorking } from "./door-streams.ts";
 import { noticeText, roomById, roomEntry, roomHostSeats, roomPeople, type RoomPerson } from "./db.ts";
 import { barredPeople } from "./invites.ts";
@@ -114,7 +119,7 @@ export function resolveCallerForumScope(input: {
 /** Teammates steer the shared thread, so its links open only files inside the bot's folders; a shared group's older tasks keep the wider rule. */
 export const linkedFilesInFolders = (group: GroupRecord | undefined, threadId: string) => Boolean(group?.hosted) && group!.threadId === threadId;
 
-export type HostedRoomView = { missing: true } | { name: string; host?: string; people: RoomPerson[]; joins: RoomJoin[]; teamBots: TeamBot[]; online?: string[]; working?: Array<RoomWorking & { stepAt?: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string };
+export type HostedRoomView = { missing: true } | { name: string; host?: string; people: RoomPerson[]; joins: RoomJoin[]; teamBots: TeamBot[]; online?: string[]; working?: Array<RoomWorking & { stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string };
 
 /** A hosted group restored without its rooms.db rows reads as missing, never as an empty room. */
 export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notice?: RoomNotice, host?: string): HostedRoomView {
@@ -126,12 +131,15 @@ export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notic
     const names = new Map(joins.map((join) => [join.personId, join.name]));
     const removed = barredPeople(room.id).flatMap((id) => (names.has(id) ? [{ id, name: names.get(id)! }] : []));
     const pinned = notice && roomEntry(room.id, notice.entryId)?.text;
+    const shared = [...botShares(room.id)].flatMap(([id, on]) => (on ? [id] : []));
+    const asks = ownerAsks(room.id);
+    const lessons = openLessons(room.id, memoryFileRaw);
     const online = onlinePeople(room.id);
     const working = teamBotsWorking(room.id).map((bot) => {
       const stepAt = hostSteps.at(room.id, bot.id);
       return stepAt === undefined ? bot : { ...bot, stepAt };
     });
-    return { name: room.name, ...(host ? { host } : {}), people: roomPeople(room.id), joins, teamBots: teamBots(room.id), ...(online.length ? { online } : {}), ...(working.length ? { working } : {}), ...(hostSeats.length ? { hostSeats } : {}), ...(removed.length ? { removed } : {}), ...(pinned && pinned !== noticeText(pinned) ? { noticeText: pinned } : {}) };
+    return { name: room.name, ...(host ? { host } : {}), people: roomPeople(room.id), joins, teamBots: teamBots(room.id), ...(online.length ? { online } : {}), ...(working.length ? { working } : {}), ...(hostSeats.length ? { hostSeats } : {}), ...(shared.length ? { shared } : {}), ...(asks.length ? { ownerAsks: asks } : {}), lessons: lessons.length ? lessons : undefined, ...(removed.length ? { removed } : {}), ...(pinned && pinned !== noticeText(pinned) ? { noticeText: pinned } : {}) };
   } catch {
     return { missing: true };
   }

@@ -31,7 +31,7 @@ function museConfigDir(env: Record<string, string | undefined>): string {
   return env.XDG_CONFIG_HOME || join(home, ".config", "muse");
 }
 
-function museAuthPath(env: Record<string, string | undefined>): string {
+export function museAuthPath(env: Record<string, string | undefined>): string {
   if (env.MUSE_AUTH_PATH) return env.MUSE_AUTH_PATH;
   const dir = museConfigDir(env);
   // XDG_CONFIG_HOME names the config root only; the muse segment is appended

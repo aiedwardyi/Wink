@@ -41,7 +41,7 @@ export interface FileTap {
   text?: boolean;
 }
 
-export const tapOpen = (file: Pick<FileTap, "path" | "type" | "picture">): FileOpen => file.picture ? "picture" : file.type?.startsWith("video/") ? "video" : fileOpen(file.path);
+export const tapOpen = (file: Pick<FileTap, "path" | "type" | "picture">): FileOpen => file.picture ? "picture" : file.type?.startsWith("video/") ? "video" : file.type === "application/zip" ? "download" : fileOpen(file.path);
 
 /** What the surface holding the file can do itself. */
 export interface FileHands {
@@ -60,8 +60,7 @@ export function openFile(file: FileTap, hands: FileHands = {}): void {
   if ((open === "picture" || open === "video") && hands.view) return hands.view({ src, name: showName(path), video: open === "video" || undefined, ...(file.picture && { retryPicture: true }) });
   if (open === "audio" && hands.play) return hands.play(src);
   const kind = open === "picture" ? "image" : open === "pdf" || open === "text" || open === "page" ? open : null;
-  // A room serves a page as a download, so the pane draws only its pictures, PDFs and text.
-  if (kind && threadId && !(file.src && kind === "page")) return showItem(file.src ? { threadId, path, kind, src: file.src } : { threadId, path, kind });
+  if (kind && threadId) return showItem(file.src ? { threadId, path, kind, src: file.src } : { threadId, path, kind });
   if (hands.rest) return hands.rest();
   const app = file.src ? undefined : window.ogb?.openFile;
   if (app) return void app(path).catch(() => {});

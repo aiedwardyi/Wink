@@ -1192,10 +1192,10 @@ describe("Team rooms for a teammate", () => {
     await vi.waitFor(() => expect(asked("POST", "/api/joined/rooms/r9/send")).toHaveLength(1));
     expect([...main().querySelectorAll("[data-team-room-line]")].map((row) => row.getAttribute("data-team-room-line"))).toEqual(["theirs", "mine"]);
     expect(main().querySelector("img")!.getAttribute("src")).toBe(`/api/joined/rooms/r9/files/${"F".repeat(24)}/preview`);
-    const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     await act(async () => main().querySelector<HTMLButtonElement>("[data-room-file]")!.click());
-    expect((saved.mock.contexts as HTMLAnchorElement[]).map((link) => link.getAttribute("href"))).toEqual([`/api/joined/rooms/r9/files/${"G".repeat(24)}`]);
-    saved.mockRestore();
+    await vi.waitFor(() => expect($(".show-frame-name")?.textContent).toBe("notes.pdf"));
+    await click($('button[aria-label="Close notes.pdf"]'));
+    await vi.waitFor(() => expect($(".show-frame-name")).toBeNull());
 
     view = joinedView("joined", "offline");
     await joinedFrame("r9");

@@ -285,13 +285,12 @@ describe("SettingsModal friends chrome", () => {
     expect(source).toContain("onChange={saveRainbowBox}");
   });
 
-  it("keeps the phone settings card at most a phone wide, except the full-screen Model Index", () => {
+  it("keeps every phone settings page at most a phone wide", () => {
     const dialog = (html: string) => html.match(/<div role="dialog"[^>]*>/)?.[0] ?? "";
     try {
       // SAFETY: isPhone() only reads matches.
       window.matchMedia = ((media: string) => ({ media, matches: true })) as typeof window.matchMedia;
-      expect(dialog(markup("general"))).toContain(`max-width:${PHONE_SHEET_MAX}px`);
-      expect(dialog(markup("models-index"))).not.toContain("max-width");
+      for (const section of ["general", "models-index"] as const) expect(dialog(markup(section)), section).toContain(`max-width:${PHONE_SHEET_MAX}px`);
     } finally {
       Reflect.deleteProperty(window, "matchMedia");
     }

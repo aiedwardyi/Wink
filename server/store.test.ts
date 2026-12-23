@@ -25,6 +25,7 @@ import { nextWinkAvatar } from "../shared/bot-avatar.ts";
 import * as taskState from "./task-state.ts";
 import { readTaskResumePacket, TASK_STATE_DIR, type TaskResumePacket } from "./task-state.ts";
 import { buildResumeFallback, engineIsFresh } from "./turn-context.ts";
+import { SESSION_SYSTEM_DIR } from "./session-system.ts";
 import { workspaceDir } from "./workspace.ts";
 import * as compactionSchema from "../shared/context-compaction.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
@@ -160,6 +161,13 @@ describe("Store", () => {
     expect(message.tool.detail.output).toEqual([text]);
   });
 
+  it("masks a secret in the whole command of an approval card", async () => {
+    const { redactBotAuthored } = await import("./store.ts");
+    const full = "echo sk-ant-api03-CommandCanary987654321abcdefghijklmnop";
+    const card = { title: "Approval needed", subtitle: "echo", full, options: ["Allow", "Deny"] };
+    expect(JSON.stringify(redactBotAuthored({ role: "bot" as const, kind: "options" as const, card }))).not.toContain("CommandCanary987654321");
+  });
+
   it("redacts a compaction row as the schema check always did, and skips the check only when the field is absent", async () => {
     const { redactBotAuthored } = await import("./store.ts");
     const summary = "They pasted sk-ant-api03-SummaryCanary987654321abcdefghijklmnop into the chat.";
@@ -213,6 +221,7 @@ describe("Store", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toContain('kind: "message", threadId: change.threadId, message: chatRow(change.threadId, clientMessage)(change.message)');
     expect(source).toContain('kind: "message.patch", threadId: change.threadId, message: chatRow(change.threadId, clientMessage)(change.message)');
+    expect(source).toMatch(/kind: "message\.patch",[^;]*imported: change\.imported \}/);
     expect(source).toContain("return workerRows(threadId, project,");
     expect(source).toContain("return flagShownImage(redactBotAuthored(message));");
   });
@@ -1215,6 +1224,32 @@ describe("Store", () => {
     expect(readTaskResumePacket(room.threadId)).toBeNull();
   });
 
+  it("keeps a room's task packet and saved sessions through a start whose bot list does not load", () => {
+    const store = new Store(selection);
+    const owner = store.createBot();
+    const room = store.createGroup("Release", [owner.id]);
+    const saved = store.writeTaskPacket(taskPacket(owner.id, room.threadId))!;
+    const path = join(DATA_DIR, "bots.json");
+    const list = readFileSync(path, "utf8");
+    writeFileSync(path, list.slice(0, -20));
+    mkdirSync(SESSION_SYSTEM_DIR, { recursive: true });
+    const session = join(SESSION_SYSTEM_DIR, "old-session.txt");
+    writeFileSync(session, "kept");
+
+    const failed = new Store(selection);
+    expect(failed.botsFile).toBe("unreadable");
+    expect(failed.taskPacket(room.threadId)).toBeNull();
+    expect(readTaskResumePacket(room.threadId)).toEqual(saved);
+    const added = failed.createBot();
+    failed.patchGroup(room.id, { memberIds: [owner.id, added.id] });
+    expect(failed.writeTaskPacket(taskPacket(added.id, room.threadId, { goal: "Something else" }))).toBeNull();
+    expect(readTaskResumePacket(room.threadId)).toEqual(saved);
+    expect(existsSync(session)).toBe(true);
+
+    writeFileSync(path, list);
+    expect(new Store(selection).taskPacket(room.threadId)).toEqual(saved);
+  });
+
   it("rejects a packet whose task does not belong to its bot", () => {
     const store = new Store(selection);
     const bot = store.createBot();
@@ -1942,6 +1977,61 @@ describe("Store", () => {
     expect(messages.map((m) => m.parentId)).toEqual([null, "m1"]);
     expect(reloaded.activeLeaf(bot.threadId)).toBe("m2");
     expect(reloaded.activePath(bot.threadId).map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+
+  const oldChat = [
+    { id: "m1", role: "bot", kind: "text", text: "hello", at: 1 },
+    { id: "m2", role: "user", kind: "text", text: "hi", at: 2 },
+  ];
+
+  it.each(["cut off", "a row without an id"])("keeps an old chat file that does not read (%s) and reads it once it does", (fault) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bot = new Store(selection).createBot({}, { seedMessages: false });
+    const path = join(DATA_DIR, `messages-${bot.threadId}.json`);
+    const whole = JSON.stringify(oldChat);
+    const broken = fault === "cut off" ? whole.slice(0, -10) : JSON.stringify([...oldChat, null]);
+    writeFileSync(path, broken);
+
+    const store = new Store(selection);
+    expect(store.messagesFor(bot.threadId)).toEqual([]);
+    expect(store.oldFileWaits(bot.threadId)).toBe(true);
+    const line = { role: "user", kind: "text", text: "still there?" } as const;
+    expect(() => store.appendMessage(bot.threadId, line)).toThrow("Could not read chat history.");
+    expect(() => store.appendTogether(bot.threadId, [{ ...line, id: "m3" }], () => {})).toThrow("Could not read chat history.");
+    expect(() => store.adoptSyncedTask(bot.id, { threadId: bot.threadId, title: "Synced", createdAt: 1 }, [{ ...line, id: "m3", at: 3 }], "m3")).toThrow("Could not read chat history.");
+    expect(readFileSync(path, "utf8")).toBe(broken);
+
+    writeFileSync(path, whole);
+    expect(store.messagesFor(bot.threadId).map((m) => m.id)).toEqual(["m1", "m2"]);
+    expect(store.oldFileWaits(bot.threadId)).toBe(false);
+    expect(store.appendMessage(bot.threadId, line).parentId).toBe("m2");
+    expect(new Store(selection).activePath(bot.threadId).map((m) => m.text)).toEqual(["hello", "hi", "still there?"]);
+  });
+
+  it.each(["newest chat", "synced chat"])("leaves an old chat whose file does not read in the list when the bot moves to its %s", (move) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    const old = bot.threadId;
+    const path = join(DATA_DIR, `messages-${old}.json`);
+    writeFileSync(path, "[{");
+    if (move === "newest chat") {
+      const other = store.createTask(bot.id, "Other", false)!;
+      store.appendMessage(other.threadId, { role: "user", kind: "text", text: "newer" });
+      expect(store.followNewestTask(bot.id)).toBe(true);
+    } else {
+      store.adoptSyncedTask(bot.id, { threadId: "synced", title: "Synced", createdAt: Date.now() + 1 }, [{ id: "s1", role: "user", kind: "text", text: "newer", at: Date.now() + 1 }], "s1", true);
+    }
+    expect(bot.threadId).not.toBe(old);
+    expect(store.taskByThread(bot.id, old)).toBeDefined();
+    expect(readFileSync(path, "utf8")).toBe("[{");
+  });
+
+  it("reads an old chat with a row that has no time", () => {
+    const bot = new Store(selection).createBot({}, { seedMessages: false });
+    const { at: _at, ...untimed } = oldChat[1]!;
+    writeFileSync(join(DATA_DIR, `messages-${bot.threadId}.json`), JSON.stringify([oldChat[0], untimed, { ...oldChat[1], id: "m3", at: 3 }]));
+    expect(new Store(selection).activePath(bot.threadId).map((m) => [m.id, m.at])).toEqual([["m1", 1], ["m2", 1], ["m3", 3]]);
   });
 });
 

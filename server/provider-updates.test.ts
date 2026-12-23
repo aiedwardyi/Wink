@@ -9,11 +9,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CodexDriver } from "./drivers/codex.ts";
 import { createWarmPool } from "./drivers/warm-pool.ts";
 import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
+import type { ProviderSnapshot } from "./contracts.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
-import { PROBE_TIMEOUT, ProviderUpdates, installLines, latestRelease, probeProvider, waitForInstaller, type InstallOutcome } from "./provider-updates.ts";
+import { PROBE_TIMEOUT, ProviderUpdates, installLines, installProvider, latestRelease, probeProvider, waitForInstaller, type InstallOutcome } from "./provider-updates.ts";
 import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
 import { createStartupTiming } from "./startup-timing.ts";
 import { fakeEngineInstall } from "./testing/fake-engine-install.ts";
@@ -33,7 +34,7 @@ function fixture() {
     nativeMuse: vi.fn(() => true),
     release, hold: vi.fn(() => release),
     latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async (_cli: string, _timeout?: number): Promise<string | null | typeof PROBE_TIMEOUT> => version),
-    install: vi.fn(async (): Promise<InstallOutcome | void> => { version = "codex-cli 0.10.0"; }),
+    install: vi.fn(async (_kind: string, _command: string, _first?: { signal: AbortSignal; id: string }): Promise<InstallOutcome | void> => { version = "codex-cli 0.10.0"; }),
   };
   return { ...deps, service: new ProviderUpdates(deps) };
 }
@@ -177,6 +178,17 @@ it("holds the engine until the warm child has closed before installing", async (
   close();
   expect(await update).toMatchObject({ status: "updated" });
   expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("asks for the release again when Update is pressed and the one read before is no newer", async () => {
+  const f = fixture();
+  f.latest.mockResolvedValueOnce("0.9.0");
+  expect(await f.service.check(row)).toBeNull();
+  expect(await f.service.check(row)).toBeNull();
+  expect(f.latest).toHaveBeenCalledTimes(1);
+  expect(await f.service.check(row, false, true)).toMatchObject({ status: "available", latest: "0.10.0" });
+  expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
+  expect(f.latest).toHaveBeenCalledTimes(2);
 });
 
 it("dry run shares lookups and never invokes an installer or starts a CLI", async () => {
@@ -928,4 +940,177 @@ it("logs an installer's last lines without the user's folder, name or keys", () 
   expect(lines.replaceAll("\\", "/")).toContain("at ~/claude.exe");
   for (const secret of [home, home.slice(0, -3), key, "me@example.com"]) expect(lines).not.toContain(secret);
   expect(lines.endsWith("exit")).toBe(true);
+});
+
+const first = (f: ReturnType<typeof fixture>, more: Partial<ConstructorParameters<typeof ProviderUpdates>[0]> = {}) => {
+  f.probe.mockResolvedValue(null);
+  return new ProviderUpdates({ ...f, ...more });
+};
+const ended = (service: ProviderUpdates, kind = "codex") => vi.waitFor(() => {
+  const run = service.firstInstalls()[kind];
+  expect(run?.status).not.toBe("installing");
+  return run;
+});
+
+it("installs an AI once for any number of presses and shows it live until the AI answers", async () => {
+  const f = fixture();
+  let finish = () => {};
+  f.install.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const userPath = vi.fn(async () => {});
+  const service = first(f, { userPath, shown: () => ({ stage: "download", percent: 42, lines: ["one"] }) });
+  service.install("codex", "codex", "fake-install");
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  service.install("codex", "codex", "fake-install");
+  expect(service.firstInstalls()).toEqual({ codex: { status: "installing", stage: "download", percent: 42, lines: ["one"] } });
+  expect(userPath).not.toHaveBeenCalled();
+  f.probe.mockResolvedValue("codex-cli 0.10.0");
+  finish();
+  expect(await ended(service)).toEqual({ status: "installed", lines: [] });
+  expect(f.install).toHaveBeenCalledExactlyOnceWith("codex", "fake-install", { signal: expect.any(AbortSignal), id: expect.any(String), at: expect.any(Number) });
+  expect(userPath).toHaveBeenCalledExactlyOnceWith("codex");
+});
+
+it("counts an AI as installed while its folder still waits for its place in the PATH", async () => {
+  const f = fixture();
+  let finish = () => {};
+  f.install.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const service = first(f, { userPath: () => new Promise<void>(() => {}) });
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  f.probe.mockResolvedValue("codex-cli 0.10.0");
+  finish();
+  expect(await ended(service)).toEqual({ status: "installed", lines: [] });
+});
+
+it("answers a list of AIs at once during a first install, and never counts a half one", async () => {
+  const f = fixture();
+  f.install.mockImplementationOnce(() => new Promise<void>(() => {}));
+  const service = first(f);
+  const snapshot = vi.fn(async () => ({ state: "available" as const, version: "0.10.0" }));
+  const refreshModels = vi.fn(async () => {});
+  const instance = { driverKind: "codex", snapshot, refreshModels };
+  service.guardHelpers(instance);
+  service.install("codex", "codex", "fake-install");
+  await instance.refreshModels();
+  expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  expect(refreshModels).not.toHaveBeenCalled();
+  expect(snapshot).not.toHaveBeenCalled();
+});
+
+it("never runs an update and a first install of one AI together", async () => {
+  const f = fixture();
+  f.install.mockImplementation(() => new Promise<void>(() => {}));
+  const service = first(f);
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  expect(await service.check(row, true)).toBeNull();
+  expect(f.install).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [{ reason: "offline", output: "one\ntwo" }, { status: "failed", reason: "offline", lines: ["one", "two"] }],
+  [{ output: "" }, { status: "failed", lines: [] }],
+  [{ output: "", unstarted: true }, { status: "window", lines: [] }],
+])("says how a first install failed: %o", async (error, shown) => {
+  const f = fixture();
+  f.install.mockRejectedValue(Object.assign(new Error("failed"), error));
+  const service = first(f);
+  service.install("codex", "codex", "fake-install");
+  expect(await ended(service)).toEqual(shown);
+});
+
+it("keeps an AI's place until an installer that was told to stop has ended", async () => {
+  const f = fixture();
+  let exit = () => {};
+  const exited = new Promise<void>((resolve) => { exit = resolve; });
+  f.install.mockRejectedValue(Object.assign(new Error("failed"), { output: "", stalled: true, exited }));
+  const service = first(f);
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  service.install("codex", "codex", "fake-install");
+  expect(service.firstInstalls().codex!.status).toBe("installing");
+  exit();
+  expect((await ended(service))!.status).toBe("failed");
+  expect(f.install).toHaveBeenCalledOnce();
+});
+
+it("ends a first install on Cancel, and is free again only once the installer has ended", async () => {
+  const f = fixture();
+  let exit = () => {};
+  f.install.mockImplementation((_kind, _command, run) => new Promise<void>((_, reject) => {
+    exit = () => { if (run!.signal.aborted) reject(new Error("ended")); };
+  }));
+  const service = first(f);
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  const cancelled = service.cancel("codex");
+  service.install("codex", "codex", "fake-install");
+  expect(service.firstInstalls().codex!.status).toBe("installing");
+  exit();
+  await cancelled;
+  expect(service.firstInstalls()).toEqual({});
+  expect(f.install).toHaveBeenCalledOnce();
+  service.install("codex", "codex", "fake-install");
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalledTimes(2));
+});
+
+it("runs no installer when an AI that is there only answers slowly", async () => {
+  const f = fixture();
+  const service = first(f);
+  f.probe.mockReset().mockResolvedValueOnce(PROBE_TIMEOUT).mockResolvedValueOnce("0.10.0");
+  service.install("codex", "codex", "fake-install");
+  await service.pending("codex");
+  expect(service.firstInstalls().codex).toMatchObject({ status: "installed" });
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it("ends a first install on Cancel while an AI is only asked for its version", async () => {
+  const f = fixture();
+  const service = first(f);
+  f.probe.mockImplementation(() => new Promise(() => {}));
+  service.install("codex", "codex", "fake-install");
+  await service.cancel("codex");
+  expect(service.firstInstalls()).toEqual({});
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it.each(["codex", "claudeAgent", "antigravityAgent", "grokAgent", "museAgent"])("offers Install again after Wink closed during the install, until the AI answers: %s", async (kind) => {
+  const notes = savedNotes("closed-" + kind);
+  const f = fixture();
+  f.install.mockImplementation(() => new Promise<void>(() => {}));
+  first(f, { notes: notes() }).install(kind, "made-up", "fake-install");
+  // The next start.
+  const service = first(f, { notes: notes() });
+  const snapshot = vi.fn(async (): Promise<ProviderSnapshot> => ({ state: "unavailable", reason: "did not answer", cliMissing: false }));
+  const instance = { driverKind: kind, snapshot };
+  service.guardHelpers(instance);
+  expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  snapshot.mockResolvedValue({ state: "available" });
+  expect(await instance.snapshot()).toEqual({ state: "available" });
+  snapshot.mockResolvedValue({ state: "unavailable", cliMissing: false });
+  expect(await instance.snapshot()).toMatchObject({ cliMissing: false });
+});
+
+it.each([
+  ["and the PC is online", true, undefined],
+  ["and the PC is offline", false, "offline"],
+])("says why Git's install failed when it did not finish %s", async (_name, online, reason) => {
+  vi.stubEnv("VITEST", undefined);
+  // The real one refuses an address that is none, and any answer means online.
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (!online) throw new TypeError("fetch failed");
+    return new Response(null, { status: new URL(url).protocol === "https:" ? 403 : 500 });
+  }));
+  const failed = await installProvider("git", "exit 3", { signal: new AbortController().signal, id: "made-up-id", at: Date.now() }).catch((error: InstallOutcome) => error);
+  expect(failed.code).toBe(3);
+  expect(failed.reason).toBe(reason);
+}, 60_000);
+
+it("does not install an AI that answers already", async () => {
+  const f = fixture();
+  const service = new ProviderUpdates(f);
+  service.install("codex", "codex", "fake-install");
+  expect(await ended(service)).toMatchObject({ status: "installed" });
+  expect(f.install).not.toHaveBeenCalled();
 });

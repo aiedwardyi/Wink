@@ -11,7 +11,7 @@
 - Coding fallback as engines run low: Opus 5.6, GPT-6.2 Sol, Sonnet 5.6, GPT-6.1 Terra, then Grok 4.7 extra high or GPT-6 Luna max. Grok also suits writing, X news.
 - Saved keys have separate uses:
   - xAI, Gemini, Claude and Vertex AI keys: `call_api` to that provider's own API.
-  - OpenAI key: `generate_image`, bot avatars and `call_api` to `api.openai.com` (for example `/v1/responses`), subject to the key's access. Codex workers use the Codex sign-in, or this key's API credit with the `$env:CODEX_HOME='OpenAI credit';` prefix.
+  - OpenAI key: `generate_image` and `call_api` to `api.openai.com` (for example `/v1/responses`), subject to the key's access. Codex workers use the Codex sign-in, or this key's API credit with the `$env:CODEX_HOME='OpenAI credit';` prefix.
   - ElevenLabs key: text-to-speech through `call_api`. Voice calls use the Gemini key.
   - Box key: Cloud VM computer access and cloud routines, never `call_api`.
   - A custom key: `call_api` to the one host it was saved for.
@@ -37,7 +37,7 @@
 - New group: sidebar + menu > New group. Name it, tick bots or add one with + New bot, then Create. Everyone answers unless the message @mentions bots. With no bots ticked it makes a people-only team room.
 - Room Details opens from the faces in the group header. Bots > + Add bot adds a bot to any group, old ones too; Remove takes one out. Drag the header faces (long-press on phone, Alt+Left/Right) to set who answers first.
 - An @mention picks which bot answers. A busy bot waits its turn and then answers; team rooms show "<name> is finishing another task, then answers here."
-- Invite a person: Room Details > People > Invite, then Copy the 6-character code. It works for 7 days and anyone with it can read the whole chat. Needs Settings > Devices > Let my devices use this PC on. The other person uses + menu > Join with code. A teammate's own bot answers only its owner's @mentions.
+- Invite a person: Room Details > People > Invite, then Copy the 6-character code. It works for 7 days and anyone with it can read the whole chat. Needs Settings > Devices > Let my devices use this PC on. The other person uses + menu > Join with code. Everyone's bots read and answer anyone there. To let everyone in the group use your bot like you do: Members, right-click your bot, Share with everyone. It may then look in your 1:1 with it to answer them.
 - Translate, team rooms only: on someone else's message, click the translate button beside the bubble (phone: swipe the bubble left). It translates into the app language, English or Korean; Show original undoes it.
 - Pictures and files: attach or drag them onto the room. Team rooms take pictures up to 100 MB and other files up to 1 GB, 50 per message, 100 GB per room. Room bots see posted pictures. Find them later in the side pane's Media tab. In a team room, right-click a file (phone: long-press) > Delete removes it for everyone.
 - Room photo: the photo button in Room Details. On desktop, Settings > General > Room files folder picks where room files are kept.

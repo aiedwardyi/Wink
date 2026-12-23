@@ -35,6 +35,7 @@ import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
 import { isRecoveryFlushReason, shouldStampRecoveryDismiss, type RecoveryFlushReason, type TaskResumeScheduler } from "./task-recovery-flush.ts";
 import { stampTaskResumePacket } from "./task-state-fold.ts";
+import { cutOffBots } from "./task-cut-off.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { TASK_RESUME_PROMPT } from "./turn-context.ts";
@@ -72,6 +73,8 @@ type BotChatRouteDeps = {
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   persistTaskPacket: (packet: TaskResumePacket) => TaskResumePacket | null;
   paneNoteTurnThreads: Set<string>;
+  /** A send during one of these turns waits for its own: this one only reads. */
+  reportTurnThreads?: ReadonlySet<string>;
   bumpTurnEpoch: (botId: string) => number;
   dispatchedAt: (threadId: string) => number | undefined;
   onSendNow?: (botId: string, threadId: string, sendId: string) => void;
@@ -91,7 +94,8 @@ type BotChatRouteDeps = {
   startTurn: (botId: string, text: string, opts?: { queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number }) => Promise<StartedTurn>;
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
-  startGroupCardContinuation: (groupId: string, threadId: string, botId: string, prompt: string, owedLine?: string) => void;
+  startGroupCardContinuation: (groupId: string, threadId: string, botId: string, prompt: string, lineId?: string) => void;
+  startOwedGroupRounds: (groupId: string, threadId: string, newestLineId: string) => void;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
   connectorMessage: (botId: string, threadId: string, messageId: string) => Message | null;
   maybeResumeConnectors: (botId: string, threadId: string, resumeKey: string) => boolean;
@@ -170,6 +174,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     resolveAndSendRoutine,
     approvalBus,
     startGroupCardContinuation,
+    startOwedGroupRounds,
     resolveReplyTarget,
     connectorMessage,
     maybeResumeConnectors,
@@ -230,7 +235,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     const sendNow = !!queueId && !!sendId && !after && (interruptOnSend || !switched) && bot.busy && (bot.activeThreadId ?? bot.threadId) === threadId;
     // Codex acknowledges turn/steer before it reads the line. Keep a promoted
     // send in the durable queue as the sole input for the replacement turn.
-    if (!switched && !(sendNow && adapter?.provider === "codex") && steersSend(adapter, bot.busy, after)) {
+    if (!switched && !(sendNow && adapter?.provider === "codex") && !deps.reportTurnThreads?.has(threadId) && steersSend(adapter, bot.busy, after)) {
       const turnOpts = {
         replyTo,
         userMessage: null,
@@ -583,7 +588,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             }
             const ownerOrder = nextOwnerOrder?.();
             const switched = hasQueuedSwitch(currentAtStart, threadId, queuedModel, queueId);
-            const steering = Boolean(currentAtStart.busy && !switched && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
+            const steering = Boolean(currentAtStart.busy && !switched && !deps.reportTurnThreads?.has(threadId) && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
             cancelUsageWait?.(bot.id, undefined, steering);
             // Claude can accept the message inside its live turn. A turn-start
             // claim also counts as active while prepareModelContext is running:
@@ -840,8 +845,18 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       }
       if (conversation.group) {
         // a Stop ended the whole line on purpose; a restart also cut off its other responders
-        const owedLine = packet.flushReason === "stop" ? undefined : packet.instructionId;
-        startGroupCardContinuation(conversation.group.id, m[2], bot.id, TASK_RESUME_PROMPT, owedLine);
+        const newest = packet.flushReason === "stop" ? undefined : packet.instructionId;
+        const cutOff = cutOffBots(packet);
+        // each bot goes back to its own line
+        const own = cutOff.length ? cutOff.find((cut) => cut.botId === bot.id)?.lineId : newest;
+        startGroupCardContinuation(conversation.group.id, m[2], bot.id, TASK_RESUME_PROMPT, own);
+        // bots the restart cut off beside this one continue beside it again
+        for (const { botId, lineId } of cutOff) {
+          if (botId === bot.id || !store.conversationForBot(botId, m[2])) continue;
+          startGroupCardContinuation(conversation.group.id, m[2], botId, TASK_RESUME_PROMPT, lineId);
+          void taskResumes.request(botId, m[2], queueMark()).catch(() => {});
+        }
+        if (newest) startOwedGroupRounds(conversation.group.id, m[2], newest);
       }
       const result = await taskResumes.request(bot.id, m[2], queueMark());
       drainQueuedSends();

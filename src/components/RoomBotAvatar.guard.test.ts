@@ -48,6 +48,18 @@ describe("room bot faces", () => {
     expect(face(image.replace("UklGRk", "UklGRE"))).not.toContain("UklGRE");
   });
 
+  it("draws a host bot's photo from this PC's own address like a teammate's bot's, and no other address", async () => {
+    const { RoomBotAvatar, roomBotFace } = await import("./Avatar");
+    const face = (portrait: string) => renderToStaticMarkup(createElement(RoomBotAvatar, { bot: { name: "NBS", portrait, mascotStyle: "icon-31" }, size: 24 }));
+    const photo = "/api/room-photos/r1/nbs?v=AbCdEfGhIjKlMnOp";
+    expect(face(photo)).toContain(`src="${photo}"`);
+    expect(face(photo)).toContain("border-radius:22%");
+    expect(roomBotFace({ name: "NBS", portrait: photo })).toBe(photo);
+    for (const other of [`https://example.com${photo}`, `/${photo}`, "/api/attachments/a.png", `${photo}&x=1`, "/api/room-photos/../nbs?v=AbCdEfGhIjKlMnOp"]) {
+      expect(face(other)).toContain(botAvatarAssetPath("icon-31"));
+    }
+  });
+
   it("draws a teammate's pick, and one default for a record without one", async () => {
     const { RoomBotAvatar } = await import("./Avatar");
     const face = (bot: { name: string; color?: string; mascotStyle?: string }) => renderToStaticMarkup(createElement(RoomBotAvatar, { bot, size: 24 }));

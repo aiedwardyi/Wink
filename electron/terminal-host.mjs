@@ -92,6 +92,8 @@ const FINISHED_CLOSE_MS = 30 * 60_000;
 const VIEWED_MS = 15_000;
 // An AI starts its own companions right away; anything later is work the helper left running.
 const COMPANIONS_MS = 10_000;
+// In the narrowest panel a list of three running agents needs this many rows; on fewer it can stand above the edge.
+const FINISHED_ROWS = 24;
 const TERMINAL_ACTIVITY_COALESCE_MS = 750;
 const TERMINAL_ACTIVITY_ACK_COOLDOWN_MS = 3_000;
 const TERMINAL_STALL_MS = 120_000;
@@ -830,7 +832,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const record = session.workerSession?.activity;
     if (record?.recorded && activity === record.value) summary.workerRecorded = true;
     if (session.remote) summary.host = session.remote.host;
-    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text()) && activity?.state !== "waiting" && !atQuestion(session)) summary.finished = true;
+    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && session.rows >= FINISHED_ROWS && !looksAt(session) && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text()) && activity?.state !== "waiting" && !atQuestion(session)) summary.finished = true;
     return summary;
   };
   const windows = platform === "win32";
@@ -1418,18 +1420,21 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
     }
   };
-  const openTerminals = (names) => {
+  const openTerminals = (names, asking) => {
     const panes = new Map();
+    const finished = new Map();
     let main = 0;
     for (const id of active.values()) {
       const session = sessions.get(id);
       if (!session || session.exitCode !== null) continue;
       if (session.botPane) panes.set(session.botId, (panes.get(session.botId) ?? 0) + 1);
       else main += 1;
+      if (paneSummary(session).finished) finished.set(session.botId, [...(finished.get(session.botId) ?? []), `${session.label?.split("|")[0].trim().slice(0, 20) || "unnamed"} (${id.slice(0, 8)})`]);
     }
-    const open = [...panes].sort((a, b) => b[1] - a[1]).map(([botId, count]) => `${names[botId] || botId} ${count}`);
+    const open = [...panes].sort((a, b) => b[1] - a[1]).map(([botId, count]) => `${names[botId] || botId} ${count}${finished.has(botId) ? ` (${finished.get(botId).length} finished)` : ""}`);
     if (main) open.push(`main ${main}`);
-    return open.length ? ` Open: ${open.join(", ")}.` : "";
+    const own = finished.has(asking) ? ` Finished: ${finished.get(asking).join(", ")}.` : "";
+    return open.length ? `${own} Open: ${open.join(", ")}.` : "";
   };
   const reportExit = (session, exitCode) => {
     if (session.retired) return;
@@ -2478,7 +2483,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const needed = loadingPanes.reduce((sum, pane) => sum + pane.memory, floor);
       if (free < needed) {
         const names = await Promise.resolve().then(botNames).catch(() => ({}));
-        throw new Error(`Not enough free memory for another terminal (${(free / 1024 ** 3).toFixed(1)} GB free, ${(needed / 1024 ** 3).toFixed(1)} GB needed).${openTerminals(names)} Close a finished pane with terminal_close or open it on another PC with host.`);
+        throw new Error(`Not enough free memory for another terminal (${(free / 1024 ** 3).toFixed(1)} GB free, ${(needed / 1024 ** 3).toFixed(1)} GB needed).${openTerminals(names, botId)} Close a finished pane with terminal_close or open it on another PC with host.`);
       }
       reservedPanes.add(loading);
       loadingPanes.push(loading);

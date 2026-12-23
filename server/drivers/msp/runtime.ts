@@ -30,7 +30,7 @@ import { newEventId, newId } from "../../contracts.ts";
 import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
@@ -1085,7 +1085,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           if (!approvalId || seenApprovals.has(approvalId)) return;
           seenApprovals.add(approvalId);
           const tool = String(params?.toolName ?? "tool").slice(0, 80);
-          const summary = String(params?.rawArgs ?? params?.toolName ?? tool).slice(0, 200);
+          const args = String(params?.rawArgs ?? params?.toolName ?? tool);
+          const summary = args.slice(0, 200);
           if (turn.readOnly) {
             // a read-only turn approves nothing, whatever the instance's Auto
             void decideApproval({ approvalId, requirementId: params?.currentRequirementId, choices }, "deny").catch(
@@ -1163,6 +1164,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             ...guardInput(params),
             choices: choices.map((c: ApprovalChoice) => String(c?.label ?? "")).filter(Boolean),
           });

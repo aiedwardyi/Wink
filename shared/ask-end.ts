@@ -50,10 +50,20 @@ export const askWhyFits = (end: AskEnd, why: string): why is AskWhy =>
 
 export const restartLine = (host: string) => `Stopped: ${host}'s PC restarted. Ask again.`;
 
-export const cantWorkLine = (bot: string, host: string) => `${bot} can't take requests from you yet. ${host} has to turn on "Can make bots work" for you.`;
+/** `onAsk`: they may use the bot, but its owner has it on Ask and its engine can't work read-only. */
+export const cantWorkLine = (bot: string, host: string, onAsk = false) =>
+  `${bot} can't take requests from you yet. ${host} ${onAsk ? "has it on Ask and can switch it to Auto" : `has to share ${bot} with everyone here first`}.`;
+
+const CANT_WORK_LINE = /^(.{1,200}?) can't take requests from you yet\. (.{1,200}) has (?:to share \1 with everyone here first|(it on Ask) and can switch it to Auto)\.$/;
+
+/** Reads a `cantWorkLine` back, so each PC can word it in its own language. */
+export function readCantWork(text: string): { bot: string; host: string; onAsk: boolean } | undefined {
+  const [, bot, host, onAsk] = CANT_WORK_LINE.exec(text) ?? [];
+  return bot && host ? { bot, host, onAsk: Boolean(onAsk) } : undefined;
+}
 
 const RESTARTED = /^Stopped: .+'s PC restarted\. Ask again\.$/;
-const CANT_WORK = / has to turn on "Can make bots work" for you\.$/;
+const CANT_WORK = / has (?:to share .+ with everyone here first|to turn on "Can make bots work" for you|it on Ask and can switch it to Auto)\.$/;
 
 /** Only for a line with no `askEnd`: an older host wrote its ends as these words alone. */
 export function legacyAskEnd(text: string, bot: string): AskEnd | undefined {

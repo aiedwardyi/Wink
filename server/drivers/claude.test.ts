@@ -1341,7 +1341,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name)).toContain("search_my_chats");
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
-    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group"]);
+    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group", "post_to_owner"]);
     expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_705);
   });
 
@@ -1852,7 +1852,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   ])("reports once whether the model took a steer in: %s", async (_, mode, failSteer, taken) => {
     await create(mode, { FAKE_CLAUDE_FAIL_STEER: failSteer });
     await instance.adapter.sendTurn({ threadId: "t-taken", text: "first" });
-    await recorder.until((e) => e.type === (mode === "hang" ? "session.started" : "content.delta"));
+    // the opening reply is a delta too, and a steer written before the CLI's `requesting` status is counted as already sent
+    await recorder.until((e) => mode === "hang" ? e.type === "session.started" : e.type === "content.delta" && e.delta === "working");
     const consumed = vi.fn();
     await expect(instance.adapter.steer!("t-taken", "note", consumed)).resolves.toBe(true);
     if (mode === "hang") await instance.adapter.interruptTurn("t-taken");
@@ -2865,7 +2866,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   describe("an idle switch", () => {
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
     const firstCursor = () => (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
     const stdin = () => readFileSync(join(scratch, "stdin.log"), "utf8").split("\n").filter(Boolean);
     const stalled = async (threadId: string) => {
@@ -2880,6 +2884,40 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return { cursor, pending };
     };
     const prompts = () => readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { text: string }).text);
+
+    it.each([
+      ["Claude acknowledges it", true],
+      ["3 seconds pass without an answer", false],
+    ])("holds the prompt until %s", async (_name, answered) => {
+      const gate = join(scratch, "model-gate");
+      process.env.FAKE_CLAUDE_PROMPT_LOG = join(scratch, "prompts.jsonl");
+      await create(undefined, { FAKE_CLAUDE_MODEL_GATE: gate, FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log") });
+      const spawn = vi.spyOn(procs, "spawnCli");
+      // only the driver's clock stands still: a busy PC cannot use up the 3 seconds
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = await instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "one", model: "claude-one", effort: "max" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      let sent = false;
+      const pending = instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "switched", model: "claude-other", effort: "max", resumeCursor: firstCursor() })
+        .finally(() => { sent = true; });
+      await new Promise<void>((resolve) => {
+        const poll = setInterval(() => {
+          if (!stdin().includes("set_model")) return;
+          clearInterval(poll);
+          resolve();
+        }, 10);
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(sent).toBe(false);
+      expect(spawn).toHaveBeenCalledOnce();
+      if (answered) writeFileSync(gate, "");
+      else await vi.advanceTimersByTimeAsync(1);
+      const { turnId } = await pending;
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(spawn).toHaveBeenCalledTimes(answered ? 1 : 2);
+      const last = JSON.parse(readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").at(-1)!);
+      expect(last).toMatchObject({ pid: spawn.mock.results.at(-1)!.value.pid, text: "switched" });
+    });
 
     it("is stopped before its prompt reaches Claude", async () => {
       const { cursor, pending } = await stalled("t-switch-stop");
@@ -2995,6 +3033,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
       delete process.env.FAKE_CLAUDE_EAGER_INIT;
     });
@@ -3045,12 +3084,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       ["effort", { model: "claude-one", effort: "high" as const }],
     ])("switches a prepared process's %s in place when the pick moves before Send", async (_name, pick) => {
       const { spawn, cursor } = await closed();
+      // the driver's clock stands still: the prompt goes out on the answer alone, with no wait of its own
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await instance.prepare!(undefined, { ...focus, model: "claude-one", effort: "max" });
       expect(spawn).toHaveBeenCalledTimes(2);
-      const started = Date.now();
       const { turnId } = await instance.adapter.sendTurn({ threadId: focus.threadId, text: "two", approval: "ask", resumeCursor: cursor, ...pick });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-      expect(Date.now() - started).toBeLessThan(2_000);
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(prompts().at(-1)).toMatchObject({ pid: spawn.mock.results[1]!.value.pid, text: "two" });
     });
@@ -3085,7 +3124,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     it("keeps one prepared process per instance, the focused bot's", async () => {
-      const { spawn } = await closed([focus.threadId, "t-prep-b"]);
+      const { spawn } = await closed([focus.threadId, "t-prep-b"], "2000");
       await instance.prepare!(undefined, focus);
       const first = spawn.mock.results[2]!.value.pid!;
       await instance.prepare!(undefined, { ...focus, threadId: "t-prep-b" });

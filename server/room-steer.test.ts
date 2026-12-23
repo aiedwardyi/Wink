@@ -47,19 +47,19 @@ describe("steerRoomSend", () => {
 
   it("marks a tapped choice steered into the asker's turn with its card", async () => {
     const { deps, group, steer } = setup();
-    const row = await steerRoomSend(deps, group, "Sure", undefined, "send-2", "ask", [], 5_000);
+    const row = await steerRoomSend(deps, group, "Sure", undefined, "send-2", "ask", undefined, 5_000);
     expect(steer).toHaveBeenCalledWith("room-t", "Sure", undefined, { fromUser: true });
     expect(row).toMatchObject({ text: "Sure", steered: true, answersCard: "ask", actedAt: 5_000 });
   });
 
   it("keeps a held line's waited mark on the row it steers", async () => {
     const { deps, group } = setup();
-    expect(await steerRoomSend(deps, group, "later", undefined, "send-3", undefined, [], 5_000, true)).toMatchObject({ steered: true, actedAt: 5_000, waited: true });
+    expect(await steerRoomSend(deps, group, "later", undefined, "send-3", undefined, undefined, 5_000, true)).toMatchObject({ steered: true, actedAt: 5_000, waited: true });
   });
 
   it("keeps a line's send order on the row it steers", async () => {
     const { deps, group } = setup();
-    expect(await steerRoomSend(deps, group, "next", undefined, "send-4", undefined, [], 5_000, undefined, 2)).toMatchObject({ steered: true, actedAt: 5_000, sendSeq: 2 });
+    expect(await steerRoomSend(deps, group, "next", undefined, "send-4", undefined, undefined, 5_000, undefined, 2)).toMatchObject({ steered: true, actedAt: 5_000, sendSeq: 2 });
   });
 
   it("leaves the line to the room's next turn when it can't steer", async () => {
@@ -101,13 +101,13 @@ describe("steerRoomSend", () => {
 
   it("leaves a line picked for the busy member's namesake to that member's turn", async () => {
     const { deps, group, steer } = setup({ twin: true });
-    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-5", undefined, [], undefined, undefined, undefined, undefined, ["twin"])).toBeNull();
+    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-5", undefined, undefined, undefined, undefined, undefined, undefined, ["twin"])).toBeNull();
     expect(steer).not.toHaveBeenCalled();
   });
 
   it("keeps the pick on the row it steers", async () => {
     const { deps, group } = setup({ twin: true });
-    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-6", undefined, [], undefined, undefined, undefined, undefined, ["scout"])).toMatchObject({ steered: true, mentionIds: ["scout"] });
+    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-6", undefined, undefined, undefined, undefined, undefined, undefined, ["scout"])).toMatchObject({ steered: true, mentionIds: ["scout"] });
   });
 
   it("refuses to record a steer the turn settled under", async () => {
@@ -154,7 +154,7 @@ describe("typed answer in a busy room", () => {
     const body = JSON.stringify({ text: "Publish it tomorrow morning.", sendId: "send-0123456789abcdef" });
     await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", room.id] as RegExpMatchArray);
     expect(steer).not.toHaveBeenCalled();
-    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "Publish it tomorrow morning.", undefined, "send-0123456789abcdef", "pixel", undefined, [], undefined, undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "Publish it tomorrow morning.", undefined, "send-0123456789abcdef", "pixel", undefined, undefined, undefined, undefined, undefined, undefined, undefined);
   });
 });
 
@@ -175,7 +175,7 @@ describe("room send route", () => {
     const body = JSON.stringify({ text: "@Scout look", sendId: "send-0123456789abcdef", mentionIds: ["twin"] });
     await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", room.id] as RegExpMatchArray);
     expect(steer).not.toHaveBeenCalled();
-    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "@Scout look", undefined, "send-0123456789abcdef", undefined, undefined, [], undefined, undefined, undefined, undefined, ["twin"]);
+    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "@Scout look", undefined, "send-0123456789abcdef", undefined, undefined, undefined, undefined, undefined, undefined, undefined, ["twin"]);
   });
 
   it("hands the line back when a Stop lands during the steer", async () => {

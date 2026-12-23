@@ -9,6 +9,7 @@ import { isSignOut } from "./drivers/signout.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
 import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
+import { lessonNote } from "../shared/lesson-note.ts";
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
@@ -16,6 +17,8 @@ import { typedByHost } from "./replies.ts";
 import type { Message, Store, StoreChange } from "./store.ts";
 import { chatSyncBotId } from "./thread-sync.ts";
 import { startTurnTrace, type UsageObserver } from "./turn-timing.ts";
+import { webhookWork } from "./webhook-work.ts";
+import { saidWords } from "../shared/github-prompt.ts";
 import {
   appendLines,
   ensureWorkspace,
@@ -162,7 +165,7 @@ export function noteGenerator(
 /** A user row typed on this PC into the chat, not a bot, routine, peer, draft or attachment. */
 export function eligibleRow(message: Message | undefined, { roomTask = false, allowQueued = false } = {}): message is Message & { text: string } {
   return Boolean(
-    message && message.role === "user" && message.kind === "text" && message.text !== undefined &&
+    message && message.role === "user" && message.kind === "text" && message.text !== undefined && !webhookWork(message) &&
       !message.guest && (!roomTask || message.guest === false) && (!message.author || message.author.kind === "host") &&
       !message.from && !message.origin && !message.comm && (allowQueued || !message.queued) && !message.image && !message.hasImage,
   );
@@ -171,7 +174,7 @@ export function eligibleRow(message: Message | undefined, { roomTask = false, al
 /** The user's own typing: pastes, attachments, code, quotes and long blocks cut; empty when it looks sensitive, unless the caller screens each line. */
 /** The message without pasted blocks and fenced code: what the user did not type. */
 export function withoutBlocks(text: string): string {
-  return text
+  return saidWords(text)
     .replace(/<pasted-text\b[^>]*>[\s\S]*?<\/pasted-text>/gi, "")
     .replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content>/gi, "")
     .replace(/(^|\n)(```|~~~)[\s\S]*?(\n\2[^\n]*|$)/g, "$1");
@@ -398,7 +401,7 @@ function liveRows(text: string): { rows: string[]; dates: string[]; close: strin
 function legacyLine(key: string, lines: string[], taken: Set<string>): string | undefined {
   const asked = pickKey(key);
   if (!asked) return undefined;
-  const noted = lines.map((line) => line.replace(/\r$/, "")).filter((line) => /^\s*[-*+]\s+/.test(line) && !taken.has(line));
+  const noted = lines.map((line) => line.replace(/\r$/, "")).filter((line) => /^\s*[-*+]\s+/.test(line) && !lessonNote(line) && !taken.has(line));
   const subject = (line: string) => NOTED.exec(line)?.[1] ?? line.replace(/^\s*[-*+]\s+/, "");
   for (const opens of [(line: string) => /^[^:]+:/.test(subject(line)) && pickKey(subject(line).slice(0, subject(line).indexOf(":"))) === asked, (line: string) => NOTED.test(line) && `${pickKey(subject(line))} `.startsWith(`${asked} `)]) {
     const found = noted.filter(opens);

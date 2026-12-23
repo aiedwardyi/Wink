@@ -17,6 +17,8 @@ export interface ReplayMessage {
   speaker?: { botId: string; name: string };
   /** the day line the replay put at the start of text */
   day?: string;
+  /** the row's id, on a message the bot left here from a group */
+  ownerPost?: string;
 }
 
 // Voice-call provenance is not a chat engine switch.

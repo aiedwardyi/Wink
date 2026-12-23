@@ -55,7 +55,7 @@
 .pane-rail-item > .show-pane-tab-close { pointer-events: none; }
 .pane-rail-item:focus-within { --tab-close-visible: 1; }
 .pane-rail-item:focus-within > .show-pane-tab-close { pointer-events: auto; }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .pane-rail-item:hover { --tab-close-visible: 1; }
   .pane-rail-item:hover > .show-pane-tab-close { pointer-events: auto; }
   .pane-rail-item:not([data-selected]):hover { color: var(--color-ink); }

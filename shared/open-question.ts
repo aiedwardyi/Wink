@@ -31,9 +31,14 @@ export function isAskUserCard(message: Row): boolean {
   return message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
 }
 
-/** Only what the person sent closes a question: not pane notes, peers, bots or team room people. */
+/** A row a webhook or GitHub start saved: a user row with words from outside, never the owner's own typing. */
+export function webhookWork(row: object): boolean {
+  return "webhook" in row && row.webhook === true;
+}
+
+/** Only what the person sent closes a question: not pane notes, peers, bots, outside events or team room people. */
 export function isSentByPerson(message: Row): boolean {
-  return message.role === "user" && message.kind === "text" && !message.from && (!message.author || message.author.kind === "host");
+  return message.role === "user" && message.kind === "text" && !webhookWork(message) && !message.from && (!message.author || message.author.kind === "host");
 }
 
 /** A call's transcript line is not an answer: only what went to the bot is. */

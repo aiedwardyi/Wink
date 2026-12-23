@@ -26,6 +26,8 @@ export type AcceptedSend = {
   waitForRoomSpeaker?: boolean;
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
+  /** The PC is out of reach: this line goes out by itself when the link is back. */
+  waiting?: true;
 };
 
 export type AcceptedSends = Record<string, AcceptedSend[]>;
@@ -68,7 +70,9 @@ export function withAcceptedMessages(
 // A typing reply has a turn id but no saved row id yet. Keep the saved tail too, in case it stops.
 export function sendAnchor(messages: Message[], stream: TurnStreamState, threadId: string, after?: boolean) {
   const tail = messages.at(-1)?.id;
-  const turn = stream.replyTurnId?.[threadId];
+  // another PC's answer held on screen by a turn here is not what this line follows
+  const held = stream.reveal?.[threadId]?.peerAt !== undefined && stream.signal[threadId] !== undefined;
+  const turn = held ? undefined : stream.replyTurnId?.[threadId];
   return !after && turn && buffersForTurn(stream, threadId, tail).streaming ? `stream:${turn}:${tail ?? ""}` : tail ?? null;
 }
 
@@ -269,7 +273,7 @@ export function queuedSendIds(
   return new Set([
     // a plain send the engine could not take that instant stays where it was sent
     ...pending.filter((entry) => !canSteer || entry.waited || entry.reason === "sync").map((entry) => entry.queueId),
-    ...accepted.filter((entry) => entry.kind === "sends-next" && (!canSteer || entry.after)).map((entry) => entry.sendId),
+    ...accepted.filter((entry) => entry.waiting || (entry.kind === "sends-next" && (!canSteer || entry.after))).map((entry) => entry.sendId),
   ]);
 }
 
@@ -318,9 +322,23 @@ export function rememberAcceptedSend(
 ): AcceptedSends {
   if (!threadId || !send.sendId) return accepted;
   const prev = accepted[threadId] ?? [];
-  if (prev.some((entry) => entry.sendId === send.sendId)) return accepted;
-  return { ...accepted, [threadId]: [...prev, send] };
+  const known = prev.find((entry) => entry.sendId === send.sendId);
+  if (known && !known.waiting) return accepted;
+  const copy = { ...accepted };
+  copy[threadId] = known ? prev.map((entry) => (entry === known ? send : entry)) : [...prev, send];
+  return copy;
 }
+
+/** Draws a line that waits for the link, among the other waiting ones in the order they were sent. */
+export function holdAcceptedSend(accepted: AcceptedSends, threadId: string, send: AcceptedSend) {
+  const rest = (accepted[threadId] ?? []).filter((entry) => entry.sendId !== send.sendId);
+  const later = rest.findIndex((entry) => entry.waiting && (entry.sendSeq ?? 0) > (send.sendSeq ?? 0));
+  const copy = { ...accepted };
+  copy[threadId] = rest.toSpliced(later < 0 ? rest.length : later, 0, send);
+  return copy;
+}
+
+export const waitingAccepted = (accepted: readonly AcceptedSend[] = []): AcceptedSend[] => accepted.filter((entry) => entry.waiting);
 
 export function forgetAcceptedSend(
   accepted: AcceptedSends,

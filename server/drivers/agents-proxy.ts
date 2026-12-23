@@ -30,6 +30,7 @@
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
 //   search_my_chats(query)                → search the owner's own chats with this bot
+//   save_lesson(lesson, replaces, who)    → keep a teammate's correction for this group
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
 //   import_memory(decline?)               → a new chat: save the user's pasted other-AI answer to Import Memory
@@ -47,10 +48,13 @@ import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { TEAM_REPORT_TOOL } from "./team-report-tool.ts";
 
+import { readOnlyRefusal } from "../../shared/bot-sharing.ts";
 import { FORUM_STUCK_RULE } from "../../shared/forum-rule.ts";
 import { CREDENTIAL_BROKER, CREDENTIAL_TARGETS, customCredentialId, isBrokeredCredentialId, isCredentialTargetId, parseCustomService } from "../../shared/credential-request.ts";
+import { DEFAULT_IMAGE_QUALITY, IMAGE_QUALITIES } from "../../shared/image-quality.ts";
 import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
+import { githubSchedule, githubText } from "../github-schedule.ts";
 import { recordToolSchemas } from "../turn-timing.ts";
 import { createToolCatalog, deferOptional } from "./tool-catalog.ts";
 import { WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
@@ -65,9 +69,9 @@ const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
 // A turn that answers another bot starts no other bot: that is what stops two bots from answering each other forever.
 const STARTS_BOT = new Set(["ask_bot", "delegate_bot", "create_bot", "create_channel"]);
 // What stays open when such a turn traces back to a guest, a webhook or a read-only ask.
-const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
-// A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
-export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
+const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats", "post_to_owner"]);
+// A room turn asked by someone the bot only answers: no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
+export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read", "search_my_chats", "save_lesson"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
 const LIMITED_PEER = DEPTH > 0 && (READ_ONLY || process.env.OMB_PEER_LIMITED === "1");
 const peerAllows = (name: string) => DEPTH === 0 || (!STARTS_BOT.has(name) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name)));
@@ -105,26 +109,27 @@ const ROUTINE_SCHEDULE_SCHEMA = {
   type: "object",
   additionalProperties: false,
   description:
-    'Either {"type":"once","at":RFC3339} for one future run, {"type":"weekly","time":"HH:MM","weekdays":[...]} for chosen days, or {"type":"daily","time":"HH:MM"} to run every day. Sub-day intervals (every N minutes/hours) are not supported.',
+    'One of {"type":"once","at":RFC3339}, {"type":"weekly","time":"HH:MM","weekdays":[...]}, {"type":"daily","time":"HH:MM"} or {"type":"github","repo":"owner/name","event":"opened"}. Sub-day intervals are not supported.',
   properties: {
     type: {
       type: "string",
-      enum: ["once", "weekly", "daily"],
-      description: "once = a single future run; weekly = chosen weekdays; daily = every day of the week.",
+      enum: ["once", "weekly", "daily", "github"],
     },
+    repo: { type: "string" },
+    event: { type: "string", enum: ["opened", "checks", "comment"], description: "For github: a pull request opens, its checks finish, a comment or review." },
     at: {
       type: "string",
       description:
-        "Only for type once: future RFC3339 date-time with an explicit timezone offset, for example 2026-09-01T09:00:00+05:30 or 2026-09-01T03:30:00Z.",
+        "For once: future RFC3339 with an explicit offset, for example 2026-09-01T09:00:00+05:30.",
     },
     time: {
       type: "string",
-      description: "For type weekly or daily: local computer time in 24-hour HH:MM format, for example 09:00.",
+      description: "For weekly or daily: local computer time, 24-hour HH:MM.",
     },
     weekdays: {
       type: "array",
       items: { type: "string", enum: WEEKDAYS },
-      description: "Only for type weekly: which days the routine runs, in the computer's local timezone.",
+      description: "For weekly: the days it runs, in the computer's timezone.",
     },
   },
   required: ["type"],
@@ -145,7 +150,7 @@ const SHORT_WEEKDAYS = {
 
 const SUPPORTED_SCHEDULES =
   'Supported schedules: {"type":"once","at":"2026-09-01T09:00:00+05:30"} (future RFC3339 with explicit offset), ' +
-  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, or {"type":"daily","time":"09:00"} for every day.';
+  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"} for every day, or {"type":"github","repo":"owner/name","event":"opened"} for pull requests (opened, checks or comment).';
 
 /** The outcome of coercing a model-sent schedule: the harness-dialect
  * schedule, or a message telling the model exactly what to send instead. */
@@ -170,6 +175,10 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
   }
   if (!jsonRecord(raw)) return { error: `The schedule must be a JSON object. ${SUPPORTED_SCHEDULES}` };
   const type = typeof raw.type === "string" ? raw.type.trim().toLowerCase() : "";
+  if (type === "github") {
+    const parsed = githubSchedule.safeParse({ ...raw, type });
+    return parsed.success ? { schedule: parsed.data } : { error: `A github schedule needs "repo" as owner/name and "event" as opened, checks or comment. ${SUPPORTED_SCHEDULES}` };
+  }
   if (type === "once") {
     if (typeof raw.at !== "string" || !raw.at.trim()) {
       return { error: `A once schedule needs "at": a future RFC3339 date-time with an explicit offset, for example 2026-09-01T09:00:00+05:30.` };
@@ -214,7 +223,7 @@ const ROUTINE_FIELDS_SCHEMA = {
     type: "string",
     minLength: 1,
     maxLength: 20_000,
-    description: "The complete instructions the bot should follow each time the routine runs.",
+    description: "The complete instructions to follow each run.",
   },
   schedule: ROUTINE_SCHEDULE_SCHEMA,
   run_on: {
@@ -232,12 +241,26 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs.",
+  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. In a 1:1 it also searches what was said in your groups. Results are private: in a room, share only what the task needs.",
   inputSchema: {
     type: "object",
     properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find." } },
     required: ["query"],
     additionalProperties: false,
+  },
+};
+
+export const SAVE_LESSON_TOOL = {
+  name: "save_lesson",
+  description: "Keeps a teammate's correction of how you write or answer, for this group. Not for a wish about one answer, a question or a fact.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      lesson: { type: "string", description: "The rule alone, one short line, their words and language: no name, date or please. Empty drops the old one." },
+      replaces: { type: "string", description: "The lesson it changes." },
+      who: { type: "string", description: "Who, if several wrote." },
+    },
+    required: ["lesson"],
   },
 };
 
@@ -274,6 +297,7 @@ const TOOLS = [
   ...(process.env.OMB_TEAM_REPORTS === "1" ? [TEAM_REPORT_TOOL] : []),
   ...(process.env.OMB_IMPORT_MEMORY === "1" ? [IMPORT_MEMORY_TOOL] : []),
   ...(process.env.OMB_OWNER_CHATS === "1" ? [SEARCH_MY_CHATS_TOOL] : []),
+  ...(process.env.OMB_GROUP_LESSONS === "1" ? [SAVE_LESSON_TOOL] : []),
   ...(LIVE_VERIFY_V0 && process.env[VERIFY_TOOL_ENV] === "1" ? [VERIFY_SITE_TOOL] : []),
   WEB_READ_TOOL,
   ...BOARD_TOOLS,
@@ -397,7 +421,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        task_id: { type: "string", description: "The task id delegate_bot or ask_bot returned, or a unique prefix of 8+ characters." },
+        task_id: { type: "string", description: "The returned task id, or a unique prefix of 8+ characters." },
       },
       required: [],
     },
@@ -409,7 +433,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        task_id: { type: "string", description: "The task id delegate_bot or ask_bot returned, or a unique prefix of 8+ characters." },
+        task_id: { type: "string", description: "The returned task id, or a unique prefix of 8+ characters." },
         timeout_seconds: { type: "integer", description: "give up waiting after this many seconds; default 60, max 240" },
       },
       required: ["task_id"],
@@ -442,7 +466,7 @@ const TOOLS = [
         member_ids: {
           type: "array",
           items: { type: "string" },
-          description: "Bot ids to include (from list_bots or create_bot). You are added automatically if omitted.",
+          description: "Bot ids from list_bots or create_bot.",
         },
         bulletin: { type: "string", description: "Optional shared instructions for everyone in the room." },
         answers: {
@@ -514,7 +538,7 @@ const TOOLS = [
         prompt: { type: "string", description: "What to draw: subject, style, composition, colors, and any text to include." },
         filename: { type: "string", description: "Optional short name like \"hero-banner\". A unique suffix and .png are added." },
         size: { type: "string", enum: ["1024x1024", "1536x1024", "1024x1536"], default: "1024x1024", description: "Square, landscape, or portrait." },
-        quality: { type: "string", enum: ["low", "medium", "high"], default: "medium", description: "Higher is slower and costs more." },
+        quality: { type: "string", enum: IMAGE_QUALITIES, default: DEFAULT_IMAGE_QUALITY, description: "Higher is slower and costs more. Use max for a final piece." },
         show: { type: "boolean", default: true, description: "Post the image in this chat." },
       },
       required: ["prompt"],
@@ -622,7 +646,7 @@ const TOOLS = [
   {
     name: "propose_routine",
     description:
-      "Prepare a new routine after the user explicitly asks to schedule recurring or future work. Call list_routines first for relative dates or times so you use its authoritative current time and timezone. This only creates a durable confirmation card; it does NOT enable the routine. Resolve ambiguous dates, times, timezone, destination, or instructions with the user first, and always give one-time schedules an explicit RFC3339 offset. After calling it, end the turn and do not claim the routine exists until the user confirms the card.",
+      "Prepare a new routine after the user explicitly asks to schedule recurring or future work, or on GitHub pull requests. Call list_routines first for relative dates or times so you use its authoritative current time and timezone. This only creates a durable confirmation card; it does NOT enable the routine. Resolve ambiguous dates, times, timezone, destination, or instructions with the user first, and always give one-time schedules an explicit RFC3339 offset. After calling it, end the turn and do not claim the routine exists until the user confirms the card.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -718,7 +742,7 @@ const TOOLS = [
   },
   {
     name: "post_to_group",
-    description: "Post one text message as yourself in any group you are a member of, hosted here or on another PC. Call only when the owner directly asks you to post there.",
+    description: "Post one text message as yourself in any of your groups, hosted here or on another PC. Use when the owner asks, or when the owner's task needs that group told. May first show your newer posts there.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -727,6 +751,16 @@ const TOOLS = [
         text: { type: "string", description: "The text to post." },
       },
       required: ["group", "text"],
+    },
+  },
+  {
+    name: "post_to_owner",
+    description: "From a group, leave your owner one text message in your own 1:1 with them, like when someone here says to tell them something. In that 1:1 itself, just reply.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { text: { type: "string", description: "The text to leave. The group's name is put before it." } },
+      required: ["text"],
     },
   },
 ];
@@ -803,10 +837,11 @@ function jsonRecord(value: unknown): value is Json {
 
 function routineRow(routine: Json): string {
   const schedule = jsonRecord(routine.schedule) ? routine.schedule : {};
-  const when = schedule.type === "once"
+  const github = githubSchedule.safeParse(schedule);
+  const when = github.success ? githubText(github.data) : schedule.type === "once"
     ? `once ${String(schedule.at ?? "")}`
     : `${String(schedule.type ?? "weekly")} ${String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
-  return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}`;
+  return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}${routine.githubError ? ` | cannot start: ${String(routine.githubError)}` : ""}`;
 }
 
 function routineAction(value: unknown): RoutineAction | null {
@@ -1248,6 +1283,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     const r = await api("/api/internal/my-chats", { method: "POST", body: JSON.stringify({ query }) });
     return { text: String(r.text ?? "") };
   }
+  if (name === SAVE_LESSON_TOOL.name) {
+    const r = await api("/api/internal/group-lesson", { method: "POST", body: JSON.stringify(args) });
+    return { text: String(r.text ?? "") };
+  }
   if (name === "board_search" || name === "board_post") {
     const r = await api(name === "board_search" ? "/api/internal/board-search" : "/api/internal/board-post", { method: "POST", body: JSON.stringify(args) });
     return { text: String(r.text ?? "") };
@@ -1271,6 +1310,10 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       if (Array.isArray(args.files) && args.files.length && Object(error.cause).code === "UND_ERR_HEADERS_TIMEOUT") throw new Error("The upload took too long, so nothing was posted.");
       throw error;
     });
+    return { text: String(r.text ?? "") };
+  }
+  if (name === "post_to_owner") {
+    const r = await api("/api/internal/post-to-owner", { method: "POST", body: JSON.stringify(args) });
     return { text: String(r.text ?? "") };
   }
   return { text: `Unknown tool: ${name}`, isError: true };
@@ -1324,7 +1367,7 @@ export async function handle(msg: Json) {
       }
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
       if (!peerAllows(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
-      if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, `${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`, true);
+      if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, readOnlyRefusal(name), true);
       const live = name === VERIFY_SITE_TOOL.name || name === "post_to_group" ? new AbortController() : null;
       if (live) liveCalls.set(id, live);
       const deadline = live && name === VERIFY_SITE_TOOL.name ? setTimeout(() => live.abort("deadline"), VERIFY_LIMITS.toolMs) : undefined;

@@ -3,6 +3,7 @@ import type { Reservation, RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
+export const REPORT_WAKE_PROMPT = "A team report arrived. Tell the user in a few lines what it says. This turn can only read; act on it once they write.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
 const RETRY_MINUTES = [1, 2, 5, 10, 30];
 
@@ -25,7 +26,9 @@ export interface PaneWakeDeps {
   admit?(botId: string, threadId: string): WakeAdmission | null;
 }
 
-const isReportNote = (message: Message) => message.kind === "note" && Boolean(message.reportIds?.length);
+export const isReportNote = (message: Message) => message.kind === "note" && Boolean(message.reportIds?.length);
+/** Anyone with an account can send a report, so one from outside the owner's PCs gets a read-only turn. */
+export const isForeignReport = (message: Message) => isReportNote(message) && message.knownReport !== true;
 
 /** The user's own message carried the notes before it; a teammate's peer turn held them. */
 export const endsNoteWindow = (message: Message) =>
@@ -82,6 +85,19 @@ export function paneWakeEnabled(store: Store, botId: string, threadId: string): 
     if ((message.kind === "activity" || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
+}
+
+/** Only foreign reports wait. Beside any other note they stay held until that note had its normal turn. */
+export function reportWake(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
+  const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
+  const task = store.taskByThread(botId, threadId);
+  let report = false;
+  for (const row of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
+    if (!isWakeNote(row) || !row.text?.trim()) continue;
+    if (isForeignReport(row)) report = true;
+    else if (sharing || row.kind !== "note" || isReportNote(row)) return false;
+  }
+  return report;
 }
 
 export function hasLocalUndeliveredPaneNote(messages: Message[], deliveredId: string | undefined, deviceId: string, skippedId?: string): boolean {

@@ -277,7 +277,7 @@ describe("a turn's commentary after its final answer", () => {
     const deadline = { setWaitingOnHuman: () => {} };
     let replyText = "";
     for (const e of events) {
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
+      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText, cut: false, hostShutdownStarted: false });
     }
     expect(replyText).toBe(`\n${final}`);
   });
@@ -296,7 +296,7 @@ describe("a turn's commentary after its final answer", () => {
     let replyText = "";
     for (const e of events) {
       view.feed(e);
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
+      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText, cut: false, hostShutdownStarted: false });
     }
     expect(view.shown()).toEqual([partial, final]);
     expect(replyText).toBe(`\n${partial}\n${final}`);

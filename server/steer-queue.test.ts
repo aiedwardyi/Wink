@@ -118,6 +118,79 @@ describe("steer-queue module", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
   });
 
+  it("keeps waiting messages through a start whose bot list does not load", () => {
+    const selection = () => ({ instanceId: "fake", model: "fake-model" });
+    const { id: botId, threadId } = new Store(selection).createBot();
+    const bots = join(DATA_DIR, "bots.json");
+    const file = join(DATA_DIR, "queued-sends.json");
+    const list = readFileSync(bots, "utf8");
+    const saved = [{ botId, threadId, items: [{ messageId: "waiting-1", seq: 1, text: "Book the room", prompt: "Book the room", waited: true }] }];
+    writeFileSync(file, JSON.stringify(saved));
+    writeFileSync(bots, list.slice(0, -20));
+    const start = () => {
+      _resetSteerQueue();
+      initializeSteerQueue(new Store(selection));
+      return waitingSends()[threadId]?.map(({ text }) => text);
+    };
+    expect(start()).toBeUndefined();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+    markSendCancelled("send_taken_back_00001");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([...saved, expect.objectContaining({ cancelled: ["send_taken_back_00001"] })]);
+
+    writeFileSync(bots, list);
+    expect(start()).toEqual(["Book the room"]);
+
+    writeFileSync(bots, "[]");
+    expect(start()).toBeUndefined();
+    expect(readFileSync(file, "utf8")).not.toContain("Book the room");
+  });
+
+  it("keeps the waiting line of a chat whose old file does not read, and sends every other bot's in the same round", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const blocked = store.createBot({}, { seedMessages: false });
+    const other = store.createBot({}, { seedMessages: false });
+    const old = join(DATA_DIR, `messages-${blocked.threadId}.json`);
+    const file = join(DATA_DIR, "queued-sends.json");
+    const whole = JSON.stringify([{ id: "first", role: "user", kind: "text", text: "Keep me", at: 1 }]);
+    writeFileSync(old, whole.slice(0, -5));
+    queueSteeredMessage(blocked.id, blocked.threadId, "my waiting line", { after: true });
+    queueSteeredMessage(other.id, other.threadId, "the other line", { after: true });
+    const run = vi.fn();
+    const texts = (threadId: string) => store.messagesFor(threadId).map((message) => message.text);
+    const saved = () => JSON.parse(readFileSync(file, "utf8")).flatMap((entry: { items: { text: string }[] }) => entry.items.map((item) => item.text));
+
+    for (let round = 0; round < 2; round++) expect(() => drainSteeredMessages(store, run)).not.toThrow();
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["the other line"]);
+    expect(texts(other.threadId)).toEqual(["the other line"]);
+    expect(waitingSends()[blocked.threadId]?.map(({ text }) => text)).toEqual(["my waiting line"]);
+    expect(saved()).toEqual(["my waiting line"]);
+    expect(readFileSync(old, "utf8")).toBe(whole.slice(0, -5));
+
+    writeFileSync(old, whole);
+    for (let round = 0; round < 2; round++) drainSteeredMessages(store, run);
+    expect(texts(blocked.threadId)).toEqual(["Keep me", "my waiting line"]);
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["the other line", "my waiting line"]);
+    expect(saved()).toEqual([]);
+  });
+
+  it("sends every other bot's line when one cannot be written, and tells the caller after the round", () => {
+    const bots = [fakeBot("bot-full", "thread-full", false), fakeBot("bot-room", "thread-room", false)];
+    const store = fakeStore(bots);
+    const append = store.appendMessage;
+    store.appendMessage = (threadId, message) => {
+      if (threadId === "thread-full") throw new Error("disk full");
+      return append(threadId, message);
+    };
+    for (const bot of bots) queueSteeredMessage(bot.id, bot.threadId, `line of ${bot.id}`, { after: true });
+    const run = vi.fn();
+    expect(() => drainSteeredMessages(store, run)).toThrow("disk full");
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["line of bot-room"]);
+    expect(_queuedCount("thread-full")).toBe(1);
+    store.appendMessage = append;
+    drainSteeredMessages(store, run);
+    expect(run.mock.calls.map((call) => call[2])).toEqual(["line of bot-room", "line of bot-full"]);
+  });
+
   it.each([undefined, "send_1234567890123456"])("Stop cancels a drained busy retry with sendId %s", async (sendId) => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1265,7 +1338,8 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ) ?? [];
         const skyeBusy = snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
-        return !skyeBusy && !current?.working && skyeReplies.length >= 1;
+        const paused = current?.messages.some((message: any) => message.tool?.name === "Bot messaging paused. Send a message to reset it.");
+        return !skyeBusy && !current?.working && paused && skyeReplies.length >= 1;
       }, "Skye's queued room turn");
 
       const drained = snapshot.groups.find((candidate: any) => candidate.id === room.id);
@@ -1276,7 +1350,8 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ),
-      ).toHaveLength(1);
+        // the echo repeats the prompt's tags: 12 turns each until they stop
+      ).toHaveLength(12);
       expect(
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === nova.id,

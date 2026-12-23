@@ -1,4 +1,4 @@
-import { linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,10 +6,11 @@ import { DATA_DIR } from "./config.ts";
 import { fileRefusal } from "./group-post-files.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { ensureWorkspace } from "./workspace.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
 import { listRoomFiles, MAX_MESSAGE_FILES } from "./rooms/files.ts";
+import { linkRoomEntry } from "./rooms/mirror.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
-import { closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, setMyRoomBotTurn, type JoinedEntry } from "./rooms/joined.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
 import { postFiles } from "./testing/post-files.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -148,6 +149,12 @@ describe("post_to_group", () => {
     expect(listRoomFiles(room.hosted.roomId, "Host")).toMatchObject({ files: [], used: 0 });
   });
 
+  it("tells a post from another chat, which marks the group itself, from one its own turn there made", async () => {
+    await fixes().postToGroup(bot.id, { group: "Team", text: "From my chat" }, { threadId: bot.threadId });
+    await fixes().postToGroup(bot.id, { group: "Team", text: "From here" }, { threadId: room.threadId });
+    expect(store.messagesFor(room.threadId).map((row) => [row.text, row.posted])).toEqual([["From my chat", true], ["From here", undefined]]);
+  });
+
   it("links exactly one hosted room entry to the bot's message", async () => {
     const text = "Research links\n- One\n- Two";
     expect(await fixes().postToGroup(bot.id, { group: "team", text })).toEqual({ text: 'Posted in "Team".' });
@@ -164,7 +171,27 @@ describe("post_to_group", () => {
     seedJoined("r-tk", "TK", bot.id, "tb-rag", ownerSeat);
     const result = await fixes().postToGroup(bot.id, { group: " tk ", text: "Answer for TK" });
     expect(result).toEqual({ text: 'Posted in "TK".' });
-    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-rag", "Answer for TK");
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-rag", "Answer for TK", undefined, undefined, undefined, undefined);
+  });
+
+  it.each([
+    ["shares the files it links", undefined, true],
+    ["shares nothing from a turn marked unshared", { unshared: true }, false],
+    ["shares nothing a webhook started", { webhook: true }, false],
+  ] as const)("%s, in a group on this PC and in a joined one", async (_name, context, shared) => {
+    const text = "[plan](plan.md)";
+    const posted = vi.fn();
+    const shareHostLinks = vi.fn(() => (expect(committed()).toEqual([]), posted));
+    const shareMemberLinks = vi.fn(() => (expect(botSend).not.toHaveBeenCalled(), posted));
+    const post = (group: string) => createRoomFixes({ ...deps(), shareHostLinks, shareMemberLinks }).postToGroup(bot.id, { group, text }, context && { threadId: bot.threadId, ...context });
+    await post("Team");
+    expect(committed()).toEqual([text]);
+    expect(shareHostLinks.mock.calls).toEqual(shared ? [[expect.objectContaining({ id: room.id }), bot.id, bot.threadId, text]] : []);
+    expect(posted.mock.calls).toEqual(shared ? [[recentRoomEntries(room.hosted.roomId, 1)[0]!.id]] : []);
+    seedJoined("r-tk", "TK", bot.id);
+    await post("TK");
+    expect(shareMemberLinks.mock.calls).toEqual(shared ? [["r-tk", bot.id, bot.threadId, text]] : []);
+    if (shared) expect(botSend.mock.calls[0]!.at(-2)).toBe(posted);
   });
 
   it("tells the bot in plain words when a joined group's host is offline and the post waits", async () => {
@@ -228,7 +255,7 @@ describe("post_to_group", () => {
       teamBots: [{ id: "tb-new", name: "RAG", color: "teal", owner: me.id }],
     });
     expect(await fixes().postToGroup(bot.id, { group: "TK", text: "Hello" })).toEqual({ text: 'Posted in "TK".' });
-    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-new", "Hello");
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-new", "Hello", undefined, undefined, undefined, undefined);
 
     setJoinedState("r-tk", {
       version: 2, roomName: "TK", instructions: "", host: "Edward", me, people: [me], bots: [], teamBots: [],
@@ -279,7 +306,202 @@ describe("post_to_group", () => {
     expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Hosted solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Team".' });
     expect(await fixes().postToGroup(bot.id, { group: local.name, text: "Local solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Solo".' });
     expect(await fixes().postToGroup(bot.id, { group: "My Other PC", text: "Owner seat solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "My Other PC".' });
-    expect(botSend).toHaveBeenCalledWith("r-seat-solo", "tb-rag", "Owner seat solo");
+    expect(botSend).toHaveBeenCalledWith("r-seat-solo", "tb-rag", "Owner seat solo", undefined, undefined, undefined, undefined);
+  });
+});
+
+describe("post_to_group from another chat", () => {
+  const posted = { text: 'Posted in "Team".' };
+  const says = (author: BotRecord, text: string, group: GroupRecord = room) => {
+    const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: author.id, name: author.name, color: author.color } });
+    linkRoomEntry(store, group, row);
+  };
+  const held = (...texts: string[]) => ({ text: expect.stringMatching(new RegExp(`^Nothing was posted in "[^"]+" yet[^]*${texts.join("[^]*")}[^]*call post_to_group again`)) });
+  // each post runs in a Wink started anew, after the one before closed
+  const post = async (text: string, threadId = bot.threadId, group = "Team", more: Partial<RoomFixDeps> = {}) => {
+    const live = createRoomFixes({ ...deps(), ...more });
+    const result = await live.postToGroup(bot.id, { group, text }, { threadId });
+    await live.looksSaved();
+    return result;
+  };
+  const DAY = 24 * 60 * 60_000;
+  const LOOKS = join(DATA_DIR, "room-post-looks.json");
+  const answers = (count: number, at: number, text: (index: number) => string) => {
+    for (let index = 1; index <= count; index++) appendRoomEntry(room.hosted.roomId, { author: { kind: "bot", id: bot.id, name: bot.name }, text: text(index) }, at);
+  };
+
+  it("shows the bot its newer post in a group on this PC, then posts, also after a restart", async () => {
+    says(bot, "Restart the page first.");
+    expect(await post("Clear the cache.")).toEqual(held("Restart the page first\\."));
+    expect(committed()).toEqual(["Restart the page first."]);
+    expect(await post("Clear the cache.")).toEqual(posted);
+    expect(await post("One more thing.")).toEqual(posted);
+    expect(committed()).toEqual(["Restart the page first.", "Clear the cache.", "One more thing."]);
+    const task = store.createTask(bot.id)!;
+    expect(await post("From another chat.", task.threadId)).toEqual(held("Restart", "Clear", "One more"));
+  });
+
+  it("holds again only for a post that landed after the look", async () => {
+    says(bot, "First answer");
+    expect(await post("Mine")).toEqual(held("First answer"));
+    says(bot, "Second answer");
+    const again = await post("Mine");
+    expect(again).toEqual(held("Second answer"));
+    expect("text" in again && again.text).not.toContain("First answer");
+    expect(await post("Mine")).toEqual(posted);
+    expect(committed()).toEqual(["First answer", "Second answer", "Mine"]);
+  });
+
+  it("posts at once from the group's own chat and past another bot's newer post", async () => {
+    const other = store.patchBot(store.createBot().id, { name: "Scout" })!;
+    says(other, "Scout's answer");
+    expect(await post("From the 1:1")).toEqual(posted);
+    says(bot, "Room answer");
+    expect(await post("From the group", room.threadId)).toEqual(posted);
+    expect(await post("Late")).toEqual(held("Room answer", "From the group"));
+  });
+
+  it("starts with the newest 5 posts of the last 24 hours", async () => {
+    const now = vi.spyOn(Date, "now");
+    const real = Date.parse("2026-12-23T02:00:00Z");
+    linkedAt = real;
+    now.mockReturnValue(real - 25 * 60 * 60_000);
+    says(bot, "Yesterday");
+    now.mockReturnValue(real - 60_000);
+    const quiet = store.createGroup("Quiet", [bot.id], false, undefined, undefined, { roomId: createRoom("Quiet").id });
+    for (let i = 1; i <= 7; i++) says(bot, `Post ${i}`);
+    const look = await post("Mine");
+    now.mockRestore();
+    expect("text" in look && [...look.text.matchAll(/Yesterday|Post \d/g)].map(String)).toEqual(["Post 3", "Post 4", "Post 5", "Post 6", "Post 7"]);
+    expect(await post("Mine")).toEqual(posted);
+    expect(await post("Hello", bot.threadId, quiet.name)).toEqual({ text: 'Posted in "Quiet".' });
+  });
+
+  it("keeps a later look to the newest 5 posts of the last 24 hours, each cut short, and says so", async () => {
+    linkedAt = Date.now();
+    expect(await post("Kickoff is Monday.")).toEqual(posted);
+    answers(300, linkedAt - 2 * DAY, (index) => `Old ${index}: ${"o".repeat(1_500)}`);
+    answers(40, linkedAt - 60_000, (index) => `New ${index}: ${"n".repeat(1_500)}`);
+    const look = await post("Kickoff moved.");
+    const text = "text" in look ? look.text : "";
+    expect([...text.matchAll(/(?:Old|New) \d+/g)].map(String)).toEqual(["New 36", "New 37", "New 38", "New 39", "New 40"]);
+    expect(text).toContain("Older posts left out: 35. Posts cut short: 5. search_my_chats finds more of what was said there.");
+    expect(text.length).toBeLessThan(2_500);
+    expect(await post("Kickoff moved.")).toEqual(posted);
+  });
+
+  it("counts a post longer than the look shows as seen, and says nothing of cuts for short ones", async () => {
+    says(bot, "Short one.");
+    const short = await post("Mine");
+    expect("text" in short && short.text).not.toContain("cut short");
+    says(bot, `Long ${"x".repeat(5_000)}`);
+    expect(await post("Mine")).toEqual(held("Older posts left out: 0\\. Posts cut short: 1\\."));
+    expect(await post("Mine")).toEqual(posted);
+  });
+
+  it("looks at a joined group from its newest end, and takes a queued post that arrived days ago as its own", async () => {
+    const { roomBotId } = seedJoined("r-tk", "TK", bot.id);
+    linkedAt = Date.now();
+    const line = (seq: number, at: number, text: string): JoinedEntry => ({ seq, id: `e${seq}`, at, author: { kind: "bot", id: roomBotId, name: "RAG", owner: "p-mina" }, text });
+    addJoinedEntries("r-tk", [line(1, linkedAt - 2 * DAY, "Last week"), line(2, linkedAt - 60_000, "This morning")], 2);
+    const first = await post("Standup at 10.", bot.threadId, "TK");
+    expect(first).toEqual(held("This morning"));
+    expect("text" in first && first.text).not.toContain("Last week");
+    botSend.mockResolvedValueOnce({ ok: true, value: null });
+    expect(await post("Standup at 10.", bot.threadId, "TK")).toEqual({ text: expect.stringMatching(/^Queued/) });
+    addJoinedEntries("r-tk", [line(3, linkedAt, "Standup at 10.")], 3);
+    linkedAt += 2 * DAY;
+    expect(await post("Next", bot.threadId, "TK")).toEqual({ text: 'Posted in "TK".' });
+    addJoinedEntries("r-tk", [line(4, linkedAt, "Standup at 10.")], 4);
+    expect(await post("Next", bot.threadId, "TK")).toEqual(held("Standup at 10\\."));
+  });
+
+  it("does not load a local group to look at it", async () => {
+    const local = store.createGroup("Solo", [bot.id], false);
+    says(bot, "Local answer", local);
+    store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    expect(await post("Mine", bot.threadId, "Solo")).toEqual(held("Local answer"));
+    expect(await post("Mine", bot.threadId, "Solo")).toEqual({ text: 'Posted in "Solo".' });
+    expect(store.loaded(local.threadId)).toBe(false);
+  });
+
+  it("counts all runs of a routine as one writer", async () => {
+    const runs = new Map<string, string>();
+    const run = (text: string, routine = "daily") => {
+      const { threadId } = store.createTask(bot.id, "Daily report", false)!;
+      runs.set(threadId, routine);
+      return post(text, threadId, "Team", { routineOf: (_botId, id) => runs.get(id) });
+    };
+    says(bot, "Posted before the first run");
+    expect(await run("Report 1")).toEqual(posted);
+    expect(await run("Report 2")).toEqual(posted);
+    says(bot, "From another chat");
+    const look = await run("Report 3");
+    expect(look).toEqual(held("From another chat"));
+    expect("text" in look && look.text).not.toContain("Report");
+    expect(await run("Report 3")).toEqual(posted);
+    expect(await run("Other routine", "weekly")).toEqual(posted);
+    expect(await run("Report 4")).toEqual(held("Other routine"));
+  });
+
+  it("lets a routine that runs in the bot's 1:1 post at once after the user starts a new chat there", async () => {
+    const running = { routineOf: () => "daily" };
+    expect(await post("Report 1", bot.threadId, "Team", running)).toEqual(posted);
+    expect(await post("Asked in the same chat")).toEqual(posted);
+    expect(await post("Report 2", bot.threadId, "Team", running)).toEqual(posted);
+    const fresh = store.createTask(bot.id)!;
+    expect(await post("Report 3", fresh.threadId, "Team", running)).toEqual(posted);
+    says(bot, "Room answer");
+    expect(await post("Report 4", fresh.threadId, "Team", running)).toEqual(held("Room answer"));
+    expect(await post("Report 4", fresh.threadId, "Team", running)).toEqual(posted);
+    const other = store.createTask(bot.id)!;
+    expect(await post("By hand", other.threadId)).toEqual(held("Report 3", "Room answer", "Report 4"));
+  });
+
+  it("shows a joined room's own chat the bot's newer posts elsewhere", async () => {
+    const { roomBotId } = seedJoined("r-tk", "TK", bot.id);
+    const task = store.createTask(bot.id, "TK", false)!;
+    setMyRoomBotTurn("r-tk", roomBotId, task.threadId, 0);
+    says(bot, "Room answer");
+    expect(await post("Mine", task.threadId)).toEqual(held("Room answer"));
+  });
+
+  it("posts without waiting for a held record file and writes the last state at close", async () => {
+    // a folder in its place refuses the file, as a program holding it does
+    mkdirSync(LOOKS);
+    const live = fixes();
+    const wait = vi.spyOn(Atomics, "wait");
+    for (const text of ["One", "Two"]) expect(await live.postToGroup(bot.id, { group: "Team", text }, { threadId: bot.threadId })).toEqual(posted);
+    await live.looksSaved();
+    expect(wait).not.toHaveBeenCalled();
+    wait.mockRestore();
+    removeTestData(LOOKS);
+    await live.looksSaved();
+    expect(await post("Three")).toEqual(posted);
+    expect(committed()).toEqual(["One", "Two", "Three"]);
+  });
+
+  it("covers a group with no shared room", async () => {
+    const local = store.createGroup("Solo", [bot.id], false);
+    says(bot, "Local answer", local);
+    expect(await post("Mine", bot.threadId, "Solo")).toEqual(held("Local answer"));
+    expect(await post("Mine", bot.threadId, "Solo")).toEqual({ text: 'Posted in "Solo".' });
+    expect(await post("Again", bot.threadId, "Solo")).toEqual({ text: 'Posted in "Solo".' });
+  });
+
+  it("does not count the fix line this chat posted as unseen", async () => {
+    const live = fixes();
+    await live.link({ botId: bot.id, threadId: bot.threadId, sessionId: SESSION, title: "Export button", room: "Team" });
+    await live.looksSaved();
+    expect(await post("On it")).toEqual(posted);
+  });
+
+  it("refuses a webhook post in the same words and shows no posts", async () => {
+    addPerson(room.hosted.roomId, "Carol", []);
+    says(bot, "Room answer");
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Hook" }, { threadId: bot.threadId, webhook: true }))
+      .toEqual({ error: "Wink: this run was started from outside Wink, so posting to groups with other people is off.", skipped: true });
+    expect(await post("Mine")).toEqual(held("Room answer"));
   });
 });
 

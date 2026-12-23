@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -326,4 +327,50 @@ it("a phone tab held and let go in place opens the menu without opening the tab,
   expect(selectedName()).toBe(open);
   await act(async () => menuRows()[1]!.click());
   expect(tabNames()).toEqual(["a.png"]);
+});
+
+/** What one rule of the narrow window's tab row says. */
+const narrow = (selector: string): Record<string, string | undefined> => {
+  const sheet = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const rule = sheet.split(`  ${selector} {`)[1]?.split("}")[0] ?? "";
+  return Object.fromEntries(rule.split(";").map((each) => each.split(":").map((part) => part.trim())));
+};
+/** The four sides of a margin or an inset, in px. */
+const sides = (value = "0") => {
+  const [top = 0, right = top, bottom = top, left = right] = value.split(" ").map(parseFloat);
+  return { top, right, bottom, left };
+};
+
+it("in a narrow window the x lights a small soft square, clear of the word and of the tab's line, in the middle of a finger's room", () => {
+  const x = narrow(".show-pane-tab > .show-pane-tab-close");
+  const margin = sides(x.margin);
+  const room = sides(narrow(".show-pane-tab > .show-pane-tab-close::after").inset);
+  const word = parseFloat(narrow('.show-pane-tab > [role="tab"] > span')["padding-right"]!);
+  const tab = parseFloat(narrow(".show-pane-tab").height!);
+  // The color fills the x's own box.
+  expect([x.width, x.height]).toEqual(["20px", "20px"]);
+  expect(parseFloat(x["border-radius"]!)).toBeGreaterThanOrEqual(4);
+  // With the keyboard on it a 2px ring lies around it; the tab's line is 1px.
+  expect(word + margin.left).toBeGreaterThan(2);
+  expect(margin.right).toBeGreaterThan(2 + 1);
+  // A finger has the room from the word's end to the tab's edge and down to its foot: 32 x 36 or more.
+  expect([room.left, room.right, room.bottom]).toEqual([-word - margin.left, -margin.right, (20 - tab) / 2]);
+  expect(20 - room.left - room.right).toBeGreaterThanOrEqual(32);
+  expect(20 - room.top - room.bottom).toBeGreaterThanOrEqual(36);
+});
+
+it("with the keyboard on it the x is lit like the + beside it, and a tab that is not open makes room for it after its word", () => {
+  const x = narrow(".show-pane-tab > .show-pane-tab-close");
+  const lit = narrow(".show-pane-tab > .show-pane-tab-close:focus-visible");
+  const plus = readFileSync("src/components/VerifyWatch.css", "utf8").match(/^\.verify-watch-icon:focus-visible \{ ([^}]*) \}/m)![1]!;
+  expect(`background: ${lit.background}; color: ${lit.color};`).toBe(plus);
+  expect(readFileSync("src/components/ShowPane.css", "utf8")).toContain(`.show-pane-tab-close:hover { ${plus} }`);
+  const room = narrow(".show-pane-tab:not([data-selected]):has(> .show-pane-tab-close:focus-visible)");
+  const { left, right } = sides(x.margin);
+  expect(parseFloat(room["padding-right"]!)).toBe(parseFloat(x.width!) + left + right);
+  // On top of the tab's own width: a word that gets narrower makes the row jump back to the open tab, away from the keyboard.
+  expect(room["box-sizing"]).toBe("content-box");
+  // The grown tab may end under the row's soft edge; what lies there counts as out of view, so the browser scrolls to it.
+  const fade = readFileSync("src/components/ShowPane.tsx", "utf8").match(/const TAB_FADE = (\d+);/)![1]!;
+  expect(narrow(".show-pane-tabs")["scroll-padding"]).toBe(`0 ${fade}px`);
 });

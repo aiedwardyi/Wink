@@ -813,6 +813,69 @@ describe("paged transcripts", () => {
     expect(scroller.scrollTop).toBe(500);
   });
 
+  /** A phone chat read back until its newest rows are unmounted, each row 100px high. */
+  async function readBackOnPhone(view: "chat" | "room") {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+    const thread = Array.from({ length: 500 }, (_, i) => chained(i));
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    pagedServer(threadId, thread, view === "chat" ? { bots: [bot(thread, false)], groups: [] } : { bots: [], groups: [room(thread, false)] });
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.textContent).toContain("row 499;"));
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const rowsOf = () => [...scroller.querySelectorAll("[data-mid]")];
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => rowsOf().length * 100 });
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return { top: 0, bottom: 400, height: 400 } as DOMRect;
+      const index = this.parentElement?.hasAttribute("data-mid") ? rowsOf().indexOf(this.parentElement) : -1;
+      if (index < 0) return box.call(this);
+      const top = index * 100 - scroller.scrollTop;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    });
+    const newest = () => scroller.querySelector<HTMLElement>('[data-mid="m499"]');
+    for (let i = 0; i < 12 && newest(); i++) {
+      scroller.scrollTop = 0;
+      await act(async () => scroller.dispatchEvent(new Event("scroll")));
+      await act(async () => button(host, "Show earlier messages")?.click());
+    }
+    expect(newest()).toBeNull();
+    /** Scrolls down to this far above the last mounted row; the row mounted below it before the scroll event was over. */
+    const swipeTo = async (left: number) => {
+      const last = rowsOf().at(-1)!;
+      let next: HTMLElement | null = null;
+      await act(async () => {
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - left - 1;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      await act(async () => {
+        scroller.scrollTop++;
+        scroller.dispatchEvent(new Event("scroll"));
+        next = last.nextElementSibling as HTMLElement | null;
+      });
+      return next as HTMLElement | null;
+    };
+    return { scroller, swipeTo };
+  }
+
+  it.each(["chat", "room"] as const)("mounts newer %s rows screens ahead of a quick swipe down, before the swipe moves on", async (view) => {
+    const { swipeTo } = await readBackOnPhone(view);
+    expect((await swipeTo(2400))?.getAttribute("data-mid")).toMatch(/^m\d+$/);
+  });
+
+  it.each(["chat", "room"] as const)("brings %s rows back at the height they had, without drawing the whole list", async (view) => {
+    const { scroller, swipeTo } = await readBackOnPhone(view);
+    const drawnAtOnce: boolean[] = [];
+    const watch = new MutationObserver(() => drawnAtOnce.push(scroller.hasAttribute("data-compact-transcript")));
+    watch.observe(scroller, { attributes: true, attributeFilter: ["data-compact-transcript"] });
+    const last = [...scroller.querySelectorAll("[data-mid]")].at(-1)!;
+    await swipeTo(0);
+    watch.disconnect();
+    expect(drawnAtOnce).toEqual([]);
+    const back = last.nextElementSibling!.lastElementChild as HTMLElement;
+    expect(back.style.containIntrinsicBlockSize || back.style.getPropertyValue("contain-intrinsic-block-size")).toBe("auto 100px");
+  });
+
   it("pages back to a search hit older than every loaded page", async () => {
     const thread = rows(0, 600);
     pagedServer("thread-a", thread, { bots: [bot(thread.slice(-200), true)], groups: [] });

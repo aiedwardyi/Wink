@@ -9,11 +9,13 @@ import { join } from "node:path";
 import { pipeline, type Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 
+import { textDecoders } from "../../shared/file-text.ts";
 import { groupPictureRoom } from "../../shared/group-picture.ts";
 import { sniffImageMime } from "../attachments.ts";
 import { byteRange } from "../byte-range.ts";
 import { IMMUTABLE_CACHE } from "../compression.ts";
 import { DATA_DIR } from "../config.ts";
+import { hasTable, makeTable } from "../lazy-table.ts";
 import { RateLimiter } from "../phone-auth.ts";
 import { roomById, RoomError, type RoomFile } from "./db.ts";
 import { holdRoomFiles, roomFilesBusy, roomFilesFolder, roomFilesRoot } from "./files-folder.ts";
@@ -49,6 +51,8 @@ export async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void>
 }
 
 // Opened per call, like people-only: a held handle would outlive closeRoomsDb.
+const LINK_COLUMNS = "room_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (room_id, id)";
+
 function withDb<T>(run: (db: DatabaseSync) => T): T {
   // db.ts owns the file, its mode, WAL and the log's files column.
   roomById("");
@@ -68,8 +72,14 @@ function withDb<T>(run: (db: DatabaseSync) => T): T {
         at INTEGER NOT NULL,
         PRIMARY KEY (room_id, id),
         UNIQUE (room_id, owner, upload_id)
-      )
+      );
     `);
+    if (!hasTable(db, "room_file_links")) try {
+      makeTable(db, "room_file_links", LINK_COLUMNS);
+    } catch {
+      // No room left on the drive: nothing is linked yet, and the files here still open.
+      db.exec(`CREATE TEMP TABLE room_file_links (${LINK_COLUMNS})`);
+    }
     return run(db);
   } finally {
     db.close();
@@ -85,6 +95,13 @@ export function roomFile(roomId: string, id: string): RoomFile | null {
   if (!FILE_ID.test(id)) return null;
   const row = withDb((db) => db.prepare(`SELECT ${FILE_COLUMNS} FROM room_files WHERE room_id = ? AND id = ?`).get(roomId, id)) as FileRow | undefined;
   return row ? publicFile(row) : null;
+}
+
+export function keepLinkedRoomFiles(roomId: string, ids: readonly string[]): void {
+  withDb((db) => {
+    const keep = db.prepare("INSERT OR IGNORE INTO main.room_file_links (room_id, id) VALUES (?, ?)");
+    for (const id of ids) keep.run(roomId, id);
+  });
 }
 
 /** The files a sender attaches: theirs, in this room, at most MAX_MESSAGE_FILES. */
@@ -118,7 +135,6 @@ function sniffMedia(head: Buffer): string | null {
   return null;
 }
 
-/** Text files are UTF-8 with no control characters beyond tab, line ends and form feed. */
 function sniff(head: Buffer): { type: string; max: number } {
   const image = sniffImageMime(head);
   if (image) return { type: image, max: IMAGE_MAX_BYTES };
@@ -134,24 +150,36 @@ function sniff(head: Buffer): { type: string; max: number } {
 const BINARY_TEXT = /[\u0000-\u0008\u000b\u000e-\u001f\u007f]/;
 const REFUSED = "only pictures, video, audio, PDF, zip, Office and text files can be shared";
 
+/** True while the chunks so far read as text, with no control characters beyond tab, line ends and form feed; called without one at the end. */
+function textCheck(head: Buffer) {
+  let left = textDecoders(head);
+  return (chunk?: Buffer): boolean => {
+    left = left.filter((decoder) => {
+      try {
+        return !BINARY_TEXT.test(decoder.decode(chunk, { stream: chunk !== undefined }));
+      } catch {
+        return false;
+      }
+    });
+    return left.length > 0;
+  };
+}
+
 /** receive's content rules for a file read on this PC before any of it uploads: the refusal, or null. */
 export function roomFileCheck() {
-  const text = new TextDecoder("utf-8", { fatal: true });
   const head: Buffer[] = [];
   let kind: { type: string; max: number } | null = null;
+  let text: ReturnType<typeof textCheck>;
   let size = 0;
   let refused = false;
-  const read = (chunk: Buffer, stream = true) => {
-    if (refused || kind!.type !== "text/plain") return;
-    try {
-      refused = BINARY_TEXT.test(text.decode(chunk, { stream }));
-    } catch {
-      refused = true;
-    }
+  const read = (chunk?: Buffer) => {
+    if (!refused && kind!.type === "text/plain") refused = !text(chunk);
   };
   const decide = () => {
-    kind = sniff(Buffer.concat(head));
-    read(Buffer.concat(head));
+    const start = Buffer.concat(head);
+    kind = sniff(start);
+    text = textCheck(start);
+    read(start);
   };
   return {
     add(chunk: Buffer) {
@@ -162,7 +190,7 @@ export function roomFileCheck() {
     },
     refusal(): string | null {
       if (!kind) decide();
-      read(Buffer.alloc(0), false);
+      read();
       return refused ? REFUSED : size > kind!.max ? tooLarge(kind!.max) : null;
     },
   };
@@ -220,6 +248,7 @@ export async function deleteRoomFile(roomId: string, id: string): Promise<void> 
       try {
         db.prepare("INSERT OR IGNORE INTO room_file_deletions (room_id, id) VALUES (?, ?)").run(roomId, id);
         db.prepare("DELETE FROM room_files WHERE room_id = ? AND id = ?").run(roomId, id);
+        db.prepare("DELETE FROM room_file_links WHERE room_id = ? AND id = ?").run(roomId, id);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
@@ -240,7 +269,7 @@ export function discardUnpostedRoomFile(roomId: string, id: string, owner?: stri
         SELECT 1 FROM room_files WHERE room_id = ? AND id = ? AND owner = COALESCE(?, owner) AND NOT EXISTS (
           SELECT 1 FROM log, json_each(log.files) AS sent
           WHERE log.room_id = room_files.room_id AND json_extract(sent.value, '$.id') = room_files.id
-        )
+        ) AND NOT EXISTS (SELECT 1 FROM room_file_links link WHERE link.room_id = room_files.room_id AND link.id = room_files.id)
       `).get(roomId, id, owner ?? null);
       if (!unposted) return;
       rmSync(join(roomDir(roomId), id), { force: true });
@@ -261,17 +290,19 @@ export interface Upload {
   still?: () => boolean;
   /** False for a teammate build that fails a whole room on video or audio entries. */
   media?: boolean;
+  /** A person's own pick: a kind the sniffer doesn't know is kept as a plain download instead of refused. */
+  any?: boolean;
 }
 
 type Received = { ok: true; bytes: number; sha256: string; type: string } | { ok: false; status: number; error: string };
 
 /** Streams the body into `file`, cut at the first byte past a limit. Never buffered whole. */
-function receive(req: Readable, file: string, roomId: string, base: number, counted: { bytes: number }, media: boolean): Promise<Received> {
+function receive(req: Readable, file: string, roomId: string, base: number, counted: { bytes: number }, media: boolean, any: boolean): Promise<Received> {
   return new Promise((resolve) => {
     const hash = createHash("sha256");
-    const text = new TextDecoder("utf-8", { fatal: true });
     let head: Buffer[] | null = [];
     let kind: { type: string; max: number } | null = null;
+    let text: ReturnType<typeof textCheck>;
     let size = 0;
     let done = false;
     const opened = open(file, "wx", 0o600);
@@ -292,16 +323,16 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       })().then(() => resolve(result), () => resolve({ ok: false, status: 500, error: "couldn't save the file" }));
     };
     const fail = (status: number, error: string) => finish({ ok: false, status, error });
+    const known = (chunk?: Buffer) => {
+      if (kind!.type !== "text/plain" || text(chunk)) return true;
+      // Installed teammate builds drop the whole room on a type outside ROOM_FILE_TYPES.
+      if (any) kind!.type = "application/zip";
+      return any;
+    };
     const write = (chunk: Buffer) => {
       if (done) return;
       hash.update(chunk);
-      if (kind!.type === "text/plain") {
-        try {
-          if (BINARY_TEXT.test(text.decode(chunk, { stream: true }))) return fail(415, REFUSED);
-        } catch {
-          return fail(415, REFUSED);
-        }
-      }
+      if (!known(chunk)) return fail(415, REFUSED);
       req.pause();
       writes = writes.then(async () => {
         await writeAll(await opened, chunk);
@@ -309,11 +340,12 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       writes.then(() => req.resume(), () => fail(500, "couldn't save the file"));
     };
     const decide = () => {
-      kind = sniff(Buffer.concat(head!));
-      const chunks = head!;
+      const start = Buffer.concat(head!);
+      kind = sniff(start);
+      text = textCheck(start);
       head = null;
       if (!media && /^(video|audio)\//.test(kind.type)) return fail(415, REFUSED);
-      for (const chunk of chunks) write(chunk);
+      write(start);
     };
     req.on("data", (chunk: Buffer) => {
       if (done) return;
@@ -336,13 +368,7 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
       if (!size) return fail(400, "file is empty");
       if (head) decide();
       if (done) return;
-      if (kind!.type === "text/plain") {
-        try {
-          if (BINARY_TEXT.test(text.decode())) return fail(415, REFUSED);
-        } catch {
-          return fail(415, REFUSED);
-        }
-      }
+      if (!known()) return fail(415, REFUSED);
       void writes.then(() => finish({ ok: true, bytes: size, sha256: hash.digest("hex"), type: kind!.type }), () => fail(500, "couldn't save the file"));
     });
     req.on("error", () => fail(400, "upload aborted"));
@@ -406,7 +432,7 @@ async function saveFile(req: Readable, length: number, roomId: string, upload: U
   let received: Received;
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    received = await receive(req, temp, roomId, base, counted, upload.media !== false);
+    received = await receive(req, temp, roomId, base, counted, upload.media !== false, upload.any === true);
   } catch {
     received = { ok: false, status: 500, error: "couldn't save the file" };
   } finally {
@@ -523,6 +549,8 @@ export async function sendBlob(req: IncomingMessage, res: ServerResponse, path: 
   return true;
 }
 
+export const roomFilePath = (roomId: string, id: string) => join(roomDir(roomId), id);
+
 /** The ACL is the caller's; this only resolves an id inside one room. */
 export function serveRoomFile(req: IncomingMessage, res: ServerResponse, roomId: string, id: string, preview: boolean): Promise<boolean> {
   const release = holdRoomFiles();
@@ -559,7 +587,7 @@ export function sweepRoomFiles(groups: readonly { id: string; hosted?: { roomId:
         SELECT room_id, id FROM room_files f WHERE at < ? AND NOT EXISTS (
           SELECT 1 FROM log, json_each(log.files) AS sent
           WHERE log.room_id = f.room_id AND log.files IS NOT NULL AND json_extract(sent.value, '$.id') = f.id
-        )
+        ) AND NOT EXISTS (SELECT 1 FROM room_file_links link WHERE link.room_id = f.room_id AND link.id = f.id)
       `).all(cutoff) as Array<{ room_id: string; id: string }>;
       const rooms = new Set((db.prepare("SELECT id FROM rooms UNION SELECT room_id AS id FROM room_files").all() as Array<{ id: string }>).map((room) => room.id));
       const drop = db.prepare("DELETE FROM room_files WHERE room_id = ? AND id = ?");

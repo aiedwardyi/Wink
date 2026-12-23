@@ -5,7 +5,7 @@ import {
   reactedRows,
   type ReactionMessage,
 } from "../shared/reactions.ts";
-import { answerPrefix, isAskUserCard } from "../shared/open-question.ts";
+import { answerPrefix, isAskUserCard, webhookWork } from "../shared/open-question.ts";
 import type { Message } from "./store.ts";
 import { mutableWorkerPath } from "./thread-cache.ts";
 
@@ -41,8 +41,8 @@ type Line = { role?: string; author?: { kind: string; owner?: string }; from?: u
 /** Room words from anyone but the host: a teammate, or a teammate's own bot. */
 const typedByGuest = (author?: { kind: string; owner?: string }) => author?.kind === "person" || (author?.kind === "bot" && author.owner !== undefined);
 
-/** Words the host typed: never a teammate's, a bot's, a bot's mail or a summary. */
-export const typedByHost = (line: Line) => (line.author ? line.author.kind === "host" : line.role === "user" && !line.from && !line.comm && !line.guest);
+/** Words the host typed: never a teammate's, a bot's, a bot's mail, a summary or an outside event's. */
+export const typedByHost = (line: Line) => !webhookWork(line) && (line.author ? line.author.kind === "host" : line.role === "user" && !line.from && !line.comm && !line.guest);
 
 // Claude attaches the file an "@" starting a word names, and grok 1.0.92 the one after an "@" at the start, after a space,
 // a zero-width space or any of : , - / = \, with no ask; a zero-width space right after every "@" names no file in either

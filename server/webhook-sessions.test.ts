@@ -13,9 +13,9 @@ import { turnRegistry } from "./turn-registry.ts";
 import { webhookSession, WebhookSessions } from "./webhook-sessions.ts";
 import { holdOtherNotes, webhookWake } from "./webhook-work.ts";
 
-function harness(botId = "bot", threadId = "chat") {
+function harness(botId = "bot", threadId = "chat", room = threadId) {
   const bus = new WebhookSessions(() => {});
-  const credentials = webhookSession(botId, threadId);
+  const credentials = webhookSession(botId, threadId, room);
   const header = "Bearer " + credentials.token;
   const sendTurn = vi.fn(async (_input: SendTurnInput) => ({ turnId: "hook" }));
   const respond = vi.fn(async () => "rejected" as const);
@@ -67,6 +67,34 @@ it("keeps a helper's permissions, replies and credentials separate until its pro
   } finally {
     for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
   }
+});
+
+it("runs beside another bot in its own place, acts on the group's chat, and goes on there in the background", async () => {
+  const { bus, adapter, credentials, respond, input, base, header } = harness("bot", "beside", "chat");
+  const events: RuntimeEvent[] = [];
+  bus.subscribe(event => events.push(event));
+  bus.backgroundReply = vi.fn();
+  bus.backgroundSettled = vi.fn();
+  await bus.send(adapter, input, credentials);
+  const chat = "Bearer " + credentials.roomToken;
+  expect(bus.callers.resolve(header)).toMatchObject({ threadId: "beside", webhook: true });
+  expect(bus.callers.resolve(chat)).toMatchObject({ botId: "bot", threadId: "chat", webhook: true });
+  bus.publish({ ...base, type: "request.opened", requestType: "permission", requestId: "early", tool: "Bash", summary: "outside" });
+  expect(events.at(-1)).toMatchObject({ requestId: "early", threadId: "beside" });
+  bus.publish({ ...base, type: "turn.completed", ok: true });
+  expect(events.at(-1)).toMatchObject({ type: "turn.completed", threadId: "beside" });
+  await adapter.respondToRequest("beside", "early", { behavior: "deny" });
+  expect(respond).toHaveBeenCalledWith(credentials.key, "early", { behavior: "deny" });
+  expect(bus.callers.resolve(header)).toMatchObject({ threadId: "chat" });
+  bus.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "done" });
+  expect(bus.backgroundReply).toHaveBeenCalledExactlyOnceWith("chat", "bot", "done");
+  bus.publish({ ...base, type: "request.opened", requestType: "permission", requestId: "late", tool: "Bash", summary: "outside" });
+  expect(events.at(-1)).toMatchObject({ threadId: "chat", webhook: true, background: true });
+  await adapter.respondToRequest("chat", "late", { behavior: "deny" });
+  expect(respond).toHaveBeenCalledWith(credentials.key, "late", { behavior: "deny" });
+  bus.publish({ ...base, type: "session.exited" });
+  expect(bus.backgroundSettled).toHaveBeenCalledExactlyOnceWith("chat", credentials.key, true);
+  for (const token of [header, chat]) expect(bus.callers.resolve(token)).toBeUndefined();
 });
 
 it("settles an inline answer with the background helper while the owner is still working", async () => {

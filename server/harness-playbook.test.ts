@@ -343,6 +343,11 @@ describe("harness playbook", () => {
     expect(harnessPlaybookPrompt(true).replace(/\s+/g, " ")).toContain("For a room ask, worker reports reach your own chat, not the room: call link_room_fix.");
   });
 
+  it("says the bot in a group and in its owner's 1:1 is one bot that writes both ways", () => {
+    const body = harnessPlaybookBody().replace(/\s+/g, " ");
+    expect(body).toContain("You're one bot in groups and the 1:1. When you have them, search_my_chats reads the other side, post_to_owner writes to the 1:1 and post_to_group to a group.");
+  });
+
   it("sends long follow-ups as a file, one line", () => {
     expect(loadHarnessPlaybook()).toContain("Follow-ups use the card rule: write long instructions to a file");
   });

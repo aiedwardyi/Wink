@@ -558,19 +558,33 @@ export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?
   }
 }
 
+function settleOrphan(bus: CommsBus, receipt: DelegationReceipt): void {
+  if (receipt.state === "finishing") {
+    publishPeerReply(bus, receipt, true);
+    recordDelegationReceipt({ ...receipt, state: receipt.status === "done" ? "done" : "failed" });
+  } else if (receipt.state && !terminalMailState(receipt.state)) {
+    const queued = receipt.state === "held" || receipt.state === "ready" || receipt.state === "approval";
+    finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", queued ? `Delegation to @${receipt.toBotName} dropped - the turn did not finish` : "interrupted by a restart");
+    if (queued) {
+      updateReceipt(receipt.id, { status: "dropped", state: "dropped" });
+      patchDelegationChip(bus, receipt.id, { name: `Delegation to @${receipt.toBotName} dropped - the turn did not finish`, ok: false });
+    }
+  }
+}
+
 export function discardOrphanedDelegations(bus: CommsBus): number {
+  // with a list unread nobody can be told: the receipts keep it all for the next start
+  if (bus.store.botsFile === "unreadable" || bus.store.groupsFile === "unreadable") {
+    pendingDelegations.clear();
+    return 0;
+  }
   const threads = pendingThreads();
   for (const receipt of receiptSnapshot()) {
-    if (receipt.state === "finishing") {
-      publishPeerReply(bus, receipt, true);
-      recordDelegationReceipt({ ...receipt, state: receipt.status === "done" ? "done" : "failed" });
-    } else if (receipt.state && !terminalMailState(receipt.state)) {
-      const queued = receipt.state === "held" || receipt.state === "ready" || receipt.state === "approval";
-      finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", queued ? `Delegation to @${receipt.toBotName} dropped - the turn did not finish` : "interrupted by a restart");
-      if (queued) {
-        updateReceipt(receipt.id, { status: "dropped", state: "dropped" });
-        patchDelegationChip(bus, receipt.id, { name: `Delegation to @${receipt.toBotName} dropped - the turn did not finish`, ok: false });
-      }
+    try {
+      settleOrphan(bus, receipt);
+    } catch (error) {
+      // its receipt still says "finishing", so the next start tells it; one that fails never stops the rest
+      console.error("delegations: could not tell a handoff's end, it waits for the next start", error);
     }
   }
   for (const threadId of threads) {

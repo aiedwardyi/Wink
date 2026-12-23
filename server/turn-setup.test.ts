@@ -133,7 +133,9 @@ describe("turn setup", () => {
 
   it("limits a room turn only when it answers another bot for a guest, a webhook or a read-only ask", () => {
     const gate = nodes(ts.isVariableDeclaration).filter((node) => node.name.getText(source) === "peerLimited")[1]!;
-    const limited = new Function("hop", "works", "guestReadOnly", "webhook", "guestChain", `return ${gate.initializer!.getText(source)};`);
+    const gated = new Function("group", "bot", "botShared", "hop", "works", "guestReadOnly", "webhook", "guestChain", "unshared", `return ${gate.initializer!.getText(source)};`);
+    const limited = (...turn: unknown[]) => gated({ hosted: { roomId: "room" } }, { id: "quill" }, () => false, ...turn);
+    const shared = (...turn: unknown[]) => gated({ hosted: { roomId: "room" } }, { id: "quill" }, (room: string, id: string) => room === "room" && id === "quill", ...turn);
     expect(limited(1, true, false, false, false)).toBe(false);
     expect(limited(2, true, false, false, false)).toBe(false);
     expect(limited(1, false, false, false, false)).toBe(true);
@@ -141,6 +143,9 @@ describe("turn setup", () => {
     expect(limited(1, true, false, true, false)).toBe(true);
     expect(limited(1, true, false, false, true)).toBe(true);
     expect(limited(0, false, true, true, true)).toBe(false);
+    // shared with everyone: a teammate's chain leaves it its tools, as that teammate's own line does
+    expect(shared(1, true, false, false, true)).toBe(false);
+    for (const turn of [[1, false, false, false, true], [1, true, true, false, true], [1, true, false, true, true], [1, true, false, false, true, true]]) expect(shared(...turn)).toBe(true);
   });
 
   it("reminds of finished helpers only in a turn the owner's side asked for", () => {

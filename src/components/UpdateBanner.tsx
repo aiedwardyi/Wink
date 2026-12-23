@@ -8,6 +8,7 @@ import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
 import { updaterActions, useUpdaterState } from "@/lib/updater";
 import { aiUpdateKey, closeRound, finishBeforeRestart, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
 import { useHeadsUpChoice } from "@/lib/heads-up-gap";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { trackButton, trackUpdate } from "@/lib/usage-stats";
@@ -20,7 +21,7 @@ export { UPDATE_CARD };
 // flat raised grey — the "I heard you" the click needs while the main process
 // gets going.
 const primaryAction =
-  "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent py-1.5 text-[13px] font-medium text-accent-ink transition-colors disabled:cursor-default disabled:bg-control disabled:text-ink-secondary";
+  `${CARD_BUTTON} flex flex-1 items-center justify-center gap-1.5 bg-accent py-1.5 text-[13px] font-medium text-accent-ink transition-colors disabled:cursor-default disabled:bg-control disabled:text-ink-secondary`;
 
 // electron-updater surfaces failures as a whole HTTP dump, so name the cases
 // that actually happen and never show the raw text.
@@ -173,7 +174,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
         <div className="mt-2.5 flex gap-2">
           <button
             disabled
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] font-medium text-ink-secondary"
+            className={`${CARD_BUTTON} flex flex-1 items-center justify-center gap-1.5 bg-control py-1.5 text-[13px] font-medium text-ink-secondary`}
           >
             <Loader2 size={13} className="animate-spin" /> {t("update.restarting")}
           </button>
@@ -231,7 +232,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
                 void updater.check();
               }}
               disabled={pending !== null}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover disabled:text-ink-secondary disabled:hover:bg-control"
+              className={`${CARD_BUTTON} flex flex-1 items-center justify-center gap-1.5 bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover disabled:text-ink-secondary disabled:hover:bg-control`}
             >
               {pending === "check" ? (
                 <>
@@ -245,7 +246,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
           <button
             onClick={() => { trackButton("update-later", s.version, "ok"); setDismissed(key); }}
             disabled={pending !== null}
-            className="rounded-lg px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50 disabled:hover:bg-transparent"
+            className={`${CARD_BUTTON} px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50 disabled:hover:bg-transparent`}
           >
             {t("update.later")}
           </button>

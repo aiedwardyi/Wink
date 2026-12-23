@@ -30,6 +30,71 @@ const close: Message = {
 };
 const read = (id: string) => workerPermissions(id, storedHead(id) ?? null);
 
+/** Steps the history walk takes during `run`: each step is one page of worker_steps. */
+function walked<T>(run: () => T) {
+  const db = messageDatabase();
+  const prepare = db.prepare.bind(db);
+  let steps = 0;
+  const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const statement = prepare(sql);
+    if (!sql.includes("CROSS JOIN messages")) return statement;
+    const all = statement.all.bind(statement);
+    return Object.assign(statement, { all: (...args: Parameters<typeof all>) => { steps++; return all(...args); } });
+  });
+  try {
+    return { result: run(), steps };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+const sessionOf = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-a000-000000000000`;
+const launched = (i: number): Message => ({ id: "launch" + i, role: "bot", kind: "launch", at: 10 + i, text: `Launched Job${i}\nSession: ${sessionOf(i)}` });
+const reported = (i: number): Message => ({ id: "report" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] DONE Job${i} branch=local sha=12345678 dirty=no\nPlain: Finished.` });
+const requested = (i: number): Message => ({ id: "request" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i), workerPermission: "open",
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] PERMISSION: Review the request in the worker.` });
+const ended = (i: number): Message => ({ id: "ended" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] **PASS** static review only`, queuedReport: { sentAt: 10 + i, turnEnded: true } });
+
+/** A long chat of launches with `extra` rows placed at the given offsets, as one linear branch. */
+function launchChat(threadId: string, extra: Record<number, Message> = {}) {
+  const rows: Message[] = [start];
+  for (let i = 0; i < 600; i++) {
+    const row = extra[i] ?? (i % 3 === 1 ? launched(i) : { ...start, id: "row" + i, role: i % 3 ? "bot" : "user", at: 10 + i, text: "row " + i });
+    rows.push({ ...row, at: 10 + i, parentId: rows.at(-1)!.id });
+  }
+  replaceThread(threadId, rows, rows.at(-1)!.id);
+  closeMessageDb();
+  // The whole branch, projected at once: what the walk must agree with.
+  const workerRows = rows.filter(row => row.kind === "launch" || row.workerPermission || row.text?.startsWith("[pane "));
+  return workerProjection(workerRows);
+}
+
+it("answers a chat of launches without reports or requests without walking it, and still walks the rest", () => {
+  expect(launchChat("launches")).toEqual([]);
+  expect(walked(() => read("launches"))).toEqual({ result: [], steps: 0 });
+  // A report, an open request or a turn ending 300 rows back keeps the walk and its result.
+  for (const [name, row] of [["report", reported(298)], ["request", requested(299)], ["turn end", ended(298)]] as const) {
+    const whole = launchChat(name, { [300]: row });
+    expect.soft(whole, name).not.toEqual([]);
+    const { result, steps } = walked(() => read(name));
+    expect.soft(result, name).toEqual(whole);
+    expect.soft(steps, name).toBeGreaterThan(0);
+  }
+});
+
+it("still finds a turn ending when the drive had no room left to build its index", () => {
+  const whole = launchChat("no index", { [300]: ended(298) });
+  messageDatabase().exec("DROP INDEX messages_turn_end");
+  try {
+    expect(whole).not.toEqual([]);
+    expect(read("no index")).toEqual(whole);
+  } finally { closeMessageDb(); }
+  messageDatabase();
+  expect(messageDatabase().prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_turn_end'").get()).toBeDefined();
+});
+
 it("preserves plain Codex turn endings on a cold branch without retiring a resumed turn", () => {
   const session = "abc00001-first";
   const end: Message = { ...ask, id: "end", at: 8, workerPermission: undefined, workerSessionId: session,

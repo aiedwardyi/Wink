@@ -28,6 +28,12 @@ describe("reply display", () => {
     expect(replySnippet("123456", 5)).toBe("1234…");
   });
 
+  it("shows a link as its words, never the folder path behind it", () => {
+    expect(replySnippet("Ready: [Shop text](C:/Users/mina/shop (new).md) and [the page](<C:/Users/mina/my page.html>). @Builder go")).toBe(
+      "Ready: Shop text and the page. @Builder go",
+    );
+  });
+
   it("strips pasted-text wrapper tags from reply snippets", () => {
     expect(replySnippet('<pasted-text index="1">\nhello world quoted paste\n</pasted-text>')).toBe(
       "hello world quoted paste",

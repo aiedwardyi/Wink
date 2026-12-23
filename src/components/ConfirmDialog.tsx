@@ -3,6 +3,7 @@
 // cycles inside the panel, and focus returns to its previous owner on close.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -131,7 +132,7 @@ export function ConfirmDialog({
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            className="rounded-full bg-raised px-4 py-2 text-[13px] font-medium text-ink hover:bg-raised-hover"
+            className={cn(CARD_BUTTON, "bg-raised px-4 py-2 text-[13px] font-medium text-ink hover:bg-raised-hover")}
           >
             {cancelLabel ?? t("createBot.cancel")}
           </button>
@@ -141,8 +142,8 @@ export function ConfirmDialog({
             onClick={onConfirm}
             className={
               danger
-                ? "rounded-full border border-danger/30 px-4 py-2 text-[13px] font-medium text-danger hover:bg-danger/10 disabled:opacity-40"
-                : "rounded-full bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40"
+                ? cn(CARD_BUTTON, "border border-danger/30 px-4 py-2 text-[13px] font-medium text-danger hover:bg-danger/10 disabled:opacity-40")
+                : cn(CARD_BUTTON, "bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40")
             }
           >
             {confirmLabel}

@@ -15,14 +15,14 @@ const NAMES: Record<CommsNotice, string> = {
 const isHuman = (row: Message) => row.role === "user" && row.kind === "text" && !row.from;
 
 /** Once per request and thread, read from the rows themselves, so nothing is kept per root. */
-export function postCommsNotice(store: NoticeStore, notice: CommsNotice, dedupeKey: string, threadIds: string[]): void {
+export function postCommsNotice(store: NoticeStore, notice: CommsNotice, dedupeKey: string, threadIds: string[], after = 0): void {
   // a pair channel never holds the human's message: the request began at the last one where its root lives
   const home = rootThreadOf(dedupeKey);
   const asked = (home && store.activePath(home).findLast(isHuman)?.at) || 0;
   for (const threadId of new Set(threadIds)) {
     const since = store.activePath(threadId);
     const human = since.findLastIndex(isHuman);
-    if (since.slice(human + 1).some((row) => row.at >= asked && row.kind === "activity" && row.tool?.name === NAMES[notice])) continue;
+    if (since.slice(human + 1).some((row) => row.at >= Math.max(asked, after) && row.kind === "activity" && row.tool?.name === NAMES[notice])) continue;
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: NAMES[notice] } });
   }
 }

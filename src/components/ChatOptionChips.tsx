@@ -15,7 +15,7 @@ export function ChatOptionChips({
   answeredText?: string | null;
   disabled?: boolean;
 }) {
-  const answered = answeredText != null && answeredText !== "";
+  const answered = answeredText != null;
   const selectedOption = answered && options.includes(answeredText!) ? answeredText! : null;
   const customAnswered = answered && !selectedOption;
   const [pending, setPending] = useState(false);

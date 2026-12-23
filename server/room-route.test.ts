@@ -21,10 +21,12 @@ import { hostSend } from "./rooms/send.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { ownLineDeps } from "./testing/own-lines.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
   const code = ts.transpileModule(node!.getText(index), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   return new Function(...Object.keys(deps), `${code}\nreturn ${name};`)(...Object.values(deps));
@@ -116,7 +118,7 @@ describe("a host's line in a shared group with a person", () => {
     const { send, startGroupTurn } = room(false);
     expect((await send(text)).woke).toEqual([lead.id]);
     expect(startGroupTurn.mock.calls[0]?.[1]).toBe(text);
-    expect(startGroupTurn.mock.calls[0]?.[6]).toHaveLength(1);
+    expect(startGroupTurn.mock.calls[0]?.[6]).toMatchObject({ ids: [expect.any(String)] });
   });
 
   it("wakes no bot for a line to the person, idle or busy, and steers nothing", async () => {

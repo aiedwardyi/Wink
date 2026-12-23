@@ -4,12 +4,14 @@ import { Agent, createServer, request, type IncomingHttpHeaders, type IncomingMe
 import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
+import { addTeamBot } from "./team-bots.ts";
 import { groupEdits } from "../group-routes.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { requestCredentials, roomDoorPath } from "../phone-auth.ts";
@@ -17,16 +19,17 @@ import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { apiRequestAuthorized } from "../remote-access.ts";
 import { Store } from "../store.ts";
 import { askById, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAsks, roomAskHooks, startAsk, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomPeople } from "./db.ts";
-import { configureRoomDoor, handleRoomDoor, removeRoomPerson } from "./door.ts";
+import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomBotEntries, roomPeople } from "./db.ts";
+import { configureRoomDoor, handleRoomDoor, removeRoomPerson, removeRoomTeamBot } from "./door.ts";
 import * as roomDoor from "./door.ts";
-import { broadcastDoorDeleted, broadcastDoorEntry, ENDED_FLUSH_MS, endDoorPerson, goLive, HEARTBEAT_MS, MAX_BACKLOG_BYTES, openDoorStream, writeFrame, type DoorFrame } from "./door-streams.ts";
-import { deleteRoomFile } from "./files.ts";
+import { broadcastDoorDeleted, broadcastDoorEntry, ENDED_FLUSH_MS, endDoorPerson, goLive, HEARTBEAT_MS, MAX_BACKLOG_BYTES, openDoorStream, setTeamBotsWorking, writeFrame, type DoorFrame } from "./door-streams.ts";
+import { deleteRoomFile, saveRoomStream } from "./files.ts";
 import { hostedRoomView } from "./guards.ts";
 import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, revokeGuestKeys, roomCode, roomInvites, shortRoomCode } from "./invites.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
-import { hostedSend } from "./send.ts";
+import { hostedSend, stopBotChain } from "./send.ts";
+import { linkRoomFiles, unlinkRoomFile } from "./shared-links.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
@@ -123,7 +126,7 @@ interface Stream {
   close(): void;
 }
 
-/** Drops `reactions` frames unless asked, so order checks read as before. */
+/** Drops `reactions` and `links` frames unless asked, so order checks read as before. */
 function openStream(roomId: string, key: string, after: number | string, withReactions = false, withStatus = false): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port: relayPort, path: `/room/v1/rooms/${roomId}/stream?after=${after}`, headers: { host: HOST, authorization: `Bearer ${key}` }, agent: false }, (res) => {
@@ -154,7 +157,7 @@ function openStream(roomId: string, key: string, after: number | string, withRea
           if (block.startsWith(": ")) stream.pings += 1;
           else if (block.startsWith("data: ")) {
             const frame = JSON.parse(block.slice(6)) as DoorFrame;
-            if ((withReactions || frame.kind !== "reactions") && (withStatus || frame.kind !== "status")) stream.frames.push(frame);
+            if ((withReactions || (frame.kind !== "reactions" && frame.kind !== "links")) && (withStatus || frame.kind !== "status")) stream.frames.push(frame);
           }
         }
       });
@@ -566,6 +569,56 @@ describe("a shared bot group", () => {
     await shut(stream);
   });
 
+  it("shows every host bot at work, each with its own clock, asker and step", async () => {
+    const [atlas, bolt] = [newBot("Atlas"), newBot("Bolt")];
+    const group = crew([atlas.id, bolt.id]);
+    const { key, personId } = await joined(group, "Mina");
+    const long = writeRoomEntry(store, group, { author: { kind: "host", id: "host", name: "Casey" }, text: "@Atlas edit the video" }).entry;
+    const quick = writeRoomEntry(store, group, { author: { kind: "person", id: personId, name: "Mina" }, text: "@Bolt make an avatar" }).entry;
+    const row = (entryId: string) => store.messagesFor(group.threadId).find((message) => message.roomEntryId === entryId)!.id;
+    const slot = "room-reply-r1";
+    let beside = [{ id: bolt.id, since: 5_000, slot }];
+    configureRoomDoor({
+      store, hostName: () => "Casey", replying: () => beside,
+      turnLine: (threadId) => threadId === slot ? { from: { botId: bolt.id }, turnLineId: row(quick.id) } : { from: { botId: atlas.id }, turnLineId: row(long.id) },
+    });
+    store.patchGroup(group.id, { busyBotId: atlas.id });
+    store.appendMessage(group.threadId, { role: "bot", kind: "activity", from: { botId: atlas.id, name: "Atlas", color: "blue" }, tool: { name: "Bash" } });
+    store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Drawing", from: { botId: bolt.id, name: "Bolt", color: "red" }, roomReplyId: "r1" });
+    const working = async () => {
+      const stream = await openStream(group.hosted.roomId, key, "0&with=bots,status", false, true);
+      const frames = await stream.until((all) => all.some((frame) => frame.kind === "status"));
+      stream.close();
+      return frames.flatMap((frame) => (frame.kind === "status" ? [frame.working] : []))[0];
+    };
+    expect(await working()).toEqual([
+      { id: atlas.id, since: expect.any(Number), asker: "host", askId: long.id, step: expect.any(String) },
+      { id: bolt.id, since: 5_000, asker: `person:${personId}`, askId: quick.id },
+    ]);
+    beside = [];
+    expect((await working())!.map((bot) => bot.id)).toEqual([atlas.id]);
+    configureRoomDoor({ store, hostName: () => "Casey", turnLine: () => ({ from: { botId: atlas.id }, turnLineId: row(long.id), stopped: true }) });
+    expect(await working()).toEqual([]);
+  });
+
+  it("passes on the message a teammate's bot works on, and takes a list that names none", async () => {
+    const { addTeamBot } = await import("./team-bots.ts");
+    const { teamBotsWorking } = await import("./door-streams.ts");
+    const group = crew([]);
+    const { roomId } = group.hosted;
+    const { key, personId } = await joined(group, "Mina");
+    const pixel = addTeamBot(roomId, personId, "Pixel", "blue", []).id;
+    const told = async (body: object) => {
+      expect((await post(`/room/v1/rooms/${roomId}/status`, body, { key })).status).toBe(200);
+      return teamBotsWorking(roomId);
+    };
+    const since = expect.any(Number);
+    expect(await told({ working: [pixel], asks: { [pixel]: "e1" } })).toEqual([{ id: pixel, since, askId: "e1" }]);
+    expect(await told({ working: [pixel], asks: { [pixel]: "e 2\n" } })).toEqual([{ id: pixel, since }]);
+    expect(await told({ working: [pixel] })).toEqual([{ id: pixel, since }]);
+    expect(await told({ working: [], asks: "none" })).toEqual([]);
+  });
+
   it("keeps a 200-line Korean bot snapshot under an older guest's 4 MiB reply limit", async () => {
     const wink = newBot("Wink");
     const group = crew([wink.id]);
@@ -775,7 +828,7 @@ describe("snapshot and stream", () => {
     expect(res.body.entries[0]).toEqual({ seq: 6, id: expect.any(String), at: expect.any(Number), author: { kind: "host", id: "host", name: "Edward" }, text: "line 6" });
     expect(res.body.state).toEqual({
       version: expect.any(Number), roomName: "Team", instructions: "Be kind", answers: { kind: "everyone" }, host: "Hana",
-      me: { id: personId, name: "Mina" }, people: [{ id: personId, name: "Mina", works: false }], bots: [], teamBots: [], myAsks: [],
+      me: { id: personId, name: "Mina" }, people: [{ id: personId, name: "Mina", works: false }], bots: [], teamBots: [], workers: [], myAsks: [],
     });
     for (let i = 1; i < 30; i += 1) expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { key })).status).toBe(200);
     expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { key })).body).toEqual({ error: "rate-limited" });
@@ -817,6 +870,130 @@ describe("snapshot and stream", () => {
     expect(frames.filter((frame) => frame.kind === "entry")).toHaveLength(1000);
     expect(kinds(frames).includes("reset")).toBe(false);
     edge.close();
+  });
+
+  it("stream: tells the last Stop before the missed lines, and how far it reaches", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const { key } = await joined(group, "Mina");
+    hostSays(group, "one");
+    stopBotChain(roomId);
+    closeRoomsDb();
+    const first = await openStream(roomId, key, 0);
+    expect((await first.until((frames) => frames.length >= 4)).slice(2)).toMatchObject([{ kind: "stopped", seq: 1 }, { kind: "entry", entry: { seq: 1 } }]);
+    await shut(first);
+    hostSays(group, "two");
+    const second = await openStream(roomId, key, 1);
+    expect((await second.until((frames) => frames.length >= 4)).slice(2)).toMatchObject([{ kind: "stopped", seq: 1, until: 2 }, { kind: "entry", entry: { seq: 2 } }]);
+    stopBotChain(roomId);
+    expect((await second.until((frames) => frames.length >= 5)).at(-1)).toEqual({ kind: "stop", seq: 2 });
+    await shut(second);
+  });
+
+  it("missed: only the requests to the person's own bots that nobody answered, ended or stopped, a page at a time", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const bea = await joined(group, "Bea");
+    const mochi = addTeamBot(roomId, mina.personId, "Mochi", "blue", []);
+    const other = addTeamBot(roomId, bea.personId, "Rook", "blue", []);
+    const says = (bot: typeof mochi, text: string, extra: object = {}) => appendRoomEntry(roomId, { author: { kind: "bot", id: bot.id, name: bot.name, owner: bot.owner }, text, ...extra });
+    const get = async (after = 0, through = 9_999) => (await call(`/room/v1/rooms/${roomId}/missed?after=${after}&through=${through}`, { key: mina.key })).body as { requests: Array<{ entry: { text: string }; bots: string[]; lines: Array<{ text: string }> }>; through: number };
+    appendRoomEntry(roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Mochi yesterday" }, Date.now() - 25 * 60 * MINUTE);
+    hostSays(group, "the price is 40");
+    hostSays(group, "@Mochi open");
+    hostSays(group, "@Rook not hers");
+    says(mochi, "Done.", { replyToId: hostSays(group, "@Mochi answered").id });
+    says(mochi, "Mochi stopped.", { replyToId: hostSays(group, "@Mochi ended").id, askEnd: "cancelled" });
+    const relay = hostSays(group, "@Rook ask Mochi");
+    says(other, "@Mochi stopped", { replyToId: relay.id });
+    stopBotChain(roomId);
+    hostSays(group, "lunch?");
+    says(other, "@Mochi late", { replyToId: relay.id });
+    says(other, "@Mochi fresh", { replyToId: hostSays(group, "@Rook ask again").id });
+    const all = await get();
+    expect(all.requests.map((request) => [request.entry.text, request.bots])).toEqual([["@Mochi open", [mochi.id]], ["@Mochi fresh", [mochi.id]]]);
+    expect(all.requests[0]!.lines.map((line) => line.text)).toEqual(["@Mochi yesterday", "the price is 40"]);
+    expect(all.through).toBe(9_999);
+    for (let i = 0; i < 1_100; i += 1) hostSays(group, `mail me at x${i}@example.test`);
+    hostSays(group, "@Mochi last");
+    const page = await get(14);
+    expect(page).toEqual({ requests: [], through: 1_014 });
+    expect((await get(page.through)).requests.map((request) => request.entry.text)).toEqual(["@Mochi last"]);
+    expect((await call(`/room/v1/rooms/${roomId}/missed?after=x&through=1`, { key: mina.key })).status).toBe(400);
+  });
+
+  it("missed: a bot's later tag on a request the bot answered before, and none once 24 quick turns made the bots rest", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const mochi = addTeamBot(roomId, mina.personId, "Mochi", "blue", []);
+    const rook = addTeamBot(roomId, (await joined(group, "Bea")).personId, "Rook", "blue", []);
+    const says = (bot: typeof mochi, text: string, replyToId: string) => appendRoomEntry(roomId, { author: { kind: "bot", id: bot.id, name: bot.name, owner: bot.owner }, text, replyToId });
+    const get = async () => ((await call(`/room/v1/rooms/${roomId}/missed?after=0&through=9999`, { key: mina.key })).body as { requests: Array<{ entry: { text: string } }> }).requests.map((request) => request.entry.text);
+    const first = says(rook, "@Mochi round one", hostSays(group, "@Rook work with Mochi").id);
+    const second = says(rook, "@Mochi round two", first.id);
+    const answer = says(mochi, "One is done.", first.id);
+    expect(await get()).toEqual(["@Mochi round two"]);
+    says(mochi, "Two is done.", second.id);
+    expect(await get()).toEqual([]);
+    for (let turn = 0; turn < 22; turn += 1) says(turn % 2 ? mochi : rook, "go on", answer.id);
+    says(rook, "@Mochi one too many", answer.id);
+    expect(await get()).toEqual([]);
+    says(rook, "@Mochi after a word", hostSays(group, "@Rook go on").id);
+    expect(await get()).toEqual(["@Mochi after a word"]);
+  });
+
+  it("missed: a tag a bot posted while it worked and had again in its answer once, but both of two turns", async () => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const mochi = addTeamBot(roomId, mina.personId, "Mochi", "blue", []);
+    const rook = addTeamBot(roomId, (await joined(group, "Bea")).personId, "Rook", "blue", []);
+    const says = (text: string, replyToId?: string) => appendRoomEntry(roomId, { author: { kind: "bot", id: rook.id, name: rook.name, owner: rook.owner }, text, replyToId });
+    const get = async () => ((await call(`/room/v1/rooms/${roomId}/missed?after=0&through=9999`, { key: mina.key })).body as { requests: Array<{ entry: { text: string }; bots: string[] }> }).requests.map((request) => [request.entry.text, request.bots]);
+    const first = hostSays(group, "@Rook draft it");
+    says("Draft to follow. @Mochi check it");
+    says("The draft is ready. @Mochi check it", first.id);
+    says("@Mochi the news of today");
+    says("@Mochi check the title", hostSays(group, "@Rook the title").id);
+    expect(await get()).toEqual([["The draft is ready. @Mochi check it", [mochi.id]], ["@Mochi the news of today", [mochi.id]], ["@Mochi check the title", [mochi.id]]]);
+    // the host's own bot
+    const own = appendRoomEntry(roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Kit draft it" });
+    const kit = (text: string, extra: object) => appendRoomEntry(roomId, { author: { kind: "bot", id: "kit", name: "Kit" }, text, turnRootId: own.id, ...extra });
+    kit("Kit's draft follows. @Mochi check it", {});
+    kit("Kit's draft is ready. @Mochi check it", { requestIds: [own.id] });
+    expect((await get()).slice(3)).toEqual([["Kit's draft is ready. @Mochi check it", [mochi.id]]]);
+  });
+
+  it.each(["the host's PC", "the owner's other PC"])("a member's bot taken out from %s: every request it still had ends with one line", async (where) => {
+    const group = peopleRoom();
+    const { roomId } = group.hosted;
+    const mina = await joined(group, "Mina");
+    const mochi = addTeamBot(roomId, mina.personId, "Mochi", "blue", []);
+    const rook = addTeamBot(roomId, (await joined(group, "Bea")).personId, "Rook", "blue", []);
+    const says = (bot: typeof mochi, text: string, replyToId: string) => appendRoomEntry(roomId, { author: { kind: "bot", id: bot.id, name: bot.name, owner: bot.owner }, text, replyToId });
+    says(mochi, "Done.", hostSays(group, "@Mochi answered").id);
+    const running = hostSays(group, "@Mochi runs now");
+    says(mochi, "One moment.", running.id);
+    const relay = hostSays(group, "@Rook ask Mochi, not @Rookery");
+    const passed = says(rook, "@Mochi check it", relay.id);
+    const own = hostedSend(group, { kind: "person", id: mina.personId }, "@Mochi mine too").entry;
+    const working = where === "the host's PC" ? [running.id] : [];
+    setTeamBotsWorking(roomId, mina.personId, working.length ? [mochi.id] : [], () => running.id);
+    const ends = () => roomBotEntries(roomId, mochi.id, 0).filter((line) => line.askEnd).map((line) => [line.text, line.replyToId, line.author.owner]);
+    const end = (id: string) => ["Mochi couldn't finish this.", id, mina.personId];
+    if (where === "the host's PC") expect(removeRoomTeamBot(roomId, mochi.id)).toBe(true);
+    else {
+      const device = "pc-owner-0123456789abcdef";
+      const { id, secret } = ownerRoomCode(roomId, device);
+      const seat = joinRoom(id, secret, [], { name: "Edward", device });
+      if (!seat.ok) throw new Error(seat.error);
+      expect((await post(`/room/v1/rooms/${roomId}/bots/${mochi.id}/remove`, {}, { key: seat.key })).status).toBe(200);
+    }
+    expect(ends()).toEqual([...working, passed.id, own.id].map(end));
+    expect(removeRoomTeamBot(roomId, rook.id)).toBe(true);
+    expect(roomBotEntries(roomId, rook.id, 0).filter((line) => line.askEnd)).toEqual([]);
   });
 
   it("stream: after is required, 2 open per person, 10 connects a minute", async () => {
@@ -1420,6 +1597,23 @@ describe("reactions", () => {
       const [first] = reactionFrames(frames);
       expect(first!.reset).toBe(true);
       expect(first!.lines.map((line) => line.id)).toEqual(ids);
+    } finally {
+      await shut(stream);
+    }
+  });
+
+  it("starts every stream with the room's copies of linked files, and drops one deleted in Media", async () => {
+    const group = peopleRoom();
+    const mina = await joined(group, "Mina Park");
+    const { entry } = writeRoomEntry(store, group, { author: { kind: "bot", id: "b1", name: "Wink" }, text: "See [the plan](C:/w/plan.html)" });
+    const file = await saveRoomStream(Readable.from([Buffer.from("plan")]), 4, group.hosted.roomId, { owner: "host", name: "plan.html", uploadId: "plan-html".padEnd(16, "-") });
+    expect(linkRoomFiles(store, group, entry, { "C:/w/plan.html": file })).toBe(true);
+    const stream = await openStream(group.hosted.roomId, mina.key, entry.seq, true);
+    const links = (frames: DoorFrame[]) => frames.filter((frame) => frame.kind === "links");
+    try {
+      expect(links(await stream.until((frames) => links(frames).length > 0))).toEqual([{ kind: "links", reset: true, lines: [{ id: entry.id, links: { "C:/w/plan.html": file } }] }]);
+      unlinkRoomFile(store, group, file.id);
+      expect(links(await stream.until((frames) => links(frames).length > 1))[1]).toEqual({ kind: "links", lines: [{ id: entry.id, links: {} }] });
     } finally {
       await shut(stream);
     }

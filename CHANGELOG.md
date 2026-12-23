@@ -2,6 +2,64 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.352] - 2026-12-24
+
+### Added
+- Share with everyone on your own bot lets everyone in that group, bots and later joiners too, use it like you do, and one tap turns it off.
+- A bot you share can look in your chat with it to answer your teammates.
+- When a teammate asks your unshared bot for something from your chat with it, you choose Allow once, Share with everyone or Don't allow.
+- Pages and files a bot links in a shared group now open for every member.
+- Web pages, PDFs, text and sound that people attach in a group open or play for every member.
+- A bot is the same bot in your chat and in its groups: from a group it can leave you a message in your chat, and in your chat it can look up what was said in its groups.
+- A teammate can teach your bot how to write in a group, and your other chats change only after your yes.
+- Each bot's Timeline shows what each finished step of a group's Plan produced, marked NO READING when nothing proves how it went.
+- The Code tab lists a project's open pull requests with their checks and the time left, and a tap opens GitHub.
+- Audit on a pull request asks the bot of this chat to check it.
+- A bot can start by itself when a pull request opens, its checks finish or it gets a comment or review.
+- An AI now installs inside Wink without a terminal window, showing its progress and a Cancel, and on Windows Claude and Codex bring Git with them.
+
+### Changed
+- Bots in one group work at the same time.
+- A bot starting work in a group is told what the other bots there are already doing, so it can leave that part to them.
+- Bots in a group can hand work back and forth, and after 24 bot replies in an hour or on one request with nobody writing, they wait until somebody does.
+- Share with everyone replaces the Can make bots work switch, and people you had switched on keep that access until you take it away in their menu or use the bot's new switch.
+- Each phone linked over Tailscale has its own sign-in that you can remove in Settings, and a link adds one phone only.
+- In your chats and groups, ones you joined too, a message sent while Wink says Reconnecting waits and goes out by itself, once and in order.
+- A new Wink starts with the Astra look, dark or light like your PC or phone.
+- Night Rain has a new picture, a rainy ramen street that comes to life while a bot works.
+- The dots of Precision Arcade and Messenger play each time a bot works.
+- Bots draw with a newer OpenAI picture model at high quality, with a saved OpenAI key.
+- A model change in a long Claude chat no longer waits for a summary, unless the chat is too long for the new model.
+- Agentic Mode says in the chat what it needs from you, and tries again after a failed reply.
+- A link that a bot is still writing shows its name first instead of the raw address.
+- Buttons on question cards, alarms, notices and pop-ups have less round corners.
+- The first setup card stands on a soft pattern and fits low windows, and a group's History has no vertical line.
+- Wink opens sooner and stays smooth with many bots working, very long chats send faster, and groups and helpers use less memory.
+
+### Fixed
+- A ZIP, a video or any other file you attach in your group reaches everyone as the file, not only its name.
+- A request to a bot in a group no longer ends in silence, and a very long answer arrives whole.
+- A restart or a closed PC no longer loses waiting requests to bots in a group, or a Stop pressed meanwhile.
+- A teammate's bot whose AI plan runs out goes on with their next plan, if they have one.
+- A bot on the host's PC shows its own photo on every member's screen instead of a plain face.
+- On Windows, Wink opens without a gray or white strip, and the gray square from Alt and right-drag goes away.
+- Between your PCs, a chat no longer stops for good or keeps a half-written answer on screen, it always says so when it was changed on two at once, and an undo on one no longer wipes a change made on another.
+- A chat you delete stays deleted on your other PCs, unless one of them changed something there that you had not seen.
+- A routine confirmed on either PC is made once, shows each finished run on both, and deleting an empty copy of its chat no longer deletes the real one.
+- A PC with a wrong clock no longer brings old bot or group settings back, deletes a bot early or stops the daily backup.
+- A chat file or bot list that can't be read at startup is no longer treated as empty.
+- Google's sign-in page for Gemini no longer keeps opening by itself.
+- A bot that wakes with nothing to show stays quiet, and bots repeat themselves less when they post from another chat.
+- A helper that finished its job no longer starts it again after a restart, update or downgrade.
+- Turning Crash reports and stats off stops them on every open screen at once.
+- On a phone, Settings keeps one size on every page, and a tap leaves no button or row lit.
+- On a phone, scrolling back down from far up in a long chat no longer stops or jumps.
+- The quote above an answer shows a link's words instead of the folder path behind it.
+- A page or PDF that a bot changed shows its new version when you click its link again, without a refresh.
+- The X on a side pane tab lights a small mark instead of a block over the tab's name.
+- On a Mac, closing the window keeps helpers running, quitting during their work asks first, Option types its characters, and Korean works in terminals and folder names.
+- Wink checks more strictly who wrote a line in a group, what a shared page may do and what you approve.
+
 ## [1.0.351] - 2026-12-23
 
 ### Added

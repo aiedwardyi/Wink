@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
+import { ROOT_TURNS } from "./comms-root.ts";
 import { voteInstruction } from "./rooms/verdict.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -629,7 +630,7 @@ describe("room lane", () => {
     }
   }, 45_000);
 
-  it("ends a two-bot ping-pong at the first repeated pair when both 1:1s are busy", async () => {
+  it("ends a two-bot ping-pong after 24 turns when both 1:1s are busy", async () => {
     const ace = await newBot("toBee", "Ace");
     const bee = await newBot("toAce", "Bee");
     const room = await newRoom("Chain room", [ace.id, bee.id]);
@@ -637,14 +638,14 @@ describe("room lane", () => {
     await holdOneOnOne(bee, "b7");
 
     await post(room.id, "@Ace start the chain");
-    await poll(async () => replies((await groupOf(room.id)).messages)).toBe(3);
+    await poll(async () => replies((await groupOf(room.id)).messages), 60_000).toBe(ROOT_TURNS);
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
     open("a7");
     open("b7");
     await settled(ace.id);
     await settled(bee.id, room.id);
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
-    expect(lines.map((message: any) => message.text)).toEqual(["@Bee over to you", "@Ace back to you", "@Bee over to you"]);
+    expect(lines.map((message: any) => message.text)).toEqual(Array.from({ length: ROOT_TURNS }, (_, turn) => turn % 2 ? "@Ace back to you" : "@Bee over to you"));
   }, 90_000);
 
   it("holds two tagged answers open together and settles one ballot on their room", async () => {
@@ -668,17 +669,17 @@ describe("room lane", () => {
     ]));
   }, 45_000);
 
-  it("runs a four-turn chain from one message, the lead answering twice", async () => {
+  it("runs a chain of three bots from one message, the lead answering again each round", async () => {
     const lead = await newBot("toAstra", "Lead");
     const astra = await newBot("toCarbon", "Astra");
     const carbon = await newBot("toLead", "Carbon");
     const room = await newRoom("Forum room", [lead.id, astra.id, carbon.id]);
 
     await post(room.id, "@Lead go");
-    await poll(async () => replies((await groupOf(room.id)).messages), 30_000).toBe(4);
+    await poll(async () => replies((await groupOf(room.id)).messages), 60_000).toBe(ROOT_TURNS);
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
-    expect(lines.map((message: any) => message.text)).toEqual(["@Astra your turn", "@Carbon your turn", "@Lead back to you", "@Astra your turn"]);
+    expect(lines.map((message: any) => message.text)).toEqual(Array.from({ length: ROOT_TURNS }, (_, turn) => ["@Astra your turn", "@Carbon your turn", "@Lead back to you"][turn % 3]));
   }, 90_000);
 
   it("keeps a private approval open while the room answers", async () => {

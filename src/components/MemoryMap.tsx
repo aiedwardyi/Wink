@@ -70,7 +70,8 @@ export function SleepLine({ sleep }: { sleep: SleepReadout }) {
   );
 }
 
-function FactList({ facts, day, fresh, long = false }: { facts: MemoryFact[]; day: Intl.DateTimeFormat; fresh?: ReadonlySet<string>; long?: boolean }) {
+function FactList({ facts, day, fresh, long = false, onUndo }: { facts: MemoryFact[]; day: Intl.DateTimeFormat; fresh?: ReadonlySet<string>; long?: boolean; onUndo?: (line: string) => void }) {
+  const { t } = useI18n();
   const last = facts.findLastIndex((each) => fresh?.has(each.line));
   const { shown, more } = useShowAll(facts, long ? Math.max(LONG_SHOWN, last + 1) : facts.length);
   return (
@@ -78,8 +79,17 @@ function FactList({ facts, day, fresh, long = false }: { facts: MemoryFact[]; da
       <ul className="mm-list">
         {shown.map((each) => (
           <li key={each.line} data-fresh={fresh?.has(each.line) || undefined}>
-            <span className="mm-list-text">{each.fact}</span>
-            <span className="mm-date">{each.at ? day.format(each.at) : ""}</span>
+            {each.from ? (
+              <>
+                <span className="mm-list-text [word-break:keep-all]">{each.fact}<span className="mt-0.5 block text-[12px] text-ink-secondary">{t("lesson.from", { person: each.from })}{each.at && ` · ${day.format(each.at)}`}</span></span>
+                <button type="button" className="mm-undo self-center" onClick={() => onUndo?.(each.line)}><Undo2 size={13} aria-hidden="true" />{t("chat.memoryTidyUndo")}</button>
+              </>
+            ) : (
+              <>
+                <span className="mm-list-text">{each.fact}</span>
+                <span className="mm-date">{each.at ? day.format(each.at) : ""}</span>
+              </>
+            )}
           </li>
         ))}
       </ul>
@@ -88,7 +98,7 @@ function FactList({ facts, day, fresh, long = false }: { facts: MemoryFact[]; da
   );
 }
 
-export function MemoryMap({ bot, text, topics, target, active, loading = false, sleep = null, failed = false, onRetry, editor, saveState, fileAction, editing = false, onEditing, onStack }: {
+export function MemoryMap({ bot, text, topics, target, active, loading = false, sleep = null, failed = false, onRetry, editor, saveState, fileAction, editing = false, onEditing, onStack, onUndoLesson }: {
   bot: Bot;
   text: string;
   topics: MemoryTopic[];
@@ -106,6 +116,7 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   editing?: boolean;
   onEditing?: (editing: boolean) => void;
   onStack?: (stacked: boolean) => void;
+  onUndoLesson?: (line: string) => void;
 }) {
   const { t, locale } = useI18n();
   const gradient = `mm${useId().replace(/[^\w-]/g, "")}`;
@@ -331,7 +342,7 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   const count = (value: number) => (failed || loading ? null : value);
   const longList = <FactList facts={map.longTerm} day={day} fresh={fresh} long />;
   const topicList = <TopicRows botId={bot.id} topics={topics} />;
-  const muscleList = map.muscle.length ? <FactList facts={map.muscle} day={day} fresh={fresh} /> : <div className="mm-empty">{t("bot.memoryNone")}</div>;
+  const muscleList = map.muscle.length ? <FactList facts={map.muscle} day={day} fresh={fresh} onUndo={onUndoLesson} /> : <div className="mm-empty">{t("bot.memoryNone")}</div>;
   const lists = { long: longList, knowledge: topicList, muscle: muscleList };
   const counts = { long: map.longTerm.length, knowledge: topics.length, muscle: map.muscle.length };
   const shown = editingHere ? "file" : stacked ? null : open;

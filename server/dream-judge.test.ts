@@ -41,6 +41,15 @@ describe("a repeat", () => {
   });
 });
 
+it("never moves a line kept from a teammate, nor one of the owner's in its favor, whatever both judges say", () => {
+  const taught = "- Write dates the Korean way (from Mina, noted 2026-10-01)";
+  const raw = memory("- Write dates the Korean way (noted 2026-09-01)", taught, taught, "- Never write dates the Korean way (noted 2026-11-10)");
+  const judged = flags(raw, { repeat: [{ drop: "L3", by: ["L4"], lost: "" }, { drop: "L4", by: ["L5"], lost: "" }], disagree: [["L4", "L6"]], stale: ["L4"] });
+  const every: Flag[] = [{ kind: "repeat", at: 2, by: [3] }, { kind: "repeat", at: 3, by: [4] }, { kind: "replaced", at: 3, by: [5] }, { kind: "expired", at: 3, by: [] }];
+  expect([judged, planDream(raw, every, "2026-11-26")]).toEqual([[], []]);
+  expect(dreamPrompt(noteLines(raw), "2026-11-26")).not.toContain("from Mina");
+});
+
 describe("agreed", () => {
   const raw = memory("- Uses pnpm (noted 2026-11-01)", "- Uses pnpm (noted 2026-11-10)", "- Dentist on 11-02");
   it("keeps only a line both flag for the same kind", () => {

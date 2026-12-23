@@ -4,6 +4,7 @@ import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
+import { joinedRoomIdOf } from "./team-rooms";
 import { trackScreen } from "./usage-stats";
 
 export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
@@ -295,22 +296,22 @@ function openItem(next: ShowItem): boolean {
   return true;
 }
 
-const textViews = new Map<string, () => void>();
-const textKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
+const fileViews = new Map<string, () => void>();
+const viewKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
 
 /** A mounted preview can be reopened from Code or chat even while another tab is in front. */
-export function watchText(item: ShowItem, refresh: () => void) {
-  const key = textKey(item);
-  textViews.set(key, refresh);
+export function watchFile(item: ShowItem, refresh: () => void) {
+  const key = viewKey(item);
+  fileViews.set(key, refresh);
   return () => {
-    if (textViews.get(key) === refresh) textViews.delete(key);
+    if (fileViews.get(key) === refresh) fileViews.delete(key);
   };
 }
 
 /** A file click refreshes its preview and pulses it if already showing. Tab selection does neither. */
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
-  if (explicit && next.kind === "text") textViews.get(textKey(next))?.();
+  if (explicit) fileViews.get(viewKey(next))?.();
   if (openItem(next) || !explicit || prefersReducedMotion()) return;
   pulses++;
   emit();
@@ -481,10 +482,18 @@ function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers,
   const usable = (entry: PaneEntry) => typeof entry !== "string" || entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
   const tab = picked.get(threadId) ?? picks()[threadId];
-  return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
+  const next = (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable);
+  if (next || !joinedRoomIdOf(threadId)) return next ?? "tools";
+  activityPicks.add(threadId);
+  return "workers";
 }
 
 function openTools(threadId: string) {
+  // a joined group has no tool list of its own: its pane rests on Activity
+  if (joinedRoomIdOf(threadId)) {
+    activityPicks.add(threadId);
+    return openWorkers(threadId, true);
+  }
   const lifted = clearGroupTab(threadId);
   if (tools === threadId) { if (lifted) emit(); return; }
   tools = threadId;

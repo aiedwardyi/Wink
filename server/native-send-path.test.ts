@@ -358,9 +358,9 @@ describe("native send path", () => {
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
     ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
-    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
+    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  if (cut) {"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
-    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n  }\n}"],
+    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n    const now ="],
   ])("resumes a repaired chat after %s", async (_reason, first, last) => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.bot.busy = true;
@@ -368,14 +368,16 @@ describe("native send path", () => {
     expect(h.build.inflight(THREAD)).toBe(false);
     const start = source.indexOf(first);
     expect(start).toBeGreaterThan(0);
-    const release = new Function("scope", `with (scope) { ${source.slice(start, source.indexOf(last, start))} }`);
+    const settledAt = source.indexOf("  const settled = () => queueMicrotask(");
+    const settled = source.slice(settledAt, source.indexOf("\n  });", settledAt) + 6);
+    const release = new Function("scope", `with (scope) { ${settled} ${source.slice(start, source.indexOf(last, start))} }`);
     const noop = () => {};
     const idle = () => { h.bot.busy = false; };
     release({
-      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
+      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(), groupLines: { busy: () => undefined }, freed: false,
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: idle, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: noop, drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), releaseLane: idle, slot: "other", botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
-      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
+      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false, showToolCallsEnabled: () => false, cfg: {},
       opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();

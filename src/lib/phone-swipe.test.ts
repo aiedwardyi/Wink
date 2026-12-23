@@ -641,7 +641,7 @@ describe("useDrawerSwipe", () => {
   it("wires the App drawer, scrim and sidebar side", () => {
     const app = readFileSync(join(here, "../App.tsx"), "utf8");
     expect(app).toContain('useDrawerSwipe(drawerOpen && !sidebarOverlay, sidebarOnRight ? "right" : "left", closeDrawer)');
-    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1">');
+    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">');
     expect(app).toContain("data-phone-drawer-scrim");
     const sidebar = readFileSync(join(here, "../components/Sidebar.tsx"), "utf8");
     expect(sidebar).toMatch(/aria-label=\{t\("chrome\.navAria"\)\}\r?\n\s+data-phone-drawer\r?\n/);

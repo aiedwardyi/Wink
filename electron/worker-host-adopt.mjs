@@ -162,20 +162,37 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
       continue;
     }
     if (!panes) return report();
-    // A host that went after its last pane ended saved each exit; read before a new host takes the slot.
-    const ended = left === "none" ? client.ended() : new Map();
+    // The host that saw a job end may be gone, even when another one runs by now.
+    const lists = new Set(panes.map((pane) => pane.id));
+    let ended = left === "none" || [...records.keys()].some((id) => !lists.has(id)) ? client.ended([...records.keys()]) : new Map();
     if (left === "none") void client.prewarm();
     await adopt(panes);
     // What no host holds any more takes the restart path, or is over if its run had ended.
-    for (const run of records.values()) {
-      if (ended.has(run.id)) {
-        group(run).finished.push({ run, reported: run.state === "reported", exitCode: ended.get(run.id), gone: true });
-        runs.closed(run.id);
-        continue;
+    for (let before = Infinity; ; ended = client.ended([...records.keys()])) {
+      for (const run of records.values()) {
+        // It may have finished or been cut off: neither note nor restart until its end can be read.
+        if (ended.get(run.id) === "unknown") {
+          runs.held(run.id);
+          continue;
+        }
+        records.delete(run.id);
+        // Its bot closed it while it was held.
+        if (!runs.has(run.id)) continue;
+        if (ended.has(run.id)) {
+          group(run).finished.push({ run, reported: run.state === "reported", exitCode: ended.get(run.id), gone: true });
+          if (runs.closed(run.id)) client.clearEnded(run.id);
+          continue;
+        }
+        runs.released(run.id);
+        if (run.state !== "running") runs.closed(run.id);
       }
-      runs.released(run.id);
-      if (run.state !== "running") runs.closed(run.id);
+      if (!records.size) return report();
+      if (records.size < before) {
+        warn(`worker host ends unreadable: ${records.size} pane(s) left alone`);
+        await report().catch(warn);
+      }
+      before = records.size;
+      await wait(retryMs);
     }
-    return report();
   }
 }

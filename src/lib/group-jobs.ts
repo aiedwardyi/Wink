@@ -129,7 +129,7 @@ export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters
 }
 
 const FINISHED_MAX = 20;
-const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
+export const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
 /** A helper's earlier receipt stands against a later one once it ended, or when the later one is no newer. */
 export const keepsReceipt = (prior: { state: GroupJobState; at: number }, at: number) => ENDED.has(prior.state) || prior.at >= at;

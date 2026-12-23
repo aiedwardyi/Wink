@@ -7,6 +7,7 @@ import { useStore } from "@/state/store";
 import { localeTag, useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { isPhone } from "@/lib/phone-swipe";
+import { optionTypes } from "@/lib/shortcuts";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { inZoom, zoomRange } from "@/lib/chart-zoom";
 import { cornerPath, linePath, shift } from "@/lib/chart-glide";
@@ -919,7 +920,7 @@ export function ModelIndexSection() {
   useEffect(() => {
     // Capture phase, so a focused terminal never sees the keystroke.
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== "KeyI") return;
+      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== "KeyI" || optionTypes(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat || e.isComposing) return;
@@ -1261,7 +1262,7 @@ export function ModelIndexSection() {
         </div>
       )}
 
-      <div className="text-[12px] leading-relaxed text-ink-secondary">
+      <div className="text-[12px] leading-relaxed text-ink-secondary max-md:pb-5">
         {source && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>

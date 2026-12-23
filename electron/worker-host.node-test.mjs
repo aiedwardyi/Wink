@@ -156,6 +156,249 @@ function raw(f, pipe) {
   return caller;
 }
 
+const HASH = `${"A".repeat(43)}=`;
+const marked = (id, kind, value) => `[Console]::Write("$([char]27)]133;${kind};${id};${value}$([char]7)")`;
+const ended = (client) => [...client.ended()];
+
+// A pane an app left behind; `act` types into it before the app goes.
+async function leftPane(f, id, act, leaving = act === exits) {
+  const app = f.make({ adopt: true });
+  assert.equal(await app.prewarm(), true);
+  const { pid } = app.state().host;
+  const pane = app.spawn(f.pane(id), noLocal);
+  await pane.ready;
+  const sent = act(pane, app);
+  // Let go first, so the app never hears of an end that follows.
+  if (leaving) pane.detach();
+  await sent;
+  pane.detach();
+  app.close();
+  return { pid, gone: () => until(() => !alive(pid) && workerHostLock(path.join(f.slot, "host.lock")) === "dead") };
+}
+const exits = (pane) => pane.write("exit 3\r");
+const types = (pane, app, id, kind, value) => pane.write(`${marked(id, kind, value)}\r`).then(() => until(async () => (await app.panes())[0]?.mark?.value === `${id};${value}`));
+// What a host of an earlier version does to the slot: it saves its own panes and knows no other record.
+const olderHost = (f, panes = []) => writeWorkerHostRecord(path.join(f.slot, "panes.json"), { host: 1, nonce: "older", panes });
+
+test("an ended pane stays ended when an older host takes the slot over", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+  olderHost(f, [{ id: "two", exit: null }]);
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+});
+
+test("an end an older host saved outlives the next host of the slot", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.slot, { recursive: true });
+  olderHost(f, [{ id: "one", exit: 3 }, { id: "two", exit: null }]);
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  const pane = app.spawn(f.pane("later"), noLocal);
+  await pane.ready;
+  assert.deepEqual(ended(app), [["one", 3]]);
+});
+
+test("an ended pane stays ended when Windows holds the pane record", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async () => {});
+  f.hold(path.join(f.slot, "panes.json"));
+  const app = await greet(f, { capabilities: ["adopt"] });
+  await app.peer.write("one", "exit 3\r");
+  await app.peer.request("detach");
+  await held.gone();
+  for (const step of f.undo.splice(0)) step();
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+});
+
+test("a command that ended in an open shell stays ended when its host dies", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async (pane, app) => {
+    // The first prompt ends nothing.
+    await types(pane, app, "one", "D", "0");
+    assert.deepEqual(ended(app), []);
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+  });
+  process.kill(held.pid);
+  await held.gone();
+  assert.deepEqual(ended(f.make()), [["one", null]]);
+  // An app before this record reads only the exit in panes.json.
+  assert.equal(workerHostRecord(path.join(f.slot, "panes.json")).panes[0].exit, 0);
+});
+
+test("a pane at work when its host dies has not ended, whatever ran in it before", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async (pane, app) => {
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+    // The save that takes the end back may be refused.
+    f.hold(path.join(f.slot, "panes.json"));
+    await types(pane, app, "other", "C", HASH);
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "other", "D", "2");
+  });
+  process.kill(held.pid);
+  await held.gone();
+  for (const step of f.undo.splice(0)) step();
+  assert.deepEqual(ended(f.make()), []);
+});
+
+const release = (f) => { for (const step of f.undo.splice(0)) step(); };
+const endFile = (f, id) => path.join(f.slot, "ended", id);
+
+// Windows may hold the file of an end while its pane goes back to work.
+const AGAIN = {
+  "runs a second command": async (f, pane, app) => {
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+    f.hold(endFile(f, "one"));
+    await types(pane, app, "one", "C", HASH);
+  },
+  "starts again under its id": async (f, pane, app) => {
+    const sent = exits(pane);
+    pane.detach();
+    await sent;
+    await until(async () => (await app.panes())[0]?.exit === 3);
+    f.hold(endFile(f, "one"));
+    app.drop("one");
+    await until(async () => !(await app.panes()).length);
+    const second = app.spawn(f.pane("one"), noLocal);
+    await second.ready;
+    await types(second, app, "one", "C", HASH);
+    second.detach();
+  },
+};
+for (const [name, act] of Object.entries(AGAIN)) {
+  test(`a pane that ${name} has not ended when the file of its first end could not be removed`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const held = await leftPane(f, "one", (pane, app) => act(f, pane, app));
+    process.kill(held.pid);
+    await held.gone();
+    release(f);
+    assert.deepEqual(ended(f.make()), []);
+    // The next host replaces the pane record that tells the old end from a new one.
+    const app = f.make();
+    assert.equal(await app.prewarm(), true);
+    await app.spawn(f.pane("later"), noLocal).ready;
+    assert.deepEqual(ended(app), []);
+  });
+}
+
+// An exclusive handle on the folder: nobody can list it, but a file in it still opens by its name.
+const holdFolder = (f) => {
+  const folder = path.join(f.slot, "ended");
+  const lock = fs.openSync(folder, fs.constants.O_RDONLY | 0x10000000);
+  f.undo.push(() => fs.closeSync(lock));
+  assert.throws(() => fs.readdirSync(folder), { code: "EBUSY" });
+};
+
+test("an end is found by its name, or is not known, while Windows holds the folder of ends", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  const app = f.make();
+  const asked = () => [...app.ended(["one", "cut-off"])];
+  olderHost(f);
+  holdFolder(f);
+  assert.deepEqual(asked(), [["one", 3]]);
+  f.hold(endFile(f, "one"));
+  assert.deepEqual(asked(), [["one", "unknown"]]);
+  release(f);
+  assert.deepEqual(asked(), [["one", 3]]);
+});
+
+test("a pane back at work has not ended when a new host starts while Windows holds the file of its first end", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", (pane, app) => AGAIN["runs a second command"](f, pane, app));
+  process.kill(held.pid);
+  await held.gone();
+  const app = f.make();
+  assert.deepEqual(ended(app), [["one", "unknown"]]);
+  assert.equal(await app.prewarm(), true);
+  await app.spawn(f.pane("later"), noLocal).ready;
+  assert.deepEqual(ended(app), [["one", "unknown"]]);
+  release(f);
+  assert.deepEqual(ended(app), []);
+});
+
+// An app before the end files reads only the exit in panes.json.
+const savedExit = (f) => workerHostRecord(path.join(f.slot, "panes.json")).panes[0].exit;
+for (const [name, next] of [
+  ["the app asks for anything", (pane, app) => app.panes()],
+  ["the pane prints", (pane) => pane.write("\r")],
+  ["the app leaves", () => {}],
+]) {
+  test(`a pane record Windows refused is saved with the newest state once ${name}`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const held = await leftPane(f, "one", async (pane, app) => {
+      await types(pane, app, "one", "C", HASH);
+      await types(pane, app, "one", "D", "1");
+      f.hold(path.join(f.slot, "panes.json"));
+      await types(pane, app, "one", "C", HASH);
+      release(f);
+      assert.equal(savedExit(f), 0);
+      await next(pane, app);
+      if (name !== "the app leaves") await until(() => savedExit(f) === null, 5_000);
+    });
+    await until(() => savedExit(f) === null, 5_000);
+    process.kill(held.pid);
+    await held.gone();
+  });
+}
+
+for (const [name, act, exit] of [
+  ["a shell that exited", exits, 3],
+  ["a command that ended in an open shell", (pane, app) => types(pane, app, "one", "C", HASH).then(() => types(pane, app, "one", "D", "1")), null],
+]) {
+  test(`${name} stays ended when only the pane record could be written`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const block = () => {
+      fs.rmSync(path.join(f.slot, "ended"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(f.slot, "ended"), "");
+    };
+    const held = await leftPane(f, "one", (pane, app) => { block(); return act(pane, app); }, act === exits);
+    if (act !== exits) process.kill(held.pid);
+    await held.gone();
+    assert.deepEqual(ended(f.make()), [["one", exit]]);
+  });
+}
+
+test("an app clears the end it is done with and no other", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  fs.writeFileSync(endFile(f, "two"), JSON.stringify({ exit: "bad" }));
+  const app = f.make();
+  assert.deepEqual(ended(app), [["one", 3], ["two", null]]);
+  app.clearEnded("one");
+  assert.deepEqual(ended(app), [["two", null]]);
+});
+
+test("a host that starts drops the ends nobody asked about for 30 days", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.slot, "ended"), { recursive: true });
+  for (const [id, days] of [["old", 31], ["new", 29]]) {
+    fs.writeFileSync(endFile(f, id), JSON.stringify({ exit: 3 }));
+    const at = new Date(Date.now() - days * 24 * 60 * 60_000);
+    fs.utimesSync(endFile(f, id), at, at);
+  }
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  assert.deepEqual(ended(app), [["new", 3]]);
+});
+
+test("an end file that is gone when a host starts does not keep the others", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.slot, "ended"), { recursive: true });
+  // Listed first, but there is nothing behind it.
+  fs.symlinkSync(path.join(f.root, "no", "thing"), endFile(f, "a"), "junction");
+  fs.writeFileSync(endFile(f, "old"), JSON.stringify({ exit: 3 }));
+  const at = new Date(Date.now() - 31 * 24 * 60 * 60_000);
+  fs.utimesSync(endFile(f, "old"), at, at);
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  assert.equal(fs.existsSync(endFile(f, "old")), false);
+});
+
 test("a pane's ring holds only the output it still counts", () => {
   const pane = { seq: 0, ring: [], head: 0, bytes: 0 };
   for (let index = 0; index < 1024; index++) keepRing(pane, Buffer.alloc(64 * 1024), 256 * 1024);
@@ -176,7 +419,7 @@ test("a real shell runs in the host: output, input once, resize, mark and exit c
   assert.equal(alive(pane.pid), true);
   assert.equal(client.state().panes, 1);
   const saved = workerHostRecord(path.join(f.slot, "panes.json"));
-  assert.deepEqual(Object.keys(saved.panes[0]), ["id", "pid", "start", "ready", "exit", "tag"]);
+  assert.deepEqual(Object.keys(saved.panes[0]), ["id", "pid", "start", "ready", "exit", "open", "turn", "filed", "tag"]);
   assert.deepEqual([saved.host, saved.panes[0].id, saved.panes[0].pid, saved.panes[0].exit, saved.panes[0].tag], [f.hosts[0], "pane-1", pane.pid, null, "bot-1"]);
   assert.ok(!fs.readFileSync(path.join(f.slot, "panes.json"), "utf8").includes("canary-value"));
   await pane.resize(123, 30);

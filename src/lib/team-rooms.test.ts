@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { request } from "./api-request";
-import { t } from "./i18n";
+import { t, translate } from "./i18n";
 
 import type { Group, Message } from "@/state/store-types";
 
+import { cantWorkLine } from "../../shared/ask-end";
+import { BOTS_PAUSED_LINE } from "../../shared/bot-chain";
 import { ROOM_TEXT_MAX } from "../../shared/room-routing";
 
 import {
   filesProblem,
+  hostAskEnds,
   hostLines,
   inviteErrorKey,
   isTeamRoom,
@@ -67,6 +70,29 @@ describe("team room shape", () => {
     const line = joinedLines([entry])[0]!;
     expect(line.replyToId).toBe("e1");
     expect(roomMessage(line)).toMatchObject({ id: "e2", roomEntryId: "e2", replyToId: "e1", text: "reply", author: entry.author });
+  });
+
+  it.each([["en", BOTS_PAUSED_LINE], ["ko", "봇끼리 주고받는 메시지를 잠시 멈췄어요. 아무 메시지나 보내면 다시 이어 가요."]] as const)("says that bots stopped in the reader's language, hosted or joined (%s)", (locale, words) => {
+    const said = (key: Parameters<typeof t>[0], vars?: Parameters<typeof t>[1]) => translate(locale, key, vars);
+    const messages: Message[] = [{ id: "c", role: "bot", kind: "text", text: BOTS_PAUSED_LINE, at: 1, from: { botId: "wink", name: "Wink", color: "blue" }, roomEntryId: "e1" }];
+    expect(hostAskEnds(messages, group({}), said, locale)[0]!.text).toBe(words);
+    expect(joinedLines([{ seq: 1, id: "e1", at: 1, author: { kind: "bot", id: "wink", name: "Wink" }, text: BOTS_PAUSED_LINE }], [], "p", false, {}, said, locale)[0]!.text).toBe(words);
+  });
+
+  it.each([
+    ["en", "Wink can't take requests from you yet. Edward has to share Wink with everyone here first.", "Wink can't take requests from you yet. Edward has it on Ask and can switch it to Auto."],
+    ["ko", "아직 Wink 봇에게 일을 맡길 수 없어요. Edward 님이 먼저 Wink 봇을 모두와 함께 써야 해요.", "아직 Wink 봇에게 일을 맡길 수 없어요. Edward 님이 '매번 묻기'로 해 두었고, '자동'으로 바꿀 수 있어요."],
+  ] as const)("says why a bot can't take a request in the reader's language, not shared or on Ask, hosted or joined (%s)", (locale, notShared, onAsk) => {
+    const said = (key: Parameters<typeof t>[0], vars?: Parameters<typeof t>[1]) => translate(locale, key, vars);
+    for (const [ask, words] of [[false, notShared], [true, onAsk]] as const) {
+      const text = cantWorkLine("Wink", "Edward", ask);
+      const messages: Message[] = [{ id: "c", role: "bot", kind: "text", text, at: 1, askEnd: "failed", from: { botId: "wink", name: "Wink", color: "blue" }, roomEntryId: "e1" }];
+      expect(hostAskEnds(messages, group({}), said, locale)[0]!.text).toBe(words);
+      // a member's PC sends its line without an end
+      for (const end of [{}, { askEnd: "failed" as const }]) {
+        expect(joinedLines([{ seq: 1, id: "e1", at: 1, author: { kind: "bot", id: "wink", name: "Wink" }, text, ...end }], [], "p", false, {}, said, locale)[0]!.text).toBe(words);
+      }
+    }
   });
 
   it("reads joined, link and leave into one phase", () => {

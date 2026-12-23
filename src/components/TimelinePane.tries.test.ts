@@ -191,6 +191,27 @@ it("names no project for a bot without a folder: its own workspace is not a proj
   expect(text("[data-try-card]").filter((each) => each?.includes("bot-1"))).toEqual([]);
 });
 
+it("draws a finished group plan step beside the other tries: its words, what the turn showed, and plainly when nothing did", async () => {
+  const step = (minute: number, check: string, got: string | null, result: string, more: { files?: string[]; evidence?: string; try?: number } = {}) => row(local(18, 9, minute), { runId: `s${minute}`, episode: check, try: 1, expected: check, got, fixed: false, files: [], kind: "step", check, result, evidence: got ?? "", ...more });
+  const made = [
+    step(1, "Cut the teaser", "teaser.mp4", "HIT", { files: ["out/teaser.mp4"] }),
+    step(2, "Pick the music", null, "NO-READING"),
+    step(3, "Open the PR", "PR #12", "HIT", { evidence: "https://github.com/o/r/pull/12" }),
+    step(4, "Fix the test", "pnpm test -> exit 1", "MISS"), step(5, "Fix the test", "pnpm test -> exit 0", "HIT", { try: 2 }),
+  ];
+  tries = () => new Response(JSON.stringify({ project: HERE, problems: triesByProblem([...rows, ...made].map((each) => parseTry(JSON.stringify(each))!)) }));
+  await open();
+  const line = (title: string, part: string) => card(title)[0]!.querySelector(part)?.textContent;
+  expect(line("Cut the teaser", ".try-chip")).toBe("HIT");
+  expect(line("Cut the teaser", ".try-card-exp-got")).toBe("→teaser.mp4");
+  expect(line("Cut the teaser", ".try-card-link")).toBe("Plan");
+  expect(line("Pick the music", ".try-chip")).toBe("NO READING");
+  expect(line("Pick the music", ".try-card-exp-got")).toBe("→no proof");
+  expect(card("Open the PR")[0]!.querySelector<HTMLAnchorElement>("a.try-card-link")).toMatchObject({ textContent: "PR #12", href: "https://github.com/o/r/pull/12" });
+  expect([...card("Fix the test")[0]!.querySelectorAll(".try-step-file")].map((each) => each.textContent)).toEqual(["pnpm test -> exit 1", "pnpm test -> exit 0"]);
+  expect(card("pnpm test boot")[0]!.querySelector(".try-card-exp-got")!.textContent).toBe("pass→pass");
+});
+
 it("draws two pages one turn checked as two cards that come and go with the list, never a copy left behind", async () => {
   const page = (file: string, got: number, minute: number) => row(local(18, 9, minute), { runId: `v-${file}`, episode: "turn-9", try: 1, expected: 0, got, fixed: false, files: [`site/${file}`], kind: "live-verify", check: got ? "tap target: 30px" : "", result: got ? "MISS" : "HIT", evidence: `verify ${file}` });
   const older = row(local(18, 8, 0), { runId: "c9", episode: "lint", try: 1, expected: "pass", got: "pass", fixed: true, files: ["src/a.ts"], kind: "test", check: "npm test", result: "HIT", evidence: "npm test -> exit 0" });

@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import type { Message } from "@/state/store";
 import { AskUserRecord } from "./AskUserRecord";
 import { PendingQuestionPanel } from "./PendingQuestion";
@@ -38,7 +39,7 @@ describe("question card look", () => {
     await render(asked(["A", "Neither (my pick)"], ["Detail a phone shows", "Another"]));
     expect(host!.querySelector("[data-choice-rows]")).toBeNull();
     expect(choices().map((choice) => choice.textContent)).toEqual(["A", "NeitherRecommended"]);
-    expect(choices().every((choice) => choice.classList.contains("rounded-full") && !choice.classList.contains("w-full"))).toBe(true);
+    expect(choices().every((choice) => choice.classList.contains(CARD_BUTTON) && !choice.classList.contains("w-full"))).toBe(true);
     const chip = choices()[1].lastElementChild!;
     expect(chip.className).toContain("bg-success/15");
     expect(chip.className).toContain("text-success");

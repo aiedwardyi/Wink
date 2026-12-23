@@ -334,3 +334,32 @@ describe("one outcome for every spoken request", () => {
     expect(frames).toEqual([]);
   });
 });
+
+it("tells each of two bots' spoken requests once, by its own turn, while both also work in a group", () => {
+  const frames: { kind: string; botId?: string; sendId: string; outcome?: string }[] = [];
+  const requests = new VoiceRequests(frame => frames.push(frame));
+  const begin = (botId: string) => {
+    const row = { ...ask, id: `ask-${botId}`, sendId: `openai-${botId}-1234567890` };
+    requests.landed(botId, `private-${botId}`, row);
+    requests.dispatched(`private-${botId}`);
+  };
+  const end = (thread: string) => {
+    // SAFETY: completed reads only the type, thread, turn and ok of an event that carries no spoken answer.
+    const event = { type: "turn.completed", threadId: thread, turnId: `turn-${thread}`, ok: true } as Extract<RuntimeEvent, { type: "turn.completed" }>;
+    requests.completed(event, { interrupted: false, waits: false, asking: false });
+    requests.ended(thread, event.turnId, true, false);
+  };
+  const told = () => frames.map(({ botId, outcome }) => [botId, outcome]);
+  begin("a");
+  begin("b");
+  for (const slot of ["group", "room-reply-1"]) {
+    requests.dispatched(slot);
+    end(slot);
+  }
+  expect(told()).toEqual([]);
+  end("private-b");
+  expect(told()).toEqual([["b", "chat"]]);
+  end("private-a");
+  end("private-b");
+  expect(told()).toEqual([["b", "chat"], ["a", "chat"]]);
+});

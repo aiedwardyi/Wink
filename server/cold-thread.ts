@@ -4,8 +4,10 @@ import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { lastCursor, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
+import type { GroupRead } from "./group-lines.ts";
+import { joinedDbFile } from "./rooms/joined.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
 import { workerPage } from "./worker-permissions.ts";
@@ -36,7 +38,7 @@ function startReader(): Read {
     const id = ++next;
     // SAFETY: the worker answers each request with the reply its kind names.
     waiting.set(id, { resolve: (value) => resolve(value as TailReply<R>), reject });
-    worker.postMessage({ ...request, id, file: messageDbFile() } satisfies TailRequest);
+    worker.postMessage({ file: messageDbFile(), ...request, id } satisfies TailRequest);
   });
   const stopped = (error: Error) => {
     if (reader === read) reader = undefined;
@@ -65,6 +67,7 @@ export async function chatListPage(
   threadId: string,
   limit: number,
   offscreen?: { unread?: boolean; readAt?: number },
+  settle = workerPage,
 ): Promise<{ messages: Message[]; hasMore: boolean } | null> {
   if (store.loaded(threadId)) return null;
   let tail: Tail;
@@ -80,7 +83,7 @@ export async function chatListPage(
   const { messages, options, activeLeafId } = chained(tail, limit + 1);
   const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
   const start = Math.max(0, messages.length - rows);
-  return { messages: start ? workerPage(messages.slice(start), threadId, activeLeafId) : messages, hasMore: start > 0 };
+  return { messages: start ? settle(messages.slice(start), threadId, activeLeafId) : messages, hasMore: start > 0 };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
@@ -204,9 +207,15 @@ export async function findInChat(threadId: string, query: string, limit: number,
 }
 
 /** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */
-export async function recallInChat(threadId: string, read: RecallRead): Promise<{ hits: RecallHit[]; through?: number }> {
+export async function recallInChat(threadId: string, read: RecallRead): Promise<RecallHits> {
   await committed();
   return (scans ??= startReader())({ threadId, recall: read });
+}
+
+/** search_my_chats' hits in one group, by its chat's id or a joined room's, read on the scan worker as recallInChat reads. */
+export async function recallInGroup(id: string, group: GroupRead): Promise<RecallHits> {
+  await committed();
+  return (scans ??= startReader())({ threadId: id, group, file: group.joined ? joinedDbFile() : messageDbFile() });
 }
 
 /** The id of the bot's answer to the ask at rowid `row`, read on the scan worker; none when someone else spoke first or nobody answered. */

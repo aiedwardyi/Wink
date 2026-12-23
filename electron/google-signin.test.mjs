@@ -656,7 +656,7 @@ describe("Google session delivery", () => {
 
   it("lets a held tab go when the app quits", () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    expect(main).toContain('app.on("before-quit", () => googleAccount.cancel());');
+    expect(main).toContain('app.on("before-quit", (e) => e.defaultPrevented || googleAccount.cancel());');
   });
 });
 

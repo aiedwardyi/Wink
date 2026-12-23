@@ -1,14 +1,17 @@
 // Provider maintenance and update flow. See NOTICE.
-import { spawn, type ChildProcess } from "node:child_process";
-import { homedir, userInfo } from "node:os";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFile, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
-import { providerVersion, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../shared/provider-update.ts";
+import { userPathLines } from "../electron/user-path.mjs";
+import { providerVersion, type FirstInstall, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../shared/provider-update.ts";
 import { scrubbedEnv } from "./config.ts";
-import type { EngineInstall, ProviderInstance } from "./contracts.ts";
+import { cliNotFound, type EngineInstall, type ProviderInstance } from "./contracts.ts";
 import type { KeptLauncher } from "./engine-restore.ts";
 import { augmentedPath, cliLauncher, findCliCandidates, resetCliPath, useUpdatedCli } from "./env-path.ts";
 import { grokChannel } from "./grok-channel.ts";
-import { failureReason, watchInstall, type InstallWatch } from "./install-watch.ts";
+import { endInstaller, failureReason, shownLines, watchInstall, windowsProcesses, type InstallWatch } from "./install-watch.ts";
 import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
 import { scrubSnagText } from "./team-snags.ts";
 import { copyNote, copyStands, updateNotes, type UpdateNotes } from "./update-notes.ts";
@@ -19,6 +22,8 @@ const feeds = new Map([
   ["grokAgent", "https://x.ai/cli/"],
   ["museAgent", "https://api.meta.ai/muse-code/channels/muse-stable"],
 ]);
+/** Git installs from here; it has no updates in Wink, so it is no feed. */
+const GIT_RELEASE = "https://api.github.com/repos/git-for-windows/git/releases/latest";
 const os = process.platform === "win32" ? "windows" : process.platform;
 const arch = process.arch === "x64" ? "amd64" : process.arch;
 if (arch === "arm64" || arch === "amd64") {
@@ -74,7 +79,12 @@ export interface InstallOutcome {
   reason?: UpdateFailure;
   /** Set when it was told to stop and may still be writing. */
   exited?: Promise<void>;
+  /** The system refused to start it at all. */
+  unstarted?: boolean;
 }
+
+/** A first install: `signal` ends it, and `id` names the files it makes. */
+interface FirstRun { signal: AbortSignal; id: string; at: number }
 
 interface Dependencies {
   nativeMuse(cli: string): boolean;
@@ -82,7 +92,11 @@ interface Dependencies {
   probe(cli: string, timeout?: number): Promise<ProbeResult>;
   /** Keeps new warm children of the engine from starting during the install; running work is never waited on. */
   hold(kind: string): (() => void) | Promise<() => void>;
-  install(kind: string, command: string): Promise<InstallOutcome | void>;
+  install(kind: string, command: string, first?: FirstRun): Promise<InstallOutcome | void>;
+  /** What the running first install of this AI shows. */
+  shown?(kind: string): Omit<FirstInstall, "status"> | undefined;
+  /** Lets programs outside Wink find the AI that was just installed. */
+  userPath?(kind: string): Promise<void>;
   /** How far the running install of this AI is. */
   progress?(kind: string): UpdateProgress | undefined;
   notes?: UpdateNotes;
@@ -94,10 +108,11 @@ interface Dependencies {
 
 export class ProviderUpdates {
   private releases = new Map<string, { until: number; value: Promise<string | null> }>();
-  private running = new Map<string, Promise<ProviderUpdate>>();
+  private running = new Map<string, Promise<ProviderUpdate | void>>();
   private offers = new Map<string, ProviderUpdate>();
   private recovering = new Map<string, Promise<void>>();
   private installs = new Map<string, number>();
+  private firsts = new Map<string, { cli: string; state: FirstInstall; stop: AbortController }>();
 
   private readonly deps: Dependencies;
   private readonly notes: UpdateNotes;
@@ -123,10 +138,22 @@ export class ProviderUpdates {
     const refresh = instance.refreshModels;
     if (generate) instance.generateText = (prompt, opts) =>
       this.startHelper(instance.driverKind, opts?.signal, () => generate.call(instance, prompt, opts));
-    if (snapshot) instance.snapshot = opts =>
-      this.startHelper(instance.driverKind, undefined, () => snapshot.call(instance, opts));
+    if (snapshot) instance.snapshot = async opts => {
+      const first = this.firsts.get(instance.driverKind);
+      // A list of AIs never waits for a first install, and a half one never counts.
+      if (first?.state.status === "installing") return cliNotFound(first.cli);
+      const answer = await this.startHelper(instance.driverKind, undefined, () => snapshot.call(instance, opts));
+      const half = this.notes.get(instance.driverKind)?.first;
+      // One that ended half way can leave a launcher that never answers: only "not found" offers Install.
+      if (half && answer.state === "unavailable") return cliNotFound(half.cli);
+      if (half && answer.state === "available") this.notes.set(instance.driverKind, null);
+      return answer;
+    };
     if (refresh) Object.assign(instance, {
-      refreshModels: () => this.startHelper(instance.driverKind, undefined, () => refresh.call(instance)),
+      refreshModels: async () => {
+        if (this.firsts.get(instance.driverKind)?.state.status === "installing") return;
+        await this.startHelper(instance.driverKind, undefined, () => refresh.call(instance));
+      },
     });
   }
 
@@ -151,7 +178,8 @@ export class ProviderUpdates {
 
   // GET is a dry run. Only a PC-local POST can reach the installer, with a
   // command from a built-in driver. Never run an account's custom CLI or login.
-  async check(row: Row, apply = false): Promise<ProviderUpdate | null> {
+  // `fresh`: the person pressed Update, so a release read before must not say that there is none.
+  async check(row: Row, apply = false, fresh = apply): Promise<ProviderUpdate | null> {
     const { driverKind: kind, cliDefault: cli } = row;
     const command = row.install?.command?.[process.platform as "darwin" | "linux" | "win32"];
     if (!feeds.has(kind) || !cli || (row.cli && row.cli !== cli) || row.accountOf || !command) return null;
@@ -160,10 +188,15 @@ export class ProviderUpdates {
     const answering = providerVersion(row.snapshot.version);
     if (row.snapshot.state !== "available" || !answering) return null;
     if (kind === "museAgent" && !this.deps.nativeMuse(cli)) return null;
-    const latest = await this.release(kind);
+    let latest = await this.release(kind);
+    if (fresh && !(latest && newer(latest, answering))) {
+      this.releases.delete(kind);
+      latest = await this.release(kind);
+    }
     // One may have started, or ended, while the release was read.
     const started = this.underway(kind, apply);
     if (started) return started;
+    if (this.running.has(kind)) return null;
     const { installed, failed } = this.settled(kind, answering);
     if (failed && (!apply || !latest)) {
       return { status: "failed", installed, latest: latest && newer(latest, failed.to) ? latest : failed.to, reason: apply ? "offline" : failed.reason };
@@ -195,10 +228,72 @@ export class ProviderUpdates {
     if (!this.running.has(kind) && this.notes.get(kind)?.state === "failed") this.notes.set(kind, null);
   }
 
-  private underway(kind: string, apply: boolean): Promise<ProviderUpdate> | ProviderUpdate | undefined {
+  /** Starts an AI's first install. One that runs already goes on alone, as does an update.
+   * `signIn` is the account whose sign-in a window of Wink starts at the end. */
+  install(kind: string, cli: string, command: string, signIn?: string) {
+    if (this.running.has(kind)) return;
+    const stop = new AbortController();
+    const first = { cli, stop, state: { status: "installing", lines: [], ...(signIn && { signIn }) } as FirstInstall };
+    const own = { id: randomUUID(), at: Date.now() };
+    this.firsts.set(kind, first);
+    const note = (ended?: true) => this.notes.set(kind, { state: "installing", from: null, to: "", first: { cli, ...own, ended } });
+    note();
+    this.running.set(kind, this.first(kind, cli, command, { signal: stop.signal, ...own }).then((state) => {
+      first.state = { ...state, ...(signIn && { signIn }) };
+      if (state.status === "installed" || kind === "git") this.notes.set(kind, null);
+      else note(true);
+    }).finally(() => { this.running.delete(kind); }));
+  }
+
+  /** Ends an AI's first install with everything it started, or forgets how it ended. */
+  async cancel(kind: string) {
+    const first = this.firsts.get(kind);
+    if (!first) return;
+    first.stop.abort();
+    await this.running.get(kind);
+    if (this.firsts.get(kind) === first) this.firsts.delete(kind);
+  }
+
+  /** Whether this AI's first install still counts: Cancel ends that at once, also while its installer still stops. */
+  wanted(kind: string) {
+    return this.firsts.get(kind)?.stop.signal.aborted === false;
+  }
+
+  /** Every first install since Wink started, by AI. */
+  firstInstalls(): Record<string, FirstInstall> {
+    return Object.fromEntries([...this.firsts].map(([kind, { state }]) =>
+      [kind, state.status === "installing" ? { ...state, ...this.deps.shown?.(kind) } : state]));
+  }
+
+  private async first(kind: string, cli: string, command: string, run: FirstRun): Promise<FirstInstall> {
+    let lines: string[] = [];
+    const stopped = aborted(run.signal);
+    stopped.catch(() => {});
+    try {
+      await Promise.race([this.recovering.get(kind), stopped]);
+      if (this.probeVersion(await Promise.race([this.patient(cli), stopped]))) return { status: "installed", lines };
+      run.signal.throwIfAborted();
+      const outcome: InstallOutcome = await this.deps.install(kind, command, run)
+        .then((done) => done ?? { code: 0, output: "" }, (error) => ({ output: String(error), ...error }));
+      lines = shownLines(outcome.output);
+      if (outcome.unstarted) return { status: "window", lines };
+      // One that was stopped may still be writing.
+      await outcome.exited;
+      // What answers counts, not the exit code.
+      if (this.probeVersion(await Promise.race([this.patient(cli), stopped]))) {
+        void this.deps.userPath?.(kind).catch(() => {});
+        return { status: "installed", lines };
+      }
+      return { status: "failed", lines, ...(outcome.reason && { reason: outcome.reason }) };
+    } catch {
+      return { status: "failed", lines };
+    }
+  }
+
+  private underway(kind: string, apply: boolean): Promise<ProviderUpdate | null> | ProviderUpdate | undefined {
     const run = this.running.get(kind);
     const offer = this.offers.get(kind);
-    return run && offer && (apply ? run : { ...offer, status: "updating", ...this.deps.progress?.(kind) });
+    return run && offer && (apply ? run.then((update) => update ?? null) : { ...offer, status: "updating", ...this.deps.progress?.(kind) });
   }
 
   /** What the last update leaves to say, given the version that answers now. */
@@ -323,8 +418,70 @@ const windowsInstall = (command: string) => "try { [Console]::OutputEncoding = [
   command + "; $done = $? } finally { foreach ($e in $Error) { for ($x = $e.Exception; $x; $x = $x.InnerException) { " +
   "[Console]::Error.WriteLine('wink-error ' + $x.GetType().Name + ' ' + $x.HResult.ToString('X8') + $(if ($x -is [Net.WebException]) { ' ' + $x.Status })) } } }; if (!$done) { exit 1 }";
 
+/** Git's usual installer asks for an administrator, the portable one of the same release does not.
+ * It counts only once the unpacked folder has its final name. A folder "Git" without Git is somebody else's and stays. */
+export const GIT_INSTALL = [
+  "$ProgressPreference = 'SilentlyContinue'",
+  "$programs = Join-Path $env:LOCALAPPDATA 'Programs'; $new = Join-Path $programs \"Git-new-$env:WINK_INSTALL\"",
+  "$dir = Join-Path $programs $(if ($beside -or (Test-Path (Join-Path $programs 'Git'))) { \"Git-wink-$env:WINK_INSTALL\" } else { 'Git' })",
+  "$arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { '64-bit' })",
+  `$latest = '${GIT_RELEASE}'`,
+  "Write-Host \"> Invoke-RestMethod $latest\"",
+  "$file = (Invoke-RestMethod $latest).assets | Where-Object name -like \"PortableGit-*-$arch.7z.exe\"",
+  "$exe = Join-Path $env:TEMP \"Git-new-$env:WINK_INSTALL.exe\"",
+  "Write-Host \"> Invoke-WebRequest $($file.browser_download_url)\"",
+  "Invoke-WebRequest $file.browser_download_url -OutFile $exe -UseBasicParsing",
+  "if ('sha256:' + (Get-FileHash $exe).Hash -ne $file.digest) { throw 'The download is damaged' }",
+  "Write-Host \"> $($file.name) -y -o$new\"",
+  // Its progress window stays hidden only when it is started hidden.
+  "$unpack = Start-Process $exe \"-y -o`\"$new`\"\" -WindowStyle Hidden -Wait -PassThru",
+  "Remove-Item $exe",
+  "if ($unpack.ExitCode) { throw \"Unpacking stopped with $($unpack.ExitCode)\" }",
+  // As the usual installer sets it: the portable one opens a window to choose at the first push.
+  "& \"$new\\cmd\\git.exe\" config --system credential.helper manager",
+  "[IO.Directory]::Move($new, $dir)",
+].join("; ");
+/** For a PC whose own Git does not answer: that one stays as it is. */
+export const GIT_BESIDE = `$beside = $true; ${GIT_INSTALL}`;
+
+/** Muse's launcher locks its folder while it downloads. Stopped, it leaves that lock, and the next install gives up on it without a word.
+ * Only one made since this install began, by a process that no longer runs, is this install's own. */
+async function halfMuse(programs: string, at: number) {
+  const dir = join(programs, "muse"), lock = join(dir, ".muse-update-lock");
+  const made = await stat(lock).catch(() => null);
+  if (!made || made.mtimeMs < at) return [];
+  const holder = Number(await readFile(join(lock, "pid"), "utf8").catch(() => ""));
+  const running = holder ? (await windowsProcesses()).get(holder) : undefined;
+  // Windows gives an ended process's number to a stranger.
+  if (running && running.born <= made.mtimeMs) return [];
+  return [...(holder ? [join(dir, `.muse-update.${holder}.exe`)] : []), lock];
+}
+
+/** Removes what an unfinished first install left and only that install wrote. After one that `ended` that is done: what is there now is somebody else's. */
+export async function removeHalf(kind: string, { id, at, ended }: { id: string; at: number; ended?: boolean }) {
+  if (ended) return;
+  const programs = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs");
+  let own: string[] = [];
+  if (kind === "git") own = [join(tmpdir(), `Git-new-${id}.exe`), ...(programs ? [join(programs, `Git-new-${id}`)] : [])];
+  else if (kind === "museAgent" && process.platform === "win32" && programs) own = await halfMuse(programs, at).catch(() => []);
+  for (const path of own) await rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+}
+
 const watches = new Map<string, InstallWatch>();
 export const installProgress = (kind: string) => watches.get(kind)?.progress();
+export const installShown = (kind: string) => watches.get(kind)?.shown();
+
+let pathEdits = Promise.resolve();
+/** The installers only tell the person to add their folder. Hidden, so nothing says when it cannot be added. */
+export function addToUserPath(kind: string): Promise<void> {
+  if (process.env.VITEST) throw new Error("Tests must never write the user PATH");
+  const lines = process.platform === "win32" ? userPathLines(kind, "en") : [];
+  if (!lines.length) return Promise.resolve();
+  // Each reads the whole PATH and writes it back: two at once would drop one entry.
+  return pathEdits = pathEdits.then(() => new Promise((resolve) => {
+    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", lines.join("\n")], { windowsHide: true }, () => resolve());
+  }));
+}
 
 /** The end of an installer's output, safe to log and report. */
 export function installLines(output: string) {
@@ -337,36 +494,59 @@ export function installLines(output: string) {
     .sort((a, b) => Number(a.startsWith("wink-error")) - Number(b.startsWith("wink-error"))).join(" | ");
 }
 
-export async function installProvider(kind: string, command: string): Promise<InstallOutcome> {
+const stops = new Set<() => void>();
+let stopping = false;
+/** Ends every hidden first install before Wink does, and starts no other. */
+export function stopInstallers() {
+  stopping = true;
+  for (const stop of stops) stop();
+}
+
+export async function installProvider(kind: string, command: string, first?: FirstRun): Promise<InstallOutcome> {
   if (process.env.VITEST) throw new Error("Tests must supply a fake installer");
+  if (stopping) throw new Error("Wink is closing");
   const env = scrubbedEnv(process.env);
   env.PATH = augmentedPath();
   if (kind === "claudeAgent" && process.platform === "win32") env.PATH = join(homedir(), ".local", "bin") + delimiter + env.PATH;
   env.CODEX_NON_INTERACTIVE = "1";
   env.MUSE_LOGIN = "0";
+  if (first) env.WINK_INSTALL = first.id;
   delete env.GROK_DEPLOYMENT_KEY;
   if (kind === "grokAgent") env.GROK_CHANNEL = grokChannel() ?? undefined;
   // The bootstrap script exits when agy exists. Use the same in-place
   // updater as antigravity-auth-cli, without starting its sign-in flow.
-  const launch = kind === "antigravityAgent" ? resolveCli("agy", ["update"])
+  const launch = kind === "antigravityAgent" && !first ? resolveCli("agy", ["update"])
     : process.platform === "win32"
       ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windowsInstall(command)] }
       : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
   const watch = watchInstall(kind);
   watches.set(kind, watch);
+  const began = Date.now();
   // No interactive prompt or terminal. Keep the engine held until the
   // installer exits, including when a stall requires stopping its children.
   const child = spawn(launch.command, launch.args, {
     env, cwd: homedir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",
   });
-  // Windows ends it with Wink. Elsewhere it would go on unseen while the next start says it stopped.
+  // Windows ends it with Wink, but not what it started. Elsewhere it would go on unseen while the next start says it stopped.
   const stop = () => {
-    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already gone */ }
+    if (process.platform !== "win32") try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already gone */ }
+    // Windows gives an ended process's number to a stranger.
+    else if (child.exitCode === null) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
   };
-  if (process.platform !== "win32") process.once("exit", stop);
+  if (first || process.platform !== "win32") {
+    stops.add(stop);
+    process.once("exit", stop);
+  }
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  let ending: Promise<void> | undefined;
+  const end = () => ending ??= endInstaller(child, began, closed);
+  first?.signal.addEventListener("abort", () => void end(), { once: true });
   try {
-    return await waitForInstaller(child, watch);
+    const done = await waitForInstaller(child, watch);
+    if (first?.signal.aborted) await end();
+    return done;
   } catch (error) {
+    if (first) await end();
     // SAFETY: waitForInstaller rejects only through fail(), which adds these fields to the error.
     const outcome = error as InstallOutcome;
     // PowerShell quotes the script around the failing line; only what the installer said is worth keeping.
@@ -374,12 +554,15 @@ export async function installProvider(kind: string, command: string): Promise<In
     outcome.output = (outcome.output ?? String(error)).split("\n").filter((line) => !line.trim() || !script.includes(line.trim())).join("\n");
     if (outcome.exited) void outcome.exited.then(() => watch.clean());
     else watch.clean();
+    if (first) await removeHalf(kind, first);
+    if (first?.signal.aborted) throw error;
     outcome.reason = await failureReason({
       output: outcome.output, stalled: Boolean(outcome.stalled), stage: watch.progress().stage, missing: watch.missing(),
-      online: () => fetch(feeds.get(kind)!, { signal: AbortSignal.timeout(8000) }).then((response) => { void response.body?.cancel(); return true; }),
+      online: () => fetch(feeds.get(kind) ?? GIT_RELEASE, { signal: AbortSignal.timeout(8000) }).then((response) => { void response.body?.cancel(); return true; }),
     });
     throw error;
   } finally {
+    stops.delete(stop);
     process.off("exit", stop);
     watches.delete(kind);
   }
@@ -389,7 +572,7 @@ export async function installProvider(kind: string, command: string): Promise<In
 const STALL_MS = 300_000;
 const OUTPUT_CHARS = 8192;
 
-export function waitForInstaller(child: ChildProcess, watch?: Pick<InstallWatch, "start">) {
+export function waitForInstaller(child: ChildProcess, watch?: Pick<InstallWatch, "start"> & Partial<Pick<InstallWatch, "printed">>) {
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   return new Promise<InstallOutcome>((resolve, reject) => {
     let output = "";
@@ -397,7 +580,10 @@ export function waitForInstaller(child: ChildProcess, watch?: Pick<InstallWatch,
     let timer: NodeJS.Timeout | undefined;
     let escalation: NodeJS.Timeout | undefined;
     let drain: NodeJS.Timeout | undefined;
-    const keep = (chunk: string) => { output = (output + chunk).slice(-OUTPUT_CHARS); };
+    const keep = (chunk: string) => {
+      output = (output + chunk).slice(-OUTPUT_CHARS);
+      watch?.printed?.(output);
+    };
     for (const stream of [child.stdout, child.stderr]) stream?.setEncoding("utf8").on("data", keep);
     const fail = (message: string, more: Partial<InstallOutcome> = {}) =>
       reject(Object.assign(new Error(message), { code: child.exitCode, output, stalled, ...more }));
@@ -435,7 +621,7 @@ export function waitForInstaller(child: ChildProcess, watch?: Pick<InstallWatch,
     };
     child.once("error", (error) => {
       clearTimers();
-      fail(error.message, { output: output + String(error) });
+      fail(error.message, { output: output + String(error), unstarted: child.pid === undefined });
     });
     // Something the installer started can hold its output open after it ends.
     child.once("exit", (code) => { drain = setTimeout(() => finish(code), 2000); });

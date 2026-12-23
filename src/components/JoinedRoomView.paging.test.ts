@@ -231,3 +231,19 @@ it("draws only the new row when a message arrives, at the end and while reading"
   // A change that is not about this page, such as what was read, answers the same rows again.
   expect(await drawnBy(() => arrive([]))).toEqual([]);
 });
+
+it("keeps the order and the row being read while two bots answer at once", async () => {
+  held = lines(1, 1000);
+  const { pane, scrollTo } = await open();
+  await scrollTo(pane.scrollTop - 700);
+  const reading = spot();
+  for (let seq = 1001; seq <= 1040; seq++) {
+    const id = seq % 2 ? "a" : "b";
+    await arrive([{ ...line(seq), author: { kind: "bot", id, name: id }, turnRootId: id === "a" ? "e999" : "e1000" }]);
+    expect(spot()).toEqual(reading);
+    expect(inOrder(shown())).toBe(true);
+  }
+  await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
+  await settle();
+  expect(shown().slice(-40)).toEqual(lines(1001, 1040).map((each) => each.seq));
+});

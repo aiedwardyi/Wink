@@ -3,15 +3,16 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort } from "node:worker_threads";
 
 import { newestPaneLines, paneLines, type PaneLine } from "../shared/pane-note.ts";
-import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHit, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
+import { groupHitsOn, type GroupRead } from "./group-lines.ts";
+import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHits, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 /** In-chat find: searchMessages' arguments for one chat, `skip` as a list. */
 export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; skip: string[] };
 export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
 
-/** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
-export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
+/** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
+export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
   : R extends { media: unknown } ? MediaPage
@@ -21,7 +22,7 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { newest: true } ? number
   : R extends { asks: true } ? Array<{ id: string; at: number }>
   : R extends { find: FindRead } ? SearchHit[]
-  : R extends { recall: RecallRead } ? { hits: RecallHit[]; through?: number }
+  : R extends { recall: RecallRead } | { group: GroupRead } ? RecallHits
   : R extends { replyTo: number } ? { replyId?: string }
   : R extends { release: true } ? true : ThreadRows & { options: Message[] };
 
@@ -49,7 +50,7 @@ parentPort!.on("message", (request: TailRequest) => {
     if (!existsSync(file)) {
       close();
       if ("media" in request) throw new Error("missing media database");
-      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "sendIds" in request ? { cursor: 0, rows: [] } : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request ? { hits: [] } : "replyTo" in request ? {} : "find" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
+      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "sendIds" in request ? { cursor: 0, rows: [] } : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request || "group" in request ? { hits: [], total: 0, open: false } : "replyTo" in request ? {} : "find" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
       return;
     }
     if (open?.file !== file) {
@@ -67,6 +68,7 @@ parentPort!.on("message", (request: TailRequest) => {
       : "asks" in request ? quickAsksOn(open.db, request.threadId)
       : "find" in request ? searchMessagesOn(open.db, request.find.query, request.find.limit, request.threadId, { before: request.find.before, place: request.find.place, chips: request.find.chips, skip: new Set(request.find.skip) })
       : "recall" in request ? recallHitsOn(open.db, request.threadId, request.recall)
+      : "group" in request ? groupHitsOn(open.db, request.threadId, request.group)
       : "replyTo" in request ? { replyId: replyIdOn(open.db, request.threadId, request.replyTo) }
       : request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count);
     parentPort!.postMessage({ id, value });

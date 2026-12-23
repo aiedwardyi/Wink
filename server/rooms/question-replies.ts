@@ -47,8 +47,10 @@ export class RoomReply {
   readonly requests = new Map<string, string>();
   readonly bot: BotRecord;
   readonly threadId: string;
-  readonly questionId: string;
-  readonly snapshot: Snapshot;
+  /** the line this reply answers; a turn no message started has none */
+  questionId?: string;
+  /** a tagged question to several bots answers from one shared view of the chat */
+  readonly snapshot?: Snapshot;
   readonly groupId: string;
   private readonly store: Store;
   private readonly changed: () => void;
@@ -60,18 +62,22 @@ export class RoomReply {
   private readonly cwd?: string;
   private readonly desk?: string | null;
   end?: End;
+  /** the question's other answers: a bot tagged in one of them starts once, after all of them are in */
+  round?: { over: Promise<void>; tagged: Set<string> };
+  /** a teammate's ask ends on its own row, so this reply's rows never end it */
+  ask = false;
   active = false;
   instanceId?: string;
   private released?: () => void;
 
-  constructor(store: Store, group: GroupRecord, bot: BotRecord, line: Message, snapshot: Snapshot, changed: () => void) {
+  constructor(store: Store, group: GroupRecord, bot: BotRecord, line: Message | undefined, snapshot: Snapshot | undefined, changed: () => void, threadId = group.threadId) {
     this.store = store;
-    this.threadId = group.threadId;
+    this.threadId = threadId;
     this.groupId = group.id;
     this.bot = bot;
     this.cwd = store.bot(bot.id)?.cwd;
     this.desk = group.pinnedCwd === undefined ? group.cwd ?? null : group.pinnedCwd;
-    this.questionId = line.id;
+    this.questionId = line?.id;
     this.snapshot = snapshot;
     this.changed = changed;
   }
@@ -79,10 +85,12 @@ export class RoomReply {
   eligible() {
     const group = this.store.group(this.groupId);
     const bot = this.store.bot(this.bot.id);
+    if (!this.snapshot) return Boolean(bot && group?.memberIds.includes(this.bot.id) && this.store.groupTaskByThread(this.groupId, this.threadId));
     return Boolean(group?.threadId === this.threadId && group.memberIds.includes(this.bot.id) && bot && !bot.hidden);
   }
 
   canStart() {
+    if (!this.snapshot) return !this.end && this.eligible();
     const group = this.store.group(this.groupId);
     const desk = group?.pinnedCwd === undefined ? group?.cwd ?? null : group.pinnedCwd;
     return this.eligible() && desk === this.desk && this.store.bot(this.bot.id)?.cwd === this.cwd;
@@ -98,6 +106,11 @@ export class RoomReply {
     if (this.end || this.failed) return;
     this.engine = engine;
     this.text += text;
+  }
+
+  /** A finished block is saved as its own row, or on purpose not at all. */
+  said() {
+    if (!this.snapshot) this.text = "";
   }
 
   private get stamp() {
@@ -128,9 +141,9 @@ export class RoomReply {
     return message;
   }
 
-  notice(row: Row) {
+  notice(row: Row, tied = true) {
     try {
-      this.store.appendMessage(this.threadId, { ...row, ...this.stamp });
+      this.store.appendMessage(this.threadId, { ...row, ...this.stamp, turnLineId: tied ? this.questionId : undefined });
     } catch (error) {
       // A failed diagnostic must not interrupt driver cleanup or replace a saved draft.
       console.error("Could not save room activity", error);
@@ -139,18 +152,21 @@ export class RoomReply {
 
   finish(cut?: "cancelled" | "failed") {
     if (this.end) return;
+    const ended = (end?: "cancelled" | "failed") => ({ turnEnd: this.questionId ? true as const : undefined, askEnd: this.ask ? undefined : end });
     if (!this.failed && this.text.trim()) {
       cut ??= "failed";
+      const row = { role: "bot", kind: "text", text: this.text, engine: this.engine, stopped: true } as const;
       try {
-        this.save({ role: "bot", kind: "text", text: this.text, engine: this.engine, stopped: true, askEnd: cut, turnEnd: true });
+        if (this.ask) this.notice({ ...row, text: redactSecretsInText(this.text) }, false);
+        else this.save({ ...row, ...ended(cut) });
       } catch {
         // save keeps the failed draft available to reconnecting clients.
       }
     }
     const last = this.rows.at(-1);
-    if (last && !this.failed && !this.store.row(this.threadId, last)?.turnEnd) {
+    if (last && !this.failed && (this.snapshot || cut) && !this.store.row(this.threadId, last)?.turnEnd) {
       try {
-        this.store.patchRow(this.threadId, last, { turnEnd: true, ...(cut ? { askEnd: cut } : {}) });
+        this.store.patchRow(this.threadId, last, ended(cut));
       } catch {
         this.failed = true;
       }
@@ -232,6 +248,35 @@ export class RoomReplies {
     for (const check of this.waiting) check();
   }
 
+  /** A slot for a bot that starts while another holds the main chat. */
+  open(group: GroupRecord, threadId: string, bot: BotRecord): RoomReply {
+    const run = new RoomReply(this.store, group, bot, undefined, undefined, () => this.changed(group.id, threadId), threadId);
+    this.runs.set(run.slot, run);
+    return run;
+  }
+
+  /** Ends a reply and gives its slot back once the engine let go. */
+  async close(run: RoomReply, settled?: (run: RoomReply) => void): Promise<void> {
+    run.finish("failed");
+    await run.waitForRelease();
+    this.runs.delete(run.slot);
+    const draft = run.draft();
+    if (draft && this.store.group(run.groupId)) {
+      this.unsaved.set(run.threadId, [...this.unsaved.get(run.threadId) ?? [], draft]);
+      this.changed(run.groupId, run.threadId);
+    }
+    try {
+      settled?.(run);
+    } finally {
+      run.requests.clear();
+    }
+  }
+
+  private changed(groupId: string, threadId: string) {
+    const current = this.store.group(groupId);
+    if (current?.threadId === threadId) this.update(current);
+  }
+
   private wait(ready: () => boolean) {
     return new Promise<void>(resolve => {
       const check = () => {
@@ -259,11 +304,10 @@ export class RoomReplies {
     const through = (rows: Message[]) => rows.slice(0, rows.findIndex(row => row.id === line.id) + 1);
     const snapshot = { messages: through(this.store.activePath(threadId)), reference: through(this.store.messagesFor(threadId)), packet };
     if (!snapshot.messages.length || !snapshot.reference.length) return;
-    const changed = () => {
-      const current = this.store.group(group.id);
-      if (current?.threadId === threadId) this.update(current);
-    };
-    const runs = [...new Map(bots.map(bot => [bot.id, bot])).values()].map(bot => new RoomReply(this.store, group, bot, line, snapshot, changed));
+    const runs = [...new Map(bots.map(bot => [bot.id, bot])).values()].map(bot => new RoomReply(this.store, group, bot, line, snapshot, () => this.changed(group.id, threadId)));
+    let over!: () => void;
+    const round = { over: new Promise<void>((resolve) => { over = resolve; }), tagged: new Set<string>() };
+    for (const run of runs) run.round = round;
     const desk = group.pinnedCwd === undefined ? group.cwd : group.pinnedCwd;
     const folders = await Promise.all(runs.map(run => Promise.all((desk ? [desk] : roots(run.bot.id)).map(canonical)).catch(() => [])));
     const pending: Promise<void>[] = [];
@@ -280,23 +324,12 @@ export class RoomReplies {
         } catch (error) {
           console.error("Room reply failed", error);
         } finally {
-          run.finish("failed");
-          await run.waitForRelease();
-          this.runs.delete(run.slot);
-          const draft = run.draft();
-          if (draft && this.store.group(group.id)) {
-            this.unsaved.set(threadId, [...this.unsaved.get(threadId) ?? [], draft]);
-            changed();
-          }
-          try {
-            settled?.(run);
-          } finally {
-            run.requests.clear();
-          }
+          await this.close(run, settled);
         }
       })());
     }
     await Promise.allSettled(pending);
+    over();
     if (cancelled()) return;
     const answers = runs.flatMap(run => run.answer() ?? []);
     if (answers.length < 2) return;

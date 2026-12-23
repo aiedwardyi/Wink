@@ -324,6 +324,18 @@ describe("the painted marker", () => {
   });
 });
 
+it("keeps the still picture when only the processor could draw the scene", () => {
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: (_: string, options?: WebGLContextAttributes) => options?.failIfMajorPerformanceCaveat ? null : gl });
+  scenes = astra;
+  const scene = start();
+  scene.event({ name: "busy" });
+  expect(wake).not.toHaveBeenCalled();
+  expect(layer.querySelector("canvas")!.style.visibility).toBe("hidden");
+  expect(layer.style.background).toContain("--scene-fallback");
+  expect(layer.parentElement!.hasAttribute("data-scene-painted")).toBe(false);
+  scene.dispose();
+});
+
 describe("a swipe's peeked chat", () => {
   it("uploads the open chat's plates instead of painting them again", () => {
     const uploads: unknown[] = [];

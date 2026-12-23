@@ -17,6 +17,7 @@ import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts"
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { createQuietEnd } from "../quiet-end.ts";
+import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
@@ -856,7 +857,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       type: "item.started",
       title: command,
     });
-    expect(opened).toMatchObject({ requestType: "permission", summary: command });
+    expect(opened).toMatchObject({ requestType: "permission", summary: command.slice(0, 200), full: command });
 
     await instance.adapter.respondToRequest("t-windows-command", opened.requestId!, { behavior: "allow" });
     await recorder.until((event) => event.type === "turn.completed");
@@ -1530,6 +1531,31 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.completed");
     // legacy method name → legacy decision vocabulary
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
+  });
+
+  describe("five approval asks in one turn", () => {
+    const opening = `cd /made/up/folder && ${"--quiet ".repeat(30)}`;
+    const command = (n: number, text: string) => ({ method: "item/commandExecution/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `cmd-${n}`, approvalId: `ask-${n}`, startedAtMs: n, command: text, cwd: "/made/up" } });
+    const edit = (n: number, diff: string) => ({ item: { id: `edit-${n}`, type: "fileChange", changes: [{ path: "a.txt", kind: "update", diff }] },
+      method: "item/fileChange/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `edit-${n}`, reason: "write outside the folder" } });
+    const tool = (_n: number, page: string) => ({ method: "mcpServer/elicitation/request", params: { serverName: "notes", mode: "form", message: 'Allow the notes MCP server to run tool "save"?',
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { page } } } });
+
+    it.each([["commands", command], ["edits", edit], ["tool calls", tool]])("counts %s that differ past their short line apart, and the same one as a repeat", async (_kind, ask) => {
+      for (const [same, chips] of [[false, 0], [true, 1]] as const) {
+        await create({ environment: { FAKE_CODEX_ASKS: JSON.stringify([1, 2, 3, 4, 5].map((n) => ask(n, `${opening}test ${same ? 1 : n}`))) } });
+        const threadId = `t-five-${same}`;
+        await instance.adapter.sendTurn({ threadId, text: "go" });
+        await recorder.until(() => recorder.events.filter((e) => e.type === "request.opened").length === 5);
+        const detector = new RepeatDetector({ thresholds: [5] });
+        const opened = recorder.events.filter((e) => e.type === "request.opened");
+        expect(opened.filter((e) => detector.record(threadId, repeatCall(e)!.key).threshold)).toHaveLength(chips);
+        for (const e of opened) await instance.adapter.respondToRequest(threadId, e.requestId!, { behavior: "allow" });
+        await recorder.until((e) => e.type === "turn.completed");
+        recorder.stop();
+        await instance.dispose?.();
+      }
+    });
   });
 
   it("answers Codex 0.149 MCP elicitation with the MCP result shape", async () => {

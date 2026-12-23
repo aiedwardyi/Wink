@@ -138,6 +138,8 @@ export type RuntimeEvent = RuntimeEventBase &
         type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[]; errorCode?: string;
         /** a test, build, lint or typecheck run and its exit code, from engines that report one (drivers/shell-exit.ts): its short scrubbed name, a key for the whole command */
         shell?: { command: string; key: string; exitCode: number };
+        /** the link of the pull request this call opened */
+        pr?: string;
       }
     | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
@@ -150,6 +152,8 @@ export type RuntimeEvent = RuntimeEventBase &
         inputDigest?: string;
         choices?: string[];
         approvalScope?: "local-computer";
+        /** the whole text `summary` was cut from; absent when nothing was cut */
+        full?: string;
         /** the whole tool call the guard judges; `summary` is cut for display */
         action?: string;
         /** why a tool call carries no `action` */
@@ -580,6 +584,8 @@ export interface ProviderInstance {
   /** `ephemeral` asks the CLI not to keep a session transcript, `lean` to skip the owner's customizations, where it can.
    * `system` replaces the CLI's own long instructions, where it can. */
   generateText?(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; ephemeral?: boolean; lean?: boolean; model?: string; fallbackModel?: string; system?: string; onUsage?: UsageObserver }): Promise<string>;
+  /** Runs the engine's CLI for work nobody pressed: throws while the sign-in that made such a run wait for one is unchanged. */
+  unattended?<T>(run: () => Promise<T>): Promise<T>;
   /** the model and default deadline generateText runs on, for telemetry */
   readonly textModel?: string;
   readonly textTimeoutMs?: number;

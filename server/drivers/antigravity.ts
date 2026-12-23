@@ -25,7 +25,7 @@ import { cliRevision, describeSpawnFailure, killCliTree, spawnCli } from "../pro
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
 import { accountLaunch } from "../account-policy.ts";
@@ -59,8 +59,8 @@ import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, quotaReached, textUsageError 
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
 import { isSignOut } from "./signout.ts";
-import { antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
-import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, assertSafeAntigravityHome, dropAntigravityHelperToken, trackAntigravityHome } from "./antigravity-home.ts";
+import { GEMINI_SIGNED_OUT, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, antigravitySignInHold, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
+import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, assertSafeAntigravityHome, dropAntigravityHelperToken, helperHome, trackAntigravityHome } from "./antigravity-home.ts";
 import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
 import { QUIET_TOOL } from "../quiet-turn.ts";
@@ -82,6 +82,8 @@ const AGY_ACCOUNT_REFUSED =
   /\b(?:in)?eligib(?:le|ility)\b|\bverify your (?:account|identity)\b|\bverification\b[^.\n]{0,40}\b(?:required|browser)\b|\bterms of service\b|\bappeal\b|\bforbidden\b|(?<![\w-])403(?![\w-])|permission_denied|permission denied|has not been used in project|\bapi\b[^.\n]{0,120}\bdisabled\b/i;
 // agy holds no sign-in it can use.
 const AGY_SIGN_IN_ERROR = /unauthorized|unauthenticated|(?<![\w-])401(?![\w-])|not logged in|\bsign[\s-]?in\b|\blog back in\b|authentication (?:failed|required|expired)/i;
+// agy's own line once nobody finished its sign-in page (1.5.10).
+const AGY_SIGN_IN_UNFINISHED = "authentication failed or timed out";
 const AGY_NOT_ACCOUNT_ERROR = /\brate[\s-]?limit\b|(?<![\w-])429(?![\w-])|\berror-code-(?:429|5\d\d)\b|\btoo many requests\b|resource[ _]exhausted|quota exceeded|exceeded[^.\n]{0,40}\bquota\b|(?<![\w-])5\d\d(?![\w-])|\b5xx\b/i;
 const AGY_TIMEOUT_ERROR = /\b(?:watchdog timeout|timed out|time-out|timeout)\b/i;
 // agy's own lines for a used-up plan (checked against agy 1.5.29); a bare 429 can pass by itself.
@@ -801,6 +803,7 @@ type Standby = {
   releaseMcpLock: () => void;
   detach: () => void;
   lease: Lease;
+  runFailed: () => Promise<void>;
   /** agy's account as its logs named it at launch */
   account: string | undefined;
 };
@@ -870,10 +873,20 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const keyringSignOut = files ? antigravityKeyringSignOut(files.clear) : sharedSignOut;
     const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()), Date.now,
       signedOutMarkFile(join(input.account?.home ?? DATA_DIR, "gemini-sign-in-refused")));
+    // A key, a Cloud login or a gateway neither needs the Google sign-in nor says anything about it.
+    const hold = antigravitySignInHold(join(helperHome(env(), DATA_DIR), "gemini-sign-in-hold"), env, () => {
+      const launch = env();
+      return !keyMode && !launch.AGY_ADC_AUTH && !launch.AGY_LLM_GATEWAY_URL;
+    }, async () => files ? [] : (await readAntigravityKeyring()).found);
+    const signInWorked = () => {
+      signIn.record(true);
+      hold.worked();
+    };
     const forgetSignedOut = keyringSignOut.onSignedOut(() => {
       files?.clearStatus();
       dropAntigravityHelperToken(env());
       signIn.record(false);
+      hold.signedOut();
       void retireStandbys("signed out", input.account?.id);
     });
     keyringSignOut.attach();
@@ -941,11 +954,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
     const emit = (event: RuntimeEvent) => {
       // A key's answer says nothing about agy's own sign-in. Google refusing the account means agy signed in.
-      if (!keyMode && event.type === "turn.completed" && event.ok) signIn.record(true);
+      if (!keyMode && event.type === "turn.completed" && event.ok) signInWorked();
       else if (!keyMode && event.type === "runtime.error" && event.signIn) {
         const confirmed = agySignedOut(event.message);
         if (!input.account || confirmed) signIn.refuse(confirmed);
-      } else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signIn.record(true);
+      } else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signInWorked();
       if (event.type === "turn.started") keyringSignOut.turnStarted(`${incarnation}\0${event.turnId}`);
       else if (event.type === "turn.completed") {
         if (event.turnId) clearPrompt(event.turnId);
@@ -1030,6 +1043,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       };
       // a standby started beside a running turn would load the conversation before that turn's messages
       if (disposed || active.has(threadId) || keyringSignOut.pending || mcpExclusiveWanted()) return finalizeMcp();
+      const runFailed = hold.watch(childEnv);
       const args = buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd, model: turn.model, resumeCursor: conversation, readOnly: turn.readOnly, guestText: guestText(turn), keyMode });
       const lease = warmPool.reserve(warmKey(threadId), launchFingerprint(config.cli, args, cwd, childEnv, turn), captured(threadId), "speculative", { evict: true });
       if (lease === "denied" && conversation) refusedStandby.set(threadId, { conversation, turn, cwd, childEnv, epoch: warmPool.generation(warmKey(threadId)) });
@@ -1047,7 +1061,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const standby: Standby = {
         child, lines: [], partial: "", stderr: "", closed: false, broken: false,
         exited: new Promise((done) => { exited = done; }),
-        restoreMcp: mcp.restoreMcp, releaseMcpLock: mcp.releaseMcpLock, detach: () => {}, lease, account: readAntigravityAccount(env()),
+        restoreMcp: mcp.restoreMcp, releaseMcpLock: mcp.releaseMcpLock, detach: () => {}, lease, runFailed, account: readAntigravityAccount(env()),
       };
       const unusable = (reason: string) => {
         standby.broken = true;
@@ -1075,6 +1089,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const onError = () => unusable("spawn error");
       const onClose = () => {
         finalizeMcp();
+        void runFailed();
         lease.release("exit");
       };
       child.once("close", () => {
@@ -1140,6 +1155,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const { threadId } = turn;
       const pendingSignOut = !relaunchOf && keyringSignOut.pending;
       const signedOut = pendingSignOut && await pendingSignOut;
+      const refusal = !relaunchOf && turn.attended === false && hold.refused();
+      const held = refusal && await refusal;
       if (disposed) throw new Error("Antigravity instance is disposed");
       if (active.has(threadId)) throw new Error("a turn is already running on this thread");
       const turnId = relaunchOf ?? newId();
@@ -1149,6 +1166,12 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         emit({ ...base(threadId, turnId), type: "turn.started" });
         emit({ ...base(threadId, turnId), type: "runtime.error", message: "Gemini is not signed in.", setup: true, signIn: true, signedOut: true });
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "signed_out", cost: null });
+        return { turnId };
+      }
+      if (held) {
+        emit({ ...base(threadId, turnId), type: "turn.started" });
+        emit({ ...base(threadId, turnId), type: "runtime.error", message: AGY_SIGN_IN_UNFINISHED, signIn: true });
+        emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "no_final_text", cost: null });
         return { turnId };
       }
 
@@ -1304,6 +1327,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let releaseMcpLock: () => void;
       let restoreMcp = () => {};
       let child: ReturnType<typeof spawnCli>;
+      const runFailed = turn.attended === false ? standby?.runFailed ?? hold.watch(childEnv) : undefined;
       if (standby) {
         ({ releaseMcpLock, restoreMcp, child } = standby);
       } else {
@@ -1709,6 +1733,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
       child.on("close", (code) => {
         childClosed = true;
+        void runFailed?.();
         children.delete(child); // close is the true process-exit signal
         clearTimeout(postSettleReaper);
         clearTimeout(terminationEscalation);
@@ -1851,13 +1876,14 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         await retireStandbys("sign-in", input.account?.id);
         const ended = await keyringSignOut.signingIn();
         return (succeeded) => {
-          if (succeeded) { files?.markSignedIn(); signIn.record(true); }
+          if (succeeded) { files?.markSignedIn(); signInWorked(); }
           ended(succeeded);
         };
       },
       onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? (files ? files.cachedAccount() : credentials().account()) : undefined })),
       signedOutByCli: () => {
         dropAntigravityHelperToken(env());
+        hold.signedOut();
         void retireStandbys("signed out", input.account?.id);
         keyringSignOut.signedOutByAgy();
       },
@@ -1873,7 +1899,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         const launch = fresh
           ? antigravityComputerMcpServer(turn.integrations) === null && { conversation: null, turn, ...launchOf(turn) }
           : refused?.epoch === warmPool.generation(warmKey(focus.threadId)) && refused;
-        if (!launch) return;
+        if (!launch || await hold.refused()) return;
         const releaseMcpLock = await acquireAntigravityMcpLock(false).granted;
         let restoreMcp: () => void;
         try {
@@ -1939,9 +1965,12 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         stopped.throwIfAborted();
         const pendingSignOut = keyringSignOut.pending;
         if (pendingSignOut) {
-          if (await pendingSignOut) throw new Error("Gemini is not signed in.");
+          if (await pendingSignOut) throw new Error(GEMINI_SIGNED_OUT);
           stopped.throwIfAborted();
         }
+        if (await hold.refused()) throw new Error(GEMINI_SIGNED_OUT);
+        stopped.throwIfAborted();
+        let runFailed = async () => {};
         let cwd: string | null = null;
         try {
           if (input.account) assertSafeAntigravityHome(input.account.home);
@@ -1949,6 +1978,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           const home = antigravityHelperHome(helperEnv);
           Object.assign(helperEnv, { HOME: home, USERPROFILE: home });
           const dir = cwd = mkdtempSync(join(tmpdir(), "omb-agy-summary-"));
+          runFailed = hold.watch(helperEnv, basename(dir));
           const overflow = Buffer.byteLength(prompt) > AGY_INLINE_BYTES;
           const inline = overflow ? writePromptOverflow(dir, undefined, prompt) : prompt;
           const access = overflow
@@ -2037,10 +2067,23 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             textModelDenied.add(account);
             return await run(fallback);
           }
+        } catch (error) {
+          await runFailed();
+          throw error;
         } finally {
           try {
             if (cwd) removeWorkspaceDir(cwd);
           } catch {}
+        }
+      },
+      unattended: async (run) => {
+        if (await hold.refused()) throw new Error(GEMINI_SIGNED_OUT);
+        const runFailed = hold.watch(env());
+        try {
+          return await run();
+        } catch (error) {
+          await runFailed();
+          throw error;
         }
       },
       dispose: async () => {

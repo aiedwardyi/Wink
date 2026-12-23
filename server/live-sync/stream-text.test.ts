@@ -317,6 +317,10 @@ describe("live chat sync in a window that opens mid-answer", () => {
     // The window reloads: it starts from the server's snapshot, then takes frames as they come.
     const fresh = [...b.previews()];
     const before = frames.length;
+    // Every window learns when the answer began, so rows that land later can draw below it.
+    const began = frames.flatMap((frame) => ("delta" in frame ? [frame.delta.at] : []));
+    expect(began[0]).toEqual(expect.any(Number));
+    expect(new Set([...began, ...fresh.flatMap((frame) => ("delta" in frame ? [frame.delta.at] : []))]).size).toBe(1);
     a.runtime(delta("How are you today?\n"));
     await vi.waitFor(() => expect(shown(frames).at(-1)).toContain("How are"));
     expect(shown([...fresh, ...frames.slice(before)]).at(-1)).toBe(shown(frames).at(-1));
@@ -364,6 +368,38 @@ describe("live chat sync of the end of an answer B cannot show yet", () => {
     visible = true;
     feed.publishCommit(rows.save("Anything else?\n"));
     await vi.waitFor(() => expect(shown(frames).at(-1)).toBe(""));
+  });
+});
+
+describe("live chat sync of answers that land while B saves a batch", () => {
+  it.each(["fails", "is under way"])("keeps no answer of another chat when the save %s", async (when) => {
+    const rows = savedRows();
+    const kept = new Set<Set<unknown>>();
+    const add = Set.prototype.add;
+    const land = (b: LiveSyncReceiver) => {
+      const spy = vi.spyOn(Set.prototype, "add").mockImplementation(function (this: Set<unknown>, value) {
+        if (String(value).startsWith("elsewhere-")) kept.add(this);
+        return add.call(this, value);
+      });
+      for (let index = 0; index < 20; index++) b.importedText("thread-2", `elsewhere-${index}`);
+      spy.mockRestore();
+    };
+    const { feed, taken, receiver } = await feedToReceiver({ source: rows.source, ingest: (packets) => {
+      if (when === "fails") throw new Error("the disk is full");
+      land(b);
+      return ingested({ applied: packets.length });
+    } });
+    const clock = new FakeClock(1_000_000);
+    const b = receiver({ clock });
+    b.start();
+    await vi.waitFor(() => expect(b.state()).toBe("connected"));
+    feed.publishCommit(rows.save("An answer from A."));
+    await vi.waitFor(() => expect(taken).toHaveLength(1));
+    if (when === "fails") {
+      await vi.waitFor(() => expect(b.state()).toBe("reconnecting"));
+      land(b);
+    }
+    expect([...kept].map((ids) => ids.size)).toEqual([]);
   });
 });
 

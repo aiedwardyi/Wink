@@ -45,7 +45,7 @@ describe("PaneWakeScheduler", () => {
     const startTurn = vi.fn().mockResolvedValue({});
     if (failure === "rejected start") startTurn.mockRejectedValueOnce(new Error("offline"));
     const { scheduler, wake } = harness();
-    const scope = { startTurn, webhookWake, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
+    const scope = { startTurn, webhookWake, reportWake: () => false, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
       joinedRoomThreads: new Set(), paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false,
       console: { warn: vi.fn() }, teamSnags: undefined };
     wake.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).wake; }`)(scope));
@@ -185,7 +185,7 @@ describe("PaneWakeScheduler", () => {
     const handler = source.slice(first, source.indexOf("  readOnlyTurns:", first));
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
-    const scope = { startTurn, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
+    const scope = { startTurn, warmLinks: () => {}, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
       store: { activePath: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
@@ -265,7 +265,7 @@ describe("PaneWakeScheduler", () => {
     });
     const reports = [webhookFirst, !webhookFirst].map(webhook => {
       const text = webhook ? "Webhook done" : "Owner done";
-      const row = store.appendMessage(threadId, { role: "bot", kind: "note", text, reportIds: [text], ...(webhook && { webhook: true }) });
+      const row = store.appendMessage(threadId, { role: "bot", kind: "note", text, ...(webhook && { webhook: true }) });
       scheduler.noteArrived(id, threadId);
       return row.id;
     });
@@ -748,7 +748,7 @@ describe("pending-note window around a teammate's turn", () => {
 describe("pane wake wiring", () => {
   it("starts an attended card turn so auto mode can act on worker reports", () => {
     const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    const call = index.slice(index.indexOf("startTurn(botId, PANE_WAKE_PROMPT,"), index.indexOf(".then(", index.indexOf("startTurn(botId, PANE_WAKE_PROMPT,")));
+    const call = index.slice(index.indexOf("startTurn(botId, report ?"), index.indexOf(".then(", index.indexOf("startTurn(botId, report ?")));
     expect(call).toContain("cardContinuation: true");
     expect(call).not.toContain("unattended");
   });

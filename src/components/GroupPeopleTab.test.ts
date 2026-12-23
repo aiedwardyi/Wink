@@ -129,7 +129,7 @@ const joinedRoomView = (olderHost = false) => ({
       teamBots: [{ id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina" }],
     }),
   },
-  ...(olderHost ? {} : { online: ["p-ben", "p-mina"], myBots: [] as Array<{ id: string; botId: string }>, works: [] as string[] }),
+  ...(olderHost ? {} : { online: ["p-ben", "p-mina"], myBots: [] as Array<{ id: string; botId: string }> }),
 });
 
 let root: Root | null = null;
@@ -643,72 +643,54 @@ describe("Acceptance 4: Message mention routes to that bot in all three group ki
   });
 });
 
-describe("People tab person ⋯ menu: Can make bots work and actions", () => {
+describe("People tab ⋯ menus: Share with everyone and actions", () => {
   const menuEntries = (menu: HTMLElement) =>
     [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')];
 
-  it("hides the Can make bots work switch row and moves Message, Can make bots work (checked), and Remove into the person hover/focus ⋯ menu and right-click menu on desktop", async () => {
+  it("shows Message and Remove on a person, and Share with everyone between them on my own bot, from ⋯ and right-click", async () => {
     await boot({ groups: [sharedGroup()] });
     await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
     const list = await openPeopleTab();
 
-    expect(list.querySelector("[data-can-work-row]")).toBeNull();
-    expect(list.querySelector('[role="switch"]')).toBeNull();
-
-    const peopleRows = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')];
-    const selfRow = peopleRows.find((r) => r.textContent?.includes("Edward"))!;
-    const minaRow = peopleRows.find((r) => r.textContent?.includes("Mina"))!;
-
+    const row = (kind: string, name: string) => [...list.querySelectorAll<HTMLElement>(`[data-member="${kind}"]`)].find((r) => r.textContent?.includes(name))!;
+    const selfRow = row("person", "Edward");
+    const minaRow = row("person", "Mina");
     expect(selfRow.querySelector("[data-member-more]")).toBeNull();
     await rightClick(selfRow);
     expect(document.querySelector('[role="menu"]:not([data-closing])')).toBeNull();
 
-    expect([...minaRow.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Remove")).toHaveLength(0);
     const more = minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!;
-    expect(more).not.toBeNull();
     expect(more.className).toContain("opacity-0");
     expect(more.className).toContain("group-hover/row:opacity-100");
     expect(more.className).not.toContain("group-focus-within/row:opacity-100");
     expect(more.className).toContain("focus-visible:opacity-100");
-
-    // ⋯ click opens Message, Can make bots work (checked), Remove
+    const openMenu = () => found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const labels = (menu: HTMLElement) => menuEntries(menu).map((el) => el.textContent?.trim());
     await click(more);
-    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    const items = menuEntries(menu);
-    expect(items.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
-    expect(items[1]!.getAttribute("role")).toBe("menuitemcheckbox");
-    expect(items[1]!.getAttribute("aria-checked")).toBe("true");
-    expect(items[1]!.querySelector('[data-menu-check] svg')).not.toBeNull();
+    expect(labels(await openMenu())).toEqual(["Message", "Can make bots work", "Remove"]);
+    await click(more);
 
-    // Toggling off uses setCanWork and unchecks the item
-    await click(items[1]);
+    await rightClick(row("bot", "Atlas"));
+    expect(labels(await openMenu())).toEqual(["Message", "Remove"]);
+    await rightClick(row("bot", "Juno"));
+    const menu = await openMenu();
+    expect(labels(menu)).toEqual(["Message", "Share with everyone", "Remove"]);
+    const share = menuEntries(menu)[1]!;
+    expect([share.getAttribute("role"), share.getAttribute("aria-checked")]).toEqual(["menuitemcheckbox", "false"]);
+    expect(share.querySelector("[data-menu-check] svg")).toBeNull();
+    await click(share);
+    const question = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(question.textContent).toContain("Share Juno with everyone in Launch Crew?");
+    await click([...question.querySelectorAll("button")].find((b) => b.textContent === "Share"));
     await vi.waitFor(() => {
-      expect(calls).toContainEqual(expect.objectContaining({
-        method: "POST",
-        path: "/api/rooms/r-shared/people/p-mina/works",
-        body: { on: false },
-      }));
+      expect(calls).toContainEqual(expect.objectContaining({ method: "POST", path: "/api/rooms/r-shared/bots/juno/share", body: { on: true } }));
     });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
 
-    // Right-click opens the same menu, now unchecked; toggling on opens SwitchToAutoConfirm
-    await rightClick(minaRow);
-    const menuAfterOff = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    const offItems = menuEntries(menuAfterOff);
-    expect(offItems.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
-    expect(offItems[1]!.getAttribute("aria-checked")).toBe("false");
-    expect(offItems[1]!.querySelector('[data-menu-check] svg')).toBeNull();
-
-    await click(offItems[1]);
-    await vi.waitFor(() => {
-      expect(calls).toContainEqual(expect.objectContaining({
-        method: "POST",
-        path: "/api/rooms/r-shared/people/p-mina/works",
-        body: { on: true },
-      }));
-    });
-    const confirm = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
-    expect(confirm.textContent).toContain("Let your bots work while you're away?");
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: { ...sharedGroup().room!, shared: ["juno"] } as Group["room"] } }));
+    await click(row("bot", "Juno").querySelector("[data-member-more]"));
+    const on = menuEntries(await openMenu())[1]!;
+    expect(on.getAttribute("aria-checked")).toBe("true");
+    expect(on.querySelector("[data-menu-check] svg")).not.toBeNull();
   });
 
   it("shows the person ⋯ button always on phone and opens the same full menu on tap and long-press", async () => {
@@ -750,51 +732,28 @@ describe("People tab person ⋯ menu: Can make bots work and actions", () => {
     expect(box.value).toBe("@Mina ");
   });
 
-  it("uses setJoinedCanWork and opens SwitchToAutoConfirm from the ⋯ menu in JoinedRoomView, and omits Can make bots work when the user has no bots in the room", async () => {
-    const withMyBot = {
-      ...joinedRoomView(false),
-      myBots: [{ id: "tb-own", botId: "scout" }],
-      works: [] as string[],
-    };
-    await boot({ joinedRooms: [withMyBot] });
+  it("holds a bot on the phone for the same menu, and leaves a joined person's menu at Message", async () => {
+    const room = joinedRoomView(false);
+    const own = { id: "tb-own", name: "Scout", color: "blue", owner: "p-ben" };
+    await boot({ joinedRooms: [{ ...room, state: { ...room.state, workers: [], teamBots: [own] } as typeof room.state, myBots: [{ id: "tb-own", botId: "scout" }] }], phone: true, touch: true });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
     await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
     const list = await openPeopleTab();
-    expect(list.querySelector("[data-can-work-row], [role=\"switch\"]")).toBeNull();
+    const row = (kind: string, name: string) => [...list.querySelectorAll<HTMLElement>(`[data-member="${kind}"]`)].find((r) => r.textContent?.includes(name))!;
+    const openMenu = () => found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    await click(row("person", "Mina").querySelector("[data-member-more]"));
+    expect(menuEntries(await openMenu()).map((el) => el.textContent?.trim())).toEqual(["Message"]);
+    await click(row("person", "Mina").querySelector("[data-member-more]"));
 
-    const minaRow = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
-    await click(minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!);
-    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    const items = menuEntries(menu);
-    expect(items.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work"]);
-    expect(items[1]!.getAttribute("aria-checked")).toBe("false");
-
-    await click(items[1]);
-    await vi.waitFor(() => {
-      expect(calls).toContainEqual(expect.objectContaining({
-        method: "POST",
-        path: "/api/joined/rooms/r-joined/people/p-mina/works",
-        body: { on: true },
-      }));
+    vi.useFakeTimers();
+    await act(async () => {
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", { value: [{ clientX: 120, clientY: 220 }] });
+      row("bot", "Scout").dispatchEvent(start);
     });
-    const confirm = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
-    expect(confirm.textContent).toContain("Let your bots work while you're away?");
-
-    await act(async () => { closeShow(); root?.unmount(); });
-    root = null;
-    hostEl?.remove();
-    hostEl = null;
-
-    await boot({ joinedRooms: [joinedRoomView(false)] });
-    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
-    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
-    const noBotList = await openPeopleTab();
-    const benRow = [...noBotList.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Ben"))!;
-    expect(benRow.querySelector("[data-member-more]")).toBeNull();
-    const minaRowNoBot = [...noBotList.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
-    await click(minaRowNoBot.querySelector<HTMLButtonElement>("[data-member-more]")!);
-    const limitedMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
-    expect(menuEntries(limitedMenu).map((el) => el.textContent?.trim())).toEqual(["Message"]);
+    await act(async () => { vi.advanceTimersByTime(HOLD_MS + 10); });
+    vi.useRealTimers();
+    expect(menuEntries(await openMenu()).map((el) => el.textContent?.trim())).toEqual(["Message", "Share with everyone", "Remove"]);
   });
 
   it("localizes the person ⋯ menu in Korean", async () => {
@@ -806,7 +765,50 @@ describe("People tab person ⋯ menu: Can make bots work and actions", () => {
     const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
     const items = menuEntries(menu);
     expect(items.map((el) => el.textContent?.trim())).toEqual(["메시지 보내기", "봇에게 일 시키기", "내보내기"]);
-    expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+  });
+
+  /** Opens the ⋯ menu of a person and gives its rows. */
+  const personMenu = async (list: Element, name: string) => {
+    const row = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes(name))!;
+    await click(row.querySelector("[data-member-more]"));
+    return menuEntries(await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])')));
+  };
+  const words = (items: HTMLElement[]) => items.map((el) => el.textContent?.trim());
+
+  it("takes Can make bots work away from a person who still has it, on the host's PC, and offers it to nobody else", async () => {
+    const people = [{ id: "p-mina", name: "Mina", works: true }, { id: "p-ivy", name: "Ivy", works: false }];
+    const room = { ...sharedGroup().room!, people } as Group["room"];
+    await boot({ groups: [sharedGroup({ room })] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    expect(words(await personMenu(list, "Ivy"))).toEqual(["Message", "Remove"]);
+    const items = await personMenu(list, "Mina");
+    expect(words(items)).toEqual(["Message", "Can make bots work", "Remove"]);
+    expect([items[1]!.getAttribute("role"), items[1]!.getAttribute("aria-checked")]).toEqual(["menuitemcheckbox", "true"]);
+    await click(items[1]);
+    expect(calls.filter((c) => c.path.endsWith("/works"))).toEqual([{ method: "POST", path: "/api/rooms/r-shared/people/p-mina/works", body: { on: false } }]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-shared", room: { ...room, people: people.map((person) => ({ ...person, works: false })) } as Group["room"] } }));
+    expect(words(await personMenu(list, "Mina"))).toEqual(["Message", "Remove"]);
+  });
+
+  it("takes it away for a member's own bots too, the host included, and never by what the host allows", async () => {
+    const room = joinedRoomView(false);
+    const own = { id: "tb-own", name: "Scout", color: "blue", owner: "p-ben" };
+    const people = [...room.state.people.map((person) => ({ ...person, works: true })), { id: "p-ivy", name: "Ivy", works: true }];
+    await boot({ joinedRooms: [{ ...room, state: { ...room.state, people, workers: [], teamBots: [own] } as typeof room.state, myBots: [{ id: "tb-own", botId: "scout" }], works: ["host", "p-mina"] } as typeof room] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    expect(words(await personMenu(list, "Ivy"))).toEqual(["Message"]);
+    for (const [name, id] of [["Edward", "host"], ["Mina", "p-mina"]] as const) {
+      const items = await personMenu(list, name);
+      expect(words(items)).toEqual(["Message", "Can make bots work"]);
+      expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+      await click(items[1]);
+      expect(calls.filter((c) => c.path.endsWith("/works")).at(-1)).toEqual({ method: "POST", path: `/api/joined/rooms/r-joined/people/${id}/works`, body: { on: false } });
+    }
   });
 });
 
@@ -859,7 +861,7 @@ describe("People tab: each person's Settings photo", () => {
   it("sends a small copy of your Settings photo to joined and hosted groups, and a clear when it is removed", async () => {
     const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
     vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) => kind === "2d" ? { drawImage() {} } : null) as never);
     vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(PORTRAIT);
     const view = joinedRoomView(false);
     await boot({ joinedRooms: [view], groups: [sharedGroup()], route: (call) => (call.method === "POST" && /photo$|\/host$/.test(call.path) ? Promise.resolve(reply({ ok: true })) : undefined) });

@@ -57,9 +57,12 @@ Lint `menu`: `role="menu"`, a positioned `role="listbox"` or the menu look (`bg-
 | Part | File | When |
 |---|---|---|
 | `PRIMARY_BUTTON` | src/lib/button-style.ts | The filled accent action (Save, Send, Connect); add size and shape around it. |
+| `CARD_BUTTON` | src/lib/button-style.ts | The corner of every text button on a card, notice, pop-up or call: the theme's own, never more than 8px (6px in the default look). Add fill, border and size around it. |
 | `ROW_BUTTON` | src/components/SettingsPrimitives.tsx | A small bordered action inside a settings or details row. |
 
 Lint `button`: a button with `bg-accent` and `text-accent-ink` but not `PRIMARY_BUTTON`.
+
+Lint `pill`: a full-round text button or link, except on the pages whose filters, tabs and chips keep it (`pillPages` in the lint). Icon-only buttons and counts stay round.
 
 ## Hover and press
 

@@ -3,11 +3,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildSetupCode, PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { pickerDevices, type DeviceListItem } from "../device-sync.ts";
 import { PhoneAccess, type PhoneAccessOptions } from "../phone-access.ts";
+import { wakeClock } from "../pc-wake.ts";
 import { relayVerdict } from "../phone-auth.ts";
 import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
 import { phoneRequest } from "../phone-relay/testing/harness.ts";
@@ -296,6 +297,86 @@ describe("live chat sync with a PC on an older version", () => {
     expect(host.requests).toHaveLength(1);
     expect(clock.pending).toBe(0);
     for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+});
+
+describe("whether another PC has left", () => {
+  // Only grows, also from test to test: the time of the last wake outlives them.
+  let running = 3_600_000;
+  const later = (ms: number) => {
+    running += ms;
+    vi.setSystemTime(Date.now() + ms);
+  };
+  beforeEach(() => { vi.spyOn(performance, "now").mockImplementation(() => running); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("is only said after a minute awake and signed in without a link to it", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 3_600_000 });
+    const tick = wakeClock(30_000);
+    tick();
+    let owner = "owner-1";
+    const { wire } = wireFor(() => [device("pc-b", { current: true })], { ownerSub: () => owner });
+    const away = () => wire.away("fc000000-0000-4000-8000-000000000000");
+    wire.recheck();
+    expect(away()).toBe(false);
+    later(59_000);
+    expect(away()).toBe(false);
+    later(1_000);
+    expect(away()).toBe(true);
+    owner = "owner-2";
+    wire.recheck();
+    expect(away()).toBe(false);
+    later(3_600_000);
+    expect(away()).toBe(true);
+    // The PC slept, even if only just past a minute: the other one gets a whole minute awake to come back.
+    for (const slept of [1_800_000, 62_000]) {
+      tick();
+      later(30_000);
+      tick();
+      later(slept);
+      tick();
+      expect(away()).toBe(false);
+      later(30_000);
+      tick();
+      later(29_000);
+      expect(away()).toBe(false);
+      later(1_000);
+      expect(away()).toBe(true);
+    }
+  });
+
+  it("counts from now on when a clock that ran ahead is set back", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 36_000_000 });
+    const tick = wakeClock(30_000);
+    tick();
+    const { wire } = wireFor(() => [device("pc-b", { current: true })]);
+    const away = () => wire.away("fc000000-0000-4000-8000-000000000000");
+    wire.recheck();
+    later(3_600_000);
+    tick();
+    vi.setSystemTime(Date.now() - 3_590_000);
+    tick();
+    later(59_000);
+    expect(away()).toBe(false);
+    later(1_000);
+    expect(away()).toBe(true);
+  });
+
+  it("is said after a minute awake, not hours later, when the clock is set back", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 72_000_000 });
+    const tick = wakeClock(30_000);
+    tick();
+    const { wire } = wireFor(() => [device("pc-b", { current: true })]);
+    const away = () => wire.away("fc000000-0000-4000-8000-000000000000");
+    wire.recheck();
+    vi.setSystemTime(Date.now() - 10_800_000);
+    tick();
+    later(30_000);
+    tick();
+    later(29_000);
+    expect(away()).toBe(false);
+    later(1_000);
+    expect(away()).toBe(true);
   });
 });
 

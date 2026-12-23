@@ -12,6 +12,7 @@ import { messageDatabase } from "../message-db.ts";
 import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import { Store } from "../store.ts";
 import { RoomReplies, taggedQuestion } from "./question-replies.ts";
+import { ownLineDeps } from "../testing/own-lines.ts";
 
 function deferred() {
   let resolve!: () => void;
@@ -52,8 +53,8 @@ it.each([false, true])("runs independent responders against one snapshot, shared
       first.resolve();
       await unblock.promise;
     } else second.resolve();
-    expect(run.snapshot.messages.at(-1)?.id).toBe(line.id);
-    expect(run.snapshot.messages.some(m => m.role === "bot")).toBe(false);
+    expect(run.snapshot!.messages.at(-1)?.id).toBe(line.id);
+    expect(run.snapshot!.messages.some(m => m.role === "bot")).toBe(false);
     run.save({ role: "bot", kind: "text", text: run.bot.name });
     run.finish();
   });
@@ -156,8 +157,9 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
     const done = replies.run(group, line, bots, roots, () => false, async member => {
       member.active = true;
       return dispatch({
-        post: undefined, spoken: new Set(), asked: undefined,
-        webhook: false, session: undefined, member, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
+        ...ownLineDeps({ store }),
+        post: undefined, turn: undefined, spoken: new Set(), asked: undefined,
+        webhook: false, unshared: false, session: undefined, member, vote: member.snapshot, sharing: [], ownTurn: { from: { botId: member.bot.id }, ask: false }, group, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
         cardContinuation: undefined, dispatchedInstructionId: line.id,
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {

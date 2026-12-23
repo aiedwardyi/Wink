@@ -41,6 +41,7 @@ import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
 import { redactVerifyCard } from "./verify-message.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
+import { deleteGroupLessons, keepLessonsOf } from "./group-lessons.ts";
 import { deleteGroupPlans } from "./group-steps.ts";
 import {
   deleteTaskResumePacket,
@@ -66,6 +67,7 @@ import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import type { CallPrefs } from "../shared/live-call.ts";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
+import { saidWords } from "../shared/github-prompt.ts";
 
 export type MausColor =
   | "green"
@@ -92,6 +94,12 @@ type MausExpression = string;
 export interface OptionCardData {
   title: string;
   subtitle: string;
+  /** permission cards: the text `subtitle` shortens; absent on older cards */
+  full?: string;
+  /** how many characters `full` leaves out of its middle */
+  fullHidden?: number;
+  /** where in `full` they were, and the long runs of blanks among them */
+  fullCut?: { at: number; lines: number; spaces: number };
   options: string[];
   /** an ask_user card: each option's one-line detail, "" for none */
   details?: string[];
@@ -117,6 +125,8 @@ export interface OptionCardData {
   held?: string;
   /** the narrow grant "always allow" remembers, e.g. "Bash:git" */
   allowKey?: string;
+  /** In a group: the bot this asks for, when the row names none. */
+  askerId?: string;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
   /** A durable chat-created routine proposal. The scheduler only applies it
@@ -233,7 +243,9 @@ export interface Message {
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
-  roomEcho?: { groupId: string; noted?: true };
+  roomEcho?: { groupId: string; noted?: true; post?: string };
+  /** A bot's line posted into a group from another chat; the post marks the group itself. */
+  posted?: true;
   /** A group line its owner took home, kept under its real author. */
   takenHome?: true;
   /** Display fold. Older hidden rows do not distinguish raw text from a summary. */
@@ -304,10 +316,18 @@ export interface Message {
   /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
   repliedTo?: string;
   roomEntryId?: string;
+  /** The room lines after `roomEntryId` that hold the rest of a long answer. */
+  roomParts?: string[];
   roomFiles?: import("./rooms/db.ts").RoomFile[];
+  /** The room's copies of the files the host's own line attached, whose tags stay in its text. */
+  roomCopies?: import("./rooms/db.ts").RoomFile[];
+  /** The room's copies of files a bot's reply links, by the href as written. */
+  roomLinks?: Record<string, import("./rooms/db.ts").RoomFile>;
   quiet?: true;
   snagIds?: string[];
   reportIds?: string[];
+  /** Set at filing, from the sender's proven relay label: one of the owner's own PCs sent this report, or a member who may make bots work in a group the owner hosts. */
+  knownReport?: true;
   noteType?: "team-report" | "held-spawn";
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
@@ -429,6 +449,8 @@ export interface TaskRecord {
   lastInstanceId?: string;
   /** A private chat holding lines its owner took home from one group; group turns never read it. */
   notesFrom?: { id: string; name: string };
+  /** Opened in the background, by a routine's run or a joined room. */
+  detached?: true;
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -481,6 +503,11 @@ export interface TaskUsage {
   turns: number;
 }
 
+/** A tool's short labels are cut from its whole input or output, and a cut keeps all of that text in memory: a kept row holds its own copy. */
+function ownToolText<T extends Pick<Message, "tool">>(message: T): T {
+  return message.tool ? { ...message, tool: JSON.parse(JSON.stringify(message.tool)) } : message;
+}
+
 /** Everything the BOT authored is scrubbed of content-shaped secrets before
  * it is stored: its reply text, a tool title (an ACP engine's title can be
  * the whole command line), a permission card's summary. What the user typed
@@ -524,6 +551,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     const card = { ...out.card } as OptionCardData & { summary?: string };
     card.title = redactSecretsInText(card.title);
     if (typeof card.subtitle === "string") card.subtitle = redactSecretsInText(card.subtitle);
+    if (typeof card.full === "string") card.full = redactSecretsInText(card.full);
     if (typeof card.summary === "string") card.summary = redactSecretsInText(card.summary);
     if (typeof card.held === "string") card.held = redactSecretsInText(card.held);
     // `options` carry the model's own ask_user choices; `tool` its name for
@@ -606,7 +634,7 @@ interface SyncTaskUpdate {
 
 export type StoreChange =
   | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
-  | { type: "message.patch"; threadId: string; message: Message }
+  | { type: "message.patch"; threadId: string; message: Message; imported?: true }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
   | { type: "task.packet"; threadId: string }
@@ -622,7 +650,7 @@ export const UNTITLED_TASK = "New task";
 
 /** A task's name, taken from the first thing you asked it to do. */
 export function titleFromMessage(text: string): string {
-  const line = text.trim().split("\n")[0]!.trim();
+  const line = saidWords(text).trim().split("\n")[0]!.trim();
   return line.length > 48 ? `${line.slice(0, 47)}…` : line || UNTITLED_TASK;
 }
 
@@ -1044,7 +1072,9 @@ export class Store {
     ]);
     for (const threadId of knownThreads) {
       const legacyFile = messagesFile(threadId);
-      if (existsSync(legacyFile)) mdb.readThread(threadId, legacyFile);
+      if (!existsSync(legacyFile)) continue;
+      mdb.readThread(threadId, legacyFile);
+      if (this.oldFileWaits(threadId)) console.warn(`store: ${legacyFile} does not read; its chat waits for it`);
     }
     for (const [botId, threadId] of crashedTaskThreads) {
       const target = this.crashRecoveryTarget(botId, threadId);
@@ -1114,7 +1144,7 @@ export class Store {
       return;
     }
     // a trash list that did not load may still name sessions a restore needs
-    if (this.trash.unreadable) return;
+    if (this.trash.unreadable || this.botsFile === "unreadable") return;
     const live = new Set<string>();
     for (const bot of [...this.bots, ...this.trash.entries.map((entry) => entry.record)]) {
       for (const cursors of [bot.resumeCursors, ...(bot.tasks ?? []).map((task) => task.resumeCursors)]) {
@@ -1316,6 +1346,7 @@ export class Store {
     }
     this.saveGroups();
     if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) this.repairRoomTaskPacketOwners(group);
+    if (patch.memberIds && group.hosted) keepLessonsOf(group.hosted.roomId, group.memberIds);
     this.emit({ type: "group", groupId: group.id });
     return group;
   }
@@ -1359,6 +1390,7 @@ export class Store {
     for (const threadId of new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])) {
       this.deleteThreadRecord(threadId);
     }
+    if (group.hosted) try { deleteGroupLessons(group.hosted.roomId); } catch {}
     this.emit({ type: "group.deleted", groupId: id, ...(group.hosted ? { hosted: true as const } : {}) });
     return true;
   }
@@ -1456,10 +1488,16 @@ export class Store {
     return this.patchMessage(threadId, messageId, { reactions: next.length ? next : undefined });
   }
 
+  /** The chat's file from before messages.db is still there and did not import: its rows are unread, not none. */
+  oldFileWaits(threadId: string): boolean {
+    return existsSync(messagesFile(threadId)) && mdb.lastMessageAt(threadId) === null;
+  }
+
   private thread(threadId: string): ThreadState {
     const cached = this.threads.get(threadId);
     if (cached) return cached;
     const { state, chars } = this.readState(threadId);
+    if (!state.messages.length && this.oldFileWaits(threadId)) return state;
     this.threads.set(threadId, state, chars);
     this.foundOnDisk.delete(threadId);
     return state;
@@ -1469,6 +1507,7 @@ export class Store {
   warm(threadId: string): void {
     if (this.threads.has(threadId)) return;
     const { state, chars } = this.readState(threadId);
+    if (!state.messages.length && this.oldFileWaits(threadId)) return;
     this.threads.offer(threadId, state, chars);
     if (this.threads.has(threadId)) this.foundOnDisk.delete(threadId);
   }
@@ -1630,6 +1669,18 @@ export class Store {
     return undefined;
   }
 
+  /** The active path's newest summary; a thread not loaded is walked back only when it has one, and only a short way: the summary can sit on another version. */
+  lastCompaction(threadId: string): Message | undefined {
+    if (this.threads.has(threadId)) return this.activePath(threadId).findLast((message) => message.kind === "compaction");
+    if (!mdb.hasCompaction(threadId)) return undefined;
+    let walked = 0;
+    for (const message of this.activePathBack(threadId)) {
+      if (message.kind === "compaction") return message;
+      if (++walked === 500) return mdb.lastStoredCompaction(threadId, this.foundOnDisk.get(threadId));
+    }
+    return undefined;
+  }
+
   /** activePath(threadId).slice(-count), walked back from disk when the thread is not loaded. */
   pathTail(threadId: string, count: number): Message[] {
     if (this.threads.has(threadId)) return this.activePath(threadId).slice(-count);
@@ -1672,6 +1723,7 @@ export class Store {
     // mail is matched by key against every row and a screen frame prunes older ones; both need the transcript
     const head = this.threads.has(threadId) || message.comm?.mailKey || message.kind === "screen" ? undefined : this.diskHead(threadId);
     if (head !== undefined) return this.appendRow(threadId, message, head);
+    this.importOldFile(threadId);
     const t = this.thread(threadId);
     if (message.comm?.mailKey) {
       const existing = t.messages.find((row) => row.comm?.mailKey === message.comm!.mailKey);
@@ -1680,7 +1732,7 @@ export class Store {
         return existing;
       }
     }
-    const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
+    const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...ownToolText(redactBotAuthored(message)) };
     const previousLeaf = t.activeLeafId;
     this.threads.push(threadId, full);
     t.activeLeafId = full.id;
@@ -1707,6 +1759,11 @@ export class Store {
     return full;
   }
 
+  /** A first row would hide an old file that does not read, so this throws while there is one. */
+  private importOldFile(threadId: string): void {
+    if (!this.threads.has(threadId)) mdb.headForAppend(threadId, messagesFile(threadId));
+  }
+
   /** appendMessage for a chat that is not loaded: writes the row and head by key and loads nothing, so a send never waits on a long chat's read. */
   private appendRow(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }, head: string | null): Message {
     const full: Message = { id: newId(), at: Date.now(), parentId: head, ...redactBotAuthored(message) };
@@ -1715,6 +1772,29 @@ export class Store {
     this.emit({ type: "message", threadId, message: full });
     if (full.role === "user" && full.kind === "text") this.dismissOnboardingCard(threadId);
     return full;
+  }
+
+  /** Rows that are saved together with `also`, or not at all: nothing is shown before that. */
+  appendTogether(threadId: string, messages: ReadonlyArray<Omit<Message, "at">>, also: () => void): void {
+    this.importOldFile(threadId);
+    let head = this.activeLeaf(threadId);
+    const rows = messages.map((message): Message => {
+      const full = { at: Date.now(), parentId: head, ...redactBotAuthored(message) };
+      head = full.id;
+      return full;
+    });
+    this.beforeWrite(threadId);
+    // a head after each row, as single appends write them: chat sync reads a row without its own as an edit
+    this.persistThread(threadId, rows.flatMap((value): SyncMutation[] => [{ kind: "row", value }, { kind: "head", value: value.id }]), () => mdb.withMessageTransaction(() => {
+      also();
+      for (const row of rows) mdb.appendMessage(threadId, row);
+    }));
+    if (this.threads.has(threadId)) {
+      const t = this.thread(threadId);
+      for (const row of rows) this.threads.push(threadId, row);
+      t.activeLeafId = head;
+    }
+    for (const message of rows) this.emit({ type: "message", threadId, message });
   }
 
   appendCompaction(threadId: string, compaction: ContextCompactionV1): Message {
@@ -1833,7 +1913,7 @@ export class Store {
     // Same scrub as appendMessage: a patch is a durable write too, and the
     // hydrate that GET /api/bots serves reads the patched record, not the
     // frame the UI already saw.
-    this.threads.put(threadId, idx, redactBotAuthored({ ...t.messages[idx]!, ...patch, card: patch.card ?? t.messages[idx]!.card }));
+    this.threads.put(threadId, idx, ownToolText(redactBotAuthored({ ...t.messages[idx]!, ...patch, card: patch.card ?? t.messages[idx]!.card })));
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "row", value: t.messages[idx] }], () => mdb.updateMessage(threadId, t.messages[idx]));
     if (t.messages[idx].comm?.mailKey && t.messages[idx].comm?.peer === "reply") this.indexMail(threadId, t.messages[idx]);
@@ -2459,6 +2539,7 @@ export class Store {
     const packet = this.taskPackets.get(threadId);
     if (!packet) return null;
     if (group.memberIds.includes(packet.botId) && this.bot(packet.botId)) return packet;
+    if (this.ownerUnread(packet)) return null;
     const botId = group.memberIds.find((memberId) => Boolean(this.bot(memberId)));
     if (!botId) {
       this.taskPackets.set(threadId, null);
@@ -2476,6 +2557,11 @@ export class Store {
     }
     this.emit({ type: "task.packet", threadId });
     return saved;
+  }
+
+  /** The bot list did not load, so the record's bot may only be missing until the next start. */
+  private ownerUnread(packet: TaskResumePacket): boolean {
+    return this.botsFile === "unreadable" && !this.bot(packet.botId);
   }
 
   private repairRoomTaskPacketOwners(group: GroupRecord): void {
@@ -2529,6 +2615,8 @@ export class Store {
   /** `staged` is a send's write: readers have the record at once, and settleTaskPacket pays its fsync after the dispatch. `seen` holds the asks of queued records this one replaced and the closed asks its update trimmed. */
   writeTaskPacket(packet: TaskResumePacket, opts: { staged?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket | null {
     if (!this.conversationForBot(packet.botId, packet.threadId)) return null;
+    const held = this.botsFile === "unreadable" ? this.taskPackets.get(packet.threadId) ?? this.readTaskRecord(packet.threadId) : null;
+    if (held && this.ownerUnread(held)) return null;
     const saved = this.savePacket(packet, opts, seen);
     this.emit({ type: "task.packet", threadId: packet.threadId });
     const receipt = structuredClone(saved);
@@ -2574,7 +2662,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"], claim?: (threadId: string) => void): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2582,13 +2670,15 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
-      ...(notesFrom ? { notesFrom } : {}),
+      ...(notesFrom ? { notesFrom } : activate ? {} : { detached: true as const }),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {
       bot.threadId = task.threadId;
       bot.resumeCursors = {}; // legacy mirror follows the active task
     }
+    // saving the title tells other PCs of the chat, unless its owner holds it by then
+    claim?.(task.threadId);
     this.persistTask(task);
     this.saveBots();
     this.emit({ type: "bot", botId });
@@ -2609,9 +2699,10 @@ export class Store {
     const bot = this.bot(botId);
     if (!bot) return null;
     const { threadId } = task;
+    if (messages.length) this.importOldFile(threadId);
     const newest = (list: Message[], floor: number) => list.reduce((max, m) => Math.max(max, m.at), floor);
     const current = bot.threadId;
-    const empty = this.messagesFor(current).length === 0;
+    const empty = this.messagesFor(current).length === 0 && !this.oldFileWaits(current);
     const followed = follow && !bot.busy && current !== threadId
       && (empty || newest(messages, -Infinity) > newest(this.messagesFor(current), this.activeTask(botId)?.createdAt ?? 0));
     const t = this.thread(threadId);
@@ -2720,7 +2811,7 @@ export class Store {
           question.message = message;
           continue;
         }
-        const event: StoreChange = stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true };
+        const event: StoreChange = stored ? { type: "message.patch", threadId, message, imported: true } : { type: "message", threadId, message, imported: true };
         if (message.card?.askUser) questions.set(message.id, event);
         events.push(event);
       } else if (change.kind === "head") {
@@ -2833,7 +2924,7 @@ export class Store {
     const task = this.taskByThread(botId, newest.threadId)!;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
-    if (!skip.has(current) && mdb.lastMessageAt(current) === null) {
+    if (!skip.has(current) && mdb.lastMessageAt(current) === null && !this.oldFileWaits(current)) {
       bot.tasks = bot.tasks.filter((candidate) => candidate.threadId !== current);
       this.deleteThreadRecord(current);
     }

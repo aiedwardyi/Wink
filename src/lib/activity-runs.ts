@@ -58,8 +58,8 @@ const ALWAYS_APPROVAL = /^auto-approved (.+?) \(always allowed\): ([\s\S]*)$/;
 const AUTO_APPROVAL = /^auto-approved ([^:]+): ([\s\S]*)$/;
 const REVIEW_APPROVAL = /^review approved ([^:]+): ([\s\S]*)$/;
 const BUSY_RETRY = /^Gemini is busy\. Retrying in (\d+) (sec|min)\.$/;
-// A bot's search of its owner's 1:1: shown with work steps, never folded into a work run.
-const OWNER_SEARCH = /^Searched your 1:1: ([\s\S]+)$/;
+// A bot's search of its owner's chats: shown with work steps, never folded into a work run. Older rows say "1:1".
+const OWNER_SEARCH = /^Searched your (?:chats|1:1): ([\s\S]+)$/;
 const RETRY_LINE = /^retrying \u2014 attempt \d+\/\d+ in \d+s \u2014 /;
 
 function toolFromAllowKey(key: string): string {
@@ -111,7 +111,7 @@ export interface LineNames {
 export const SERVER_LINES: ServerLine[] = [
   { re: /^Message to @(.+)$/, pick: (m) => ["chat.messageToBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message to @"] },
   { re: /^Message from @(.+)$/, pick: (m) => ["chat.messageFromBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message from @"] },
-  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your 1:1: "] },
+  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your chats: "] },
   { re: /^Reply from @(.+)$/, pick: (m) => ["chat.replyFromBot", { name: m[1] }], file: "peer-reply-publication.ts", needles: ["Reply from @"] },
   {
     re: /^Queued for @(.+?), sends when this reply ends(?:: ([\s\S]*))?$/,
@@ -184,6 +184,12 @@ export const SERVER_LINES: ServerLine[] = [
     pick: () => ["chat.keepGoingPaused", {}],
     file: "index.ts",
     needles: ["Agentic Mode paused: two tries made no progress"],
+  },
+  {
+    re: /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/,
+    pick: (m) => ["chat.keepGoingWaiting", { need: m[1] }],
+    file: "index.ts",
+    needles: ["Agentic Mode needs your help before it can keep going: "],
   },
   {
     re: BUSY_RETRY,

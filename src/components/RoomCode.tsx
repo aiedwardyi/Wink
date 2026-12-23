@@ -4,8 +4,8 @@ import { Check, Copy } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
 
-/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording. */
-export function RoomCode({ code, short, label, hint }: { code: string; short?: string; label?: string; hint?: string }) {
+/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording; `shared` names the bots anyone who joins can use. */
+export function RoomCode({ code, short, label, hint, shared = [] }: { code: string; short?: string; label?: string; hint?: string; shared?: readonly string[] }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -40,7 +40,7 @@ export function RoomCode({ code, short, label, hint }: { code: string; short?: s
           {copied ? t("teamRoom.copied") : t("teamRoom.copy")}
         </button>
       </div>
-      <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint")}</p>
+      <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint")}{shared.length > 0 && ` ${t(shared.length === 1 ? "teamRoom.codeSharedOne" : "teamRoom.codeShared", { names: shared.join(", ") })}`}</p>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { redactPreview } from "../tool-detail.ts";
 
-type ShellExit = { shell?: { command: string; key: string; exitCode: number } };
+type ShellExit = { shell?: { command: string; key: string; exitCode: number }; pr?: string };
 
 const CHECK_MAX = 60;
 const FIRST_WORDS = 4;
@@ -68,9 +68,15 @@ function shellRun(command: string): { command: string; key: string } | undefined
   return { command: short, key: createHash("sha256").update(redactPreview(line)).digest("hex").slice(0, 32) };
 }
 
-const exit = (command: string, exitCode: number): ShellExit => {
-  const run = shellRun(command);
-  return run ? { shell: { ...run, exitCode } } : {};
+const OPENS_PR = /\bgh(?:\.exe)?\s+pr\s+create\b/i;
+const PR_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
+
+const exit = (command: string, exitCode: number, output = ""): ShellExit => {
+  const run = shellRun(command), pr = exitCode === 0 && OPENS_PR.test(command) ? output.match(PR_LINK)?.at(-1) : undefined;
+  const seen: ShellExit = {};
+  if (run) seen.shell = { ...run, exitCode };
+  if (pr) seen.pr = pr;
+  return seen;
 };
 
 /** Claude's Bash: 0 unless the result is an error, whose first line the CLI writes as "Exit code N"; a background start or move, a timeout or a refusal has none. */
@@ -78,19 +84,19 @@ export function claudeShell(name: string, input: unknown, isError: boolean, outp
   if (name !== "Bash" || !input || typeof input !== "object" || BACKGROUND.test(output.slice(0, 400))) return {};
   const { command, run_in_background: background } = input as Record<string, unknown>;
   const code = isError ? EXIT.exec(output)?.[1] : "0";
-  return typeof command === "string" && command.trim() && background !== true && code !== undefined ? exit(command, Number(code)) : {};
+  return typeof command === "string" && command.trim() && background !== true && code !== undefined ? exit(command, Number(code), output) : {};
 }
 
-export function codexShell(item: { type: string; command?: string | null; exitCode?: number | null; status?: string }): ShellExit {
-  return item.type === "commandExecution" && item.command?.trim() && typeof item.exitCode === "number" && item.status !== "declined" ? exit(item.command, item.exitCode) : {};
+export function codexShell(item: { type: string; command?: string | null; exitCode?: number | null; status?: string; aggregatedOutput?: string | null }): ShellExit {
+  return item.type === "commandExecution" && item.command?.trim() && typeof item.exitCode === "number" && item.status !== "declined" ? exit(item.command, item.exitCode, item.aggregatedOutput ?? "") : {};
 }
 
 const grokBash = z.object({
   rawInput: z.object({ command: z.string() }),
-  rawOutput: z.object({ type: z.literal("Bash"), exit_code: z.number() }),
+  rawOutput: z.object({ type: z.literal("Bash"), exit_code: z.number(), output_for_prompt: z.string().optional().catch(undefined) }),
 });
 
 export function grokShell(call: { rawInput?: unknown; rawOutput?: unknown }): ShellExit {
   const parsed = grokBash.safeParse(call);
-  return parsed.success ? exit(parsed.data.rawInput.command, parsed.data.rawOutput.exit_code) : {};
+  return parsed.success ? exit(parsed.data.rawInput.command, parsed.data.rawOutput.exit_code, parsed.data.rawOutput.output_for_prompt) : {};
 }

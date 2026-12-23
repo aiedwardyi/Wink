@@ -7,14 +7,16 @@ import { join } from "node:path";
 import { groupPictureRoom } from "../../shared/group-picture.ts";
 import { attachmentExists, ATTACHMENTS_DIR } from "../attachments.ts";
 import { json, readBody } from "../http-helpers.ts";
+import { sendJson, serveSharedPage } from "../linked-files.ts";
 import { isRelayRequest } from "../phone-relay/via.ts";
 import type { Store } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
-import { committedRoomText, roomEntry } from "./db.ts";
+import { committedRoomText, roomEntry, type RoomFile } from "./db.ts";
 import { broadcastDoorDeleted, doorEntry } from "./door-streams.ts";
-import { deletedRoomFiles, deleteRoomFile, listRoomFiles, MAX_MESSAGE_FILES, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
+import { deletedRoomFiles, deleteRoomFile, listRoomFiles, MAX_MESSAGE_FILES, roomFile, roomFilePath, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
 import { moveRoomFiles, roomFilesFolder } from "./files-folder.ts";
 import { hostedSend } from "./send.ts";
+import { unlinkRoomFile } from "./shared-links.ts";
 
 export type FileAction = "upload" | "download" | "preview";
 
@@ -54,7 +56,7 @@ export async function fileRoute(match: RegExpExecArray, req: IncomingMessage, re
     return;
   }
   try {
-    const file = await saveRoomFile(req, roomId, { owner, name: url.searchParams.get("name"), uploadId: url.searchParams.get("uploadId"), still, media });
+    const file = await saveRoomFile(req, roomId, { owner, name: url.searchParams.get("name"), uploadId: url.searchParams.get("uploadId"), still, media, any: true });
     reply(res, 200, { file });
   } catch (error) {
     const status = (error as { status?: number }).status;
@@ -71,10 +73,12 @@ export const fileIdsOf = (value: unknown): string[] | null =>
 
 const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
 const HOST_ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/(send|files(?:\/[A-Za-z0-9_-]{24}(?:\/preview)?)?)$/;
+/** `.../files/:fileId/page`, then the same with the grant it redirects to and the page's place among those it brought. */
+const PAGE_ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/files\/([A-Za-z0-9_-]{24})\/page(?:\/[^/]+(?:\/.*)?)?$/;
 
 /** The host's side: upload, download, preview, and a send that carries files. False when the path isn't ours. */
 export async function hostFileRoute(
-  req: IncomingMessage, res: ServerResponse, method: string, url: URL, deps: { store: Pick<Store, "groups" | "messagesFor" | "patchMessage" | "patchGroup">; hostName?: () => string; botCaller: boolean },
+  req: IncomingMessage, res: ServerResponse, method: string, url: URL, deps: { store: Pick<Store, "groups" | "messagesFor" | "patchMessage" | "patchGroup">; hostName?: () => string; botCaller: boolean; holder?: string },
 ): Promise<boolean> {
   if (url.pathname === "/api/room-files-folder") {
     if (isRelayRequest(req)) reply(res, 403, { error: "forbidden" });
@@ -92,6 +96,13 @@ export async function hostFileRoute(
   if (state) {
     if (method !== "GET" || !deps.store.groups.some((group) => group.hosted?.roomId === state[1])) reply(res, 404, { error: "not found" });
     else reply(res, 200, roomFilesState(state[1]!));
+    return true;
+  }
+  const page = PAGE_ROUTE.exec(url.pathname);
+  if (page) {
+    const shared = method === "GET" && !deps.botCaller && deps.store.groups.some((candidate) => candidate.hosted?.roomId === page[1]) ? roomFile(page[1]!, page[2]!) : null;
+    if (!shared) sendJson(res, 404, { error: "not found" });
+    else await serveSharedPage(req, res, page[1]!, shared, roomFilePath(page[1]!, shared.id), deps.holder).catch(() => sendJson(res, 404, { error: "not found" }));
     return true;
   }
   const route = HOST_ROUTE.exec(url.pathname);
@@ -113,17 +124,20 @@ export async function hostFileRoute(
       else {
         await deleteRoomFile(roomId!, file[2]);
         if (group.picture === file[2]) deps.store.patchGroup(group.id, { picture: undefined });
+        const marked = (files: readonly RoomFile[]) => files.map((each) => each.id === file[2] ? { ...each, deleted: true } : each);
         for (const message of deps.store.messagesFor(group.threadId)) {
+          if (message.roomCopies?.some((each) => each.id === file[2])) deps.store.patchMessage(group.threadId, message.id, { roomCopies: marked(message.roomCopies) });
           const legacy = message.kind === "screen" && !message.roomFiles ? message.image : undefined;
           const files = message.roomFiles ?? (legacy && message.roomEntryId
             ? roomEntry(roomId!, message.roomEntryId)?.files : undefined);
           if (!files?.some((each) => each.id === file[2])) continue;
           if (legacy && attachmentExists(legacy)) rmSync(join(ATTACHMENTS_DIR, legacy), { force: true });
           deps.store.patchMessage(group.threadId, message.id, {
-            roomFiles: files.map((each) => each.id === file[2] ? { ...each, deleted: true } : each),
+            roomFiles: marked(files),
             ...(message.kind === "screen" ? { image: undefined, hasImage: false } : {}),
           });
         }
+        unlinkRoomFile(deps.store, group as HostedGroup, file[2]);
         broadcastDoorDeleted(roomId!, [file[2]], deletedRoomFiles(roomId!).count);
         reply(res, 200, { ok: true });
       }

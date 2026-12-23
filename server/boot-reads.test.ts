@@ -9,7 +9,7 @@ import { testHome } from "./testing/test-home.ts";
 
 import { DATA_DIR } from "./config.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
-import { closeMessageDb, messageDatabase, workerReportFilter } from "./message-db.ts";
+import { closeMessageDb, messageDatabase, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import { loadProfileSyncSettings, PROFILE_SYNC_CHANGES_DIR, PROFILE_SYNC_FORMAT, PROFILE_SYNC_VERSION, saveProfileSyncSettings, writeSyncOperation } from "./profile-sync.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
@@ -34,6 +34,7 @@ let botId = "";
 let threadId = "";
 let teacherThread = "";
 let servingAt = 0;
+let servedAt = 0;
 
 type Statement = { t: number; sql: string; params: string[]; rows?: number; at: string | null; via?: string[]; plan?: string[] };
 type FsRead = { t: number; fs: string; path: string; at: string | null; via: string[] };
@@ -81,7 +82,10 @@ function seed(): void {
   let parentId: string | null = null;
   const start = cutoverAt - 30 * 86_400_000;
   for (let index = 0; index < BIG; index++) {
-    const row: Partial<Message> & { id: string; at: number } = { id: `row-${index}`, at: start + index, parentId, role: index % 2 ? "bot" : "user", kind: "text", text: `row ${index} ${"x".repeat(200)}` };
+    // worker launches with no report or request, as in most long chats
+    const launch = index % 50 === 25;
+    const row: Partial<Message> & { id: string; at: number } = { id: `row-${index}`, at: start + index, parentId, role: index % 2 ? "bot" : "user", kind: launch ? "launch" : "text",
+      text: launch ? `Launched Job${index}\nSession: ${index.toString(16).padStart(8, "0")}-0000-4000-a000-000000000000` : `row ${index} ${"x".repeat(200)}` };
     insert.run(threadId, row.id, row.at, row.role!, row.kind!, row.text!, JSON.stringify(row));
     parentId = row.id;
   }
@@ -147,6 +151,10 @@ function keyed(row: Statement, plan: string[] | undefined): boolean {
   if (reads.length === 1 && plan.length === 1) {
     if (predicate === "thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1"
       && /^SEARCH messages USING (?:COVERING )?INDEX messages_wait \(thread_id=\?\)$/.test(reads[0]!)) return true;
+    if (predicate === `thread_id = ? AND ${workerReportFilter} LIMIT 1`
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\?\)$/.test(reads[0]!)) return true;
+    if (predicate === `thread_id = ? AND ${workerTurnEndFilter} LIMIT 1`
+      && /^SEARCH messages USING (?:COVERING )?INDEX messages_turn_end \(thread_id=\?\)$/.test(reads[0]!)) return true;
     if (predicate === `thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`
       && /^SEARCH messages USING (?:COVERING )?INDEX messages_worker_reports \(thread_id=\? AND rowid>\? AND rowid<\?\)$/.test(reads[0]!)) return true;
   }
@@ -255,6 +263,7 @@ beforeAll(async () => {
     // the client's own page size: an unpaginated /api/bots reads every chat whole by design
     if ((await harnessFetch(`${base}/api/bots?messages=200`).catch(() => null))?.status === 200) {
       servingAt = logged().find((row) => "serving" in row)!.t;
+      servedAt = Date.now();
       break;
     }
     if (child.exitCode !== null || Date.now() > end) throw new Error(`server start: ${stderr.slice(-4000)}`);
@@ -274,6 +283,11 @@ afterAll(async () => {
 describe("boot reads of messages.db", () => {
   it("before serving, the main thread reads messages only by key or newest page", () => {
     expect(scans(beforeServing())).toEqual([]);
+  });
+
+  it("answers the first chat list without walking worker history in chats with no report or request", () => {
+    const walks = statements().filter((row) => row.t >= servingAt && row.t <= servedAt && /\bworker_steps\b/.test(row.sql));
+    expect(walks.map((row) => `${row.sql.replace(/\s+/g, " ").trim()} (${[row.at, ...(row.via ?? [])].join(" < ")})`)).toEqual([]);
   });
 
   it("before serving, the main thread walks no chat's tail for pane wakes", () => {

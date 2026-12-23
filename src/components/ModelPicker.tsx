@@ -35,7 +35,7 @@ import { PickerStyleButton, PickerStyleStrip } from "./PickerStyleStrip";
 import "./ModelPicker.css";
 import { trackButton, switchVia, trackScreen } from "@/lib/usage-stats";
 import { switchHeld } from "../../server/pending-model.ts";
-import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
+import { SHORTCUTS, optionTypes, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
 const SCREENS = { dial: "model-dial", chart: "model-chart", quick: "model-quick", list: "model-picker" } as const;
@@ -317,7 +317,7 @@ export function ModelPickerControl({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== shortcutCode("model")) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== shortcutCode("model") || optionTypes(event)) return;
       // Only picker and trapping dialogs block Alt+M (prevents a second
       // picker over its own dialog, and keeps the Team Library's
       // capture-phase focus trap intact). Compatible dialogs such as
@@ -509,7 +509,7 @@ export function ModelPickerControl({
           // focus lingers in the fading dialog for a frame; let Alt+M through to reopen it
           if (presence.closing) return;
           event.stopPropagation();
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || optionTypes(event)) return;
           if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
             event.preventDefault();
             if (event.repeat) return;

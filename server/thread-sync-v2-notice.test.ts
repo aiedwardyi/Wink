@@ -90,6 +90,12 @@ async function chatWithOldClash(caller: Caller) {
       const write = () => send(HOME, base, { row: message("late", "next") });
       for (const step of order === "delete first" ? [remove, write] : [write, remove]) await step();
     },
+    /** Both other PCs delete the chat, and neither has seen the other do it. */
+    async deleteTwice() {
+      const base = seen();
+      await send(LAPTOP, base, { deletedAt: 1 });
+      await send(HOME, base, { deletedAt: 2 });
+    },
     settle: (id: string, parentId: string | null) => send(HOME, seen(), { row: message(id, parentId, "settled") }),
     notices: () => pc.store.messagesFor(threadId).filter((row) => row.tool?.name === `error: ${CONFLICT_NOTICE_V2}`).length,
     onPath: () => pc.store.activePath(threadId).map((row) => row.id),
@@ -135,6 +141,12 @@ describe.each<Caller>(["worker", "no worker", "boot"])("conflict notice in a cha
     await chat.during(() => chat.deleteAgainst(order));
     expect(chat.text("late")).toBe("late");
     expect(chat.notices()).toBe(2);
+  });
+
+  it("leaves a chat deleted that two other PCs deleted at once", async () => {
+    const chat = await chatWithOldClash(caller);
+    await chat.during(() => chat.deleteTwice());
+    expect([chat.onPath(), chat.notices()]).toEqual([[], 0]);
   });
 
   it("shows one notice for a row that really clashed, and does not repeat it", async () => {

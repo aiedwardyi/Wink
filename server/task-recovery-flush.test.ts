@@ -267,8 +267,8 @@ describe("normal-reopen shutdown stamps", () => {
     expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\], [^\n]*\);\n {2}store\.flushSaves\(\);/);
   });
 
-  it("waits for the done log before quitting", () => {
-    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
+  it("waits for the done log and the post looks before quitting", () => {
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => roomFixes\?\.looksSaved\(\)\)\.finally\(\(\) => endLinkCopies\(\(\) => store\.flushSaves\(\)\)\)\.finally\(\(\) => \{\n\s*closeMessageDb\(\);\n\s*process\.exit\(0\);/);
   });
 });
 

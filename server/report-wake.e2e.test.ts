@@ -29,7 +29,7 @@ type Turn = { name: string; env: Record<string, string>; command: string; args: 
 let home: string, dir: string, holds: string;
 let child: ChildProcess | undefined;
 let port = 0, output = "", calls = 0;
-let lead: Bot, mate: Bot;
+let lead: Bot, mate: Bot, side: Bot;
 const bridge = createServer((req, res) => {
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(req.url?.endsWith("/terminal") ? { panes: [], closedPanes: [] } : { ok: true, enabled: true, count: 0, unknown: 0, counts: {}, panes: {}, runs: [], generations: {} }));
@@ -96,7 +96,7 @@ const inApp = (request: InApp) => new Promise<string>((resolve, reject) => {
   child!.on("message", on);
   child!.send({ call, ...request });
 });
-/** A teammate with "Can make bots work" on, or the owner on another of their PCs. Says a line, and gives its id. */
+/** A teammate the bots work for, or the owner on another of their PCs. Says a line, and gives its id. */
 const teammate = (group: Group, name = "Petra", ownersPc = false) => {
   const id = "person-" + name.toLowerCase();
   const db = new DatabaseSync(join(dir, "rooms.db"), { timeout: 5_000 });
@@ -152,7 +152,7 @@ async function tool(turn: Turn, name: string, args: unknown): Promise<string> {
 }
 /** Uses both messaging tools from a held turn. */
 const messages = async (turn: Turn) => {
-  const verdict = (text: string) => (/bot turn budget is no longer available|Only the owner can ask you to message other bots/.test(text) ? "refused" : /error|limit|can't|cannot/i.test(text) ? text : "sent");
+  const verdict = (text: string) => (/bot turn budget is no longer available|Only the owner can ask you to message other bots/.test(text) ? "refused" : /error|limit|can't|cannot|does not belong/i.test(text) ? text : "sent");
   return {
     ask: verdict(await tool(turn, "ask_bot", { bot_id: mate.id, message: `ask from ${turn.name}` })),
     delegate: verdict(await tool(turn, "delegate_bot", { bot_id: mate.id, message: `job from ${turn.name}` })),
@@ -176,17 +176,17 @@ const launch = async (request: Record<string, unknown>, paneId: string = randomU
   return paneId;
 };
 /** This turn opens a helper, or gives an open one work. */
-const claim = (turn: Turn, opened?: string) => launch({ caller: turn.terminal.env.OMB_COMMS_TOKEN, ...(!opened && { opening: true }) }, opened);
+const claim = (turn: Turn, opened?: string, bot = lead) => launch({ botId: bot.id, caller: turn.terminal.env.OMB_COMMS_TOKEN, ...(!opened && { opening: true }) }, opened);
 const recover = (recoveredFrom: string) => launch({ recoveredFrom, opening: true });
-const report = async (pane: string, text: string) => {
+const report = async (pane: string, text: string, bot = lead) => {
   const res = await fetch(`http://127.0.0.1:${port}/api/mailbox`, { method: "POST", body: JSON.stringify({ kind: "report", text }), headers: {
-    "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": lead.id, "x-orbit-teacher": lead.id,
-    authorization: "Bearer " + mailboxGrant(mailboxSecretFor(join(home, "user-data")), pane, lead.id, lead.id),
+    "content-type": "application/json", "x-orbit-pane": pane, "x-orbit-bot": bot.id, "x-orbit-teacher": bot.id,
+    authorization: "Bearer " + mailboxGrant(mailboxSecretFor(join(home, "user-data")), pane, bot.id, bot.id),
   } });
   expect(res.status).toBe(200);
 };
-const woken = async (pane: string, name: string) => {
-  await report(pane, `DONE ${name} hold:${name}`);
+const woken = async (pane: string, name: string, bot = lead) => {
+  await report(pane, `DONE ${name} hold:${name}`, bot);
   return held(name);
 };
 
@@ -204,6 +204,7 @@ beforeAll(async () => {
   await boot();
   lead = await newBot("Lead");
   mate = await newBot("Mate");
+  side = await newBot("Side");
 }, 90_000);
 
 afterAll(async () => {
@@ -363,10 +364,10 @@ const reachesNobody = async (turn: Turn) => {
   expect(started(turn.name), turn.name).toEqual([0, 0]);
 };
 /** A helper opened on the owner's typed line. */
-const ownHelper = async (group: Group, name: string) => {
-  await hostSays(group, `@Lead open a helper hold:${name}`);
+const ownHelper = async (group: Group, name: string, bot = lead) => {
+  await hostSays(group, `@${bot === side ? "Side" : "Lead"} open a helper hold:${name}`);
   const turn = await held(name);
-  const pane = await claim(turn);
+  const pane = await claim(turn, undefined, bot);
   await end(turn);
   return pane;
 };
@@ -479,12 +480,11 @@ it.each([["the owner's other PC", true], ["a teammate's PC", false]])("gives no 
   await reachesNobody(await woken(earlier, tag + "-earlier"));
 }, 180_000);
 
-it("gives the owner's helper no request once a guest of a joined group had it work through another bot", async () => {
-  const group = await newGroup("bridge");
-  const pane = await ownHelper(group, "bridge-host");
+/** A guest of a group this PC joined has a bot here ask `bot`, whose turn uses the helper. */
+const guestUses = async (tag: string, bot: Bot, line: string, pane: string) => {
   const clerk = await newBot("River");
   await api("joined/rooms");
-  const roomId = "joined-room", team = "tb-AAAAAAAAAAAAAAA3", me = { id: "p1", name: "Sam" }, guest = { id: "p2", name: "Robin" };
+  const roomId = tag + "-room", team = "tb-" + tag.padEnd(16, "A").slice(0, 15).replace(/[^A-Za-z]/g, "A") + "3", me = { id: "p1", name: "Sam" }, guest = { id: "p2", name: "Robin" };
   const door = async (name: string, command: { op: "seed"; roomId: string; bots: { id: string; botId: string }[]; state: JoinedState } | { op: "line"; roomId: string; entry: Omit<JoinedEntry, "seq" | "at"> }) => {
     const file = join(home, "door", name), log = join(home, "door", "out.ndjson");
     writeFileSync(file, JSON.stringify(command));
@@ -494,17 +494,23 @@ it("gives the owner's helper no request once a guest of a joined group had it wo
       expect(ack).toEqual({ ack: name });
     });
   };
-  await door("seed.json", { op: "seed", roomId, bots: [{ id: team, botId: clerk.id }], state: { version: 1, roomName: "Joined", instructions: "", host: "Host", me, people: [me, guest],
+  await door(tag + "-seed.json", { op: "seed", roomId, bots: [{ id: team, botId: clerk.id }], state: { version: 1, roomName: "Joined", instructions: "", host: "Host", me, people: [me, guest],
     bots: [{ id: "b1", name: "HostBot", color: "blue" }], teamBots: [{ id: team, name: "Clerk", color: "teal", owner: me.id }] } });
-  await inApp({ group: group.id, joinedWorks: roomId, person: guest.id });
-  await door("line.json", { op: "line", roomId, entry: { id: "asked", author: { ...guest, kind: "person" }, text: "@Clerk ask Lead hold:bridge-guest" } });
-  const asked = await held("bridge-guest");
-  const answer = tool(asked, "ask_bot", { bot_id: lead.id, message: "give your helper work hold:bridge-lead" });
-  const peer = await held("bridge-lead");
-  await claim(peer, pane);
+  await inApp({ group: line, joinedWorks: roomId, person: guest.id });
+  await door(tag + "-line.json", { op: "line", roomId, entry: { id: tag + "-asked", author: { ...guest, kind: "person" }, text: `@Clerk ask them hold:${tag}-guest` } });
+  const asked = await held(tag + "-guest");
+  const answer = tool(asked, "ask_bot", { bot_id: bot.id, message: `give your helper work hold:${tag}-peer` });
+  const peer = await held(tag + "-peer");
+  await claim(peer, pane, bot);
   letGo(peer);
-  expect(await answer).toContain("Lead replied");
+  expect(await answer).toContain("replied");
   await end(asked);
+};
+
+it("gives the owner's helper no request once a guest of a joined group had it work through another bot", async () => {
+  const group = await newGroup("bridge");
+  const pane = await ownHelper(group, "bridge-host");
+  await guestUses("bridge", lead, group.id, pane);
   await reachesNobody(await woken(pane, "bridge-report"));
 }, 180_000);
 
@@ -570,4 +576,116 @@ it("gives a report of the owner's helper no request while a shared helper's repo
   const alone = await woken(own, "mixed-alone");
   expect(await messages(alone)).toEqual(SENT);
   await end(alone);
+}, 180_000);
+
+const asks = async (turn: Turn, expected: typeof SENT) => expect(await messages(turn), turn.name).toEqual(expected);
+const works = (group: Group, bots: Bot[]) => until(async () => {
+  const now = (await api("bots?messages=0")).groups.find((each: any) => each.id === group.id);
+  expect([...new Set([now.busyBotId, ...now.replying.map((run: any) => run.id)].filter(Boolean))].sort()).toEqual(bots.map((bot) => bot.id).sort());
+});
+
+it("keeps each bot's own request while the owner's bot works and a teammate's line starts another beside it", async () => {
+  const group = await newGroup("beside", true, [lead, side, mate]);
+  const petra = teammate(group);
+  await hostSays(group, "@Lead open a helper hold:beside-lead");
+  const mine = await held("beside-lead");
+  await petra("@Side open a helper hold:beside-side");
+  const theirs = await held("beside-side");
+  const own = await claim(mine), other = await claim(theirs, undefined, side);
+  await asks(theirs, REFUSED);
+  await asks(mine, SENT);
+  letGo(theirs);
+  await end(mine);
+
+  // both helpers report in the same second
+  await Promise.all([report(own, "DONE own hold:beside-own"), report(other, "DONE other hold:beside-other", side)]);
+  const [first, second] = await Promise.all([held("beside-own"), held("beside-other")]);
+  await Promise.all([asks(first, SENT), asks(second, REFUSED)]);
+  const ownChild = await claim(first), otherChild = await claim(second, undefined, side);
+
+  // the teammate's ends first, and its helper reports while the owner's works on
+  letGo(second);
+  await works(group, [lead]);
+  const later = await woken(otherChild, "beside-other-later", side);
+  await asks(later, REFUSED);
+  await asks(first, SENT);
+  // then the owner's ends first
+  letGo(first);
+  await works(group, [side]);
+  const last = await woken(ownChild, "beside-own-later");
+  await asks(last, SENT);
+  await asks(later, REFUSED);
+  letGo(later);
+  await end(last);
+  expect(await notices(group)).toBe(0);
+  for (const name of ["beside-side", "beside-other", "beside-other-later"]) expect(started(name), name).toEqual([0, 0]);
+}, 180_000);
+
+it("gives a line the owner adds to a working bot to that bot alone, never to a teammate's turn in the main chat", async () => {
+  const group = await newGroup("joins", true, [lead, side, mate]);
+  await teammate(group)("@Lead count the files hold:joins-lead");
+  const theirs = await held("joins-lead");
+  await hostSays(group, "@Side draw it hold:joins-side");
+  const mine = await held("joins-side");
+  await hostSays(group, "@Side make it blue");
+  await until(() => expect(prompts().filter((text) => text.includes("make it blue")).length).toBe(1));
+  const pane = await claim(theirs);
+  await asks(theirs, REFUSED);
+  await asks(mine, SENT);
+  letGo(mine);
+  await end(theirs);
+  await reachesNobody(await woken(pane, "joins-report"));
+}, 180_000);
+
+it.each(["their bot", "a webhook", "an alarm a teammate set", "a helper two people used", "a guest of another group"])("gives a turn that %s starts beside the owner's bot none of the owner's request, nor its helper, and leaves the owner's whole", async (who) => {
+  const tag = "next-" + who.replace(/\W/g, "").slice(-6);
+  const group = await newGroup(tag, true, [lead, side, mate]);
+  const petra = teammate(group);
+  const name = tag + "-side";
+  // the owner's own routine: it may message the bots itself, its helper may not
+  const itself = who === "a webhook";
+  let start = async () => {};
+  if (who === "their bot") {
+    const robin = teammate(group, "Robin");
+    const bot = await nova(group, "Petra");
+    start = async () => { await bot(`@Side check the notes hold:${name}`, await robin("@Nova have Side check the notes")); };
+  } else if (who === "a webhook") {
+    await rebootWith((routines) => routines.push({ ...routine(group, name, Date.now() + 1_800_000, { webhook: true }), botId: side.id }));
+    start = () => api(`routines/${name}/run`, "POST", {});
+  } else if (who === "an alarm a teammate set") {
+    await petra(`@Side check back later hold:${tag}-typed`);
+    const typed = await held(tag + "-typed");
+    expect(await tool(typed, "wake_me", { at: new Date(Date.now() + 1_800_000).toISOString(), note: "check hold:" + name })).not.toMatch(/error/i);
+    await end(typed);
+    const alarm = JSON.parse(readFileSync(join(dir, "routines.json"), "utf8")).routines.find((each: any) => each.sourceThreadId === group.threadId);
+    expect(alarm.guest).toBe(true);
+    start = () => api(`routines/${alarm.id}/run`, "POST", {});
+  } else {
+    const pane = await ownHelper(group, tag + "-host", side);
+    if (who === "a guest of another group") await guestUses(tag, side, group.id, pane);
+    else {
+      await petra(`@Side give the helper work hold:${tag}-petra`);
+      const used = await held(tag + "-petra");
+      await claim(used, pane, side);
+      await end(used);
+    }
+    start = () => report(pane, "DONE again hold:" + name, side);
+  }
+  await hostSays(group, `@Lead open a helper hold:${tag}-lead`);
+  const mine = await held(tag + "-lead");
+  await start();
+  const theirs = await held(name);
+  await works(group, [lead, side]);
+  const own = await claim(mine), other = await claim(theirs, undefined, side);
+  await asks(theirs, itself ? SENT : REFUSED);
+  await asks(mine, SENT);
+  letGo(theirs);
+  await works(group, [lead]);
+  const child = await woken(other, tag + "-child", side);
+  await asks(child, REFUSED);
+  letGo(child);
+  await end(mine);
+  await asks(await woken(own, tag + "-own"), SENT);
+  expect(started(name), name).toEqual(itself ? [1, 1] : [0, 0]);
+  expect(started(tag + "-child")).toEqual([0, 0]);
 }, 180_000);

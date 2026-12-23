@@ -52,7 +52,7 @@ function PairingRow({ owner, onPaired, mobilePc, onPc, on, signIn }: {
   );
 }
 
-export function mobileDevices(phone: boolean) {
+function mobileDevices(phone: boolean) {
   return phone && !window.ogb && !onThisPc();
 }
 

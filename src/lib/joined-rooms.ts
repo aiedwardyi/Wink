@@ -18,7 +18,7 @@ const watchDetail = (watcher: () => void) => {
 /** Rows in one page of a room. */
 export const PAGE = 200;
 
-type Listener = (roomId: string | null) => void;
+type Listener = (roomId: string | null) => void | Promise<void>;
 
 const listeners = new Set<Listener>();
 let listMounts = 0;
@@ -31,8 +31,11 @@ function follow(listener: Listener): () => void {
 /** The store's live stream feeds this, so a page holds one stream: a room id names the room that changed, null reloads them all. */
 export function noteJoinedFrame(roomId: string | null) {
   if (listMounts) void loadRooms();
-  for (const each of [...listeners]) each(roomId);
+  for (const each of [...listeners]) void each(roomId);
 }
+
+/** Resolves once every open view of the room has read it again. */
+export const readJoinedRoom = (roomId: string | null) => Promise.all([...listeners].map((each) => each(roomId)));
 
 const NONE: JoinedView[] = [];
 let rooms: JoinedView[] = NONE;
@@ -163,7 +166,7 @@ export function useJoinedRoom(roomId: string, limit = PAGE, beforeOlder?: RefObj
     };
     void load();
     const stop = follow((changed) => {
-      if (changed === null || changed === roomId) void load();
+      if (changed === null || changed === roomId) return load();
     });
     return () => {
       stop();

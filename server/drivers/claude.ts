@@ -24,7 +24,7 @@ import { z } from "zod";
 
 import { currentPinnedModel } from "../../shared/replaced-models.ts";
 import { ATTACHMENTS_DIR, sniffImageMime } from "../attachments.ts";
-import { BACKGROUND_DENY_NOTE, guardInput } from "../auto-approve.ts";
+import { BACKGROUND_DENY_NOTE, guardInput, wholeAsk } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { augmentedPath } from "../env-path.ts";
 import { isAllowedOrigin } from "../http-helpers.ts";
@@ -257,7 +257,7 @@ async function resolveLocalModel(
   return catalog?.options.some(({ id }) => decodeInjectId(id)?.model === model) ? null : undefined;
 }
 
-function claudeConfigDir(env: Record<string, string | undefined>): string {
+export function claudeConfigDir(env: Record<string, string | undefined>): string {
   if (env.CLAUDE_CONFIG_DIR) return env.CLAUDE_CONFIG_DIR;
   return join(env.HOME || env.USERPROFILE || homedir(), ".claude");
 }
@@ -456,8 +456,8 @@ function systemEndedReply(kind: Ask["kind"]): { behavior: AskBehavior; message: 
 /** The ask's full arguments; askSummary is this, cut for the card. */
 function askArgs(ask: Ask): string {
   const input = ask.input ?? {};
-  if (typeof input.question === "string") return input.question;
   if (typeof input.command === "string") return input.command;
+  if (typeof input.question === "string") return input.question;
   if (typeof input.url === "string") return input.url;
   const text = JSON.stringify(input);
   return text === "{}" ? (ask.tool ?? "tool") : text;
@@ -1436,21 +1436,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // history and defeats the bound.
       // A matching cursor still reuses (Stop / Continuity on uncompacted
       // threads) or --resumes after a contract change.
+      // Callbacks below take a block's own `held`: one that used `live` would keep each replaced process in memory for as long as its successor.
       const live = sessions.get(threadId);
       const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
         (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId) &&
         (live.revision === warmPool.revision(DRIVER_KIND) || hasLiveBackgroundWork(live));
       let switched = false;
       if (idle && live.argsKey !== argsKey && !injected.injected) {
+        const held = live;
         let stopped = false;
         // the switch's wait is this turn's: Stop ends it unsent, and a second send sees it running
         active.set(threadId, {
           stop: () => {
             stopped = true;
             active.delete(threadId);
-            killCliTree(live.child);
+            killCliTree(held.child);
             beginClose(threadId, "interrupted");
-            for (const done of live.replies.values()) done(false);
+            for (const done of held.replies.values()) done(false);
             if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
             turnTimer.mark("turnDone");
             turnTimer.finish();
@@ -1459,7 +1461,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           turnId,
           broker: live.broker,
         });
-        switched = await switchIdle(live, argsKey, (request) => writeControl(live, threadId, request), EFFORT_REPLY_MS);
+        switched = await switchIdle(live, argsKey, (request) => writeControl(held, threadId, request), EFFORT_REPLY_MS);
         if (stopped) return { turnId };
         active.delete(threadId);
       }
@@ -1472,6 +1474,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (typeof reserved === "string") return { turnId };
         lease = reserved;
       } else if (idle && (live.argsKey === argsKey || switched)) {
+        const held = live;
         if (live.idleTimer) clearTimeout(live.idleTimer);
         unprepare(live, "adopted");
         const deferred = live.systemDeferred !== undefined;
@@ -1503,9 +1506,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           stop: () => {
             retry.cancelled = true;
             retryAbort.abort();
-            killCliTree(live.child);
+            killCliTree(held.child);
             beginClose(threadId, "interrupted");
-            live.settleTurn?.(false, "interrupted");
+            held.settleTurn?.(false, "interrupted");
           },
           turnId,
           broker: live.broker,
@@ -1587,6 +1590,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               requestType: ask.kind,
               tool: ask.tool,
               summary: askSummary(ask),
+              ...(ask.kind === "permission" ? wholeAsk(askArgs(ask)) : {}),
               inputDigest: inputDigest(ask.input ?? askArgs(ask)),
               approvalScope,
               ...guardInput(ask.input),

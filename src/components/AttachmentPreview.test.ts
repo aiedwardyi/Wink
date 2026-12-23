@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
-import { AttachmentPreviewDialog, ShownImage } from "./AttachmentPreview";
+import { AttachedImageGallery, AttachmentPreviewDialog, ShownImage } from "./AttachmentPreview";
 
 // SAFETY: happy-dom has no act flag; the test sets the one React reads.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -136,6 +136,28 @@ describe("ShownImage", () => {
       host.remove();
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ["wide", 1600, 500, "260px"],
+    ["tall", 500, 1600, "70.75px"],
+    ["tiny", 24, 18, "26px"],
+  ])("holds a sent %s picture's place once its size is known, and leaves an unknown one alone", async (name, w, h, width) => {
+    const draw = async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      await act(async () => root.render(createElement(AttachedImageGallery, { paths: [`/a/b/sent-${name}.png`] })));
+      return { img: host.querySelector("img")!, button: host.querySelector("button")!, end: () => act(async () => root.unmount()) };
+    };
+    const first = await draw();
+    expect([first.button.style.width, first.img.style.aspectRatio]).toEqual(["", ""]);
+    Object.defineProperties(first.img, { naturalWidth: { value: w }, naturalHeight: { value: h } });
+    await act(async () => first.img.dispatchEvent(new Event("load")));
+    await first.end();
+    const again = await draw();
+    expect([again.button.style.width, again.img.style.aspectRatio]).toEqual([width, `auto ${w} / ${h}`]);
+    await again.end();
   });
 
   it("caps the picture like a markdown image without stretching it", async () => {

@@ -55,7 +55,7 @@ import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { showChatHeaderFind } from "@/lib/friends-chrome";
 import { stateForBot } from "@/lib/mascot";
 import { transcriptIdleAfterOnboarding } from "@/lib/conversation-preview";
-import { chatSendOrder, composerIsBusy, queuedSendIds, splitQueuedSends, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
+import { chatSendOrder, composerIsBusy, queuedSendIds, splitQueuedSends, turnPresenceWaiting, waitingAccepted, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
 import { paneLeadsToMedia, picturedReplies } from "@/lib/show-pane";
 import { liveActivityLabel } from "@/lib/live-activity";
 import { warmMedia } from "@/lib/media-index";
@@ -98,6 +98,7 @@ import { CallCard } from "./CallCard";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { PromptBanner } from "./PromptBanner";
 import { CHAT_IMAGE } from "@/lib/chat-image";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { trackButton } from "@/lib/usage-stats";
@@ -297,7 +298,7 @@ export function ErrorRow({
     <ChatGuide notice={!setupInstance && shown?.card === "notice"} text={setupInstance ? (shown?.card === "setup" || shown?.card === "engine" ? shown.text : localizeServerLine(message, t)) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
       {!setupInstance && <ErrorDetails raw={shown?.raw} />}
       {!setupInstance && shown?.link && (
-        <a href={shown.link} target="_blank" rel="noreferrer" className="mt-1.5 flex w-fit items-center gap-1.5 rounded-full border border-warning/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-warning/15">
+        <a href={shown.link} target="_blank" rel="noreferrer" className={cn(CARD_BUTTON, "mt-1.5 flex w-fit items-center gap-1.5 border border-warning/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-warning/15")}>
           {t("chatNotice.billingOpen")}
         </a>
       )}
@@ -1136,10 +1137,14 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const canSendNow = canSteer || engine?.capabilities?.interruptOnSend === true;
-  const { messages, streamBefore } = useMemo(
+  const { messages, streamBefore: replyBefore } = useMemo(
     () => chatSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer), turn.replyTurnId),
     [canonicalMessages, accepted, pending, canSteer, turn.replyTurnId],
   );
+  const turnHere = hydrationTurnThread(bot, state.groups) === bot.threadId;
+  // Another PC's answer waits on screen while a turn runs here: it keeps its place, and what landed since draws below it.
+  const heldAt = turnHere ? turn.peerAt : undefined;
+  const streamBefore = useMemo(() => ((heldAt === undefined ? undefined : messages.find((row) => row.at > heldAt)) ?? replyBefore), [heldAt, replyBefore, messages]);
 
   // Windowed transcript: only a tail of the thread mounts (screenshots make
   // full threads DOM-heavy). The boundary is anchored per bot+task; a
@@ -1291,7 +1296,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     [canSteer, windowedMessages, accepted, pending],
   );
   // busy-gated so an entry stranded by a server restart shows nothing
-  const sendsNext = composerIsBusy(Boolean(bot.busy), accepted);
+  const sendsNext = composerIsBusy(Boolean(bot.busy), accepted) || waitingAccepted(accepted).length > 0;
 
   const lastBotTextId = useMemo(
     () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
@@ -1427,8 +1432,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     busyRetryLabel(lastMessage),
     noReply?.label,
   );
-  const waiting = modelSwitch.active || !turn.ended && turnPresenceWaiting({
-    busy: hydrationTurnThread(bot, state.groups) === bot.threadId,
+  const waiting = modelSwitch.active || (!turn.ended || turn.peerAt !== undefined) && turnPresenceWaiting({
+    busy: turnHere,
     turnActive: turnSignal !== undefined,
     activity: bot.activity,
     lastMessage,
@@ -1444,7 +1449,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     placeholder: true,
   } : null, [waiting, turn.ended, turn.replying, bot.threadId, lastMessage?.id, lastMessage?.at]);
   const liveTail = laterCount === 0 && !jump.messages;
-  const listedStreaming = liveTail ? streamingMessage : null;
+  // a held answer that belongs above the mounted rows shows once those are loaded
+  const aboveWindow = heldAt !== undefined && startIndex > 0 && streamBefore !== undefined && messages.indexOf(streamBefore) <= startIndex;
+  const listedStreaming = liveTail && !aboveWindow ? streamingMessage : null;
 
   // Docks under reply text while it streams, and fades there at turn end.
   // A live dock after the buffer clears would sit on that reply's time.
@@ -1453,7 +1460,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     if (messageVisible(listed[i], { showToolCalls, showActivities, transcript: messages })) tail = listed[i];
   }
   const tailSlot = tail?.role === "bot" && tail.kind === "text" && !isVoiceLine(tail) ? replySlot(bot.threadId, tail, shown) : null;
-  const docked = useReplyDock(listedStreaming && waiting ? tailSlot : null, tailSlot, waiting);
+  const docked = useReplyDock(listedStreaming && waiting && turn.peerAt === undefined ? tailSlot : null, tailSlot, waiting);
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
@@ -1916,7 +1923,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
                     }
                   }
                 }}
-                className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/10"
+                className={cn(CARD_BUTTON, "shrink-0 px-2 py-1 text-[12px] font-medium text-accent hover:bg-accent/10")}
               >
                 {t("chat.backToChat")}
               </button>
@@ -1943,7 +1950,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
       {arcadeBanner && (
-        <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />
+        <PromptBanner key={transcriptKey} transcriptKey={`chat:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} working={waiting && !hidden} />
       )}
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
@@ -2017,7 +2024,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             <div ref={olderRow} className="flex justify-center pt-2">
               <button
                 onClick={showEarlier}
-                className="rounded-full border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
+                className={cn(CARD_BUTTON, "border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink")}
               >
                 {t("room.showOlder")}
               </button>
@@ -2059,7 +2066,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             <div className="flex justify-center">
               <button
                 onClick={showLater}
-                className="rounded-full border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
+                className={cn(CARD_BUTTON, "border border-hairline/40 bg-panel px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink")}
               >
                 {t("room.retryLater")}
               </button>

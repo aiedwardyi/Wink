@@ -136,6 +136,36 @@ describe("approvalKey", () => {
     expect(approvalKey("mcp", 'allow tool call on server "fs"')).toBeNull();
   });
 
+  const asked = (command: string, tool = "Bash") => autoVerdict({ alwaysAllow: ["Bash:git", "Bash:npm", "PowerShell:git", "PowerShell:npm"] }, tool, command).source;
+
+  it.each([
+    "git -c alias.z=!made-up z", "git -C repo -c core.pager=made-up log", "git --no-pager -c a.b=c log", "git --config-env=a.b=C log", "git --exec-path=/made/up status",
+    "git clone --upload-pack=made-up a b", "git fetch --upload-pack made-up origin", "git fetch --upload-pa=made-up origin", "git push --receive-pack=made-up origin",
+    "git config core.pager made-up", "git -C repo config --global a.b c", "git submodule foreach made-up", "git submodule --quiet foreach --recursive made-up",
+    "git bisect run made-up", "git rebase --exec made-up main", "git rebase --exec=made-up main", "git rebase -x made-up main", "git rebase -ix made-up main", "git clone -c a.b=c d e",
+    "npm exec made-up", "npm exec -- made-up", "npm x made-up", "npm exe made-up", "npm --yes exec made-up", "npm --prefix app exec made-up", "npx made-up", "npm.cmd exec made-up",
+  ])("asks again for %s, whatever git or npm grant was given", (command) => {
+    expect(asked(command)).toBe("no-grant");
+  });
+
+  it.each([
+    'git "-c" a.b=c log', "git '-c' a.b=c log", String.raw`git \-c a.b=c log`, 'git con"fig" a.b c', "git {-c,a.b=c} log", "git $'config' a.b c", 'git -C "a\\" -c a.b=c log "b"',
+    "git fetch --upload{-pack=made-up,} origin", "git bisect {run,made-up}", 'npm "exec" made-up', "npm {exec,made-up}",
+  ])("asks again when the shell spells it another way: %s", (command) => {
+    expect(asked(command)).toBe("no-grant");
+    expect(approvalKey("Bash", command)).toBeNull();
+  });
+
+  it.each([
+    "git status", "git log --oneline -5", 'git commit -m "add config and exec -c notes"', "git switch -c feat/config", "git commit -c HEAD", "git diff -c", "git -C ../repo status",
+    'git -C "C:/Program Files (x86)/repo" log', "git add src/{a,b}.ts", "git checkout stash@{0} -- a.ts", "git fetch origin", "git push -u origin main", "git rebase -i main", "git rebase --continue",
+    "git rebase -Xtheirs main", "git submodule update --init --recursive", "git bisect good", "git bisect start", "git clone --depth 1 a b", "git log --format='%h %an'", "git add config", "git --no-pager log",
+    "npm test", "npm run build", "npm run exec", "npm run x", "npm install exec", "npm ci", "npm --prefix app run build", "npm -v",
+  ])("keeps covering %s with the grant given before", (command) => {
+    expect(asked(command)).toBe("always-allow");
+    expect(asked(command, "PowerShell")).toBe("always-allow");
+  });
+
   it("offers no grant for a chained or cut-off command, which can run a second program", () => {
     expect(approvalKey("Bash", "git status && node -e 1")).toBeNull();
     expect(approvalKey("Bash", "git log | sh")).toBeNull();

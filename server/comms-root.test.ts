@@ -137,6 +137,31 @@ it("adopts the newest folded human root and preserves earlier snapshots", () => 
   expect(latest).not.toBe(original);
 });
 
+it("keeps each group bot's own last request while two work at once", () => {
+  const chat = "group-chat";
+  const again = { kind: "inherit-thread" } as const;
+  const own = rootForStart(chat, { kind: "human", messageKey: "owner" });
+  expect(rootForStart(chat, { kind: "inherit", rootId: own }, "main")).toBe(own);
+  // a teammate's line starts another bot beside it: no request, and none taken away
+  expect(rootForStart(chat, { kind: "inherit", rootId: null }, "beside")).toBeNull();
+  expect(rootForStart(chat, again, "beside")).toBeNull();
+  expect(rootForStart(chat, again, "main")).toBe(own);
+  // a report past the hourly limit falls back to the same bot's
+  for (let fire = 0; fire < 6; fire++) rootForStart(chat, { kind: "scheduled", fireKey: `report-${fire}` }, "third");
+  expect(rootForStart(chat, { kind: "scheduled", fireKey: "one-more" }, "beside")).toBeNull();
+  // the owner's line that joins the bot beside goes to that turn alone
+  turnRegistry.prepare({ botId: "main", threadId: chat, owner: "room", depth: 0, rootId: null });
+  turnRegistry.prepare({ botId: "beside", threadId: chat, owner: "room", depth: 0, rootId: null }, "slot");
+  turnRegistry.started("main-turn", chat);
+  turnRegistry.started("beside-turn", "slot");
+  const joined = adoptHumanRoot(chat, "joined", { botId: "beside", slot: "slot" });
+  expect(callerSnapshot("beside", chat)?.rootId).toBe(joined);
+  expect(callerSnapshot("main", chat)?.rootId).toBeNull();
+  expect(rootThreadOf(joined)).toBe(chat);
+  turnRegistry.settle("main-turn");
+  turnRegistry.settle("beside-turn");
+});
+
 it("adopts a human fold before the provider announces its turn", () => {
   const rootId = rootForStart(from.threadId, { kind: "human", messageKey: "first" });
   turnRegistry.prepare({ botId: from.id, threadId: from.threadId, owner: "user", depth: 0, rootId });

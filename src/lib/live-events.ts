@@ -60,7 +60,8 @@ export interface LiveEventsHandlers {
    * after this succeeds; false/rejection closes the stream and retries from
    * the last known-good boundary. */
   onSnapshotRequired: (cursor?: string) => Promise<boolean>;
-  onOpen?: () => void;
+  /** `lost`: the link was really down since it last opened, also when `onError` kept quiet about it. */
+  onOpen?: (lost: boolean) => void;
   onError?: () => void;
   /** The server's clock off each hello and ping; undefined from a server that sends none. */
   onServerTime?: (now?: number) => void;
@@ -200,7 +201,7 @@ export function openLiveEvents(
   if (!platform) {
     handlers.onError?.();
     const stop = () => {};
-    return Object.assign(stop, { reconnect: stop });
+    return Object.assign(stop, { reconnect: stop, lost: stop });
   }
 
   const staleMs = handlers.staleMs ?? LIVE_EVENTS_STALE_MS;
@@ -212,6 +213,7 @@ export function openLiveEvents(
   let stopped = false;
   let source: LiveEventSourceLike | null = null;
   let linkOpen = false;
+  let lost = false;
   let wakeQuietTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryAttempt = 0;
@@ -240,6 +242,7 @@ export function openLiveEvents(
   };
 
   const reportLost = () => {
+    lost = true;
     if (wakeQuietMs > 0 && (wakeQuietTimer !== null || !platform.isVisible())) return;
     handlers.onError?.();
   };
@@ -314,7 +317,8 @@ export function openLiveEvents(
       markColdOpen("sseOpen");
       noteSse("open");
       retryAvatars();
-      handlers.onOpen?.();
+      handlers.onOpen?.(lost);
+      lost = false;
     };
     current.onerror = () => {
       noteSse("error");
@@ -426,6 +430,8 @@ export function openLiveEvents(
     }
   };
   const onOnline = () => recover(true);
+  // a request from before may hang although the stream has not noticed
+  const onOffline = () => void (lost = true);
   const onReturn = () => {
     // a closed link counts as a wake too
     if (wasHidden || !linkOpen) holdReportsForWake();
@@ -453,6 +459,7 @@ export function openLiveEvents(
   connect();
   const staleTimer = setInterval(() => recover(), staleCheckMs);
   platform.windowTarget?.addEventListener("online", onOnline);
+  platform.windowTarget?.addEventListener("offline", onOffline);
   platform.windowTarget?.addEventListener("focus", onFocus);
   platform.windowTarget?.addEventListener("pageshow", onPageShow);
   platform.documentTarget?.addEventListener("visibilitychange", onVisibilityChange);
@@ -465,9 +472,14 @@ export function openLiveEvents(
     clearWakeQuiet();
     closeSource();
     platform.windowTarget?.removeEventListener("online", onOnline);
+    platform.windowTarget?.removeEventListener("offline", onOffline);
     platform.windowTarget?.removeEventListener("focus", onFocus);
     platform.windowTarget?.removeEventListener("pageshow", onPageShow);
     platform.documentTarget?.removeEventListener("visibilitychange", onVisibilityChange);
   };
-  return Object.assign(stop, { reconnect: () => reconnectNow(false) });
+  // a send that found nobody proves the link is gone before the stream notices
+  const lose = () => {
+    if (source && linkOpen) connectionLost(source);
+  };
+  return Object.assign(stop, { reconnect: () => reconnectNow(false), lost: lose });
 }

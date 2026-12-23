@@ -9,10 +9,12 @@ import type { VerifyCardStatus, VerifyErrorCode } from "../shared/live-verify.ts
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { redactPreview } from "./tool-detail.ts";
-import { cutTries, keepTries, parseTries, parseTry, problemKey, readTries, TRY_CAP, triesTotals, triesByProblem, type TryKind, type TryProblem, type TryResult } from "./tries-read.ts";
+import { cutTries, keepTries, parseTries, parseTry, problemKey, readTries, readTriesFile, TRY_CAP, triesTotals, triesByProblem, type TryKind, type TryProblem, type TryResult } from "./tries-read.ts";
 
 // Not in the bot's folder: Live Verify refuses a site folder that holds any other file.
 export const VERIFY_TRIES_DIR = join(DATA_DIR, "verify-tries");
+/** Plan steps, apart from the checks: no reader of those counts a step, and steps never push a check out of its capped file. */
+export const STEP_TRIES_DIR = join(DATA_DIR, "step-tries");
 const KEPT = 500;
 const TAIL = 256 * 1024;
 // The file may run this far past the cap before it is cut back, so a full file is not rewritten on every try.
@@ -23,7 +25,7 @@ const HEAD_MAX = 128 * 1024;
 type TryStatus = "completed" | "blocked" | "timeout" | "cancelled";
 /** What every source names; Live Verify rows saved before these existed have none, and readers derive them. */
 interface TryFacts { project: string; kind: TryKind; check: string; result: TryResult; model: string; evidence: string }
-type TryRow = { ts: string; bot: string; chat: string; runId: string; episode: string; try: number; expected: 0 | "pass"; got: number | "pass" | "fail" | null; fixed: boolean; status: TryStatus; files: string[]; sha?: string } & Partial<TryFacts>;
+type TryRow = { ts: string; bot: string; chat: string; runId: string; episode: string; try: number; expected: 0 | string; got: number | string | null; fixed: boolean; status: TryStatus; files: string[]; sha?: string } & Partial<TryFacts>;
 /** repo: a folder whose git HEAD the row keeps, when it has one; issue: the rule name of the first problem the check found, never page text */
 export interface TryEnd { bot: string; chat: string; runId: string; episode: string; status: VerifyCardStatus; errorCode?: VerifyErrorCode; problems?: number; files: string[]; repo?: string; issue?: string }
 /** The chat's bound folder (tryProject) and the model that last took its turn. */
@@ -37,6 +39,7 @@ let context: TryContext | undefined;
 let live: ((chat: string) => boolean) | undefined;
 
 export const triesPath = (botId: string) => join(VERIFY_TRIES_DIR, `${botId}.ndjson`);
+export const stepTriesPath = (botId: string) => join(STEP_TRIES_DIR, `${botId}.ndjson`);
 const hex = (text: string | undefined) => text && /^[0-9a-f]{40,64}$/.test(text) ? text : undefined;
 
 /** How the server names a chat's project and model on Live Verify rows; until it does, they are saved without them. */
@@ -48,9 +51,11 @@ const gone = (chat: string) => live ? !live(chat) : false;
 
 /** Removes a bot's tries for good, as its trash is emptied. */
 export function removeTries(botId: string): void {
-  rmSync(triesPath(botId), { force: true });
-  counts.delete(triesPath(botId));
-  floors.delete(triesPath(botId));
+  for (const path of [triesPath(botId), stepTriesPath(botId)]) {
+    rmSync(path, { force: true });
+    counts.delete(path);
+    floors.delete(path);
+  }
 }
 
 /** A bound folder's identity: its full path, one spelling per folder; "" for none. */
@@ -117,6 +122,14 @@ async function recover(path: string, key: string, problem: string): Promise<{ tr
 /** A bot's latest tries, oldest first, from the file's tail only. */
 export const lastTries = async (botId: string) => parseTries((await tail(triesPath(botId))).join("\n"));
 
+/** A plan step's last try, from its rows or, once they are cut, the totals line; undefined for a step never saved. */
+export async function lastStepTry(botId: string, chat: string, episode: string): Promise<{ tries: number; missed: boolean } | undefined> {
+  const { rows, totals } = await readTriesFile(stepTriesPath(botId)), mine = rows.filter(row => row.chat === chat && row.episode === episode);
+  if (mine.length) return { tries: Math.max(...mine.map(row => row.try)), missed: mine.findLast(row => row.result !== "NO-READING")?.result === "MISS" };
+  const cut = totals.closed[problemKey({ kind: "step", chat, episode, files: [] })];
+  return cut && { tries: cut[0], missed: cut[1] === "open" };
+}
+
 /** Runs after every earlier write to this file, so rows never interleave and a cut never drops a row still being written. */
 function queued(path: string, work: () => Promise<void>): Promise<void> {
   const saved = (writes.get(path) ?? Promise.resolve()).then(work);
@@ -141,12 +154,15 @@ async function append(path: string, row: TryRow): Promise<void> {
 
 /** Saves one try after every earlier one for its bot; never throws. */
 export function saveTry(row: TryRow, log: (line: string) => void = line => console.log(line)): Promise<void> {
-  return queued(triesPath(row.bot), () => append(triesPath(row.bot), row))
+  const path = row.kind === "step" ? stepTriesPath(row.bot) : triesPath(row.bot);
+  return queued(path, () => append(path, row))
     .catch(error => log(`Tries: could not save a try for ${row.bot}: ${error instanceof Error ? error.message : String(error)}`));
 }
 
 /** A bot's kept tries grouped by problem, newest first. Read-only, for the Timeline. */
-export const botTries = async (botId: string): Promise<TryProblem[]> => triesByProblem(keepTries((await readTries(triesPath(botId))).filter(row => !gone(row.chat))));
+export const botTries = async (botId: string): Promise<TryProblem[]> => triesByProblem(
+  (await Promise.all([triesPath(botId), stepTriesPath(botId)].map(readTries))).flatMap(rows => keepTries(rows.filter(row => !gone(row.chat)))),
+);
 
 export function createTries(log: (line: string) => void = line => console.log(line)) {
   const episodes = new Map<string, { tries: number; open: boolean }>(), seen = new Set<string>();

@@ -5,6 +5,8 @@ import { isWakeCard } from "../shared/routine-run.ts";
 import type { Message } from "./store.ts";
 
 export const OPEN_CHAT_HEADER = "x-open-chat";
+/** "later" from a page that asks for the worker status of chats off screen after the list. Older pages do not, and get it all in the list. */
+export const WORKER_STATUS_HEADER = "x-worker-status";
 const OFFSCREEN_TAIL = 30;
 
 const isPrompt = (message: Message) => message.role === "user" && message.kind === "text" && !message.from;

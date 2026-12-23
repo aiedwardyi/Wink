@@ -1,7 +1,7 @@
 import { roomWords } from "../../shared/room-routing";
 import type { GroupPlan } from "../../shared/group-steps";
 import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step";
-import { groupJobs, type GroupJobsInput, type JobBot, type JobQuestion } from "./group-jobs";
+import { ENDED, groupJobs, type GroupJobsInput, type JobBot, type JobQuestion } from "./group-jobs";
 import type { Translate } from "./i18n";
 
 export function firstSentence(text: string) {
@@ -46,7 +46,7 @@ const asked = (question?: JobQuestion) => question?.card?.askUser && question.ca
 const goalTime = (plan: GroupPlan) => plan.goal ? plan.goalAt ?? plan.updatedAt : -1;
 
 export function groupTasks(input: GroupJobsInput, t: Translate) {
-  if (!input.plans?.length) return;
+  const plans = input.plans ?? [];
   const bots = new Map(input.bots.map(bot => [bot.id, bot]));
   const members: Owner[] = [
     ...input.bots.map(bot => ({ name: bot.name, bot })),
@@ -61,7 +61,7 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
   const items = new Map<string, Item>();
   let goal: string | undefined;
   let goalAt = -1;
-  for (const plan of [...input.plans].sort((a, b) => a.updatedAt - b.updatedAt)) {
+  for (const plan of [...plans].sort((a, b) => a.updatedAt - b.updatedAt)) {
     const bot = bots.get(plan.botId);
     if (!bot) continue;
     if (plan.goal && goalTime(plan) >= goalAt) {
@@ -74,11 +74,10 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
       else items.set(key, { ...item, key, botId: bot.id, owner: ownerOf(item.step, bot) });
     }
   }
-  if (!items.size) return;
   // Bots save in turn: the list follows the plan with the goal, then each bot, not whoever saved last.
   const seat = (plan: GroupPlan) => input.bots.findIndex(bot => bot.id === plan.botId);
   const places = new Map<string, number>();
-  for (const plan of [...input.plans].sort((a, b) => goalTime(b) - goalTime(a) || seat(a) - seat(b))) {
+  for (const plan of [...plans].sort((a, b) => goalTime(b) - goalTime(a) || seat(a) - seat(b))) {
     for (const item of plan.plan) if (!places.has(stepKey(item.step))) places.set(stepKey(item.step), places.size);
   }
   const placeOf = (key: string) => places.get(key) ?? places.size;
@@ -90,24 +89,26 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
   const steps = [...items.values()].sort((a, b) => placeOf(a.key) - placeOf(b.key));
   const taken = new Set<Item>();
   for (const job of jobs) {
-    if (lines.has(job.id)) break;
-    if (job.state === "waiting" && !input.working.some(entry => entry.id === job.botId) && !input.queued?.includes(job.botId)) continue;
-    const bot = bots.get(job.botId)!;
+    const bot = bots.get(job.botId);
+    if (!bot || ENDED.has(job.state)) continue;
     const work = input.working.find(entry => entry.id === bot.id);
+    // With saved steps, a bot that only waits shows on its own step below.
+    if (items.size && (lines.has(job.id) || (job.state === "waiting" && !work && !input.queued?.includes(bot.id)))) continue;
     const active = work && steps.find(item => item.status === "active" && item.owner.bot?.id === bot.id);
     if (active) taken.add(active);
-    const label = job.state === "queued" ? t("groupJobs.queued") : job.state === "unreachable" ? t("groupJobs.offline")
-      : work?.label || t(work?.step ? `activity.${work.step}` : "activity.preparing");
+    const label = job.state === "queued" ? t("groupJobs.queuedAlone") : job.state === "unreachable" ? t("chrome.deviceOffline")
+      : work?.label || t(work?.step ? `activity.${work.step}` : job.state === "waiting" ? "workers.needsSomeone" : "activity.preparing");
     const request = job.askId && lines.get(job.askId);
     const question = input.questions?.get(bot.id);
     const text = active?.step || (request && roomWords(request.text ?? "", members).replace(/^[,:\s]+/, "")) || label;
     const asks = waiting.delete(bot.id);
+    const answer = asks && job.answerId ? lines.get(job.answerId)?.text : undefined;
     const key = active?.key ?? job.id;
     current.push({
       id: job.id, key, place: placeOf(key), state: asks ? "ask" : job.state === "working" ? "run" : "queued",
-      text, title: active && titleOf(active), owner: { name: bot.name, bot }, detail: asked(question) || label,
+      text, title: active && titleOf(active), owner: { name: bot.name, bot }, detail: asked(question) || answer || label,
       step: stepOf(work || undefined, label, t),
-      since: question?.at ?? job.since, waiting: asks, target: question?.id ?? job.askId,
+      since: question?.at ?? job.since, waiting: asks, target: question?.id ?? job.answerId ?? job.askId,
     });
   }
   for (const item of steps) {
@@ -147,6 +148,7 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
       next.push(row);
     }
   }
+  if (!items.size && !current.length) return;
   done.sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0) || b.place - a.place);
-  return { goal: goal ?? input.name, current, next, done, total: current.length + next.length + done.length };
+  return { goal: goal ?? input.name, saved: items.size > 0, current, next, done, total: current.length + next.length + done.length };
 }

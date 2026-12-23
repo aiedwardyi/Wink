@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { z } from "zod";
 
+import { BOTS_PAUSED_LINE } from "../../shared/bot-chain.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, runTestNode } from "../testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "../testing/test-home.ts";
 
@@ -163,7 +164,8 @@ async function progressPost(tag: string, hosted: boolean, mode: "everyone" | "on
   const rows = (await room()).messages;
   const answers = (id: string) => rows.filter((row: any) => row.from?.botId === id && row.kind === "text").map((row: any) => row.text);
   const cancellations = rows.filter((row: any) => row.from?.botId === reviewer && row.tool?.name === "error: Cancelled.");
-  return { writer: answers(poster), editor: answers(reviewer), starts: spawns().length - before, cancellations };
+  const paused = rows.filter((row: any) => row.tool?.name === "Bot messaging paused. Send a message to reset it.");
+  return { paused, writer: answers(poster), editor: answers(reviewer), starts: spawns().length - before, cancellations };
 }
 
 it.each(["local", "hosted"])("Everyone in a %s room holds the writer on its own release file and runs the tagged editor once", async (kind) => {
@@ -178,24 +180,19 @@ it.each(["local", "hosted"])("routes a %s progress post once, ignoring repeat ta
   expect(result.starts).toBe(1);
 }, 90_000);
 
-it("keeps the local revision turn when a progress post and the final reply both tag Reporter", async () => {
-  const result = await progressPost("revision", false, "revision");
-  expect(result.editor).toEqual(["@Copywriter, please revise."]);
-  expect(result.writer).toEqual(["Draft ready, @Reporter.", "@Reporter, please check.", "@Reporter, please check."]);
-  expect(result.starts).toBe(2);
-}, 90_000);
+it.each(["local", "hosted"])("lets two bots in a %s group go back and forth, and says once that they stopped after 24 turns", async (kind) => {
+  const hosted = kind === "hosted";
+  const result = await progressPost(kind + "-revision", hosted, "revision");
+  expect(result.editor).toEqual([...Array(12).fill("@Copywriter, please revise."), ...(hosted ? [BOTS_PAUSED_LINE] : [])]);
+  expect(result.writer).toEqual(["Draft ready, @Reporter.", ...Array(12).fill("@Reporter, please check.")]);
+  expect(result.starts).toBe(12);
+  expect(result.paused).toHaveLength(hosted ? 0 : 1);
+}, 120_000);
 
-it("runs a shared group's writer again for Reporter's later tag, once per pair", async () => {
-  const result = await progressPost("revision-hosted", true, "revision");
-  expect(result.editor).toEqual(["@Copywriter, please revise."]);
-  expect(result.writer).toEqual(["Draft ready, @Reporter.", "@Reporter, please check.", "@Reporter, please check."]);
-  expect(result.starts).toBe(2);
-}, 90_000);
-
-it("keeps a post-only handoff to one hop even when Reporter tags the writer back", async () => {
+it("runs the writer again when the bot its progress post tagged tags it back", async () => {
   const result = await progressPost("post-only", false, "post-only");
   expect(result.editor).toEqual(["@Copywriter, please revise."]);
-  expect(result.starts).toBe(1);
+  expect(result.starts).toBe(2);
 }, 90_000);
 
 it("links a post from a parallel member slot to its hosted question and wakes the editor once", async () => {

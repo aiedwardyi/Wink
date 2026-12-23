@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Activity, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
+import { fileText } from "../../shared/file-text";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -8,7 +9,7 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeAllTabs, closeOtherTabs, closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeOtherTabs, closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -59,6 +60,8 @@ interface ShowPaneProps {
   profileName?: string;
   botId?: string;
   botName?: string;
+  /** the folder the task works in: Code starts new in another one */
+  folder?: string | null;
   /** the chat's last check, which the Check tab opens */
   card?: VerifyCardData;
   source?: MediaSource;
@@ -67,7 +70,7 @@ interface ShowPaneProps {
 }
 
 /** The right slot's one pane: the chat's workers, a bot's file, the checker and the chat's media, a tab each. A phone gets it as a full-screen sheet. */
-export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, card, source, hidden, closing = false }: ShowPaneProps) {
+export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [maximized, setMaximized] = useState(false);
@@ -76,7 +79,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [pulsed, setPulsed] = useState(pulses);
   const crew = useSharedWorkers(source?.threadId);
   const hasWorkers = Boolean(crew && (crew.onOpenTerminal || crew.jobs || listedFor(crew).length > 0));
-  // A group joined on another PC has only its Workers here; its files and media stay on the host.
+  // A group joined on another PC has only its Workers and the files opened from it here; its Media stays on the host.
   const joined = Boolean(source?.joined);
   const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : folders ? "folders" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
@@ -105,7 +108,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     </div>
   );
   // Today's rules for when a tool is there: Workers with helpers (1:1/DM only; groups use Members), Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => entry === "workers" && people ? false : joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
+  const there = (entry: PaneEntry) => entry === "workers" && people ? false : joined ? typeof entry !== "string" || entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !(people && activeEntry === "workers") && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
@@ -169,6 +172,8 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [said, setSaid] = useState("");
   // Folders puts its Recycle Bin button in the head, beside Maximize.
   const [binSlot, setBinSlot] = useState<HTMLSpanElement | null>(null);
+  // Code puts its switch in the head, beside its name.
+  const [viewSlot, setViewSlot] = useState<HTMLSpanElement | null>(null);
   const onFolders = tab === "folders" && !covered;
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
@@ -281,8 +286,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const pane = (
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={onActivity ? "activity" : onMembers ? "people" : tab} data-rail={rail || undefined} data-people={onMembers || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
-      <div className="show-pane-head">
+      <div className="show-pane-head orbit-page-header">
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
+        {rail && tab === "map" && !covered && <span ref={setViewSlot} className="contents" />}
         {!rail && threadId && (views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => fadeRow(event.currentTarget)} onKeyDown={(event) => railKeyDown(event, true)}>
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
@@ -308,7 +314,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {tab === "tools" && !covered && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {!people && keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} /></Suspense>}
+      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={`${botId}:${folder ?? ""}`} botId={botId} botName={botName} threadId={threadId} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} viewSlot={viewSlot} /></Suspense>}
       {keep.includes("folders") && botId && <FoldersSlot key={`folders:${botId}`} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
@@ -348,6 +354,9 @@ function TerminalSlot({ shell, maximized, kept }: { shell: { box: HTMLElement; p
   return <div ref={host} data-pane-terminal className="verify-watch-frame show-terminal" data-maximized={maximized || undefined} data-kept={kept} />;
 }
 
+/** Which state of its file the server has now, undefined when it did not answer. */
+const fileMark = (src: string) => fetch(src, { headers: { Range: "bytes=0-0" } }).then((res) => res.headers.get("x-file-mark"), () => undefined);
+
 function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
   const { t } = useI18n();
   const src = item.src ?? linkedFileSrc(item.threadId, item.path);
@@ -360,8 +369,12 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [actionError, setActionError] = useState<string | null>(null);
   const [pageSrc, setPageSrc] = useState<string>();
   const [kit, setKit] = useState(false);
+  /** What Wink's own script in the page says with a tapped link; the page's scripts cannot know it. */
+  const word = useRef<string | null>(null);
   const [text, setText] = useState<string>();
   const actionRef = useRef(0);
+  /** Which state of its file the pane shows. */
+  const mark = useRef<string | null | undefined>(undefined);
   const skin = useSkin();
 
   useEffect(() => {
@@ -370,10 +383,23 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     return () => { actionRef.current += 1; };
   }, [src]);
 
+  const reload = useCallback(() => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(n => n + 1); }, []);
+
+  // A click on its link shows the file as it is now, and an unchanged page or PDF keeps its place. A commit's text and a group's shared page never change.
   useEffect(() => {
-    if (item.kind !== "text" || /[?&]sha=/.test(src)) return;
-    return watchText(item, () => setLoads(n => n + 1));
-  }, [item, src]);
+    if (failed && item.kind !== "text") return watchFile(item, reload);
+    if (/[?&]sha=|\/files\/[^/]+\/page$/.test(src)) return;
+    if (item.kind === "text") return watchFile(item, () => setLoads(n => n + 1));
+    if (item.kind !== "page" && item.kind !== "pdf") return;
+    return watchFile(item, () => void fileMark(src).then((now) => { if (now !== undefined && now !== mark.current) reload(); }));
+  }, [item, src, reload, failed]);
+
+  useEffect(() => {
+    if (item.kind !== "pdf") return;
+    let alive = true;
+    void fileMark(src).then((now) => { if (alive) mark.current = now; });
+    return () => { alive = false; };
+  }, [item.kind, src, loads]);
 
   useEffect(() => {
     if (item.kind !== "text") return;
@@ -384,7 +410,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
           void res.body?.cancel();
           throw new Error("unshowable");
         }
-        const body = await res.text();
+        const body = fileText(new Uint8Array(await res.arrayBuffer()));
         if (body.length > TEXT_MAX) throw new Error("unshowable");
         if (!alive) return;
         setText(body);
@@ -406,11 +432,37 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         if (!res.ok && res.status !== 416) setFailed(true);
         else {
           setKit(res.headers.has("x-page-kit"));
+          mark.current = res.headers.get("x-file-mark");
+          word.current = res.headers.get("x-page-word");
           setPageSrc(theme ? `${res.url}?${theme}` : res.url);
         }
       }, () => { if (alive) setFailed(true); });
     return () => { alive = false; };
   }, [item.kind, src, loads, skin]);
+
+  // Its frame cannot leave Wink, so a tapped link opens from here; a page sending one itself opens nothing. The address dies with the pane.
+  const frame = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    if (!pageSrc) return;
+    const address = (name: string, value: string) => {
+      const url = new URL(pageSrc, location.href);
+      url.search = new URLSearchParams({ [name]: value }).toString();
+      return url.href;
+    };
+    const onLink = ({ source, data }: MessageEvent) => {
+      if (!data?.winkLink || !word.current || data.word !== word.current || source !== frame.current?.contentWindow || navigator.userActivation?.isActive === false) return;
+      window.open(address("wink-to", String(data.winkLink)), "_blank", "noopener,noreferrer");
+    };
+    const end = () => void fetch(address("wink-end", "1"), { keepalive: true }).catch(() => {});
+    const onLeave = (event: PageTransitionEvent) => { if (!event.persisted) end(); };
+    window.addEventListener("message", onLink);
+    window.addEventListener("pagehide", onLeave);
+    return () => {
+      window.removeEventListener("message", onLink);
+      window.removeEventListener("pagehide", onLeave);
+      end();
+    };
+  }, [pageSrc]);
 
   // Only a kit page differs from its file, so only it needs the fresh grant.
   const kitSrc = kit ? pageSrc : undefined;
@@ -423,7 +475,6 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   };
   const open = () => runAction((onError) => openOutside(src, item.src ? undefined : item.path, kitSrc, onError));
   const save = () => runAction((onError) => saveFile(src, name, item.src ? undefined : item.path, kitSrc, onError));
-  const reload = () => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
 
   return (
     <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept}>
@@ -441,10 +492,10 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
           : item.kind === "image"
             ? <img src={src} alt={name} onLoad={() => setReady(true)} onError={() => setFailed(true)} />
             : item.kind === "pdf"
-              ? <Suspense fallback={null}><ShowPdf src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></Suspense>
+              ? <Suspense fallback={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></Suspense>
               : item.kind === "text"
                 ? text !== undefined && <pre>{text}</pre>
-                : pageSrc && <iframe key={loads} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
+                : pageSrc && <iframe ref={frame} key={loads} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
       </div>
     </div>
   );

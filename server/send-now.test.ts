@@ -195,6 +195,16 @@ describe("queued send through the message POST", () => {
     } finally { end(); }
   });
 
+  it("gives a line typed during a report's read-only turn its own turn", async () => {
+    const h = harness(undefined, true, { deps: { dispatchedAt: () => 1, reportTurnThreads: new Set(["thread"]) } });
+    expect((await h.post({ text: "Fix it now" })).body).toMatchObject({ queued: true });
+    expect(h.steer).not.toHaveBeenCalled();
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun).toHaveBeenCalledOnce();
+    expect(h.messages.map((message) => message.text)).toEqual(["Fix it now"]);
+  });
+
   it("holds a peer-turn user send for an engine without mid-turn input", async () => {
     const h = harness(undefined, false);
     const end = watchPeerTurn(h.bot.threadId);

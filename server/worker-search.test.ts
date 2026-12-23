@@ -54,6 +54,8 @@ it.each([
   "Write-Output @'\nWhat's set?\n$env:AGY_HOME='x'\n'@",
   "env /usr/bin/rg 'CODEX_HOME=x' src",
   "Set-Content log.txt 'example -Path Env:CODEX_HOME'",
+  "New-Item -Path Env: -Name REVIEW_NOTE -Value CODEX_HOME",
+  "New-Item -Path src -Name CODEX_HOME -Value Env:",
   "git log | Select-String -SimpleMatch '[Environment]::SetEnvironmentVariable(\"CODEX_HOME\", 1)'",
 ])("passes a fixed string to the shell exactly once without a worker row: %s", async command => {
   const f = pane();
@@ -99,5 +101,8 @@ async function checkProviderAssignment(command: string) {
 }
 
 it("recognizes a provider path", () => checkProviderAssignment("New-Item -Path Env:AGY_HOME -Value Studio"));
-// 1.0.347 also let this split provider path through.
-it.fails("recognizes a separate provider name", () => checkProviderAssignment("New-Item -Path Env: -Name AGY_HOME -Value Studio"));
+it.each([
+  "New-Item -Path Env: -Name AGY_HOME -Value Studio",
+  "New-Item -Name AGY_HOME -Path Env:\\ -Value Studio",
+  "ni Env: -Value Studio -Name:AGY_HOME",
+])("recognizes a separate provider name: %s", command => checkProviderAssignment(command));

@@ -49,6 +49,7 @@ beforeEach(() => {
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
+    if (path.includes("/prs?")) return Response.json(null);
     if (path.includes("/repo?")) return streamed ? Response.json(repo) : Response.json({ error: "No such worker" }, { status: 404 });
     if (path.includes("/raw?")) return new Response(path.includes(".bin") ? new Uint8Array([0x7f, 0x45, 0, 1]) : "FROM node:24\n");
     if (path.includes("/flow?")) return Response.json(path.includes("cached=1") ? null : flow);
@@ -182,6 +183,16 @@ it("adds and drops files in an open All files tree as the helper's changes land"
   expect(rows()).toEqual(["src", "fresh.ts"]);
   await type("readme");
   expect(rows()).toEqual([]);
+});
+
+it("finds a file whose name the disk keeps in decomposed form", async () => {
+  await show();
+  await click(filesToggle());
+  await click(named('[role="radio"]', "All files"));
+  const name = "회의록.md".normalize("NFD");
+  await emit([{ ...workers[0], files: [...workers[0].files, { path: name, added: 1, removed: 0 }] }, workers[1]]);
+  await type("회의록");
+  expect(rows()).toEqual([name]);
 });
 
 it("updates an open bot tree for a new manual file without giving it a change marker", async () => {

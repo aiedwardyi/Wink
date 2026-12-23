@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { trackButton } from "@/lib/usage-stats";
 import { BrushCleaning, HardDrive, X } from "lucide-react";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { aiUpdateKey, winkUpdateKey } from "@/lib/ai-updates";
 import { followWinkUpdate, rememberUpdateRestart, remindFullDrive, startHeadsUpGap, useFirstChecks, useHeadsUpGap } from "@/lib/heads-up-gap";
@@ -38,9 +39,9 @@ function readSnooze() {
   }
 }
 
-const GOLD = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-linear-to-b from-warning/25 to-warning/12 py-1.5 text-[13px] font-medium text-warning ring-1 ring-inset ring-warning/35 hover:brightness-110";
-const NEUTRAL = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover";
-const LATER = "rounded-lg px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink";
+const GOLD = cn(CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 bg-linear-to-b from-warning/25 to-warning/12 py-1.5 text-[13px] font-medium text-warning ring-1 ring-inset ring-warning/35 hover:brightness-110");
+const NEUTRAL = cn(CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover");
+const LATER = cn(CARD_BUTTON, "px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink");
 const CLOSE = "shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink";
 const CHIP = "flex h-6 items-center gap-1.5 rounded-full bg-raised text-[12px] ring-1 ring-inset ring-hairline/40";
 
@@ -241,6 +242,8 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
 
   const clean = async () => {
     if (cleaningRef.current || last.current?.cleaning) return;
+    // This press's own answer: another press can come before the PC replies.
+    const answer = cleanResult.current;
     dismissedCleanup.current = false;
     cleaningRef.current = true;
     cleanBeforeAt.current = last.current?.cleaned?.at ?? null;
@@ -248,13 +251,13 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
     const gen = ++generation.current;
     try {
       const next = storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" }));
-      cleanResult.current?.("ok");
+      answer?.("ok");
       if (gen !== generation.current) return;
       apply(next);
       if (next.cleaning) setPollTrigger((n) => n + 1);
     } catch {
+      answer?.("error");
       if (gen !== generation.current) return;
-      cleanResult.current?.("error");
       // Confirm whether clean actually started; otherwise return to asking instead of hanging.
       try {
         const next = storageReportSchema.parse(await api("/api/storage"));

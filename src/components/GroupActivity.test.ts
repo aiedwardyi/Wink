@@ -262,10 +262,11 @@ it("says with the Plan's colors and circles what kind of row it is", async () =>
   expect(document.querySelectorAll(".activity-row .activity-title, .activity-row .activity-time").length).toBe(10);
 });
 
-it("joins the rows of a day with the Plan's line", async () => {
+it("shows the rows of a day without the Plan's line", async () => {
   const noon = new Date().setHours(12, 0, 0, 0);
   await show({ lines: [answer("a", noon - 86_400_000), answer("b", noon - 2), answer("c", noon - 1), answer("d", noon)] });
-  expect([...document.querySelectorAll("li")].map(item => Boolean(item.querySelector(".plan-line")))).toEqual([true, true, false, false]);
+  expect(document.querySelectorAll(".activity-log li").length).toBe(4);
+  expect(document.querySelector(".plan-line")).toBeNull();
 });
 
 it("leaves a row with pictures alone when its page is read again", async () => {
@@ -318,6 +319,32 @@ it.each([
     if (plan) expect(document.body.textContent).toContain(shared ? step : empty);
     else expect(targets()).toEqual(["reply"]);
   }
+});
+
+it.each([
+  ["en", "Reading a file", "No shared plan yet.", "Needs you"], ["ko", "파일을 읽는 중", "아직 공유된 계획이 없어요.", "확인 필요"],
+] as const)("shows work with no saved steps as a card and counts nothing in %s", async (locale, label, empty, needsYou) => {
+  const page = { name: "Film", lines: [{ id: "ask", at: 1, author: { kind: "host", id: "host", name: "" }, text: "@Nova Cut the film. Keep the voice." } as const], working: [{ id: bot.id, askId: "ask", since: now, label }] };
+  const render = await show(page, locale);
+  expect(targets()).toEqual(["ask"]);
+  expect(document.querySelector(".activity-log")).toBeTruthy();
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
+  expect(circles()).toEqual(["live:nova run"]);
+  const card = document.querySelector<HTMLElement>("button.activity-card")!;
+  expect(card.dataset.target).toBe("ask");
+  expect(card.querySelector("strong")?.textContent).toContain("Cut the film.");
+  expect(card.querySelector(".activity-words")?.textContent).toBe(label);
+  expect(document.querySelector("h2")?.textContent).toBe("Film");
+  expect(count()).toBeUndefined();
+  await render({ ...page, working: [], queued: [bot.id] });
+  expect(circles()).toEqual(["live:nova queued"]);
+  expect(count()).toBeUndefined();
+  await render({ ...page, needs: new Set([bot.id]), questions: new Map([[bot.id, { id: "q", at: now, card: { title: "Piano or guitar?" } }]]) });
+  expect(circles()).toEqual(["live:nova ask"]);
+  expect(count()).toBe(needsYou);
+  await render({ ...page, working: [], lines: [...page.lines, answer("reply")] });
+  expect(document.querySelector(".activity-empty")?.textContent).toBe(empty);
+  expect(circles()).toEqual([]);
 });
 
 it.each(["en", "ko"] as const)("renders a single-line task with full hover text and no guessed button in %s", async locale => {

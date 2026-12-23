@@ -244,12 +244,13 @@ const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typ
 describe("closed ask_user card note", () => {
   // startTurn's notes block, run on its own with the real helper.
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const notes = sliceBetween(index, "  const closedAsk = closedAskNotes(", "\n  let turnTranscript", "server/ask-user.test.ts");
+  const notes = ["  const reportTurn =", "  const closedAsk = closedAskNotes("].map((from, i) =>
+    sliceBetween(index, from, i ? "\n  let turnTranscript" : "\n", "server/ask-user.test.ts")).join("\n");
   const run = evalSlice<any>({}, `${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
-    activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
+    opts: undefined, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
     recallNotes: [], threadSyncV2: null, webhook: false,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
     accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });

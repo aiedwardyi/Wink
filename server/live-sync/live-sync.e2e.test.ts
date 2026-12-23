@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../store.ts";
-import { listDevices } from "../device-sync.ts";
+import { listDevices, writeDeviceRecord } from "../device-sync.ts";
 import { FakeDrive } from "../testing/fake-drive.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
@@ -831,6 +831,85 @@ describe("live chat sync through the app's wired entry points", () => {
     const snapB = await b.snapshot();
     expect(snapB.allIds).toEqual([message.id]);
     expect(snapB.quarantineCount).toBe(0);
+  });
+
+  const handedOn = (pc: PeerHandle) => pc.snapshot().then(({ gzipFiles }) => gzipFiles.filter((name) => name.includes("/from-")));
+  const texts = async (pc: PeerHandle) => (await pc.snapshot()).activePath.map((row) => row.text);
+  const written = ({ rows }: PeerSnapshot) => rows.filter((row) => !row.notice);
+  // The lines a PC wrote that are neither on its screen nor above a notice there.
+  const unannounced = ({ rows, activePath }: PeerSnapshot, own: string) => {
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const place = new Map(activePath.map((row, index) => [row.id, index]));
+    const lastNotice = Math.max(-1, ...rows.filter((row) => row.notice && place.has(row.id)).map((row) => place.get(row.id)!));
+    return rows.filter((row) => row.text?.startsWith(own) && !place.has(row.id)).filter((row) => {
+      let up = row.parentId;
+      while (up && !place.has(up)) up = byId.get(up)!.parentId;
+      return lastNotice <= (up ? place.get(up)! : -1);
+    }).map((row) => row.text);
+  };
+
+  it("writes no extra file while both PCs are online, whatever each sends", { timeout: 120_000 }, async () => {
+    const { a, b } = await wiredPair();
+    for (const pc of [a, b]) await pc.call("publishRecord");
+    for (const pc of [a, b]) await pc.call("recheck");
+    for (const pc of [a, b]) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).toBe("connected"));
+    // Both have been up long enough to notice a PC that left.
+    for (const pc of [a, b]) await pc.call("later", { at: 180_000 });
+    for (let index = 0; index < 200; index++) {
+      await Promise.all([a, b].map((pc, side) => pc.call("append", { text: `${side} says ${index}` })));
+      if (index % 20 === 0) for (const pc of [a, b]) await pc.call("pull");
+      if (index % 50 === 0) for (const pc of [a, b]) await pc.call("flush");
+    }
+    await vi.waitFor(async () => {
+      for (const pc of [a, b]) expect(written(await pc.snapshot())).toHaveLength(401);
+    }, { timeout: 30_000 });
+    for (const pc of [a, b]) await pc.call("pull");
+    for (const pc of [a, b]) expect(await handedOn(pc)).toEqual([]);
+    await vi.waitFor(async () => {
+      for (const [side, pc] of [a, b].entries()) expect(unannounced(await pc.snapshot(), `${side} says `)).toEqual([]);
+    }, { timeout: 30_000 });
+    for (const pc of [a, b]) expect(written(await pc.snapshot())).toHaveLength(401);
+  });
+
+  it.each([[false, false], [true, false], [false, true]])("brings a PC that left before Drive had its rows to PCs that never met it (removed: %s, clock set back: %s)", { timeout: 60_000 }, async (removed, setBack) => {
+    const { a, b: c, deviceFolder, peer, drive } = await wiredPair();
+    const b = await peer(tempDir("live-wired-late-"), "pc-late", "5b000000-0000-4000-8000-000000000000");
+    await b.call("driveSync");
+    await b.call("pull");
+    for (const pc of [a, c]) await pc.call("publishRecord");
+    for (const pc of [a, c]) await pc.call("recheck");
+    await vi.waitFor(async () => expect((await a.snapshot()).wirePeers).toEqual([{ deviceId: "pc-b", state: "connected" }]));
+    await c.call("append", { text: "Sent live only" });
+    await vi.waitFor(async () => expect(await texts(a)).toEqual(["Seed message", "Sent live only"]));
+    // Up long enough that only the link just lost says the other PC may be back in a moment.
+    await a.call("later", { at: 180_000 });
+    await c.close();
+    await vi.waitFor(async () => expect((await a.snapshot()).wirePeers.every(({ state }) => state !== "connected")).toBe(true));
+    if (setBack) await a.call("clock", { at: -10_800_000 });
+    await a.call("append", { text: "After it left" });
+    await a.call("flush");
+    await a.call("pull");
+    expect(await handedOn(a)).toEqual([]);
+    if (removed) {
+      writeDeviceRecord(deviceFolder, { deviceId: "pc-a", name: "pc-a", host: "pc-a.test-net.ts.net", chatSync: 2, syncWriter: a.info.writerId, syncKey: a.info.publicKey, removed: { "pc-b": Date.now() } }, Date.now());
+      await a.call("recheck");
+      expect((await a.snapshot()).wirePeers).toEqual([]);
+    }
+    await a.call("later", { at: 60_000 });
+    await a.call("pull");
+    expect(await handedOn(a)).toHaveLength(1);
+    await a.call("driveSync");
+    const late = await peer(tempDir("live-wired-new-"), "pc-new", "9d000000-0000-4000-8000-000000000000");
+    for (const pc of [b, late]) {
+      await pc.call("driveSync");
+      await pc.call("pull");
+      expect(await texts(pc)).toEqual(["Seed message", "Sent live only", "After it left"]);
+      expect(await pc.snapshot()).toMatchObject({ pendingCount: 0, quarantineCount: 0 });
+      expect((await pc.snapshot()).gzipFiles.filter((name) => name.includes(`/${pc.info.writerId}/from-`))).toEqual([]);
+    }
+    const uploads = drive.uploads.length;
+    for (const pc of [a, b, late]) await pc.call("driveSync");
+    expect(drive.uploads.length).toBe(uploads);
   });
 
   it("deletes a chat on B within a second when A deletes it, before any Drive pass", async () => {

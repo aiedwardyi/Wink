@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { markPage, type WebReadResult } from "../../shared/web-read.ts";
+import { generateImageRequestSchema } from "../generate-image.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { handle } from "./agents-proxy.ts";
@@ -51,6 +52,7 @@ const DEFAULT_TOOL_NAMES = [
   "no_reply_needed",
   "link_room_fix",
   "post_to_group",
+  "post_to_owner",
 ];
 
 // scripted harness stub
@@ -401,7 +403,7 @@ beforeAll(async () => {
       res.on("close", () => hold(!res.writableEnded));
       return;
     }
-    if (req.method === "POST" && ["/api/internal/board-search", "/api/internal/board-post", "/api/internal/room-fix", "/api/internal/post-to-group"].includes(req.url ?? "")) {
+    if (req.method === "POST" && ["/api/internal/board-search", "/api/internal/board-post", "/api/internal/room-fix", "/api/internal/post-to-group", "/api/internal/post-to-owner"].includes(req.url ?? "")) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ text: `${req.url} ok` }));
       return;
@@ -627,6 +629,13 @@ describe("agents-proxy MCP surface", () => {
     const hidden = await callTool("generate_image", { prompt: "icon", show: false });
     expect(hidden.result.content[0].text).not.toContain("/api/attachments/");
     expect(lastGenerateImageBody.show).toBe(false);
+  });
+
+  it("offers every image quality and names the one used when none is asked for", async () => {
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "generate_image");
+    expect(tool.inputSchema.properties.quality).toMatchObject({ enum: ["low", "medium", "high", "xhigh", "max"], default: "high", description: "Higher is slower and costs more. Use max for a final piece." });
+    expect(generateImageRequestSchema.parse({ prompt: "x" }).quality).toBe(tool.inputSchema.properties.quality.default);
   });
 
   it("tells the bot how to get an image key when none is saved", async () => {
@@ -887,7 +896,8 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(create.inputSchema)).not.toMatch(/"oneOf"|"anyOf"|"allOf"|"const"/);
     expect(schedule.type).toBe("object");
     expect(schedule.required).toEqual(["type"]);
-    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily"]);
+    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "github"]);
+    expect(schedule.properties.event.enum).toEqual(["opened", "checks", "comment"]);
     expect(schedule.properties.weekdays.items.enum).toEqual([
       "monday",
       "tuesday",
@@ -1364,6 +1374,12 @@ describe("agents-proxy MCP surface", () => {
     });
   });
 
+  it("passes a pull request trigger through to the confirmation card", async () => {
+    const schedule = { type: "github", repo: "org/app", event: "opened" };
+    await callTool("propose_routine", { name: "Review", instructions: "Review changes", schedule });
+    expect(lastRoutineRequestBody.routine.schedule).toEqual(schedule);
+  });
+
   it("coerces the schedule shapes models actually send", async () => {
     // "daily" is the natural word for every-day; it becomes weekly on all
     // seven days on the wire, so the harness dialect stays unchanged.
@@ -1524,6 +1540,7 @@ describe("agents-proxy identity gate", () => {
 
   it.each([
     ["post_to_group", { group: "Crew", text: "The PC is free." }],
+    ["post_to_owner", { text: "The PC is free." }],
     ["wake_me", { at: "2026-12-23T09:00:00+09:00", note: "Check the deploy" }],
     ["ask_user", { question: "Ship it?" }],
     ["react", { emoji: "👍" }],
@@ -1550,7 +1567,7 @@ describe("agents-proxy identity gate", () => {
     lastAuth = undefined;
     const { list, call } = await probeWithIdentity(limited, "post_to_group", { group: "Crew", text: "Hi" });
     expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      "check_delegation", "list_bots", "list_routines", "search_my_chats", "update_task_state", "wait_delegation",
+      "check_delegation", "list_bots", "list_routines", "post_to_owner", "search_my_chats", "update_task_state", "wait_delegation",
     ]);
     expect(call.result.isError).toBe(true);
     expect((await probeWithIdentity(limited, "call_api", {})).call.result.isError).toBe(true);
@@ -1584,14 +1601,14 @@ describe("agents-proxy read-only room turn", () => {
     lastPcLoadUrl = "";
     const { call } = await probeWithIdentity({ ...identity, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, "pc_load");
     expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain('the host has to turn on "Can make bots work"');
+    expect(call.result.content[0].text).toContain("your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.");
     expect(lastPcLoadUrl).toBe("");
   });
 
-  it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "update_task_state"])("refuses %s before calling the harness", async (name) => {
+  it.each(["ask_bot", "delegate_bot", "call_api", "request_credential", "create_bot", "create_channel", "set_keep_going", "generate_image", "propose_routine", "board_post", "post_to_group", "post_to_owner", "update_task_state"])("refuses %s before calling the harness", async (name) => {
     const { call } = await probeWithIdentity(identity, name);
     expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toBe(`${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`);
+    expect(call.result.content[0].text).toBe(`${name} is unavailable on this request: your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.`);
   });
 });
 
@@ -1646,6 +1663,7 @@ describe("agents-proxy catalog", () => {
     ["pc_load", "which pc has the most free cpu and memory", {}],
     ["link_room_fix", "link_room_fix", { sessionId: "pane-1", title: "Login bug" }],
     ["post_to_group", "post the research in a group", { group: "Launch Planning", text: "Research links" }],
+    ["post_to_owner", "tell my owner the page is live", { text: "The page is live." }],
     ["board_search", "search the board for fixes", { query: "EADDRINUSE" }],
     ["board_post", "post a tip to the board", { kind: "tip", title: "Port", body: "Kill the old dev server." }],
     ["wake_me", "wake me later", { at: "2099-01-01T09:00:00+00:00", note: "Check the deploy." }],
@@ -1701,6 +1719,7 @@ describe("agents-proxy catalog", () => {
     const tool = parsed.tools.find((row) => row.name === "post_to_group");
     expect(tool).toBeDefined();
     expect(tool!.description).toContain("hosted here or on another PC");
+    expect(tool!.description).toContain("when the owner asks, or when the owner's task needs that group told");
     expect(tool!.description).not.toMatch(/file|attach/i);
     expect(Object.keys(tool!.inputSchema.properties)).toEqual(["group", "text"]);
     expect(tool!.description.length).toBeLessThanOrEqual(200);

@@ -29,8 +29,8 @@ export function withPeerPreviews(stream: TurnStreamState, peers: PeerPreviewStat
     shown.streaming[threadId] = preview.text;
     shown.replyTurnId![threadId] = preview.turnId;
     shown.turn![threadId] = currentTurnId(stream, threadId, preview.anchorId ?? tailFor(threadId));
-    // Nothing runs here, so the live row shows without this PC's waiting state.
-    shown.reveal![threadId] = { whole: 0, ended: true };
+    // The live row shows with no turn here; a turn that does run here keeps its own waiting state.
+    shown.reveal![threadId] = { whole: 0, ended: true, peerAt: preview.at };
   }
   return shown;
 }

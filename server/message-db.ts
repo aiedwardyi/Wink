@@ -13,6 +13,7 @@
 import { chmodSync, closeSync, existsSync, openSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
 
 import { termVerb } from "../shared/tool-verb.ts";
 
@@ -55,6 +56,40 @@ const changeListeners = new Set<(threadId: string, id: string, deleted: boolean)
 export const workerReportFilter = "role = 'bot' AND kind = 'note' AND text GLOB '[[]pane *' " +
   "AND (instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED ')) " +
   "AND json_extract(json, '$.workerSessionId') IS NOT NULL";
+// A Codex turn ending counts as a finished report without a DONE line.
+export const workerTurnEndFilter = "kind = 'note' AND json_extract(json, '$.queuedReport.turnEnded') = 1";
+
+// A new index on messages belongs here: in open() it would read a big file whole before anything answers. Queries must work without it.
+const OPTIONAL_INDEXES = [
+  { name: "messages_turn_end", on: "thread_id", where: workerTurnEndFilter },
+  { name: "messages_compaction", on: "thread_id", where: "kind = 'compaction'" },
+  { name: "messages_note", on: "thread_id", where: "kind = 'note'" },
+  { name: "messages_note_at", on: "at", where: "kind = 'note' AND json_type(json, '$.mailbox.key') = 'text'" },
+  { name: "messages_quick_ask", on: "thread_id", where: "role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked'" },
+  { name: "messages_quick_answer", on: "thread_id, json_extract(json, '$.quick.askId')", where: "role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL" },
+  { name: "messages_wake_reply", on: "thread_id", where: "kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1" },
+];
+/** 16 MB: up to here even a cold disk reads the file in a moment, so open() builds its indexes at once. */
+const SMALL_FILE_PAGES = 4_096;
+
+export function missingIndexes(handle: DatabaseSync) {
+  const built = new Set(handle.prepare("SELECT name FROM sqlite_schema WHERE type = 'index'").all().map((row) => row.name));
+  return OPTIONAL_INDEXES.filter(({ name }) => !built.has(name));
+}
+
+const createIndex = ({ name, on, where }: (typeof OPTIONAL_INDEXES)[number]) => `CREATE INDEX IF NOT EXISTS ${name} ON messages(${on}) WHERE ${where}`;
+
+/** Builds one missing index a turn, so whatever waits runs in between. A failure leaves the rest to the next start. */
+export async function buildOptionalIndexes(): Promise<void> {
+  try {
+    for (const index of missingIndexes(db())) {
+      await setImmediate();
+      db().exec(createIndex(index));
+    }
+  } catch (error) {
+    console.warn("messages db: could not build optional indexes; will retry on next start", error);
+  }
+}
 
 function open(): MessageDatabase {
   const file = DB_FILE();
@@ -146,17 +181,13 @@ function open(): MessageDatabase {
       COMMIT;
     `);
   }
-  // Optional read-speedup indexes (never pinned with INDEXED BY): if building fails, open still succeeds and the next open retries.
-  try {
-    db.exec(`
-      CREATE INDEX IF NOT EXISTS messages_note ON messages(thread_id) WHERE kind = 'note';
-      CREATE INDEX IF NOT EXISTS messages_note_at ON messages(at) WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text';
-      CREATE INDEX IF NOT EXISTS messages_quick_ask ON messages(thread_id) WHERE role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked';
-      CREATE INDEX IF NOT EXISTS messages_quick_answer ON messages(thread_id, json_extract(json, '$.quick.askId')) WHERE role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS messages_wake_reply ON messages(thread_id) WHERE kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1;
-    `);
-  } catch (error) {
-    console.warn("messages db: could not build optional indexes; will retry on next open", error);
+  // A bigger file gets them after the first paint (boot-reads-worker.ts). If building fails, open still succeeds and the next open retries.
+  if (Number(db.prepare("PRAGMA page_count").get()!.page_count) <= SMALL_FILE_PAGES) {
+    try {
+      for (const index of missingIndexes(db)) db.exec(createIndex(index));
+    } catch (error) {
+      console.warn("messages db: could not build optional indexes; will retry on next open", error);
+    }
   }
   db.function("message_changed", (threadId, id, deleted) => {
     const notify = () => {
@@ -337,6 +368,16 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
+/** A row without a time takes the one before it, so one bad row does not keep the chat from its import. */
+function timed(messages: Message[]): Message[] {
+  let at = messages.find((message) => Number.isFinite(message.at))?.at ?? Date.now();
+  return messages.map((message) => {
+    if (!Number.isFinite(message.at)) return { ...message, at };
+    at = message.at;
+    return message;
+  });
+}
+
 function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {
   let messages: Message[];
   let activeLeafId: string | null = null;
@@ -348,6 +389,7 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
       messages = raw.messages;
       activeLeafId = raw.activeLeafId ?? null;
     }
+    messages = timed(messages).map(redactToolMessage);
   } catch (error) {
     if (mode === "append" && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       throw new Error("Could not read chat history.", { cause: error });
@@ -357,7 +399,6 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
   const insert = db().prepare(
     "INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
-  messages = messages.map(redactToolMessage);
   db().exec("BEGIN");
   try {
     for (const message of messages) {
@@ -367,7 +408,8 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
     db().exec("COMMIT");
   } catch (error) {
     db().exec("ROLLBACK");
-    throw error;
+    if (mode === "read") return { messages: [], activeLeafId: null };
+    throw new Error("Could not read chat history.", { cause: error });
   }
   // left beside the DB as a one-time backup, renamed so the import never
   // runs twice against a thread whose rows were later deleted
@@ -551,11 +593,33 @@ export function readMessage(threadId: string, id: string): Message | undefined {
   return row && rowToMessage(row);
 }
 
+/** What this person's PCs wrote to one row before they heard of each other, as chat sync keeps it. */
+export function keptVersions(threadId: string, id: string): Message[] {
+  if (!db().prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sync_v2_frontier'").get()) return [];
+  // SAFETY: Chat sync keeps only checked rows of this kind.
+  return db().prepare("SELECT json_extract(json, '$.value') AS json FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' AND row_id = ?")
+    .all(threadId, id).map((row) => rowToMessage(row as { json: string }));
+}
+
 /** A routine run's card by run id, from its index. */
 export function routineRunRow(threadId: string, runId: string): Message | undefined {
   // SAFETY: This projection selects the stored message JSON.
   const row = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'routine.run' AND json_extract(json, '$.routineRun.runId') = ? ORDER BY rowid LIMIT 1").get(threadId, runId) as { json: string } | undefined;
   return row && rowToMessage(row);
+}
+
+export function hasCompaction(threadId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND kind = 'compaction' LIMIT 1").get(threadId));
+}
+
+/** The stored active path's newest summary, found from the indexes alone: only its own row is read. `kept` as storedHead takes it. */
+export function lastStoredCompaction(threadId: string, kept?: string | null): Message | undefined {
+  const head = storedHead(threadId, kept);
+  if (!head) return undefined;
+  // SAFETY: This projection selects the message id TEXT.
+  const ids = new Set((db().prepare("SELECT id FROM messages WHERE thread_id = ? AND kind = 'compaction'").all(threadId) as Array<{ id: string }>).map((row) => row.id));
+  for (const id of storedPathBack(threadId, head)) if (ids.has(id)) return readMessage(threadId, id);
+  return undefined;
 }
 
 /** The active path newest first, one row at a time, or null when there are no stored rows; `kept` as storedHead takes it. */
@@ -1014,8 +1078,51 @@ export type RecallRead = { phrase: string; terms: string[]; limit: number; befor
 /** A text row scored by how many `terms` it holds, one more than all of them when it holds the phrase; `replyId` is the bot's answer to an ask. */
 export type RecallHit = { messageId: string; at: number; score: number; replyId?: string };
 
+/** `total` counts the rows that matched, shown or not; `open` when rows were left unread, so there can be more. */
+export type RecallHits = { hits: RecallHit[]; total: number; open: boolean; through?: number };
+
+type BestRows<Row> = { best: Array<RecallHit & { row: Row; ask: boolean }>; total: number; open: boolean; through?: number };
+
+/** The best of `rows`, which come newest first, by RecallHit's score, and how many matched; `idOf` names a row, or skips one that is hidden. */
+export function bestRows<Row>(
+  rows: Iterable<readonly [row: Row, at: number, role: string, text: string]>,
+  { phrase, terms, limit, until }: Omit<RecallRead, "before">,
+  idOf: (row: Row) => string | undefined,
+): BestRows<Row> {
+  const whole = terms.length + 1;
+  // a lone term must stand as a word: "my cat" is not the cat in "vacation"
+  const word = terms.length === 1 ? new RegExp(`(?<![\\p{L}\\p{N}])${terms[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u") : undefined;
+  const best: BestRows<Row>["best"] = [];
+  let through: number | undefined;
+  let seen = 0;
+  let total = 0;
+  let open = false;
+  for (const [row, at, role, text] of rows) {
+    // the newest rows that hold the phrase: nothing older outranks them
+    open = best.length === limit && best.at(-1)?.score === whole;
+    if (open) break;
+    // a chat no page cache holds reads at disk speed, 13 s for 352k rows: the scan stops at its time, every row newer than `through` read
+    if (++seen % 512 === 0 && Date.now() > until) {
+      through = at;
+      open = true;
+      break;
+    }
+    const lower = text.toLowerCase();
+    const score = lower.includes(phrase) ? whole : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
+    if (!score) continue;
+    const messageId = idOf(row);
+    if (messageId === undefined) continue;
+    total++;
+    if (best.length === limit && score <= best.at(-1)!.score) continue;
+    const index = best.findIndex((hit) => hit.score < score);
+    best.splice(index < 0 ? best.length : index, 0, { messageId, at, score, row, ask: role === "user" });
+    best.length = Math.min(best.length, limit);
+  }
+  return { best, total, open, through };
+}
+
 /** One chat's best text rows for search_my_chats, newest first among equals, reading each row's text once: a scan per word took a 352k-row chat past 18 s. `through` is the stamp of the first row left unread when `until` came first. */
-export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, terms, limit, before, until }: RecallRead): { hits: RecallHit[]; through?: number } {
+export function recallHitsOn(handle: DatabaseSync, threadId: string, { before, ...search }: RecallRead): RecallHits {
   // SAFETY: This projection selects at and SQLite's rowid.
   const cursor = before === undefined ? undefined
     : handle.prepare("SELECT at, rowid AS row FROM messages WHERE thread_id = ? AND id = ?").get(threadId, before) as { at: number; row: number } | undefined;
@@ -1026,36 +1133,18 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, t
   // arrays, not objects: a long chat is hundreds of thousands of rows
   rows.setReturnArrays(true);
   const read = handle.prepare("SELECT id, json_extract(json, '$.summarized') IS 1 AS summarized FROM messages WHERE rowid = ?");
-  const whole = terms.length + 1;
-  // a lone term must stand as a word: "my cat" is not the cat in "vacation"
-  const word = terms.length === 1 ? new RegExp(`(?<![\\p{L}\\p{N}])${terms[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u") : undefined;
-  const best: Array<RecallHit & { row: number; ask: boolean }> = [];
-  let through: number | undefined;
-  let seen = 0;
   // SAFETY: This SELECT list is rowid, at, role and a non-null text, read as arrays.
-  for (const [row, at, role, text] of rows.iterate(threadId, ...(cursor ? [cursor.at, cursor.at, cursor.row] : [])) as unknown as Iterable<[number, number, string, string]>) {
-    // a chat no page cache holds reads at disk speed, 13 s for 352k rows: the scan stops at its time, every row newer than `through` read
-    if (++seen % 512 === 0 && Date.now() > until) {
-      through = at;
-      break;
-    }
-    const lower = text.toLowerCase();
-    const score = lower.includes(phrase) ? whole : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
-    if (!score || (best.length === limit && score <= best.at(-1)!.score)) continue;
+  const found = rows.iterate(threadId, ...(cursor ? [cursor.at, cursor.at, cursor.row] : [])) as unknown as Iterable<[number, number, string, string]>;
+  const { best, total, open, through } = bestRows(found, search, (row) => {
     // SAFETY: This SELECT list is id and summarized.
-    const found = read.get(row) as { id: string; summarized: number };
-    if (found.summarized) continue;
-    const index = best.findIndex((hit) => hit.score < score);
-    best.splice(index < 0 ? best.length : index, 0, { messageId: found.id, at, score, row, ask: role === "user" });
-    best.length = Math.min(best.length, limit);
-    // the newest rows that hold the phrase: nothing older outranks them
-    if (best.length === limit && best.at(-1)!.score === whole) break;
-  }
+    const { id, summarized } = read.get(row) as { id: string; summarized: number };
+    return summarized ? undefined : id;
+  });
   const hits = best.map(({ row, ask, ...hit }) => {
     const replyId = ask ? replyIdOn(handle, threadId, row) : undefined;
     return replyId ? { ...hit, replyId } : hit;
   });
-  return through === undefined ? { hits } : { hits, through };
+  return through === undefined ? { hits, total, open } : { hits, total, open, through };
 }
 
 /** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. */

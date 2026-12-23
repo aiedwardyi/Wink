@@ -225,7 +225,7 @@ export const HUD_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["mono-hud", "s
 const ARCADE_ART_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["precision-arcade", "precision-arcade-light", "messenger"]);
 export const isArcadeSkin = (id: SkinId): boolean => ARCADE_ART_SKIN_IDS.has(id);
 
-export const DEFAULT_SKIN: SkinId = "precision-arcade";
+export const DEFAULT_SKIN: SkinId = "astra-dark";
 
 // Fired after applySkin() so anything showing the current skin elsewhere
 // (SkinPicker's checkmark) can re-read dataset.skin instead of going stale.
@@ -269,10 +269,10 @@ export function nextSkin(current: SkinId): SkinId {
   return order[(i + 1) % order.length].id;
 }
 
-// First launch follows the system. applySkin saves this even if the picker never opens.
+// First launch follows the system. index.html and electron/skin-overlay.cjs repeat this pick; skins.test.ts and app-shell.test.ts pin them. applySkin saves this even if the picker never opens.
 export function systemSkin(): SkinId {
   try {
-    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "precision-arcade-light" : DEFAULT_SKIN;
+    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "astra" : DEFAULT_SKIN;
   } catch {
     return DEFAULT_SKIN;
   }

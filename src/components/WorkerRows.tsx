@@ -32,7 +32,8 @@ import { groupMemberWorkers, MemberWorkerRows, type MemberWorkersData } from "./
 import { ContextActionMenu, holdToOpen, isTouchPrimary, MENU_CLASS, type ContextActionItem } from "./MessageMenu";
 import { runAskedRemove, type AskedRemove } from "./RemoveBotConfirm";
 import { HostAddBot, useBotsDraft } from "./RoomDetailsBots";
-import { HostInviteCode, JoinedInviteCode, useHostPeopleManage, useJoinedPeopleManage, type RoomProblemMessage } from "./RoomDetailsPeople";
+import { HostInviteCode, JoinedInviteCode, useHostPeopleManage, useJoinedPeopleManage } from "./RoomDetailsPeople";
+import type { RoomProblemMessage, ShareSwitch } from "./ShareBot";
 import { RoomOwnName } from "./RoomOwnName";
 import { JoinedAddBot } from "./RoomTeamBots";
 import { trackScreen } from "@/lib/usage-stats";
@@ -487,7 +488,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
 
 export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null; portrait?: string }
 /** `photo` is the picture to show for them: their Settings photo, never anyone's path. */
-export interface PeopleRosterPerson { id: string; name: string; kind: "you" | "host" | "person" | "removed"; role?: string; here: boolean; works?: boolean; photo?: string; bots: PeopleRosterBot[] }
+export interface PeopleRosterPerson { id: string; name: string; kind: "you" | "host" | "person" | "removed"; role?: string; here: boolean; photo?: string; bots: PeopleRosterBot[] }
 export interface PeopleRosterBot {
   id: string; name: string; owner: string; avatar: PeopleRosterAvatar;
   modelText?: string | null; modelDriverKind?: string;
@@ -497,7 +498,7 @@ export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleR
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "modelSelection" | "pendingModelSelection" | "hidden">;
 /** `photo` is the version of their Settings photo the host named. */
-type RosterPerson = { id: string; name: string; works?: boolean; photo?: string };
+type RosterPerson = { id: string; name: string; photo?: string };
 /** Where the room's photos load (`base`), the host's photo version, and this PC's own Settings photo. */
 type RosterPhotos = { base?: string; host?: string; mine?: string };
 type RosterRoom = Omit<Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">, "people" | "me"> & {
@@ -558,7 +559,7 @@ function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRoster
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.members, b.members, sameModel) || !sameRows(a.teamBots, b.teamBots, sameModel)) return false;
   if (a.photos?.base !== b.photos?.base || a.photos?.host !== b.photos?.host || a.photos?.mine !== b.photos?.mine) return false;
-  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name && Boolean(left.works) === Boolean(right.works) && left.photo === right.photo)) return false;
+  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name && left.photo === right.photo)) return false;
   if (!sameRows(a.removed, b.removed, (left, right) => left.id === right.id && left.name === right.name)) return false;
   if (a.directory === b.directory && a.instances === b.instances) return true;
   const sameBot = ({ id }: JobBot) => {
@@ -582,7 +583,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   const online = new Set(room.online ?? []);
   const working = new Set(room.working.map((bot) => bot.id));
   const hostSeatIds = new Set(["host", ...(room.hostSeats ?? [])]);
-  const heads: Array<RosterHead & { role?: string; here: boolean; works?: boolean; photo?: string }> = [];
+  const heads: Array<RosterHead & { role?: string; here: boolean; photo?: string }> = [];
   const { base, host: hostPhoto, mine } = input.photos ?? {};
   const photo = (id: string, version?: string) => (base && version ? `${base}/${id}?v=${version}` : undefined);
   if (room.me.host) {
@@ -596,7 +597,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   }
   for (const person of room.people) {
     if (person.id === room.me.id || hostSeatIds.has(person.id)) continue;
-    heads.push({ id: person.id, name: person.name, kind: "person", here: online.has(person.id), works: person.works, photo: photo(person.id, person.photo) });
+    heads.push({ id: person.id, name: person.name, kind: "person", here: online.has(person.id), photo: photo(person.id, person.photo) });
   }
   for (const person of room.removed ?? []) {
     heads.push({ id: person.id, name: person.name, kind: "removed", here: false });
@@ -624,7 +625,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   const removed: PeopleRosterPerson[] = [];
   for (const row of grouped.rows) {
     row.bots.sort(leadFirst);
-    const item: PeopleRosterPerson = { id: row.id, name: row.name, kind: row.kind, role: row.role, here: row.here, works: row.works, ...(row.photo ? { photo: row.photo } : {}), bots: row.bots };
+    const item: PeopleRosterPerson = { id: row.id, name: row.name, kind: row.kind, role: row.role, here: row.here, ...(row.photo ? { photo: row.photo } : {}), bots: row.bots };
     if (row.kind === "removed") removed.push(item);
     else people.push(item);
   }
@@ -670,7 +671,9 @@ interface PeopleActions {
   selfFallback?: string;
   canRemovePerson?: (person: PeopleRosterPerson) => (() => void) | undefined;
   canRemoveBot?: (bot: PeopleRosterBot) => AskedRemove | undefined;
-  canWork?: (person: PeopleRosterPerson) => { on: boolean; onToggle: () => void } | undefined;
+  canShareBot?: (bot: PeopleRosterBot) => ShareSwitch | undefined;
+  /** Set only while the person still has "Can make bots work" from 1.0.351: takes it away. */
+  endWorks?: (personId: string) => (() => void) | undefined;
   onLetBackIn?: (person: PeopleRosterPerson) => void;
   footer?: ReactNode;
   problem?: RoomProblemMessage | null;
@@ -717,7 +720,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     setMenu({ key, x, y, opener, anchor, align, label, items });
   };
 
-  const botItems = (bot: PeopleRosterBot, removeBot?: AskedRemove): ContextActionItem[] => {
+  const botItems = (bot: PeopleRosterBot, shareBot?: ShareSwitch, removeBot?: AskedRemove): ContextActionItem[] => {
     const items: ContextActionItem[] = [];
     if (onMention) {
       items.push({
@@ -728,6 +731,15 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
           onMention({ id: bot.id, name: bot.name });
           onClose?.();
         },
+      });
+    }
+    if (shareBot) {
+      items.push({
+        id: "share",
+        label: t("teamRoom.shareEveryone"),
+        icon: <Users size={15} className="shrink-0 text-ink-secondary" />,
+        checked: shareBot.on,
+        onSelect: shareBot.onToggle,
       });
     }
     if (removeBot) {
@@ -742,7 +754,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     return items;
   };
 
-  const personItems = (person: PeopleRosterPerson, workSwitch?: { on: boolean; onToggle: () => void }, removePerson?: () => void): ContextActionItem[] => {
+  const personItems = (person: PeopleRosterPerson, endWorks?: () => void, removePerson?: () => void): ContextActionItem[] => {
     if (person.kind === "you") return [];
     const items: ContextActionItem[] = [];
     if (onMention) {
@@ -756,13 +768,13 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
         },
       });
     }
-    if (workSwitch) {
+    if (endWorks) {
       items.push({
         id: "can-work",
         label: t("teamRoom.canWork"),
         icon: <Bot size={15} className="shrink-0 text-ink-secondary" />,
-        checked: workSwitch.on,
-        onSelect: workSwitch.onToggle,
+        checked: true,
+        onSelect: endWorks,
       });
     }
     if (removePerson) {
@@ -804,7 +816,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
 
   const renderBot = (bot: PeopleRosterBot) => {
     const removeBot = actions?.canRemoveBot?.(bot);
-    const items = botItems(bot, removeBot);
+    const items = botItems(bot, actions?.canShareBot?.(bot), removeBot);
     const botKey = `bot:${bot.id}`;
     const sameName = (botNameCounts.get(bot.name) ?? 0) > 1;
     const menuLabel = t("show.moreActionsNamed", { name: sameName && bot.modelText ? `${bot.name} (${bot.modelText})` : bot.name });
@@ -873,8 +885,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
           {orderedPeople.map((person, index) => {
             const divider = index > 0 ? "border-t border-hairline/40" : undefined;
             const removePerson = actions?.canRemovePerson?.(person);
-            const workSwitch = person.kind !== "you" ? actions?.canWork?.(person) : undefined;
-            const items = personItems(person, workSwitch, removePerson);
+            const items = personItems(person, actions?.endWorks?.(person.id), removePerson);
             const online = person.here ? <WorkerStatus state="done" label={t("team.online")} /> : undefined;
             const status = online && !phone && !items.length ? <span className="mr-8 shrink-0">{online}</span> : online;
             const personKey = `person:${person.id}`;
@@ -1011,12 +1022,8 @@ function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, o
           if (!isLocal && !group.hosted) return undefined;
           return isLocal ? manage.removeLocalBot(bot) : manage.removeRemoteBot(bot);
         },
-        canWork: (person) => {
-          if (!group.hosted || person.kind !== "person") return undefined;
-          const live = manage.people.find((candidate) => candidate.id === person.id);
-          const on = Boolean(live ? live.works : person.works);
-          return { on, onToggle: () => void manage.toggleWorks({ id: person.id, works: on }) };
-        },
+        canShareBot: manage.shareableBot,
+        endWorks: manage.endWorks,
         onLetBackIn: group.hosted ? (person) => void manage.letBack(person.id) : undefined,
         footer: (
           <>
@@ -1056,10 +1063,8 @@ function JoinedPeopleManageBody({ room, roster, workers, focusWorker, onMention,
         canRemovePerson: (person) =>
           person.kind === "person" && manage.askRemovePerson ? () => manage.askRemovePerson?.({ id: person.id, name: person.name }) : undefined,
         canRemoveBot: (bot) => manage.removableBot(bot),
-        canWork: (person) =>
-          manage.mine && (person.kind === "host" || person.kind === "person")
-            ? { on: manage.works.has(person.id), onToggle: () => void manage.toggleWorks(person.id) }
-            : undefined,
+        canShareBot: manage.shareableBot,
+        endWorks: manage.endWorks,
         footer: hasFooter ? (
           <>
             <JoinedAddBot room={room} draft={draft} />

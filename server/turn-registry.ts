@@ -17,7 +17,12 @@ export interface LiveTurn {
   turnLineId?: string;
   /** Answers another bot, and traces back to a guest, a webhook or a read-only ask. */
   limited?: boolean;
-  roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk };
+  /** Traces back to a webhook, so files its lines link stay on this PC. */
+  unshared?: boolean;
+  /** Only this PC's owner is behind it: their own words, alarm or routine, or a helper such a turn started. */
+  asOwner?: boolean;
+  /** `over` settles once the turn and the tags in its last words are done: a tag it posts on the way waits for that. */
+  roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk; over?: Promise<void>; tagged?: ReadonlySet<string> };
   /** Forum privacy scope carried onto this peer turn; ends with the turn. */
   peerForum?: PeerForumContext;
 }
@@ -86,6 +91,12 @@ export class TurnRegistry {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
     if (turn) turn.rootId = rootId;
+  }
+
+  /** Something that isn't the owner's joined the running turn. */
+  dropOwner(slot: string): void {
+    const turn = this.turns.get(this.threads.get(slot) ?? "");
+    if (turn) turn.asOwner = undefined;
   }
 
   attend(botId: string, slot: string): void {

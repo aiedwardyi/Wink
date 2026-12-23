@@ -51,8 +51,12 @@ export function advanceWindow(
   return { start: Math.max(startIndex, tailWindowStart(end, size * 2, renders)), end: end >= total ? null : end };
 }
 
-export function shouldAdvanceWindow(movingDown: boolean, distanceFromEdge: number, clientHeight: number): boolean {
-  return movingDown && clientHeight > 0 && distanceFromEdge <= clientHeight;
+/** Screens of newer rows kept below the reader: one quick swipe covers several before the next rows can mount. */
+const ADVANCE_LEAD = 12;
+
+/** At most a quarter of what is mounted, so the rows that leave at the top stay well above the reader. */
+export function shouldAdvanceWindow(movingDown: boolean, distanceFromEdge: number, clientHeight: number, scrollHeight = 0): boolean {
+  return movingDown && clientHeight > 0 && distanceFromEdge <= Math.max(clientHeight, Math.min(clientHeight * ADVANCE_LEAD, scrollHeight / 4));
 }
 
 /** A followed tail slides once it outgrows two windows, so a long live session

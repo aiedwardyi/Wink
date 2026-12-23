@@ -65,6 +65,7 @@
 //   FAKE_CLAUDE_MODEL_REPLY  how set_model is answered: success (default;
 //                      echoed first as a replayed user line, like 2.1.332;
 //                      later inits and replies name the new model) | error | none
+//   FAKE_CLAUDE_MODEL_GATE  path; set_model is answered once it exists
 //   FAKE_CLAUDE_USAGE  path; once it exists, usage-calls reads {first, last,
 //                      window} from it each turn: the two main calls' prompts
 //                      and the main model's window
@@ -669,6 +670,8 @@ const answerFlagSettings = (requestId: string, effortLevel: string | undefined) 
 const answerSetModel = (requestId: string, next: string | undefined) => {
   const how = process.env.FAKE_CLAUDE_MODEL_REPLY;
   if (how === "none") return;
+  const gate = process.env.FAKE_CLAUDE_MODEL_GATE;
+  if (gate && !existsSync(gate)) return void setTimeout(answerSetModel, 10, requestId, next);
   if (how === "error") return out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });
   model = next ?? model;
   out({ type: "user", message: { role: "user", content: `<local-command-stdout>Set model to \`${model}\`</local-command-stdout>` }, session_id: sessionId, isReplay: true });
@@ -765,8 +768,12 @@ const playTurn = (prompt: JsonValue, held = false) => {
     Object.assign(process.env, terminal.env);
     void import("../drivers/terminal-proxy.ts").then(async ({ callTool }) => {
       await callTool("terminal_playbook", fetch, {});
-      const result = await callTool("terminal_spawn", fetch, {}, { label: hold, command: "claude fixture-helper" });
-      writeFileSync(join(process.env.FAKE_CLAUDE_HELPERS!, hold + ".result"), JSON.stringify(result));
+      // also:helper-<name> opens a second one in the same turn
+      const also = [...promptText(prompt).slice(holdMatch!.index).matchAll(/\balso:(helper-[\w-]+)/g)].map((match) => match[1]!);
+      for (const label of [hold, ...also]) {
+        const result = await callTool("terminal_spawn", fetch, {}, { label, command: "claude fixture-helper" });
+        writeFileSync(join(process.env.FAKE_CLAUDE_HELPERS!, label + ".result"), JSON.stringify(result));
+      }
     });
   }
   if (hold) {

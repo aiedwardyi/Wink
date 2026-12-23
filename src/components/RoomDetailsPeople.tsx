@@ -4,19 +4,17 @@ import { UserPlus } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { endCanWork, hostRoomBase, inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomBase, letBackIn, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomHostSeats, roomPeople, roomRemoved, roomSharedBots, roomTeamBots, shareErrorKey, shareGroup, shareHostBot, shareMyBot, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
-import { useStoreDispatch, type Group } from "@/state/store";
+import { useStore, useStoreDispatch, type Group } from "@/state/store";
 
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useRemoveBotConfirm } from "./RemoveBotConfirm";
 import { RoomCode } from "./RoomCode";
-import { useSwitchToAutoConfirm } from "./SwitchToAutoConfirm";
+import { useShareBot, type RoomProblemMessage } from "./ShareBot";
 
 type Coded = RoomInviteCode | { problem: MessageKey };
-/** a message key, or a failure already worded with the bots it names */
-export type RoomProblemMessage = MessageKey | { said: string };
 
 const codeListeners = new Map<string, Set<(changed: boolean) => void>>();
 
@@ -72,8 +70,9 @@ function InviteRow({ busy, compact, onInvite }: { busy: boolean; compact?: boole
 /** Host join code / Invite action. `autoFetch`: Group details fetches an already-shared group's code on open; People tab keeps a compact Invite row until clicked. */
 export function HostInviteCode({ group, autoFetch = true, compact = false }: { group: Group; autoFetch?: boolean; compact?: boolean }) {
   const { t } = useI18n();
-  const dispatch = useStoreDispatch();
+  const { state, dispatch } = useStore();
   const teamRoom = isTeamRoom(group);
+  const sharedBots = [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...roomTeamBots(group)].filter((bot) => roomSharedBots(group).includes(bot.id));
   const shared = Boolean(group.hosted && group.room && "people" in group.room);
   const [code, setCode] = useState<RoomInviteCode | null>(null);
   const [busy, setBusy] = useState(autoFetch && shared);
@@ -141,7 +140,7 @@ export function HostInviteCode({ group, autoFetch = true, compact = false }: { g
   return (
     <>
       {!code && !(autoFetch && shared && busy) && <InviteRow busy={busy} compact={compact} onInvite={() => void invite(true)} />}
-      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} /></div>}
+      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
       {problem === "teamRoom.phoneOff" && (
@@ -168,6 +167,7 @@ export function HostInviteCode({ group, autoFetch = true, compact = false }: { g
 export function JoinedInviteCode({ room, compact = false }: { room: JoinedView; compact?: boolean }) {
   const { t } = useI18n();
   const owner = room.status === "joined" && Boolean(room.me.host);
+  const sharedBots = [...(room.state?.bots ?? []), ...(room.state?.teamBots ?? [])].filter((bot) => bot.shared);
   const [code, setCode] = useState<RoomInviteCode | null>(null);
   const [inviting, setInviting] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
@@ -197,14 +197,14 @@ export function JoinedInviteCode({ room, compact = false }: { room: JoinedView; 
   return (
     <>
       {!code && <InviteRow busy={inviting} compact={compact} onInvite={() => void invite()} />}
-      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} /></div>}
+      {code && <div className={cn(compact ? "px-3 py-2" : "mt-3")}><RoomCode key={code.code} {...code} shared={sharedBots.map((bot) => bot.name)} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
     </>
   );
 }
 
-/** Host PC people & bot management state (remove person/bot, let back in, Can make bots work + Auto prompt), used by the People tab. */
+/** Host PC people & bot management state (remove person/bot, let back in, share one of my bots), used by the People tab. */
 export function useHostPeopleManage(group: Group) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
@@ -215,7 +215,12 @@ export function useHostPeopleManage(group: Group) {
   const alive = useRef(true);
   const removed = roomRemoved(group);
   const botRemove = useRemoveBotConfirm();
-  const autoAsk = useSwitchToAutoConfirm(group.memberIds, (said) => setProblem({ said }));
+  const share = useShareBot({
+    group: group.name,
+    send: (botId, on) => shareHostBot(group.hosted!.roomId, botId, on),
+    localBot: (botId) => botId,
+    onProblem: setProblem,
+  });
 
   useEffect(() => {
     alive.current = true;
@@ -251,31 +256,6 @@ export function useHostPeopleManage(group: Group) {
     notifyRoomCodeChanged(group.hosted.roomId, Boolean(result.codeChanged));
   };
 
-  const patchPeople = (id: string, works: boolean) => {
-    if (group.room && "people" in group.room) {
-      dispatch({
-        type: "groupPatched",
-        group: { id: group.id, room: { ...group.room, people: group.room.people.map((person) => (person.id === id ? { ...person, works } : person)) } },
-      });
-    }
-  };
-
-  const toggleWorks = async (person: { id: string; works?: boolean }) => {
-    if (!group.hosted) return;
-    const on = !person.works;
-    patchPeople(person.id, on);
-    const offer = autoAsk.flipped(person.id);
-    // a flip clears the line naming bots left on Ask, as in joined groups; other problems stay
-    setProblem((current) => (typeof current === "object" ? null : current));
-    try {
-      await setCanWork(group.hosted.roomId, person.id, on);
-    } catch {
-      patchPeople(person.id, !on);
-      return setProblem("errors.request");
-    }
-    if (on) offer();
-  };
-
   const letBack = async (personId: string) => {
     if (!group.hosted) return;
     try {
@@ -296,6 +276,17 @@ export function useHostPeopleManage(group: Group) {
 
   const askRemovePerson = (person: { id: string; name: string }) => setRemoving(person);
 
+  const endWorks = (personId: string) =>
+    group.hosted && roomPeople(group).some((person) => person.id === personId && person.works === true)
+      ? () => void endCanWork(hostRoomBase(group.hosted!.roomId), personId).catch(() => setProblem("errors.request"))
+      : undefined;
+
+  // mine: the group's own bots, and one I brought from another of my PCs
+  const shareableBot = (bot: { id: string; name: string; owner: string }) =>
+    group.hosted && (group.memberIds.includes(bot.id) || roomHostSeats(group)?.includes(bot.owner))
+      ? share.shareSwitch(bot, roomSharedBots(group).includes(bot.id))
+      : undefined;
+
   const dialogs = (
     <>
       {confirm.mounted && confirm.value && (
@@ -312,16 +303,15 @@ export function useHostPeopleManage(group: Group) {
         />
       )}
       {botRemove.dialog}
-      {autoAsk.dialog}
+      {share.dialog}
     </>
   );
 
   return {
-    people: roomPeople(group),
-    removed,
     problem,
     codeChanged,
-    toggleWorks,
+    shareableBot,
+    endWorks,
     letBack,
     askRemovePerson,
     removeLocalBot,
@@ -330,23 +320,24 @@ export function useHostPeopleManage(group: Group) {
   };
 }
 
-/** Joined PC people & bot management state (remove person/bot, Can make bots work + Auto prompt), used by the People tab. */
+/** Joined PC people & bot management state (remove person/bot, share one of my bots), used by the People tab. */
 export function useJoinedPeopleManage(room: JoinedView) {
   const { t } = useI18n();
-  const [works, setWorks] = useState(() => new Set(room.works));
   const [problem, setProblem] = useState<RoomProblemMessage | null>(null);
   const [codeChanged, setCodeChanged] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const confirm = usePresence(removing);
   const botRemove = useRemoveBotConfirm();
-  const autoAsk = useSwitchToAutoConfirm(room.myBots?.map((bot) => bot.botId) ?? [], (said) => setProblem({ said }));
+  const share = useShareBot({
+    group: room.state?.roomName ?? "",
+    send: (botId, on) => shareMyBot(room.roomId, botId, on),
+    localBot: (id) => room.myBots?.find((bot) => bot.id === id)?.botId,
+    onProblem: setProblem,
+  });
 
-  useEffect(() => setWorks(new Set(room.works)), [room.works]);
   useEffect(() => { setCodeChanged(false); setProblem(null); }, [room.roomId]);
 
   const owner = room.status === "joined" && Boolean(room.me.host);
-  // only this PC's bots are switched, so the switch shows once one of them is in the room
-  const mine = room.status === "joined" && Boolean(room.myBots?.length);
   const myBots = room.myBots ?? [];
 
   const removePersonNow = async (gone: { id: string; name: string }) => {
@@ -360,24 +351,20 @@ export function useJoinedPeopleManage(room: JoinedView) {
     notifyRoomCodeChanged(room.roomId, true);
   };
 
-  const toggleWorks = async (id: string) => {
-    const on = !works.has(id);
-    const flip = (value: boolean) => setWorks((current) => {
-      const next = new Set(current);
-      if (value) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-    flip(on);
-    const offer = autoAsk.flipped(id);
-    setProblem(null);
-    try {
-      await setJoinedCanWork(room.roomId, id, on);
-    } catch {
-      flip(!on);
-      return setProblem("errors.request");
-    }
-    if (on) offer();
+  // only this PC's bots are meant, so the row shows while one of them is in the room
+  const endWorks = (personId: string) =>
+    room.status === "joined" && myBots.length && room.works?.includes(personId)
+      ? () => void endCanWork(joinedRoomBase(room.roomId), personId).catch(() => setProblem("errors.request"))
+      : undefined;
+
+  // an older host names no workers and can't share a bot; this PC still decides about its own
+  const shareableBot = (bot: { id: string; name: string }) => {
+    if (room.status !== "joined" || !room.state || (owner && !room.state.workers)) return undefined;
+    const hosted = room.state.bots?.find((each) => each.id === bot.id);
+    const team = room.state.teamBots?.find((each) => each.id === bot.id);
+    return myBots.some((own) => own.id === bot.id) || (owner && (hosted || (team && room.state.hostSeats?.includes(team.owner))))
+      ? share.shareSwitch(bot, Boolean((hosted ?? team)?.shared))
+      : undefined;
   };
 
   const removableBot = (bot: { id: string; name: string }) =>
@@ -402,17 +389,16 @@ export function useJoinedPeopleManage(room: JoinedView) {
         />
       )}
       {botRemove.dialog}
-      {autoAsk.dialog}
+      {share.dialog}
     </>
   );
 
   return {
     owner,
-    mine,
-    works,
     problem,
     codeChanged,
-    toggleWorks,
+    shareableBot,
+    endWorks,
     askRemovePerson: owner ? (person: { id: string; name: string }) => setRemoving(person) : undefined,
     removableBot,
     dialogs,

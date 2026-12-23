@@ -7,7 +7,7 @@ import { hostLines, isTeamRoom, joinedLines, roomTeamBots, type RoomLine } from 
 import { fetchResponse, responseBody } from "@/lib/api-request";
 import { endCall, startCall, useOnCall } from "@/lib/call";
 import { lazyView } from "@/lib/stale-build";
-import { PRIMARY_BUTTON } from "@/lib/button-style";
+import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocaleId } from "@/lib/i18n";
 import { claimCall, dismissCallNote, dropCall, onQueueCancelled, revokeCall, switchAnswer, useActiveCall, type ActiveCall, type CallNote } from "@/lib/live-call/active";
@@ -367,7 +367,7 @@ function JoinedRoomFeed({ call, roomId }: { call: LiveCall; roomId: string }) {
   return null;
 }
 
-const TARGET = "inline-flex min-h-9 items-center justify-center rounded-full px-4 text-sm font-medium max-md:min-h-12 max-md:flex-1";
+const TARGET = cn(CARD_BUTTON, "inline-flex min-h-9 items-center justify-center px-4 text-sm font-medium max-md:min-h-12 max-md:flex-1");
 
 export function OrderCard({ bot, live, narrow = false }: { bot: Bot; live: Live; narrow?: boolean }) {
   const { locale } = useI18n();
@@ -426,7 +426,7 @@ export function SoundPill({ bot, live }: { bot: Bot; live: Live }) {
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   return (
-    <button type="button" data-live-call-sound onClick={() => live.call.resume()} className={cn("flex h-8 min-w-0 shrink items-center gap-1.5 rounded-full pl-2.5 pr-3 text-[13px] font-medium max-md:h-10", PRIMARY_BUTTON)}>
+    <button type="button" data-live-call-sound onClick={() => live.call.resume()} className={cn(CARD_BUTTON, "flex h-8 min-w-0 shrink items-center gap-1.5 pl-2.5 pr-3 text-[13px] font-medium max-md:h-10", PRIMARY_BUTTON)}>
       <Volume2 size={16} aria-hidden className="shrink-0 animate-pulse motion-reduce:animate-none" />
       <span className="min-w-0 truncate">{words.noSound.replace("{bot}", () => bot.name)}</span>
     </button>

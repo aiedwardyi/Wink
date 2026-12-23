@@ -51,22 +51,23 @@ const callHintSchema = z.object({
   order: z.literal(true).optional(),
   ask: z.literal(true).optional(),
 }).passthrough();
+const rowHintSchema = z.object({
+  kind: z.literal("row"),
+  baseStamp: z.string().nullish(),
+  value: z.object({
+    id: z.string().optional(),
+    role: z.enum(["user", "bot"]).optional(),
+    kind: z.string().optional(),
+    steered: z.boolean().optional(),
+    quick: z.object({ state: z.string().optional() }).optional(),
+    call: callHintSchema.optional(),
+  }).passthrough(),
+}).passthrough();
 const packetHintSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("delete") }).passthrough(),
   z.object({ kind: z.literal("metadata") }).passthrough(),
-  z.object({ kind: z.literal("fragment"), rowId: z.string() }).passthrough(),
   z.object({ kind: z.literal("head"), value: z.string().nullable() }).passthrough(),
-  z.object({
-    kind: z.literal("row"),
-    value: z.object({
-      id: z.string().optional(),
-      role: z.enum(["user", "bot"]).optional(),
-      kind: z.string().optional(),
-      steered: z.boolean().optional(),
-      quick: z.object({ state: z.string().optional() }).optional(),
-      call: callHintSchema.optional(),
-    }).passthrough(),
-  }).passthrough(),
+  rowHintSchema,
 ]);
 
 export interface LiveSyncPacketSink {
@@ -154,6 +155,11 @@ function readErrorCode(body: string, fallback: string): string {
   }
 }
 
+/** A finished answer. A change of a row that was already saved says nothing about the answer being typed. */
+function isNewAnswer({ baseStamp, value }: z.infer<typeof rowHintSchema>): boolean {
+  return !baseStamp && value.role === "bot" && value.kind === "text" && value.quick?.state !== "answer" && !isVoiceLine({ call: value.call });
+}
+
 function clearReasonForPackets(packets: readonly LiveSyncPacket[], held?: (id: string) => void): LiveSyncPreviewClearReason | null {
   const addedRowIds = new Set<string>();
   let headValue: string | null | undefined;
@@ -168,14 +174,12 @@ function clearReasonForPackets(packets: readonly LiveSyncPacket[], held?: (id: s
         sawBranchOrDelete = true;
       } else if (item.kind === "head") {
         headValue = item.value;
-      } else if (item.kind === "fragment") {
-        held?.(item.rowId);
       } else if (item.kind === "row") {
         if (item.value.id) addedRowIds.add(item.value.id);
-        if (item.value.role === "bot" && item.value.kind === "text" && item.value.quick?.state !== "answer" && !isVoiceLine({ call: item.value.call })) {
+        if (isNewAnswer(item)) {
           sawFinalBotText = true;
           if (item.value.id) held?.(item.value.id);
-        } else if (item.value.role === "user" && item.value.steered !== true && item.value.quick?.state !== "asked") {
+        } else if (!item.baseStamp && item.value.role === "user" && item.value.steered !== true && item.value.quick?.state !== "asked") {
           sawBranchOrDelete = true;
         }
       }
@@ -214,9 +218,12 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   let activeWriterId: string | null = null;
   let activeBinding: SessionBinding | null = null;
   let applyQueue: Promise<void> = Promise.resolve();
-  const activePreviewThreads = new Set<string>();
-  // Chats whose last saved rows from the host wait in this PC's store, so a finished answer there can't show yet.
-  const heldThreads = new Map<string, string | undefined>();
+  // Chats the host's answer is being typed in, with its turn.
+  const activePreviewThreads = new Map<string, string>();
+  // Chats whose last saved rows from the host wait in this PC's store, with the answers among them that can't show yet.
+  const heldThreads = new Map<string, Set<string>>();
+  // While a batch is being saved: the answers of its chat that came to show meanwhile.
+  let saving: { threadId: string; shown: Set<string> } | null = null;
 
   function setState(next: LiveSyncReceiverState): void {
     if (currentState === next) return;
@@ -243,9 +250,11 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     });
   }
 
-  function clearAllPreviews(reason: LiveSyncPreviewClearReason): void {
-    for (const threadId of activePreviewThreads) emitPreviewClear(threadId, reason);
-    heldThreads.clear();
+  function clearAllPreviews(reason: LiveSyncPreviewClearReason, ended = false): void {
+    // A saved answer waiting in this PC's store still lands and clears its typing, so a drop or a restart of the host leaves it on screen.
+    const kept = (threadId: string) => !ended && Boolean(heldThreads.get(threadId)?.size);
+    for (const threadId of activePreviewThreads.keys()) if (!kept(threadId)) emitPreviewClear(threadId, reason);
+    for (const threadId of heldThreads.keys()) if (!activePreviewThreads.has(threadId)) heldThreads.delete(threadId);
   }
 
   function closeTransport(): void {
@@ -412,7 +421,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     generation++;
     clearTimers();
     closeTransport();
-    clearAllPreviews("disconnected");
+    clearAllPreviews("disconnected", true);
     setState("rejected");
     options.onRejected?.(reason, status);
   }
@@ -473,16 +482,16 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       }
       case "delta": {
         if (frame.source !== peerClient.hostDeviceId) return;
-        if (heldThreads.has(frame.threadId)) heldThreads.set(frame.threadId, undefined);
-        activePreviewThreads.add(frame.threadId);
+        heldThreads.get(frame.threadId)?.clear();
+        activePreviewThreads.set(frame.threadId, frame.turnId);
         options.onDelta?.(frame);
         return;
       }
       case "preview.clear": {
         if (frame.source !== peerClient.hostDeviceId) return;
         if (eventId && parseLiveSyncCursor(eventId)) currentCursor = eventId;
-        // The typing stays until the saved answer shows, its own row clears it, or the feed drops.
-        if (frame.reason === "completed" && heldThreads.has(frame.threadId)) return;
+        // The typing of a saved answer stays until that shows, however its turn ended.
+        if (heldThreads.get(frame.threadId)?.size && frame.turnId === activePreviewThreads.get(frame.threadId)) return;
         if (frame.turnId === undefined && frame.itemId === undefined) activePreviewThreads.delete(frame.threadId);
         options.onPreviewClear?.(frame);
         return;
@@ -490,12 +499,19 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       case "packets": {
         if (frame.source !== peerClient.hostDeviceId) return;
         if (activeWriterId === null || frame.writerId !== activeWriterId) return;
-        const result = await sink.ingestLivePackets({
-          botSyncId: frame.botSyncId,
-          threadId: frame.threadId,
-          writerId: frame.writerId,
-          packets: frame.packets,
-        });
+        const shown = new Set<string>();
+        saving = { threadId: frame.threadId, shown };
+        let result: LiveIngestResult;
+        try {
+          result = await sink.ingestLivePackets({
+            botSyncId: frame.botSyncId,
+            threadId: frame.threadId,
+            writerId: frame.writerId,
+            packets: frame.packets,
+          });
+        } finally {
+          saving = null;
+        }
         if (runGen !== generation) return;
         if (!locallyEligible()) {
           holdOff("ineligible", 403);
@@ -503,9 +519,19 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         }
         const shows = result.applied > 0 && !result.deferred && result.rejected === 0;
         if (shows) heldThreads.delete(frame.threadId);
-        else if (result.deferred || result.staged > 0) {
-          if (!heldThreads.has(frame.threadId)) heldThreads.set(frame.threadId, undefined);
-          if (activePreviewThreads.has(frame.threadId)) clearReasonForPackets(frame.packets, (id) => heldThreads.set(frame.threadId, id));
+        else if (result.deferred || result.staged > 0 || result.joined?.length) {
+          const held = heldThreads.get(frame.threadId) ?? new Set<string>();
+          heldThreads.set(frame.threadId, held);
+          if (activePreviewThreads.has(frame.threadId)) {
+            clearReasonForPackets(frame.packets, (id) => held.add(id));
+            // only the store can tell an answer that came in pieces from a long question
+            for (const row of result.joined ?? []) {
+              const hint = rowHintSchema.safeParse(row);
+              if (hint.success && hint.data.value.id && isNewAnswer(hint.data)) held.add(hint.data.value.id);
+            }
+          }
+          // A turn that starts here mid-save holds back the rest of the batch, not the answer already on screen.
+          if ([...held].some((id) => shown.has(id))) emitPreviewClear(frame.threadId, "completed");
         }
         if (shows && activePreviewThreads.has(frame.threadId)) {
           const reason = clearReasonForPackets(frame.packets);
@@ -775,13 +801,14 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       generation++;
       clearTimers();
       closeTransport();
-      clearAllPreviews("disconnected");
+      clearAllPreviews("disconnected", true);
       setState("stopped");
       await applyQueue;
     },
     cursor: () => currentCursor,
     importedText(threadId, id) {
-      if (heldThreads.get(threadId) === id) emitPreviewClear(threadId, "completed");
+      if (saving?.threadId === threadId) saving.shown.add(id);
+      if (heldThreads.get(threadId)?.has(id)) emitPreviewClear(threadId, "completed");
     },
     state: () => currentState,
   };

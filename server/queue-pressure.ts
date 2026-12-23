@@ -1,6 +1,7 @@
 // Queue pressure: while a bot works, the owner's asks pile up; Wink tells it once a turn to reply and hand the rest to one worker.
 import { onlySteers } from "./quick-route.ts";
 import type { Message } from "./store.ts";
+import { webhookWork } from "./webhook-work.ts";
 
 export const QUEUE_PRESSURE_WAIT_MS = 60_000;
 export const QUEUE_PRESSURE_NOTE = "[Wink note: unanswered asks. Give the rest to one worker (terminal_playbook), reply, end turn.]";
@@ -20,7 +21,7 @@ const visibleReply = (message: Message) => message.role === "bot" && message.kin
 /** The owner's own lines since the bot's last visible reply and since `since`, then the sends still queued. */
 export function waitingAsks(path: ReadonlyArray<Message>, waiting: ReadonlyArray<WaitingAsk>, since: number): WaitingAsk[] {
   const tail = path.slice(path.findLastIndex(visibleReply) + 1);
-  const joined = tail.filter((message) => message.role === "user" && message.kind === "text" && !message.from && !message.comm && message.quick?.state !== "asked" && message.at > since);
+  const joined = tail.filter((message) => message.role === "user" && message.kind === "text" && !webhookWork(message) && !message.from && !message.comm && message.quick?.state !== "asked" && message.at > since);
   const shown = new Set(tail.flatMap((message) => [message.id, message.queueId ?? ""]));
   return [...joined, ...waiting.filter((item) => !item.queueId || !shown.has(item.queueId))];
 }

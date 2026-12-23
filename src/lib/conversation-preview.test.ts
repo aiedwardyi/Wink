@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { conversationPreview, roomConversationPreview, transcriptIdleAfterOnboarding } from "./conversation-preview";
+import { localLinks } from "./chat-media";
 import { t, translate, type Translate } from "@/lib/i18n";
 import { initialState, previewMessages, reducer, visibleMessages, type Bot, type Group, type Message, type OptionCardData } from "@/state/store";
 
@@ -191,6 +192,35 @@ describe("sidebar preview hides tool names when Show tool calls is off", () => {
     expect(roomConversationPreview({ busyBotId: null, messages: [line("**Train**\nIt is faster.")] })).toBe("Atlas: Train\nIt is faster.");
     expect(conversationPreview(bot([line("__Done__: **two** of **three**")]))).toBe("Done: two of three");
     for (const text of ["a * b ** c", "my__own__name", "2 ** 3", "*one*", "____"]) expect(conversationPreview(bot([line(text)]))).toBe(text);
+  });
+
+  it.each([
+    ["See [the plan](C:/Users/ada/My work/plan (2).pdf) and ![chart](<C:/Users/ada/a b.png>).", "See the plan and chart."],
+    ["[a](x.md), [b](https://example.com/a_(b))", "a, b"],
+    ["list[0](x", "list[0](x"],
+  ])("shows a link as its words, not the folder it names", (text, shown) => {
+    const line: Message = { id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } };
+    expect(roomConversationPreview({ busyBotId: null, messages: [line] })).toBe(`Atlas: ${shown}`);
+    expect(conversationPreview(bot([line]))).toBe(shown);
+  });
+
+  it.each([
+    ["many lines", "\x1b[32mok\x1b[0m built\n"],
+    ["one line", "\x1b[32mok\x1b[0m built "],
+    ["links that never end", "[a](<b [c](d(e) "],
+  ])("draws a 300 KB log of colour codes at once: %s", (_name, part) => {
+    const text = part.repeat(Math.ceil(300_000 / part.length));
+    const line: Message = { id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } };
+    const began = performance.now();
+    expect(conversationPreview(bot([line]))).toBe(text.trim());
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+
+  it.each(["[a](", "[a](<", "[a](b", "[a](<b "])("reads 300 KB of links that never end at once: %s", (part) => {
+    const text = `${part.repeat(Math.ceil(300_000 / part.length))}\n\n[plan](C:/work/plan (2).pdf) [b](<C:/a b.png> "b") [c](C:/c.txt 'c')`;
+    const began = performance.now();
+    expect(localLinks(text)).toEqual(["C:/work/plan (2).pdf", "C:/a b.png", "C:/c.txt"]);
+    expect(performance.now() - began).toBeLessThan(1000);
   });
 
   it("names the teammate on a team room row, and keeps You for the host", () => {

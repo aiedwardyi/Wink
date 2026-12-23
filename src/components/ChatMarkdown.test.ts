@@ -7,6 +7,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { spacedLinks } from "../../shared/markdown-pictures";
 import { ChatMarkdown, isRelativeHref, resolveRelativePath, settleStreamTail, streamBlocks, warmMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { applyLocale } from "@/lib/i18n";
@@ -126,6 +127,37 @@ describe("embedded pictures", () => {
 
   it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png", "/app-icon-192.png?v=2", "/avatars/icon-31-wink.png"])("keeps %s as the picture's own address", (src) => {
     expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+});
+
+describe("links to a bot's own files", () => {
+  beforeEach(() => { vi.stubGlobal("ogb", {}); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const html = (props: Record<string, unknown>) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { threadId: "t1", ...props } as Parameters<typeof ChatMarkdown>[0]));
+    return host;
+  };
+
+  it.each([
+    ["[plan](C:/My work/trip plan.pdf)", "C:/My work/trip plan.pdf"],
+    ["[plan](C:\\My work\\trip plan (2).pdf)", "C:\\My work\\trip plan (2).pdf"],
+    ["[plan](trip plan.pdf)", "C:\\bot\\trip plan.pdf"],
+  ])("opens %s, spaces and all", (text, path) => {
+    const link = html({ text: `See ${text} now`, baseDir: "C:\\bot" });
+    expect(link.querySelector("[data-file-link]")?.getAttribute("title")).toBe(path);
+    expect(link.textContent).toBe("See plan now");
+  });
+
+  it.each(["[a](some words here)", "`[a](C:/My work/a.pdf)`", "```\n[a](C:/My work/a.pdf)\n```", '[a](C:/work/a.pdf "My plan")', "[a](https://example.com/a b.pdf)"])("reads %s as before", (text) => {
+    expect(spacedLinks(text)).toBe(text);
+  });
+
+  it("tells two files of one name apart by the words of their links, else their folders", () => {
+    const cards = (text: string) => [...html({ text }).querySelectorAll("[data-show-card]")].map((card) => card.textContent);
+    expect(cards("[The first](C:/w/one/index.html)\n\n[The second](C:/w/two/index.html)")).toEqual(["index.htmlWeb page · The first", "index.htmlWeb page · The second"]);
+    expect(cards("[index.html](C:/w/one/index.html)\n\n[index.html](C:/w/two/index.html)")).toEqual(["index.htmlWeb page · one", "index.htmlWeb page · two"]);
+    expect(cards("[The first](C:/w/one/index.html)\n\n[Notes](C:/w/two/notes.html)")).toEqual(["index.htmlWeb page", "notes.htmlWeb page"]);
   });
 });
 
@@ -470,8 +502,124 @@ describe("streaming tail", () => {
     "    indented **code",
     "\t**tabbed",
     "**first\nsecond",
+    "See [clip.mp",
+    "See [clip.mp4]",
+    "See [clip.mp4](C:\\a.mp4)",
+    "See [clip.mp4](C:\\a.mp4) and",
+    "type [x]( to start",
+    "type \"[x](\" to start",
+    "a [x](foo bar",
+    "a [x](foo\n",
+    "a [x](<b <c",
+    "take a[0] (the first",
+    "an escaped \\[x](foo",
+    "[x\\](foo",
+    "run `[x](foo`",
+    "as noted[^1](see",
+    "[a [b](c) d](e",
   ])("leaves %j alone", (tail) => {
     expect(settleStreamTail(tail)).toBe(tail);
+  });
+
+  const drawn = (text: string, streaming = true) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, streaming }));
+    return host.querySelector(".chat-md")!;
+  };
+
+  it.each([
+    ["See [clip.mp4](", "See clip.mp4"],
+    ["See [clip.mp4](C:\\Users\\sam\\Videos\\cl", "See clip.mp4"],
+    ["See [clip.mp4](<C:\\My Files\\cl", "See clip.mp4"],
+    ["See [clip.mp4](<C:\\My Files\\clip (1).mp4>", "See clip.mp4"],
+    ["See [the docs](https://example.com/a_(b)", "See the docs"],
+    ["See [the docs](https://example.com \"The do", "See the docs"],
+    ["See ![a cat](C:\\Pictures\\ca", "See a cat"],
+    ["Look!![a cat](C:\\Pictures\\ca", "Look!a cat"],
+    ["[![a cat](cat.png)](https://exa", "![a cat](cat.png)"],
+    ["[one](a.md) and [two](b.m", "[one](a.md) and two"],
+    ["- [clip.mp4](C:\\Us", "- clip.mp4"],
+    ["- Files\n    - [clip.mp4](C:\\Us", "- Files\n    - clip.mp4"],
+    ["> [clip.mp4](C:\\Us", "> clip.mp4"],
+    ["| a | b |\n|---|---|\n| 1 | [clip.mp4](C:\\Us", "| a | b |\n|---|---|\n| 1 | clip.mp4"],
+    ["**see [clip.mp4](C:\\Us", "**see clip.mp4**"],
+    ["**[clip.mp4](C:\\Us", "**clip.mp4**"],
+    ["**[clip.mp4](C:\\a.mp4) and", "**[clip.mp4](C:\\a.mp4) and**"],
+    ["[**clip**](C:\\Us", "**clip**"],
+    ["[`clip.mp4`](C:\\Us", "`clip.mp4`"],
+    ["```js\na\n```\n[clip.mp4](C:\\Us", "```js\na\n```\nclip.mp4"],
+    ["See [this\npage](https://exa", "See this\npage"],
+    ["See [the docs](\n  https://exa", "See the docs"],
+    ["See [the docs](\r\nhttps://exa", "See the docs"],
+    ["See [the docs](https://example.com\n\"The\ndo", "See the docs"],
+    ["> See [the docs](\n> https://exa", "> See the docs"],
+    ["- See [the docs](https://example.com\n  'The do", "- See the docs"],
+    ["**see [the docs](\nhttps://exa", "**see the docs**"],
+    ["See [the docs](https://example.com (The do", "See the docs"],
+    ["See [the docs](https://example.com \"The docs\"", "See the docs"],
+    ["See [the docs](https://example.com ", "See the docs"],
+    ["See [clip.mp4](C:\\Users\\", "See clip.mp4"],
+    ["See [clip.mp4](<C:\\My Files\\", "See clip.mp4"],
+    ["See [clip.mp4](\\\\nas\\", "See clip.mp4"],
+    ["See [the docs](a_((b", "See the docs"],
+    ["Note[^1].\n\n[^1]: See [the docs](https://exa", "Note[^1].\n\n[^1]: See the docs"],
+    ["## See [the docs](https://exa", "## See the docs"],
+    ["**[![a cat](cat.png)](https://exa", "**![a cat](cat.png)**"],
+    ["**[one](a.md) and [two](b.m", "**[one](a.md) and two**"],
+  ])("draws %j like %j", (tail, same) => {
+    expect(drawn(tail).innerHTML.replace(/<span class="inline-block[^>]*>(.*?)<\/span>/g, "$1")).toBe(drawn(same).innerHTML);
+  });
+
+  it.each([
+    "[ref]: `https://example.org`[x](ab",
+    "[ref]: https://example.org/guide[en](docs",
+    "Read [ref]\n\n[ref]: <guide> (see [a](doc",
+    "[ref]: **word**[x](draft",
+    "| Name | Owner |\n|---|---|\n|[log](draft|[Mira](https://example.org/team)|",
+    "| Name | Owner |\n|---|---|\n|[log](draft|Mira|",
+    "> | a | b |\r\n> |---|---|\r\n> |[x](a|done|",
+    "| a | b |\n|---|---|\n|[a|b](foo",
+    "-     first\n\n      **[job](abc",
+    "- ```md\n  [x](foo",
+    "<div>\n**[x](a.md) b",
+    "- ```md\n  **[x](a.md) b",
+    "www.example.com/docs/[read](more",
+    "https://example.org/a_[[clip](draft",
+    "type [x](foo bar",
+    "**[x](foo bar",
+    "a [x](<b <c",
+    "- a [x](\n\n  b",
+    "~~~~[title](https://example.org/path",
+  ])("draws %j as the finished reply does", (text) => {
+    expect(drawn(text).innerHTML).toBe(drawn(text, false).innerHTML);
+  });
+
+  it("keeps every earlier address while the last link is being written", () => {
+    const before = "[Read](https://example.org/guide#a) and ![b](https://example.org/b.png) and [c.md](C:\\c.md) and ";
+    const addresses = (text: string) => [...drawn(text).querySelectorAll("a, img, [data-file-link]")].map((el) => el.getAttribute("href") ?? el.getAttribute("src") ?? el.getAttribute("title"));
+    expect(addresses(before)).toEqual(["https://example.org/guide#a", "https://example.org/b.png", "C:\\c.md"]);
+    for (const target of ["", "h", "https://example.org/guide#a", "C:\\c.md"]) expect(addresses(`${before}[more](${target}`)).toEqual(addresses(before));
+  });
+
+  it.each([
+    "```md\n[x](foo",
+    "- ```md\n  [x](foo",
+    "- Files\n  - Run:\n    ```md\n    - [x](foo",
+    "> ```md\n> [x](foo",
+    "```md\n- a\n\n      ```\n[x](foo",
+    "    [x](foo",
+    "Run:\n\n    - [x](foo",
+    "- a\n\n      - [x](foo",
+    ">     [x](foo",
+    "```md\n[x](foo \ud83d",
+  ])("shows the code in %j as the bot wrote it", (text) => {
+    const shown = (streaming: boolean) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, streaming }));
+      return host.querySelector("pre")!.textContent;
+    };
+    expect(shown(true)).toBe(shown(false));
+    expect(shown(true)).toContain(text.slice(text.indexOf("[x](foo")));
   });
 
   it("never paints styling the settled reply does not have", async () => {
@@ -494,6 +642,203 @@ describe("streaming tail", () => {
       await act(async () => root.unmount());
       host.remove();
     }
+  });
+
+  const LINKS = [
+    ["a file", "Here is the clip: [clip.mp4](C:\\Users\\sam\\Videos\\clip.mp4) as asked."],
+    ["angle brackets", "Here is [clip.mp4](<C:\\My Files\\clip (1).mp4>) as asked."],
+    ["a web link", "Read [the docs](https://example.com/Videos/a_(b) \"Videos\") first."],
+    ["a web link named by its address", "Read [example.com](https://example.com/Videos/a) first."],
+    ["a file picture", "Look: ![a cat](C:\\Users\\sam\\Videos\\cat.png) there."],
+    ["a picture after a shout", "Look!![a cat](https://example.com/Videos/cat.png) there."],
+    ["a web picture", "Look: ![a cat](https://example.com/Videos/cat.png) there."],
+    ["a list", "- One\n- [clip.mp4](C:\\Users\\sam\\Videos\\clip.mp4)\n    - [b.mp4](C:\\Users\\sam\\Videos\\b.mp4)"],
+    ["a quote", "> See [clip.mp4](C:\\Users\\sam\\Videos\\clip.mp4) there"],
+    ["a table", "| a | b |\n|---|---|\n| 1 | [clip.mp4](C:\\Users\\sam\\Videos\\clip.mp4) |"],
+    ["bold", "**[clip.mp4](C:\\Users\\sam\\Videos\\clip.mp4)** and **see [b.mp4](C:\\Users\\sam\\Videos\\b.mp4)**"],
+  ] as const;
+  const history = (text: string) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text }));
+    return host.querySelector(".chat-md")!.innerHTML;
+  };
+
+  it.each(LINKS)("shows only the name while the target of %s is being written", async (_, reply) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      for (let at = 1; at <= reply.length; at++) {
+        const text = reply.slice(0, at);
+        await act(async () => root.render(createElement(ChatMarkdown, { text, streaming: true })));
+        const md = host.querySelector(".chat-md")!;
+        expect.soft(md.textContent, text).not.toMatch(/\]\(|Users|My Files|https|Videos/);
+        const half = /!?\[([^\]]+)\]\((?:<[^>]*>?|(?:[^()]|\([^()]*\))*)$/.exec(text);
+        if (!half) continue;
+        expect.soft(md.textContent!.trimEnd().endsWith(half[1]), text).toBe(true);
+        const drawn = [...md.querySelectorAll("a, [data-file-link], img")].length;
+        expect.soft(drawn, text).toBe(text.slice(0, half.index).match(/\]\(/g)?.length ?? 0);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each([
+    ...LINKS.map(([, reply]) => reply.slice(0, reply.lastIndexOf("](") + 9)),
+    "Type [x](", "a [x](foo", "as noted[^1](see", "use `[x](", "```md\n[x](foo", "**see [x](foo",
+  ])("shows a reply that ends as %j the way history shows it", async (text) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(ChatMarkdown, { text, streaming: true })));
+      await act(async () => root.render(createElement(ChatMarkdown, { text, streaming: false })));
+      await vi.waitFor(() => expect(host.querySelector("pre.text-ink")).toBeNull());
+      if (!text.startsWith("```")) expect(host.querySelector(".chat-md")!.innerHTML).toBe(history(text));
+      else expect(host.querySelector(".chat-md")!.textContent).toContain("[x](foo");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("keeps the name of a file link in a box of its own, as the link's button will, and a web link's in the line", () => {
+    const box = (text: string, localLinks = true, baseDir?: string) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, streaming: true, localLinks, baseDir }));
+      expect(host.textContent).toBe("See the long name");
+      return host.querySelector("p > span")?.className ?? null;
+    };
+    for (const target of ["C:", "C:\\Us", "<C:\\My Fi", "file:", "file:///C:/a", "/tmp/a"]) expect(box(`See [the long name](${target}`), target).toContain("inline-block");
+    for (const target of ["C", "C:", "C:\\Us", "notes.t", "./notes.t", "docs/../notes.t"]) expect(box(`See [the long name](${target}`, true, "C:\\Review"), target).toContain("inline-block");
+    for (const target of ["", "h", "https", "http://exa", "<https://exa", "mailto:a", "#top", "C", "n", "file"]) expect(box(`See [the long name](${target}`), target).toBeNull();
+    expect(box("See [the long name](C:\\Us", false)).toBeNull();
+    // These lead to no file, so the finished reply shows them in the line too.
+    for (const target of ["notes.t", "docs/notes.md"]) expect(box(`See [the long name](${target}`), target).toBeNull();
+    for (const target of [".", "..", "%2", "%2e%", "../notes.md", "docs/../../notes.md"]) expect(box(`See [the long name](${target}`, true, "C:\\Review"), target).toBeNull();
+  });
+
+  it("keeps every word of a reply that is over when the reply style changes", async () => {
+    const text = "<user1>Read</user1> [guidance](https://example.org/draft";
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const words = async (whole: number) => {
+      await act(async () => root.render(createElement(ChatMarkdown, { text, streaming: true, whole })));
+      return host.querySelector(".chat-md")!.textContent;
+    };
+    try {
+      localStorage.setItem("omb-reply-style", "paragraphs");
+      expect(await words(text.length)).toBe("Read [guidance](https://example.org/draft");
+      localStorage.setItem("omb-reply-style", "live");
+      await act(async () => void window.dispatchEvent(new Event("storage")));
+      expect(host.querySelector(".chat-md")!.textContent).toBe("Read [guidance](https://example.org/draft");
+      expect(await words(text.length - 1)).toBe("Read guidance");
+      expect(await words(0)).toBe("Read guidance");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each(["![](https://example.org/preview.png", "![ ](https://example.org/preview.png", "[](https://example.org/preview"])("leaves the file before %s a plain link while it is being written", (next) => {
+    Object.defineProperty(window, "ogb", { configurable: true, value: {} });
+    try {
+      for (let at = 1; at <= next.length; at++) {
+        const host = document.createElement("div");
+        const text = "[Download](C:\\Review\\graph.png) " + next.slice(0, at);
+        host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, streaming: true, threadId: "t1", baseDir: "C:\\Review" }));
+        expect(host.querySelector("[data-file-link]")?.textContent, text).toBe("Download");
+        expect(host.querySelector("[data-show-card], img"), text).toBeNull();
+        if (text.includes("](h")) expect(host.textContent!.trim(), text).toBe("Download");
+      }
+    } finally {
+      Reflect.deleteProperty(window, "ogb");
+    }
+  });
+
+  it.each(["https://example.org/draft", "C:\\Review\\draft.md", "draft/next.md", "../draft/next.md", "file:///C:/Review/draft.md"])("keeps %s out of the page while it is being written", (target) => {
+    for (const open of ["[guide](", "![guide](", "**[guide](<"]) for (let at = 2; at <= target.length; at++) {
+      const html = renderToStaticMarkup(createElement(ChatMarkdown, { text: open + target.slice(0, at), streaming: true, baseDir: "C:\\Review" }));
+      expect(html, open + target.slice(0, at)).not.toMatch(/data-|href|src|title|\/\/|Review|draft|example/);
+    }
+  });
+
+  it.each([
+    ["a list item", "-     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a numbered item", "1.     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list item after a tab", "-\t\t[clip.mp4](C:\\Users\\sam\\cl"],
+    ["a numbered item after a tab", "1.\t\t[clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list inside a list", "- Files\n  -     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list on a list's line", "- 1.     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["the next line of a list item's code", "-     first\n\n      [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list in a quote", "> -     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a quote in a list", "- > Run\n  >\n  >     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a fence after one its list item ended", "- ```\n  a\n```\n[clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list after an empty list mark in a quote", "-\n> -\n\n    1. [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a numbered item under a heading", "# Head\n2.     [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a line that leaves its list item", "1.   # Head\n    [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a line after an empty list item and a blank one", "-\n\n    [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a fence under a number that starts no list", "Text\n10) ````\n````\n[clip.mp4](C:\\Users\\sam\\cl"],
+    ["a fence under a list item's unindented second line", "- Files\nmore\n    ```\n   * [clip.mp4](C:\\Users\\sam\\cl"],
+    ["a list after an empty footnote", "        a\n2. [^1]: \n2.     <br>\n        \n\t[clip.mp4](C:\\Users\\sam\\cl"],
+    ["a fence in a footnote", "See[^1].\n\n[^1]: ```\n    [clip.mp4](C:\\Users\\sam\\cl"],
+  ])("leaves code in %s as the bot writes it", (_, text) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, streaming: true }));
+    expect(host.querySelector("pre")).not.toBeNull();
+    expect(host.textContent).toContain("[clip.mp4](C:\\Users\\sam\\cl");
+    expect(host.textContent).not.toContain("orbit-writing");
+  });
+
+  it.each(["<details>\n", "<div>\n<b>Files</b>\n", "<!-- a\n\n", "- <details>\n  ", "- - -\n-\n    <!-- a\n   > "])("leaves a link inside the HTML of %j as the bot writes it", (html) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text: `${html}[clip.mp4](C:\\Users\\sam\\cl`, streaming: true }));
+    expect(host.textContent).toContain("[clip.mp4](C:\\Users\\sam\\cl");
+    expect(host.textContent).not.toContain("orbit-writing");
+  });
+
+  it.each(["https://example.com/", "www.example.com", "See **https://example.com/a)", "https://example.com/`x`"])("leaves brackets that touch the address %s as the bot writes them", (address) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text: `${address}[clip.mp4](C:\\Users\\sam\\cl`, streaming: true }));
+    expect(host.textContent).toContain("[clip.mp4](C:\\Users\\sam\\cl");
+    expect(host.textContent).not.toContain("orbit-writing");
+  });
+
+  it.each(["[1]: ", "Files\n\n[1]: ", "> [1]: ", "[1]: https://example.com (see "])("keeps the line of a link after %j on screen", (before) => {
+    const shown = (streaming: boolean) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text: `${before}[clip.mp4](C:\\Users\\sam\\cl`, streaming }));
+      return host.textContent;
+    };
+    expect(shown(true)).toBe(shown(false));
+  });
+
+  it("shows no stand-in when the name after an address holds code", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, { text: "https://example.com/[cut `a`](C:\\Users\\sam\\cl", streaming: true }));
+    expect(html).not.toContain("orbit-writing");
+  });
+
+  it("shows no stand-in when a table splits the name of a link", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, { text: "| A | B |\n|---|---|\n| [cut|clip.mp4](C:\\Users\\sam\\cl", streaming: true }));
+    expect(html).not.toContain("orbit-writing");
+  });
+
+  it.each(["Files\n    ", "Set <!x to ", "Set <!x\nto ", "[a](https://example.com/)", "<https://example.com/>", "`https://example.com/`", "https://example.com/ "])("shows only the name of a link right after %s", (before) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text: `${before}[clip.mp4](C:\\Users\\sam\\cl`, streaming: true }));
+    expect(host.textContent).toMatch(/clip\.mp4$/);
+  });
+
+  it("rewrites only the growing block, however long the reply", () => {
+    const work = (paragraphs: number) => {
+      const text = "See [a](https://example.com/a) now.\n\n".repeat(paragraphs) + "See [clip.mp4](C:\\Users\\sam\\cl";
+      return { read: streamBlocks(text).at(-1), painted: drawn(text).lastElementChild!.textContent };
+    };
+    expect(work(400)).toEqual(work(2));
+    expect(work(2).painted).toBe("See clip.mp4");
   });
 
   it("never shows a raw marker or an empty bullet while a reply types out", async () => {

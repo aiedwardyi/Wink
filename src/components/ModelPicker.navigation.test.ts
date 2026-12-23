@@ -882,6 +882,38 @@ describe("ModelPicker cross navigation", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("opens on Option+M in a text box on a Mac, unless this keyboard types something else there", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    mock.instances = [engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"])];
+    const box = document.body.appendChild(document.createElement("textarea"));
+    try {
+      await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false);
+      const option = (code: string, key: string) => new KeyboardEvent("keydown", { code, key, altKey: true, bubbles: true, cancelable: true });
+      box.focus();
+      const typed = option("KeyM", "’");
+      await act(async () => box.dispatchEvent(typed));
+      expect(typed.defaultPrevented).toBe(false);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await act(async () => box.dispatchEvent(option("KeyM", "µ")));
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+      const search = dialog.appendChild(document.createElement("input"));
+      search.focus();
+      for (const event of [option("KeyM", "’"), option("KeyT", "™")]) {
+        await act(async () => search.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      const pressed = option("KeyM", "µ");
+      await act(async () => search.dispatchEvent(pressed));
+      expect(pressed.defaultPrevented).toBe(true);
+      search.remove();
+    } finally {
+      box.remove();
+      platform.mockRestore();
+    }
+  });
+
   it("focuses the visible composer after Alt+M and Enter without changing its draft or caret", async () => {
     mock.instances = [engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"])];
     const composer = document.createElement("textarea");

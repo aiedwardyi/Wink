@@ -7,13 +7,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { botChain } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
+import { saveGroupPlan } from "../group-steps.ts";
 import * as transport from "../phone-relay/https.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
-import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClientDeps } from "./guest-client.ts";
+import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClientDeps, type PostedLines } from "./guest-client.ts";
 import * as joinedFiles from "./joined-files.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, holdMyBotAsk, joinedEntries, joinedKey, joinedRoom, nextBotAnswer, removeJoined, saveJoined, saveJoinedCode, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, setMyRoomBotTurn, strikeEcho, takenEchoes, type JoinedEntry, sentLine } from "./joined.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { closeRoomsDb } from "./db.ts";
 import { roomPhotoRoute } from "./photos.ts";
@@ -153,7 +154,114 @@ describe("room codes", () => {
     expect((await joinedRoute("POST", "/api/joined/rooms/missing/read", c, async () => ({ seq: 0 })))?.status).toBe(404);
   });
 
-  it("flips Can make bots work through the local route and shows it on the room", async () => {
+  it("shares this PC's bot only once the host took it, and stops at once even when the host can't be told", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", { ...STATE, workers: [], teamBots: [{ id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id }] });
+    saveMyRoomBot("r1", "tb-a", "a");
+    let status = 404;
+    route = (_req, res) => reply(res, status, {});
+    const changed = vi.fn();
+    const c = guest({ onChange: changed });
+    vi.spyOn(c, "start").mockImplementation(() => {});
+    const share = async (on: boolean) => {
+      const answer = await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-a/share", c, async () => ({ on }));
+      return [answer?.status, joinedRoom("r1")?.state?.teamBots?.[0]?.shared];
+    };
+    expect(await share(true)).toEqual([404, undefined]);
+    expect(changed).not.toHaveBeenCalled();
+    status = 200;
+    expect(await share(true)).toEqual([200, true]);
+    changed.mockClear();
+    status = 503;
+    expect(await share(false)).toEqual([503, false]);
+    expect(changed).toHaveBeenCalledWith("r1");
+    expect(await share(true)).toEqual([503, false]);
+    expect(seen.map(({ body }) => JSON.parse(body))).toEqual([{ on: true }, { on: true }, { on: false }, { on: true }]);
+  });
+
+  it("switches this PC's own bot beside an older host, and tells that host once per connection after its update", async () => {
+    const mochi = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", { ...STATE, teamBots: [mochi, { ...mochi, id: "tb-b", owner: "p2" }] });
+    saveMyRoomBot("r1", mochi.id, "a");
+    route = (_req, res) => reply(res, 404, { error: "not found" });
+    const c = guest({ timing: { retryMs: 20 } });
+    const share = async (on: boolean, id = mochi.id) => [(await c.shareBot("r1", id, on)).ok, joinedRoom("r1")?.state?.teamBots?.find((bot) => bot.id === id)?.shared];
+    expect([await share(true), await share(false), await share(true)]).toEqual([[true, true], [true, false], [true, true]]);
+    expect(await share(true, "tb-b")).toEqual([false, undefined]);
+    seen = [];
+    const says = (version: number, shared?: boolean) => `data: ${JSON.stringify({ kind: "state", state: { ...STATE, version, workers: [], teamBots: [{ ...mochi, shared }] } })}\n\n`;
+    let version = 1, hostHas: boolean | undefined;
+    route = (req, res) => {
+      if (req.method === "POST") return reply(res, 200, { ok: true });
+      quietDoor(req, res);
+      if (req.url?.includes("/stream")) res.write(says(++version, hostHas) + says(++version, hostHas));
+    };
+    const told = () => seen.filter(({ url }) => url.endsWith("/share")).map(({ body }) => JSON.parse(body));
+    c.start();
+    await until(() => joinedRoom("r1")?.state?.version === 3 && told().length > 0);
+    expect(told()).toEqual([{ on: true }]);
+    hostHas = true;
+    server.closeAllConnections();
+    await until(() => joinedRoom("r1")?.state?.version === 5);
+    expect(told()).toEqual([{ on: true }]);
+  });
+
+  it("sends a share and a plan again on the live stream when the host was only busy", async () => {
+    const mochi = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", { ...STATE, teamBots: [mochi] });
+    saveMyRoomBot("r1", mochi.id, "a");
+    setMyRoomBotTurn("r1", mochi.id, "plan-thread", 0);
+    saveGroupPlan("plan-thread", mochi.id, 1, { goal: "Cut" });
+    route = (_req, res) => reply(res, 404, { error: "not found" });
+    const c = guest({ timing: { retryMs: 20 } });
+    await c.shareBot("r1", mochi.id, true);
+    seen = [];
+    const posts = (part: string) => seen.filter(({ url }) => url.endsWith(part)).map(({ body }) => JSON.parse(body));
+    route = (req, res) => {
+      for (const part of ["/share", "/steps"]) if (req.url?.endsWith(part)) return reply(res, posts(part).length < 3 ? 503 : 200, { ok: true });
+      quietDoor(req, res);
+      if (req.url?.includes("/stream")) for (const frame of [{ kind: "state", state: { ...STATE, version: 2, workers: [], teamBots: [mochi] } }, { kind: "steps" }]) res.write(`data: ${JSON.stringify(frame)}\n\n`);
+    };
+    c.start();
+    await until(() => posts("/share").length === 3 && posts("/steps").length === 3);
+    expect(posts("/share")).toEqual([{ on: true }, { on: true }, { on: true }]);
+    expect(posts("/steps").map((plan) => plan.goal)).toEqual(["Cut", "Cut", "Cut"]);
+    expect(seen.filter(({ url }) => url.includes("/stream"))).toHaveLength(1);
+  });
+
+  it("draws a question its host sends only on the owner's own other PC", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY, CODE);
+    setJoinedState("r1", STATE);
+    const part = JSON.stringify([{ id: "host-ask", botId: "b1", person: { id: "p2", name: "Mina" }, text: "Lunch?" }]);
+    route = (req, res) => {
+      quietDoor(req, res);
+      if (req.url?.includes("/stream")) res.write(`data: ${JSON.stringify({ kind: "ownerAsks", part, offset: 0, more: false })}\n\ndata: ${JSON.stringify({ kind: "state", state: { ...STATE, version: 2 } })}\n\n`);
+    };
+    const c = guest();
+    c.start();
+    await until(() => joinedRoom("r1")?.state?.version === 2);
+    expect(c.room("r1")?.ownerAsks).toBeUndefined();
+    saveJoinedCode("r1", CODE.replace("inv1", "seat_room"));
+    expect(c.room("r1")?.ownerAsks).toHaveLength(1);
+  });
+
+  it("shares and stops only with the host where the same person's other PC hosts", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY, CODE.replace("inv1", "seat_room"));
+    setJoinedState("r1", { ...STATE, teamBots: [{ id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id, shared: true }] });
+    saveMyRoomBot("r1", "tb-a", "a");
+    let status = 503;
+    route = (_req, res) => reply(res, status, {});
+    const c = guest();
+    const share = async (on: boolean) => [(await c.shareBot("r1", "tb-a", on)).ok, joinedRoom("r1")?.state?.teamBots?.[0]?.shared];
+    expect(await share(false)).toEqual([false, true]);
+    status = 200;
+    expect(await share(false)).toEqual([true, false]);
+    expect(await share(true)).toEqual([true, true]);
+  });
+
+  it("still takes the older per-person switch through the local route and shows it on the room", async () => {
     saveJoined("r1", HOST, STATE.me, KEY);
     setJoinedState("r1", STATE);
     const changed = vi.fn();
@@ -167,6 +275,123 @@ describe("room codes", () => {
     expect((await works("host", "yes"))?.status).toBe(400);
     expect((await works(STATE.me.id, true))?.status).toBe(404);
     expect((await works("host", false, "GET"))?.status).toBe(404);
+  });
+
+  it.each([["itself", null, ["@Mochi first?"]], ["nothing over a newer one that waits", "wait", ["@Mochi second?"]], ["nothing over a newer one already answered", "deny", []]] as const)("a refused share gives back %s", async (_what, newer, left) => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    const bot = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    setJoinedState("r1", { ...STATE, teamBots: [bot] });
+    saveMyRoomBot("r1", bot.id, "a");
+    addJoinedEntries("r1", ["first", "second"].map((text, index) => ({ seq: index + 1, id: `e${index + 1}`, at: 1, text: `@Mochi ${text}?`, author: { kind: "host" as const, id: "host" as const, name: "Edward" } })), 2);
+    holdMyBotAsk("r1", bot.id, "host", "e1");
+    let door: ServerResponse | undefined;
+    route = (_req, res) => { door = res; };
+    const c = guest();
+    const cards = () => c.room("r1")?.ownerAsks ?? [];
+    const tap = c.answerOwnerAsk("r1", cards()[0]!.id, "share");
+    await until(() => Boolean(door));
+    expect(cards()).toEqual([]);
+    if (newer) holdMyBotAsk("r1", bot.id, "host", "e2");
+    if (newer === "deny") await c.answerOwnerAsk("r1", cards()[0]!.id, "deny");
+    reply(door!, 503, {});
+    expect((await tap).ok).toBe(false);
+    closeJoinedDb();
+    expect(cards().map((ask) => ask.text)).toEqual(left);
+  });
+
+  it.each(["the bot's menu", "the newer question", "the owner's other PC, which hosts"])("a share from %s starts each waiting question once, oldest first", async (where) => {
+    const bot = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    const elsewhere = where.startsWith("the owner's");
+    saveJoined("r1", HOST, STATE.me, KEY, elsewhere ? CODE.replace("inv1", "seat_room") : undefined);
+    const held = { ...STATE, people: [...STATE.people, { id: "p2", name: "Pete" }], teamBots: [bot] };
+    setJoinedState("r1", held);
+    saveMyRoomBot("r1", bot.id, "a");
+    addJoinedEntries("r1", [
+      { seq: 1, id: "e1", at: 1, text: "@Mochi first?", author: { kind: "host", id: "host", name: "Edward" } },
+      { seq: 2, id: "e2", at: 1, text: "@Mochi second?", author: { kind: "person", id: "p2", name: "Pete" } },
+    ], 2);
+    holdMyBotAsk("r1", bot.id, "host", "e1");
+    holdMyBotAsk("r1", bot.id, "p2", "e2");
+    const state = (on: boolean) => `data: ${JSON.stringify({ kind: "state", state: { ...held, version: STATE.version + (on ? 1 : 2), teamBots: [{ ...bot, shared: on }] } })}\n\n`;
+    route = (req, res) => {
+      if (!req.url?.includes("/stream")) return reply(res, 200, { ok: true });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      // on and off again before anybody looks
+      if (elsewhere) res.write(state(true) + state(false));
+    };
+    const onAllowed = vi.fn();
+    const c = guest({ onAllowed });
+    if (elsewhere) c.start();
+    else if (where === "the newer question") expect((await c.answerOwnerAsk("r1", c.room("r1")!.ownerAsks![1]!.id, "share")).ok).toBe(true);
+    else for (const on of [true, false, true]) expect((await c.shareBot("r1", bot.id, on)).ok).toBe(true);
+    await until(() => onAllowed.mock.calls.length >= 2);
+    expect(onAllowed.mock.calls).toEqual([["r1", bot.id, "e1"], ["r1", bot.id, "e2"]]);
+    expect(c.room("r1")!.ownerAsks).toBeUndefined();
+  });
+
+  it("keeps a question and takes no yes while the bot list did not load; a no still counts", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    const bot = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    setJoinedState("r1", { ...STATE, teamBots: [bot] });
+    saveMyRoomBot("r1", bot.id, "a");
+    addJoinedEntries("r1", [{ seq: 1, id: "e1", at: 1, text: "@Mochi first?", author: { kind: "host", id: "host", name: "Edward" } }], 1);
+    const onAllowed = vi.fn();
+    let loaded = false;
+    const c = guest({ onAllowed, hasBot: () => loaded });
+    const card = () => c.room("r1")?.ownerAsks?.[0]?.id;
+    for (const yes of ["allow", "share"]) {
+      holdMyBotAsk("r1", bot.id, "host", "e1");
+      const id = card()!;
+      loaded = false;
+      expect([(await c.answerOwnerAsk("r1", id, yes)).ok, card()]).toEqual([false, id]);
+    }
+    expect(onAllowed).not.toHaveBeenCalled();
+    loaded = true;
+    expect((await c.answerOwnerAsk("r1", card()!, "allow")).ok).toBe(true);
+    expect(onAllowed.mock.calls).toEqual([["r1", bot.id, "e1"]]);
+    holdMyBotAsk("r1", bot.id, "host", "e1");
+    loaded = false;
+    expect([(await c.answerOwnerAsk("r1", card()!, "deny")).ok, card()]).toEqual([true, undefined]);
+  });
+
+  it("shows no waiting question of a group its host no longer has, and keeps it while the host is only off", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY, CODE.replace("inv1", "seat_room"));
+    const bot = { id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id };
+    setJoinedState("r1", { ...STATE, teamBots: [bot] });
+    saveMyRoomBot("r1", bot.id, "a");
+    addJoinedEntries("r1", [{ seq: 1, id: "e1", at: 1, text: "@Mochi first?", author: { kind: "host", id: "host", name: "Edward" } }], 1);
+    holdMyBotAsk("r1", bot.id, "host", "e1");
+    const part = JSON.stringify([{ id: "host-ask", botId: "b1", person: { id: "p2", name: "Mina" }, text: "Lunch?" }]);
+    let status = 200;
+    route = (req, res) => {
+      if (status !== 200) return reply(res, status, { error: "not found" });
+      quietDoor(req, res);
+      if (req.url?.includes("/stream")) res.write(`data: ${JSON.stringify({ kind: "ownerAsks", part, offset: 0, more: false })}\n\n`);
+    };
+    const c = guest({ timing: { retryMs: 20 } });
+    const cards = () => c.room("r1")?.ownerAsks?.length ?? 0;
+    c.start();
+    await until(() => cards() === 2);
+    status = 503;
+    server.closeAllConnections();
+    await until(() => c.room("r1")?.link === "offline");
+    expect([cards(), c.room("r1")?.gone]).toEqual([2, undefined]);
+    status = 404;
+    await until(() => c.room("r1")?.gone === true);
+    expect([c.room("r1")?.status, cards()]).toEqual(["joined", 0]);
+    status = 200;
+    await until(() => c.room("r1")?.link === "live");
+    expect([cards(), c.room("r1")?.gone]).toEqual([2, undefined]);
+  });
+
+  it("takes lessons to answer from a host only on the owner's own PCs", () => {
+    const lessons = [{ id: "l1", botId: "b1", person: { id: "p2", name: "Ben" }, text: "Say hi.", over: "Say hello." }];
+    const shown = (code: string) => {
+      saveJoined("r1", HOST, STATE.me, KEY, code);
+      setJoinedState("r1", { ...STATE, me: { ...STATE.me, host: true }, lessons });
+      return guest().room("r1")?.lessons;
+    };
+    expect([shown(CODE), shown(CODE.replace("inv1", "seat_room"))]).toEqual([undefined, lessons]);
   });
 
   it("hands the owner's Stop to this PC's own room turns", async () => {
@@ -195,6 +420,20 @@ describe("room codes", () => {
     expect(c.room("r1")?.unread).toBe(0);
     addJoinedEntries("r1", [line(3)], 3);
     expect(c.room("r1")?.unread).toBe(0);
+  });
+
+  it("keeps this PC's own bot answer read after a restart when it was read before the stream sent it", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    const line = (seq: number, author: JoinedEntry["author"]): JoinedEntry => ({ seq, id: `e${seq}`, at: seq, text: "Hi", author });
+    addJoinedEntries("r1", [line(1, { kind: "host", id: "host", name: "Edward" })], 1);
+    const answer = line(2, { kind: "bot", id: "tb1", name: "MinaBot", owner: STATE.me.id });
+    addJoinedEntries("r1", [answer]);
+    const c = guest();
+    vi.spyOn(c, "start").mockImplementation(() => {});
+    expect((await joinedRoute("POST", "/api/joined/rooms/r1/read", c, async () => ({ seq: 2 })))?.status).toBe(200);
+    expect(addJoinedEntries("r1", [answer], 2)).toBe(0);
+    closeJoinedDb();
+    expect(guest().rooms()[0]).toMatchObject({ unread: 0 });
   });
 
   it("takes only a strict code whose host is a label under an allowed base", () => {
@@ -373,6 +612,24 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  it("takes a line, a notice and a helper whose time is no real date, with the time 0", async () => {
+    const times = [1e300, -1e300, null, 8.64e15 + 1, 5];
+    const author = { kind: "host", id: "host", name: "Edward" };
+    route = (req, res) => {
+      quietDoor(req, res);
+      if (!req.url?.includes("/stream")) return;
+      for (const [index, at] of times.entries()) res.write(`data: ${JSON.stringify({ kind: "entry", entry: { seq: index + 1, id: `e${index}`, at, author, text: `line ${index}` } })}\n\n`);
+      res.write(`data: ${JSON.stringify({ kind: "state", state: { ...STATE, version: 2, notice: { entryId: "e0", by: "host", at: 1e300 } } })}\n\n`);
+      res.write(`data: ${JSON.stringify({ kind: "status", working: [], online: [], helpers: [{ id: "job-1", botId: "pixel", pc: "Home", at: 1e300, state: "working" }] })}\n\n`);
+    };
+    const c = guest();
+    await c.join(CODE);
+    await until(() => c.room("r1")?.helpers?.length === 1);
+    const room = c.room("r1")!;
+    expect(room.entries.map((entry) => [entry.text, entry.at])).toEqual([["line 0", 0], ["line 1", 0], ["line 2", 0], ["line 3", 0], ["line 4", 5]]);
+    expect([room.state?.notice?.at, room.helpers?.[0]?.at]).toEqual([0, 0]);
+  });
+
   it("assembles 221 active helpers and recent finishes without exposing a partial update", async () => {
     let stream!: ServerResponse;
     const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
@@ -395,7 +652,6 @@ describe("sync", () => {
   });
 
   it("shows a remote finish and queued successor to the joined room and its own bot thread only", async () => {
-    const { setMyRoomBotTurn } = await import("./joined.ts");
     let stream!: ServerResponse;
     const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
       quietDoor(req, res);
@@ -515,6 +771,20 @@ describe("sync", () => {
     expect(remote).toEqual([]);
   });
 
+  it("sends the newest working list again on the live stream until the host took it", async () => {
+    const received: string[][] = [];
+    const { set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      reply(res, received.length === 2 || received.length === 3 ? 503 : 200, {});
+    });
+    set("tb-a");
+    await until(() => received.length === 1);
+    set("");
+    await until(() => received.length === 4);
+    expect(received).toEqual([["tb-a"], [], [], []]);
+    expect(seen.filter(({ url }) => url.includes("/stream"))).toHaveLength(1);
+  });
+
   it("discards a queued old working list after reconnecting with the same key", async () => {
     const received: string[][] = [];
     let held!: ServerResponse;
@@ -540,6 +810,26 @@ describe("sync", () => {
     reply(held, 200, {});
     await statusTail(c);
     expect(received).toEqual([["tb-a"], []]);
+  });
+
+  it("names the message each bot works on, tells a change of it, and leaves out a bot that was stopped", async () => {
+    const posts: unknown[] = [];
+    route = (req, res, body) => {
+      if (!req.url?.endsWith("/status")) return quietDoor(req, res);
+      posts.push(JSON.parse(body));
+      reply(res, 200, { ok: true });
+    };
+    let ask: string | null | undefined = "e1";
+    const c = guest({ botTurn: () => ({ working: true }), botAsk: () => ask });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-a", "a");
+    for (const next of ["e1", "e1", "e2", undefined, null]) {
+      ask = next;
+      c.botsWorking("r1");
+      await statusTail(c);
+    }
+    expect(posts).toEqual([{ working: ["tb-a"], asks: { "tb-a": "e1" } }, { working: ["tb-a"], asks: { "tb-a": "e2" } }, { working: ["tb-a"], asks: {} }, { working: [], asks: {} }]);
   });
 
   it("keeps a bot's finished status behind its delayed working status", async () => {
@@ -611,6 +901,41 @@ describe("sync", () => {
     await c.join(CODE);
     await until(() => seen.filter((row) => row.url.includes("/stream")).length >= 2);
     expect(seen.filter((row) => row.url.includes("/snapshot"))).toHaveLength(1);
+  });
+
+  it("waits for a line's files until the host says they landed, or can't be reached again", async () => {
+    const streams: ServerResponse[] = [];
+    let up = true;
+    route = (req, res) => {
+      if (!req.url?.includes("/stream")) return quietDoor(req, res);
+      if (!up) return res.destroy();
+      quietDoor(req, res);
+      streams.push(res);
+    };
+    const c = guest({ timing: { retryMs: 20 } });
+    await c.join(CODE);
+    const says = (frame: unknown) => streams.at(-1)!.write(`data: ${JSON.stringify(frame)}\n\n`);
+    const author = { kind: "bot", id: "b1", name: "Alpha" };
+    const comes = async (seq: number, coming?: true) => {
+      says({ kind: "entry", entry: { seq, id: `e${seq}`, at: 1, author, text: "[plan](plan.md)" }, coming });
+      await until(() => c.room("r1")!.entries.some((entry) => entry.id === `e${seq}`));
+      const landed = vi.fn();
+      void c.linksLanded("r1", `e${seq}`).then(landed);
+      return landed;
+    };
+    await until(() => streams.length === 1);
+    const [first, second, plain] = [await comes(1, true), await comes(2, true), await comes(3)];
+    expect([first, second, plain].map((landed) => landed.mock.calls.length)).toEqual([0, 0, 1]);
+    says({ kind: "links", lines: [], coming: ["e2"] });
+    await until(() => first.mock.calls.length === 1);
+    expect(second).not.toHaveBeenCalled();
+    // the next stream still brings it
+    streams.at(-1)!.destroy();
+    await until(() => streams.length === 2);
+    expect(second).not.toHaveBeenCalled();
+    up = false;
+    streams.at(-1)!.destroy();
+    await until(() => second.mock.calls.length === 1);
   });
 
   it("stays live on heartbeats alone", async () => {
@@ -695,6 +1020,48 @@ describe("races and floods", () => {
     await until(() => urls("/stream").length >= 2);
     expect(snapshots).toBe(3);
     expect(urls("/stream")[1]).toBe("/room/v1/rooms/r1/stream?after=0&with=bots&deleted=0");
+  });
+
+  it("asks for the requests of a gap too long to replay once the newest lines are in, again until they came, and once", async () => {
+    let streams = 0;
+    let asked = 0;
+    let through = 40;
+    route = (req, res) => {
+      if (req.url?.includes("/missed")) return ++asked === 1 ? reply(res, 503, {}) : reply(res, 200, { requests: [{ entry: entry(asked), bots: ["tb-a"], lines: [entry(1)] }], through: asked === 2 ? 20 : 41 });
+      if (req.url?.includes("/snapshot")) return reply(res, 200, streams ? { head: through, entries: [entry(through)], state: STATE } : { head: 1, entries: [entry(1)], state: STATE });
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream", "x-orbit-missed": "1" });
+        res.write(++streams === 1 ? frame({ kind: "reset" }) + frame({ kind: "entry", entry: entry(41) }) : ": hi\n\n");
+        return;
+      }
+      quietDoor(req, res);
+    };
+    const onLine = vi.fn();
+    const onMissed = vi.fn();
+    const c = guest({ onLine, onMissed, timing: { retryMs: 20 } });
+    await c.join(CODE);
+    await until(() => onMissed.mock.calls.length === 2);
+    expect(urls("/missed").map((url) => url.split("?")[1])).toEqual(["after=1&through=41", "after=1&through=41", "after=20&through=41"]);
+    expect(onMissed.mock.calls.map(([, request]) => [request.entry.seq, request.bots, request.lines.length])).toEqual([[2, ["tb-a"], 1], [3, ["tb-a"], 1]]);
+    expect(onLine).not.toHaveBeenCalled();
+    expect(c.room("r1")?.entries.map((line) => line.seq)).toEqual([40, 41]);
+    expect(c.room("r1")?.unread).toBe(2);
+    server.closeAllConnections();
+    await until(() => streams === 2 && c.room("r1")?.link === "live");
+    expect(asked).toBe(3);
+  });
+
+  it("never asks an older host for a gap's requests, and hands on what it sends meanwhile", async () => {
+    let streams = 0;
+    route = (req, res) => {
+      quietDoor(req, res);
+      if (req.url?.includes("/stream") && ++streams === 1) res.write(frame({ kind: "reset" }) + frame({ kind: "entry", entry: entry(5) }));
+    };
+    const onLine = vi.fn();
+    const c = guest({ onLine });
+    await c.join(CODE);
+    await until(() => onLine.mock.calls.length === 1 && urls("/snapshot").length === 2);
+    expect(urls("/missed")).toEqual([]);
   });
 
   it("a late 401 or leave from before a rejoin leaves the new key alone", async () => {
@@ -1075,7 +1442,7 @@ describe("bot lines", () => {
       if (req.url?.includes("/stream")) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(frame({ kind: "entry", entry: line(2, "@Pete new") }) + frame({ kind: "entry", entry: line(2, "@Pete new") }));
-        res.write(frame({ kind: "entry", entry: { seq: 3, id: "e3", at: 3, author: { kind: "person", ...STATE.me }, text: "@Pete hi" } }) + frame({ kind: "stop" }));
+        res.write(frame({ kind: "entry", entry: { seq: 3, id: "e3", at: 3, author: { kind: "person", ...STATE.me }, text: "@Pete hi" } }) + frame({ kind: "stop" }) + frame({ kind: "stopped", seq: 2, until: 3 }));
         return;
       }
       reply(res, 404, { error: "not found" });
@@ -1084,12 +1451,12 @@ describe("bot lines", () => {
     const onStop = vi.fn();
     const c = guest({ onLine, onStop });
     expect((await c.join(CODE)).ok).toBe(true);
-    await until(() => onStop.mock.calls.length === 1);
+    await until(() => onStop.mock.calls.length === 2);
     expect(c.room("r1")!.entries).toHaveLength(3);
     saveMyRoomBot("r1", "tb-pete", "local");
     await c.botSend("r1", "tb-pete", "@Wink yours");
     expect(onLine.mock.calls.map(([roomId, entry]) => [roomId, entry.id])).toEqual([["r1", "e2"], ["r1", "e3"], ["r1", "e4"]]);
-    expect(onStop).toHaveBeenCalledWith("r1");
+    expect(onStop.mock.calls).toEqual([["r1", undefined, undefined], ["r1", 2, 3]]);
   });
 
   it("backs off and unrefs live-stream bot answer retries, resets on success, and clears on stop", async () => {
@@ -1165,6 +1532,70 @@ describe("bot lines", () => {
       vi.restoreAllMocks();
       vi.useRealTimers();
     }
+  });
+
+  it("hands on an answer's note only once the host took it: now, or after a restart, never for a late refusal", async () => {
+    const mine = { kind: "bot", id: "tb-pete", name: "Pete", owner: "p1" } as const;
+    let answer: (res: ServerResponse) => void = (res) => reply(res, 200, { entry: { seq: 1, id: "e1", at: 1, author: mine, text: "one" } });
+    route = (req, res) => req.url?.endsWith("/bot-send") ? answer(res) : quietDoor(req, res);
+    const onAnswered = vi.fn((sendId: string, _echo: string) => strikeEcho(sendId));
+    const c = guest({ onAnswered });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+    await c.botSend("r1", "tb-pete", "one", undefined, false, false, "note 1");
+    expect(onAnswered.mock.calls.map(([, echo]) => echo)).toEqual(["note 1"]);
+
+    answer = (res) => reply(res, 503, { error: "busy" });
+    await c.botSend("r1", "tb-pete", "two", undefined, false, false, "note 2");
+    await c.botSend("r1", "tb-pete", "three", undefined, false, false, "note 3");
+    c.stop();
+    closeJoinedDb();
+    expect(onAnswered).toHaveBeenCalledOnce();
+
+    answer = (res) => reply(res, 403, { error: "gone" });
+    const settled = () => seen.filter((row) => row.url.endsWith("/bot-send")).map((row) => String(JSON.parse(row.body).text));
+    const again = guest({ onAnswered });
+    again.start();
+    await until(() => !nextBotAnswer("r1"));
+    expect(settled().at(-1)).toBe("three");
+    expect(onAnswered).toHaveBeenCalledOnce();
+
+    answer = (res) => reply(res, 503, { error: "busy" });
+    await again.botSend("r1", "tb-pete", "four", undefined, false, false, "note 4");
+    again.stop();
+    answer = (res) => reply(res, 200, { entry: { seq: 2, id: "e2", at: 2, author: mine, text: "four" } });
+    guest({ onAnswered }).start();
+    await until(() => !nextBotAnswer("r1"));
+    expect(onAnswered.mock.calls.map(([, echo]) => echo)).toEqual(["note 1", "note 4"]);
+  });
+
+  it("keeps a taken answer's note until it is written, sends later answers meanwhile, and leaves nothing behind", async () => {
+    let seq = 0;
+    route = (req, res) => req.url?.endsWith("/bot-send") ? reply(res, 200, { entry: { seq: ++seq, id: `e${seq}`, at: seq, author: { kind: "bot", id: "tb-pete", name: "Pete", owner: "p1" }, text: "said" } }) : quietDoor(req, res);
+    const told: string[] = [];
+    let full = true;
+    const onAnswered = (sendId: string, echo: string) => {
+      if (full) return;
+      told.push(echo);
+      strikeEcho(sendId);
+    };
+    const c = guest({ onAnswered });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+    expect((await c.botSend("r1", "tb-pete", "one", undefined, false, false, "note 1")).ok).toBe(true);
+    expect((await c.botSend("r1", "tb-pete", "two", undefined, false, false, "note 2")).ok).toBe(true);
+    expect([seq, nextBotAnswer("r1"), takenEchoes().map((row) => row.echo)]).toEqual([2, undefined, ["note 1", "note 2"]]);
+    c.stop();
+    closeJoinedDb();
+    full = false;
+    const again = guest({ onAnswered });
+    again.start();
+    expect(told).toEqual(["note 1", "note 2"]);
+    again.stop();
+    guest({ onAnswered }).start();
+    expect([told.length, takenEchoes()]).toEqual([2, []]);
   });
 
   it("clears pending bot answer retry timer and backoff when the stream disconnects", async () => {
@@ -1332,7 +1763,7 @@ describe("people's Settings photos on a joined PC", () => {
   const V = portraitVersion(PORTRAIT);
   const PHOTOS = { ...STATE, version: 2, hostPhoto: V, people: [{ id: "p1", name: "Mina" }, { id: "p2", name: "Peter", photo: V }] };
   const photoRoute = (c: GuestClient, personId: string, v = V) =>
-    roomPhotoRoute("GET", `/api/room-photos/r1/${personId}`, new URLSearchParams({ v }), async () => ({}), { joined: c, avatar: () => undefined, hostChanged: () => {} });
+    roomPhotoRoute("GET", `/api/room-photos/r1/${personId}`, new URLSearchParams({ v }), async () => ({}), { joined: c, avatar: () => undefined, hostChanged: () => {}, bot: () => null, botChanged: () => {} });
   // the photo route looks in rooms.db first for a room this PC hosts
   afterEach(() => closeRoomsDb());
 
@@ -1411,6 +1842,42 @@ describe("people's Settings photos on a joined PC", () => {
     expect(setJoinedState("r1", PHOTOS)).toBe(true);
     expect(guest().room("r1")?.state?.people.map((person) => person.name)).toEqual(["Mina", "Peter"]);
   });
+
+  it("shows a host bot's photo from this PC's own address, asks the host for it once, and follows a change", async () => {
+    const NBS = { id: "h-nbs", name: "NBS", color: "blue", mascotStyle: "icon-11" };
+    const WITH_BOT = { ...STATE, version: 2, bots: [{ ...NBS, photo: V }, { id: "h-wink", name: "Wink", color: "purple" }] };
+    route = (req, res) => {
+      if (req.url === "/room/v1/join") return reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina" }, key: KEY });
+      if (req.url?.includes("/snapshot")) return reply(res, 200, { head: 0, entries: [], state: WITH_BOT });
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return void res.write(`data: ${JSON.stringify({ kind: "state", state: WITH_BOT })}\n\n`);
+      }
+      if (req.url === "/room/v1/rooms/r1/photos/h-nbs") return reply(res, 200, { portrait: PORTRAIT });
+      reply(res, 404, { error: "not found" });
+    };
+    const c = guest();
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => joinedRoom("r1")?.state?.bots.length === 2);
+    const shown = { ...NBS, portrait: `/api/room-photos/r1/h-nbs?v=${V}` };
+    expect(c.room("r1")?.state?.bots).toEqual([shown, { id: "h-wink", name: "Wink", color: "purple" }]);
+    expect(c.rooms()[0]?.state?.bots[0]).toEqual(shown);
+    const image = Buffer.from(PORTRAIT.split(",")[1]!, "base64");
+    for (let n = 0; n < 2; n++) expect(await photoRoute(c, "h-nbs")).toEqual({ status: 200, image });
+    expect(await photoRoute(c, "h-wink")).toMatchObject({ status: 404 });
+    expect(seen.filter((call) => call.url.includes("/photos/"))).toHaveLength(1);
+    expect(setJoinedState("r1", { ...WITH_BOT, version: 3, bots: [NBS] })).toBe(true);
+    expect(c.room("r1")?.state?.bots).toEqual([NBS]);
+    expect(await photoRoute(c, "h-nbs")).toMatchObject({ status: 404 });
+  });
+
+  it("takes a host bot's photo at the version it already holds after an update from an older build", () => {
+    const bot = { id: "h-nbs", name: "NBS", color: "blue" };
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", { ...STATE, bots: [bot] });
+    expect(setJoinedState("r1", { ...STATE, bots: [{ ...bot, photo: V }] })).toBe(true);
+    expect(setJoinedState("r1", { ...STATE, bots: [{ ...bot, photo: V }] })).toBe(false);
+  });
 });
 
 describe("each bot's model on a joined PC", () => {
@@ -1485,4 +1952,123 @@ it("returns 401 from botSend instead of queued when the host revokes access", as
   saveMyRoomBot("r1", "tb-pete", "local");
   expect(await c.botSend("r1", "tb-pete", "hello")).toEqual({ ok: false, status: 401, error: "unauthorized" });
   expect(joinedRoom("r1")?.status).toBe("removed");
+});
+
+describe("the lines the host makes of an answer", () => {
+  const posted = (id: string, text: string) => ({ entry: { seq: Number(id.slice(1)), id, at: 1, author: { kind: "bot", id: "tb-pete", name: "Pete", owner: "p1" }, text } });
+  const joined = async () => {
+    const c = guest();
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+    saveMyRoomBot("r1", "tb-mia", "local-mia");
+    return c;
+  };
+  const answer = (c: GuestClient, bot: string, text: string) => {
+    let lines: PostedLines = [];
+    const sent = c.botSend("r1", bot, text, undefined, undefined, false, undefined, (posted) => (lines = posted));
+    // known before the line goes out
+    expect(lines).toHaveLength(1);
+    return { sent, line: lines[0]! };
+  };
+
+  it("reach each answer when a second one waits behind the first, and none when the host refuses it", async () => {
+    let release = () => {};
+    let seq = 0;
+    route = (req, res, body) => {
+      if (!req.url?.endsWith("/bot-send")) return quietDoor(req, res);
+      const { text } = JSON.parse(body);
+      if (text === "no") return reply(res, 400, { error: "no" });
+      const take = () => reply(res, 200, posted(`e${++seq}`, text));
+      if (text === "first") release = take;
+      else take();
+    };
+    const c = await joined();
+    const [first, second, refused] = [answer(c, "tb-pete", "first"), answer(c, "tb-mia", "second"), answer(c, "tb-mia", "no")];
+    expect(await second.sent).toEqual({ ok: true, value: null });
+    await until(() => seen.some((call) => call.url.endsWith("/bot-send")));
+    release();
+    expect((await first.line)?.id).toBe("e1");
+    expect((await second.line)?.id).toBe("e2");
+    expect(await refused.line).toBeUndefined();
+  });
+
+  it.each([["", true], [", also on a host from before it names the bots a long answer tags", false]] as const)("knows every line of its own bot's long answer as one it sent%s, and none whose tags the host changed", async (_host, names) => {
+    let seq = 0;
+    route = (req, res, body) => {
+      if (names && req.url?.includes("/stream")) res.setHeader("x-orbit-missed", "1");
+      if (!req.url?.endsWith("/bot-send")) return quietDoor(req, res);
+      const { text, typed } = JSON.parse(body);
+      reply(res, 200, { entry: { seq: ++seq, id: `e${seq}`, at: seq, author: { kind: "bot", id: "tb-pete", name: "Pete", owner: "p1" }, text, ...(names ? { typed } : {}) } });
+    };
+    const c = guest();
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    setJoinedState("r1", { ...STATE, version: 2, teamBots: [{ id: "tb-pete", name: "Pete", color: "", owner: "p1" }, { id: "tb-ada", name: "Ada", color: "", owner: "p1" }] });
+    saveMyRoomBot("r1", "tb-pete", "local-pete");
+    await c.botSend("r1", "tb-pete", `${"word ".repeat(4_500)}\n@Ada check it`);
+    const lines = joinedEntries("r1", 10);
+    expect(lines.map((line) => line.typed)).toEqual(names ? ["", "@Ada"] : [undefined, undefined]);
+    expect(lines.map((line) => sentLine("r1", line) !== null)).toEqual([true, true]);
+    if (names) expect(sentLine("r1", { ...lines[1]!, typed: "@Pete" })).toBeNull();
+  });
+
+  const told = () => seen.filter((call) => /bot-send|remove$/.test(call.url)).map((call) => {
+    const { text, replyToId, askEnd, askWhy } = JSON.parse(call.body);
+    return text === undefined ? "removed" : { text, replyToId, askEnd, askWhy };
+  });
+  const takes = (req: IncomingMessage, res: ServerResponse, body: string) => {
+    if (/bot-send/.test(req.url ?? "")) return reply(res, 200, posted("e9", JSON.parse(body).text));
+    if (/remove$/.test(req.url ?? "")) return reply(res, 200, { ok: true });
+    quietDoor(req, res);
+  };
+
+  it("end a question its owner said no to, with nobody named; a yes says nothing", async () => {
+    route = takes;
+    const c = await joined();
+    setJoinedState("r1", { ...STATE, teamBots: [{ id: "tb-pete", name: "Pete", color: "blue", owner: STATE.me.id }] });
+    addJoinedEntries("r1", [{ seq: 1, id: "e1", at: 1, text: "@Pete first?", author: { kind: "host", id: "host", name: "Edward" } }], 1);
+    for (const answer of ["allow", "deny"]) {
+      expect(told()).toEqual([]);
+      holdMyBotAsk("r1", "tb-pete", "host", "e1");
+      expect((await c.answerOwnerAsk("r1", c.room("r1")!.ownerAsks![0]!.id, answer)).ok).toBe(true);
+    }
+    await until(() => told().length > 0);
+    expect(told()).toEqual([{ text: "Cancelled.", replyToId: "e1", askEnd: "cancelled", askWhy: undefined }]);
+  });
+
+  it("reach the host before the bot its owner takes out leaves, also behind one on its way", async () => {
+    let release = () => {};
+    route = (req, res, body) => {
+      if (!body.includes("first")) return takes(req, res, body);
+      release = () => takes(req, res, body);
+    };
+    client = guest({ onRemoveBot: async (roomId, id) => void client!.botSend(roomId, id, "last", "e1", true, undefined, undefined, undefined, undefined, { askEnd: "failed" }) });
+    const c = client;
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+    void c.botSend("r1", "tb-pete", "first");
+    await until(() => told().length === 1);
+    const removed = c.removeBot("r1", "tb-pete");
+    release();
+    expect((await removed).ok).toBe(true);
+    expect(told().map((each) => (each === "removed" ? each : each.text))).toEqual(["first", "last", "removed"]);
+  });
+
+  it.each([
+    ["its bot is taken out of the group", (c: GuestClient) => c.removeBot("r1", "tb-pete")],
+    ["this PC leaves the group", (c: GuestClient) => c.leave("r1")],
+  ])("end with nothing when %s before the host took it", async (_name, go) => {
+    route = (req, res) => {
+      if (req.url?.endsWith("/bot-send")) return reply(res, 503, { error: "busy" });
+      if (req.method === "POST" && /leave|remove/.test(req.url ?? "") || req.method === "DELETE") return reply(res, 200, { ok: true });
+      quietDoor(req, res);
+    };
+    const c = await joined();
+    const { sent, line } = answer(c, "tb-pete", "waits");
+    await sent;
+    await go(c);
+    expect(await line).toBeUndefined();
+  });
 });

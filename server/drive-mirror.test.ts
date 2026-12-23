@@ -96,7 +96,7 @@ describe("Drive mirror", () => {
     ["changes/000000000001-device-home-op.style", "own"], ["changes/000000000001-device-work-op.style", "once"],
     ["memory-v2/bot/aaaaaaaaaaaa.json", "own"], ["memory-v2 (1)/bot/aaaaaaaaaaaa.json", "own"], ["memory-v2 (2)/bot/bbbbbbbbbbbb.json", "peer"],
     ["threads-v2/bot/thread/writer-home/head.json", "own"], ["threads-v2 (1)/bot/thread/writer-home/head.json", "own"], ["threads-v2 (2)/bot/thread/writer-work/head.json", "peer"],
-    ["threads-v2/bot/thread/writer-home/seg-1-2.json.gz", "once"], ["assets/a.png", "once"], ["pictures/a.png", "once"], ["workspace.json", "once"],
+    ["threads-v2/bot/thread/writer-home/seg-1-2.json.gz", "once"], ["threads-v2/bot/thread/writer-home/from-writer-gone-3-4.json.gz", "once"], ["threads-v2/bot/thread/writer-home/from-writer-gone-4.json.gz", "unknown"], ["assets/a.png", "once"], ["pictures/a.png", "once"], ["workspace.json", "once"],
     ["threads/bot/thread.conflict-work-1.json", "once"], ["threads/bot/thread.deleted.json", "once"], ["memory/bot/.ancestry/MEMORY.md.json", "once"],
     ["board/device-home/p0123456789abcdef01234567.json", "own"], ["board/device-work/p0123456789abcdef01234567.json", "peer"],
     ["board/device-home/deleted.json", "own"], ["board/device-work/deleted.json", "peer"],
@@ -292,6 +292,7 @@ describe("Drive mirror", () => {
     let sync: GoogleSync | undefined;
     const open = "threads-v2/bot/z-open/writer-home";
     const other = "threads-v2 (1)/aaa/a-other/writer-home";
+    const chatStore = { botByThread: () => ({}), groupByThread: () => null, messagesFor: () => [{ id: "m1" }], oldFileWaits: () => false };
     const downloaded = () => drive.downloads.map((id) => decodeDrivePath(drive.records.get(id)!.file.name)!);
 
     async function boot(clock: { now: number }, opened: () => string | null, pull: (threadId: string) => void, pc = pcs[1]) {
@@ -426,7 +427,7 @@ describe("Drive mirror", () => {
     it("switches chats without a synchronous save or a wait", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const route = createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir: dirname(pcs[1].statePath), pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -451,7 +452,7 @@ describe("Drive mirror", () => {
       saveProfileSyncSettings(dataDir, loadProfileSyncSettings(dataDir));
       const settings = readFileSync(profile, "utf8");
       const routes = () => createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir, pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -493,7 +494,7 @@ describe("Drive mirror", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const dataDir = dirname(pcs[1].statePath);
       const routes = () => createThreadRoutes({
-        store: { botByThread: () => ({}), groupByThread: () => null }, threadSyncGate: { enabled: false },
+        store: chatStore, threadSyncGate: { enabled: false },
         dataDir, pullSyncedThread: () => {},
         pageSize: () => undefined, DEFAULT_PAGE: 100, messagePage: () => ({ messages: [] }),
       } as unknown as Parameters<typeof createThreadRoutes>[0]);

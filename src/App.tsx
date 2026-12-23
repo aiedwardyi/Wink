@@ -36,7 +36,7 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
-import { useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
+import { useHostBotPhotos, useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
 import { useRoomModels } from "@/lib/room-models";
 import { StorageHeadsUp } from "@/components/StorageHeadsUp";
 import { useAiUpdateChecks } from "@/lib/ai-updates";
@@ -50,6 +50,7 @@ import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
+import { projectFolder } from "@/lib/folder-row-drop";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
@@ -57,7 +58,7 @@ import { buildTerminalNotification, showNotification, type NotificationTarget } 
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
 import { ChatPeekParts, ChatPreviewContext } from "@/lib/chat-preview";
 import { altDigitSelectsPane, backquoteTogglesTerminal, workerPaneOrder } from "@/lib/terminal-hotkeys";
-import { shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
+import { optionTypes, shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
 import { workerRuns } from "@/lib/worker-runs";
 import { useTerminalPanes } from "@/lib/terminal-panes";
 import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestart";
@@ -164,6 +165,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [state]);
   const joinedRooms = useJoinedRooms();
   useRoomPortraits(joinedRooms, state.bots);
+  useHostBotPhotos(state.bots, state.groups);
   useProfilePhotos(joinedRooms, state.config?.profile?.avatarUrl, state.groups.some((group) => group.hosted));
   useRoomModels(joinedRooms, state.bots, state.groups, state.instances);
   const latestJoined = useRef(joinedRooms);
@@ -351,8 +353,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet. A first bot also waits
-  // for the install window's sign-in, so naming it never covers that sign-in.
-  const installSigningIn = useInstallSignIns(state.instances).length > 0;
+  // for the install's sign-in, so naming it never covers that sign-in.
+  const installSigningIn = useInstallSignIns(state.instances).length > 0 || state.instances.some((row) => row.loginState === "pending");
   const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
@@ -398,7 +400,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, folder: projectFolder(bot), card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -427,7 +429,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+F Folders · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector("[data-media-viewer]")) return;
+      if (document.querySelector("[data-media-viewer]") || optionTypes(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")) {
         e.preventDefault();
@@ -943,7 +945,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           {themeToast}
         </div>
       )}
-      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1">
+      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">
       {phoneMenu()}
       <div
         aria-hidden
@@ -1097,6 +1099,16 @@ function setOnboardingDone() {
 // On by default; the PC still keeps a choice saved since this screen read it.
 const turnOnStats = () => api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
 
+/** Setup's sign-in screen again, for a browser that finished setup but holds no sign-in any more. */
+function SignInAgain() {
+  const { state, reconnectLive } = useStore();
+  return state.signedOut && (
+    <LazyView overlay fallback={null}>
+      <Onboarding refused onDone={reconnectLive} />
+    </LazyView>
+  );
+}
+
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !onboardingDone());
   const [setupShown] = useState(onboardingOpen);
@@ -1111,7 +1123,7 @@ export default function App() {
       <DesktopCapabilitiesProvider>
       <StoreProvider>
         <Shell onboardingOpen={onboardingOpen} />
-        {onboardingOpen && (
+        {onboardingOpen ? (
           <LazyView overlay fallback={window.ogb ? <div className="orbit-inset-aware fixed inset-0 z-50 bg-app" /> : null}>
             <Onboarding
               onDone={() => {
@@ -1120,7 +1132,7 @@ export default function App() {
               }}
             />
           </LazyView>
-        )}
+        ) : <SignInAgain />}
       </StoreProvider>
       </DesktopCapabilitiesProvider>
     </I18nProvider>

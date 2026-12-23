@@ -90,6 +90,7 @@ function pushApprovalCard(
       requestId,
       tool: action,
       allowKey: peerAllowKey(action, target.id),
+      ...(bus.store.groupByThread(sourceThreadId) && { askerId: from.id }),
     },
   });
   return note;
@@ -172,9 +173,9 @@ export function cancelPeerApprovalsFor(botId: string): void {
 /** Deny every peer-communication approval owned by a thread whose turn was
  * interrupted. Patching the card alone is not enough: the in-memory promise
  * must resolve too, or the delegation queue waits until its 15-minute timer. */
-export function cancelPeerApprovalsForThread(threadId: string): void {
+export function cancelPeerApprovalsForThread(threadId: string, fromBotId?: string): void {
   for (const [requestId, pending] of pendingComms) {
-    if (pending.threadId !== threadId) continue;
+    if (pending.threadId !== threadId || (fromBotId && pending.fromBotId !== fromBotId)) continue;
     pendingComms.delete(requestId);
     clearTimeout(pending.timer);
     settleCard(pending, "deny", "system");

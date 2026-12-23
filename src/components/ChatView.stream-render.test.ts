@@ -224,6 +224,61 @@ describe("another PC's answer in an open chat", () => {
     expect([...document.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid"))).toEqual(["u-a", "reply", "u2"]);
   });
 
+  // A turn here holds back the other PC's saved answer for as long as it runs, so its text stays on screen.
+  const heldAnswer = (at: number) => frame({
+    kind: "peer.preview",
+    threadId: "thread-a",
+    delta: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", itemId: "text", offset: 0, text: "The list is ready.", replace: true, at },
+  });
+  const landed = (message: Message) => frame({ kind: "message", threadId: "thread-a", message });
+  const busyChat = async () => {
+    function OpenChat() {
+      const shown = useStore().state.bots[0];
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const host = await mount([bot("a", true)], [], createElement(OpenChat));
+    await emit({ kind: "runtime", event: { type: "turn.started", threadId: "thread-a", turnId: "turn-2" } });
+    return host;
+  };
+  const rowsShown = (host: HTMLElement) => [...host.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid")!.replace(/^stream:.*/, "held"));
+  const lines: Message[] = [
+    { id: "step", role: "bot", kind: "activity", at: 20, parentId: "u-a", tool: { name: "Read", ok: true } },
+    { ...user("line-1"), at: 30, parentId: "step", steered: true },
+    { id: "answer-1", role: "bot", kind: "text", text: "On it", at: 40, parentId: "line-1", replyTurnId: "turn-2" },
+    { ...user("line-2"), at: 50, parentId: "answer-1", steered: true },
+    { id: "note", role: "bot", kind: "note", text: "A helper reported", at: 60, parentId: "line-2" },
+    { ...user("line-3"), at: 70, parentId: "note", steered: true },
+  ];
+
+  it("shows the working line under the newest row while a turn runs here and another PC's answer waits", async () => {
+    const host = await busyChat();
+    const working = () => [...host.querySelectorAll("[data-turn-mascot]")].filter((line) => line.getAttribute("aria-hidden") !== "true");
+    expect(working()).toHaveLength(1);
+    await emit(heldAnswer(10));
+    for (const line of [undefined, ...lines]) {
+      if (line) await emit(landed(line));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect.soft(working(), line?.id).toHaveLength(1);
+      const last = [...host.querySelectorAll("[data-mid]")].at(-1)!;
+      expect.soft(Boolean(working()[0] && last.compareDocumentPosition(working()[0]!) & Node.DOCUMENT_POSITION_FOLLOWING), line?.id).toBe(true);
+      expect.soft(last.contains(working()[0] ?? null), line?.id).toBe(false);
+    }
+  });
+
+  it.each(["open all along", "opened again mid-turn"])("keeps another PC's waiting answer above what landed after it (%s)", async (chat) => {
+    const host = await busyChat();
+    if (chat === "open all along") await emit(heldAnswer(10));
+    for (const line of lines) {
+      if (chat !== "open all along" && line.id === "line-2") await emit(heldAnswer(10));
+      await emit(landed(line));
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(rowsShown(host).filter((id) => id !== "step" && id !== "note")).toEqual(["u-a", "held", "line-1", "answer-1", "line-2", "line-3"]);
+    // The held answer's own row takes its place once the turn here is over.
+    await emit(frame({ kind: "peer.preview", threadId: "thread-a", clear: { source: "pc-a", threadId: "thread-a", reason: "completed" } }));
+    expect(rowsShown(host)).not.toContain("held");
+  });
+
   it("matches each pending follow-up to its own reply after a merge", async () => {
     const saved = bot("a", false);
     saved.messages.push(

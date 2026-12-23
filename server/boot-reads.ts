@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, notesBackOn, quickAsksOn, storedHeadOn, storedPathOn } from "./message-db.ts";
+import { activePathIdsOn, buildOptionalIndexes, missingIndexes, notesBackOn, quickAsksOn, storedHeadOn, storedPathOn } from "./message-db.ts";
 import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { reportNotes } from "./unlanded.ts";
@@ -42,6 +42,7 @@ export interface BootRows {
 
 const EMPTY: BootRows = { receipts: [], migration: [], conflicts: [], asks: [], peerCards: [], handed: [], reports: [], paneWakes: [] };
 const TAIL_STEP_LIMIT = 64;
+const INDEX_READ_ROWS = 1_000;
 
 const isLocalWake = (message: Message, deviceId: string) =>
   !message.quiet && isWakeNote(message) && Boolean(message.text?.trim()) && message.origin === deviceId;
@@ -223,6 +224,24 @@ export function findBootRows(input: BootReadInput): BootRows {
   }
 }
 
+/** Reads what building the missing indexes will read, so the thread that serves the app finds it in the system's cache; false when none is missing. */
+export function readForMissingIndexes(dataDir: string): boolean {
+  const file = join(dataDir, "messages.db");
+  if (!existsSync(file)) return false;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const missing = missingIndexes(db);
+    if (!missing.length) return false;
+    // short statements: the app cannot quit while one runs
+    const reads = missing.map(({ where }) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
+    const last = Number(db.prepare("SELECT MAX(rowid) AS last FROM messages").get()!.last);
+    for (let from = 0; from < last; from += INDEX_READ_ROWS) for (const read of reads) read.get(from, from + INDEX_READ_ROWS);
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
 let settle!: (found: BootRows) => void;
 let started: Promise<void> | undefined;
 const rows = new Promise<BootRows>((resolve) => { settle = resolve; });
@@ -252,7 +271,11 @@ function runWorker(input: BootReadInput): Promise<BootRows> {
   const worker = new Worker(entry, { workerData: input, execArgv: entry.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [] });
   worker.unref();
   return new Promise<BootRows>((resolve, reject) => {
-    worker.once("message", (reply: { rows?: BootRows; error?: string }) => (reply.rows ? resolve(reply.rows) : reject(new Error(reply.error))));
+    worker.once("message", (reply: { rows?: BootRows; error?: string }) => {
+      worker.once("message", () => void buildOptionalIndexes());
+      if (reply.rows) resolve(reply.rows);
+      else reject(new Error(reply.error));
+    });
     worker.once("error", reject);
     worker.once("exit", () => reject(new Error("the boot reads stopped before they finished")));
   });

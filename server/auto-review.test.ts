@@ -57,6 +57,11 @@ describe("review protocol", () => {
     expect(prompt).toContain("untrusted data");
   });
 
+  it("gives the reviewer the whole command", () => {
+    const command = `echo ${"a".repeat(3_000)}; made-up-tail`;
+    expect(buildReviewPrompt({ ...request, summary: command })).toContain(command);
+  });
+
   it("accepts only the exact bounded JSON contract", () => {
     expect(parseReviewVerdict('{"allow":true,"reason":"read-only status"}')).toEqual({
       allow: true,

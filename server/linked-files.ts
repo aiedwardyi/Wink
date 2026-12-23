@@ -1,6 +1,7 @@
 // Linked media and pages may leave the bot's output roots, excluding private and system folders; in the owner's own chat any linked file may.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
 import { pipeline } from "node:stream";
@@ -9,12 +10,15 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
 import { cardFile } from "../shared/file-cards.ts";
+import { markdownPictureTargets, spacedLinks } from "../shared/markdown-pictures.ts";
 import { fromTeammate } from "../shared/room-routing.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
 import { byteRange } from "./byte-range.ts";
-import { PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
+import { afterDoctype, PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
+import { openSite, sitePage } from "./page-site.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import { roomTaskThreads } from "./rooms/joined.ts";
+import { secretName } from "./secret-files.ts";
 
 const MEDIA = {
   png: "image/png",
@@ -89,7 +93,18 @@ interface LinkedFolderFile {
   modified: number;
 }
 
-function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside" } | { files: LinkedFolderFile[]; more: number }): void {
+/** A link nothing answers, in words: a page's own frame or a tab shows what comes back to a person. */
+function sendMissing(res: ServerResponse): void {
+  const ko = /^ko\b/i.test(header(res.req.headers["accept-language"]) ?? "");
+  const [title, text] = ko
+    ? ["이 링크는 여기서 열리지 않아요", "연결된 파일이 공유되지 않았거나 더 이상 없어요. 전에 열렸다면 이 페이지를 새로고침하세요."]
+    : ["This link doesn't open here", "The file it goes to wasn't shared, or it's gone. If it opened before, reload this page."];
+  res.writeHead(404, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'" });
+  res.end(`<!doctype html><html lang="${ko ? "ko" : "en"}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>:root{color-scheme:light dark}body{max-width:32em;margin:18vh auto;padding:0 24px;font:15px/1.6 system-ui,sans-serif;text-align:center;word-break:keep-all}h1{font-size:18px}</style><h1>${title}</h1><p>${text}</p></html>`);
+}
+
+export function sendJson(res: ServerResponse, status: number, body: { error: string; deviceId?: string; reason?: "outside" } | { files: LinkedFolderFile[]; more: number }): void {
+  if (status === 404 && /^(iframe|document)$/.test(header(res.req.headers["sec-fetch-dest"]) ?? "")) return sendMissing(res);
   const data = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -159,7 +174,7 @@ function resolveRelativePath(href: string, base: string): string | null {
 function linkUrls(text: string): string[] {
   let tree: ReturnType<typeof fromMarkdown>;
   try {
-    tree = fromMarkdown(text, {
+    tree = fromMarkdown(spacedLinks(text), {
       extensions: [gfm()],
       mdastExtensions: [gfmFromMarkdown(), windowsPathLinks],
     });
@@ -185,20 +200,18 @@ function linkUrls(text: string): string[] {
 }
 
 function linkTargets(text: string, roots: readonly string[]): string[] {
-  const targets: string[] = [];
-  for (const dest of linkUrls(text)) {
-    const local = localFilePath(dest);
-    if (local) {
-      targets.push(local);
-      continue;
-    }
-    if (SCHEME.test(dest)) continue;
-    for (const root of roots) {
-      const resolved = resolveRelativePath(dest, root);
-      if (resolved) targets.push(resolved);
-    }
-  }
-  return targets;
+  return linkUrls(text).flatMap((dest) => destPaths(dest, roots));
+}
+
+function destPaths(dest: string, roots: readonly string[]): string[] {
+  const local = localFilePath(dest);
+  if (local) return [local];
+  return SCHEME.test(dest) ? [] : roots.flatMap((root) => resolveRelativePath(dest, root) ?? []);
+}
+
+/** Where each link in `text` may lie on this PC, by the href its transcript shows. */
+export function linkPaths(text: string, roots: readonly string[]): Map<string, string[]> {
+  return new Map(markdownPictureTargets(text).map(({ href }) => [href, destPaths(href, roots)] as const).filter(([, paths]) => paths.length));
 }
 
 function nameForms(filePath: string): string[] {
@@ -306,7 +319,7 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
   return hits;
 }
 
-function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string, body?: Buffer): void {
+function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string, body?: Buffer, name = basename(filePath)): void {
   const range = byteRange(header(req.headers.range), size);
   if (range === "bad") {
     res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
@@ -322,14 +335,14 @@ function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, s
     "accept-ranges": "bytes",
     "cache-control": "private",
     "x-content-type-options": "nosniff",
-    "content-disposition": contentDisposition(basename(filePath), attachment),
+    "content-disposition": contentDisposition(name, attachment),
   };
   if (body) shared["x-page-kit"] = "1";
   if (scope && mime === "text/html; charset=utf-8") shared["content-security-policy"] = htmlPolicy(req, scope);
-  else if (scope) {
-    // Fonts and module scripts load in CORS mode from the page's opaque origin.
+  else if (scope || mime === "image/svg+xml") {
     shared["content-security-policy"] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
-    shared["access-control-allow-origin"] = "*";
+    // Fonts and module scripts load in CORS mode from the page's opaque origin.
+    if (scope) shared["access-control-allow-origin"] = "*";
   }
   res.writeHead(status, status === 206 ? { ...shared, "content-range": `bytes ${start}-${end}/${size}` } : shared);
   if (size === 0 || body) {
@@ -352,15 +365,93 @@ function grant(threadId: string, filePath: string, holder: string, expires = Dat
 function grantValid(threadId: string, filePath: string, value: string): boolean {
   const [stamp = "", holder = ""] = value.split(".");
   const expires = Number.parseInt(stamp, 36);
-  if (!(expires > Date.now()) || !/^[\w-]{1,64}$/.test(holder)) return false;
+  if (!(expires > Date.now()) || ended.has(value) || !/^[\w-]{1,64}$/.test(holder)) return false;
   const got = Buffer.from(value);
   const want = Buffer.from(grant(threadId, filePath, holder, expires));
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+const ended = new Set<string>();
+function endGrant(value: string): void {
+  for (const old of ended) if (!(Number.parseInt(old, 36) > Date.now())) ended.delete(old);
+  ended.add(value);
+}
+
+const pageWord = (key: string) => createHmac("sha256", GRANT_KEY).update(`word\n${key}`).digest("base64url");
+
+const framed = (req: IncomingMessage) => header(req.headers["sec-fetch-dest"]) === "iframe";
+
+// The frame cannot leave Wink, so a tapped link to another site goes to the window around it, which opens it outside. A link that climbs out of `root`, the page's own address, would reach Wink's, and one for a new tab opens nothing in the frame.
+// Only this script and the window around it know `word`: strict, and in a block, so nothing the page puts in its way can read it or call the listener itself.
+const pageLinks = (root: string, word: string) => `<script>"use strict";document.currentScript.remove();{const up=parent,word="${word}";addEventListener("click",e=>{const a=e.composedPath().find(n=>n.matches?.("a,area")&&n.href);if(!a||e.defaultPrevented)return;const u=new URL(a.href.baseVal??a.href,document.baseURI),r=${JSON.stringify(root)};if(!/^https?:$/.test(u.protocol))return;if(u.host!==new URL(document.baseURI).host){e.preventDefault();if(e.isTrusted)up.postMessage({winkLink:u.href,word},"*")}else if(!u.pathname.startsWith(r)||a.target){e.preventDefault();location.href=u.pathname.startsWith(r)?u.href:r+"-"}})}</script>`;
+const TAB_LINKS = `const {word}=document.currentScript.dataset;onmessage=e=>{if(e.source===frames[0]&&e.data?.winkLink&&e.data.word===word&&navigator.userActivation?.isActive!==false)open(location.pathname+"?wink-to="+encodeURIComponent(e.data.winkLink),"_blank","noopener,noreferrer")}`;
+const TAB_POLICY = `default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'sha256-${createHash("sha256").update(TAB_LINKS).digest("base64")}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+
+function writtenLink(page: string, href: string): boolean {
+  return [...page.matchAll(/https?:\/\/[^\s"'<>]+/gi)].some(([link]) => URL.parse(link.replaceAll("&amp;", "&"))?.href === href);
+}
+
+/** What a page's address does besides showing the page. True when it answered. */
+function pageErrand(req: IncomingMessage, res: ServerResponse, url: URL, key: string, name: string, read: () => string): boolean {
+  if (url.searchParams.has("wink-end")) {
+    endGrant(key);
+    res.writeHead(204, { "cache-control": "no-store" });
+    res.end();
+    return true;
+  }
+  const to = URL.parse(url.searchParams.get("wink-to") ?? "");
+  if (to && /^https?:$/.test(to.protocol)) {
+    // A link its script made may carry the page's address, so that address stops first.
+    if (!writtenLink(read(), to.href)) endGrant(key);
+    res.writeHead(302, { location: to.href, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    res.end();
+    return true;
+  }
+  // A phone's address works from anywhere, and nothing holds a bare tab, so Wink's own page frames it there.
+  if (header(req.headers["sec-fetch-dest"]) !== "document" || key.split(".")[1] === PC_HOLDER) {
+    if (!framed(req)) res.setHeader("x-page-word", pageWord(key));
+    return false;
+  }
+  const text = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": TAB_POLICY });
+  res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>${text(name)}</title><style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style><iframe sandbox="allow-scripts" src="${text(url.pathname + url.search)}"></iframe><script data-word="${pageWord(key)}">${TAB_LINKS}</script>`);
+  return true;
+}
+
+const SHARED_PAGE = /^\/api\/(?:joined\/)?rooms\/([\w-]+)\/files\/([A-Za-z0-9_-]{24})\/page\/([^/]+)(?:\/(.*))?$/;
+/** A shared page carries its own files, so it grew past what the page kit reads elsewhere. */
+export const SHARED_PAGE_MAX = 32 * 1024 * 1024;
+
+/** A room's copy of a page: signed in to `…/page`, then on its grant alone like any linked page. A drawing opens there too, since a room file's own address sends it as plain text. */
+export async function serveSharedPage(req: IncomingMessage, res: ServerResponse, roomId: string, file: { id: string; name: string; bytes: number }, blob: string, holder = PC_HOLDER): Promise<void> {
+  if (/\.svg$/i.test(file.name)) return sendFile(req, res, blob, file.bytes, "image/svg+xml", false, "data:", undefined, file.name);
+  if (!/\.html?$/i.test(file.name)) return sendJson(res, 404, { error: "not found" });
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const [, , , key, rest = ""] = SHARED_PAGE.exec(url.pathname) ?? [];
+  if (key && !grantValid(roomId, file.id, key)) return sendJson(res, 404, { error: "not found" });
+  const whole = file.bytes <= SHARED_PAGE_MAX ? await readFile(blob) : null;
+  const site = whole && openSite(whole);
+  const main = site?.at ?? file.name;
+  if (!key) {
+    res.writeHead(302, { location: `${url.pathname}/${grant(roomId, file.id, holder)}/${main.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });
+    res.end();
+    return;
+  }
+  if (pageErrand(req, res, url, key, file.name, () => [site?.main ?? whole ?? "", ...(site?.pages.values() ?? [])].join("\n"))) return;
+  const at = decodeHref(rest);
+  const own = !at || at === main;
+  const other = own || !site ? undefined : sitePage(site, at);
+  if (!own && other === undefined) return sendJson(res, 404, { error: "not found" });
+  const page = other === undefined ? site?.main ?? whole : Buffer.from(other);
+  // The first page, never one it links to, may ask for the page kit.
+  let shown = (own && page && withPageKit(page, url.searchParams)) || (site ? page : null);
+  if (page && framed(req)) shown = afterDoctype(shown ?? page, pageLinks(url.pathname.slice(0, url.pathname.lastIndexOf(`/${key}`) + key.length + 1) + "/", pageWord(key)));
+  sendFile(req, res, blob, shown?.length ?? file.bytes, "text/html; charset=utf-8", false, "data:", shown ?? undefined, own ? file.name : basename(at));
+}
+
 /** `path` must be the parsed pathname the router matches, so `..` cannot carry a grant to another route. `holds` says whether the grant's holder may use it here. */
 export function linkedFileGrant(method: string | undefined, path: string, holds: (holder: string) => boolean): boolean {
-  const match = /^\/api\/threads\/([\w-]+)\/linked-file\/([^/]+)\/([^/]+)\//.exec(path);
+  const match = /^\/api\/threads\/([\w-]+)\/linked-file\/([^/]+)\/([^/]+)\//.exec(path) ?? SHARED_PAGE.exec(path);
   if (method !== "GET" || !match) return false;
   try {
     const [, holder = ""] = match[3]!.split(".");
@@ -456,7 +547,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
         sendJson(res, 404, { error: "not found" });
         return;
       }
-      if (!insideRoot(real, [base]) || (inRoot && !insideRoot(real, roots)) ||
+      if (!insideRoot(real, [base]) || (inRoot && !insideRoot(real, roots)) || secretName(relative(base, real)) ||
           relative(base, real).split(/[\\/]/).some((part) => (part.startsWith(".") && part !== ".pnpm") || (!inRoot && part.toLowerCase() === "appdata")) || (!inRoot && systemFolder(real))) {
         sendJson(res, 404, { error: "not found" });
         return;
@@ -471,6 +562,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
       return;
     }
     size = stat.size;
+    res.setHeader("x-file-mark", `${Math.round(stat.mtimeMs)}-${size}`);
   } catch {
     sendJson(res, 404, { error: "not found" });
     return;
@@ -481,12 +573,14 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     return;
   }
   const filePath = asset || requested;
-  const mime = (inRoot ? mediaType(filePath) : mediaType(real)) ?? (html || asset ? assetType(filePath) : null);
+  const mime = (inRoot ? mediaType(filePath) : mediaType(real)) ?? (html || asset || /\.svg$/i.test(real) ? assetType(filePath) : null);
   let kit: Buffer | null = null;
-  // The linked page itself, never a file beside it, may ask for the page kit.
-  if (scoped && !asset && size <= PAGE_KIT_MAX) {
-    try { kit = withPageKit(readFileSync(real), url.searchParams); } catch { /* file disappeared */ }
-  }
+  if (scoped && !asset && pageErrand(req, res, url, key, basename(requested), () => size <= SHARED_PAGE_MAX ? readFileSync(real, "utf8") : "")) return;
+  try {
+    // The linked page itself, never a file beside it, may ask for the page kit.
+    if (scoped && !asset && size <= PAGE_KIT_MAX) kit = withPageKit(readFileSync(real), url.searchParams);
+    if (scoped && framed(req) && /\.html?$/i.test(real) && size <= SHARED_PAGE_MAX) kit = afterDoctype(kit ?? readFileSync(real), pageLinks(`${prefix}${encodeURIComponent(requested)}/${key}/`, pageWord(key)));
+  } catch { /* file disappeared */ }
   sendFile(req, res, real, kit?.length ?? size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(requested)}/${key}/` : undefined, kit ?? undefined);
 }
 
@@ -521,7 +615,7 @@ export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, opt
 }
 
 /** A page sits at its path under its nearest repo root, so `../shared/logo.svg` reaches up to that root and no further. */
-function pageBase(page: string): { base: string; at: string } {
+export function pageBase(page: string): { base: string; at: string } {
   const folder = dirname(page);
   for (let dir = folder; dirname(dir) !== dir; dir = dirname(dir)) {
     if (!existsSync(join(dir, ".git"))) continue;
@@ -535,12 +629,13 @@ function pageBase(page: string): { base: string; at: string } {
 
 function htmlPolicy(req: IncomingMessage, scope: string): string {
   const host = new URL(`http://${header(req.headers.host) ?? "127.0.0.1"}`).host;
-  const sources = `http://${host}${scope} https://${host}${scope}`;
+  // A shared page's files are inside it, so it loads none of Wink's.
+  const sources = scope === "data:" ? scope : `http://${host}${scope} https://${host}${scope}`;
   // Never allow-same-origin: the page would share Wink's storage and session. Its files ride the grant.
   return `sandbox allow-scripts; default-src ${sources}; script-src ${sources} 'unsafe-inline'; style-src ${sources} 'unsafe-inline'; img-src ${sources} data: blob:; media-src ${sources} data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors http://${host} https://${host}`;
 }
 
-function assetType(filePath: string): string | null {
+export function assetType(filePath: string): string | null {
   const types: Record<string, string> = {
     html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8",
     css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8",

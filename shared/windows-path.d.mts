@@ -1,3 +1,4 @@
+export function ownGitDirs(env?: Record<string, string | undefined>): string[];
 export function windowsKnownDirs(env?: Record<string, string | undefined>): string[];
 export function withKnownWindowsDirs(path: string, env?: Record<string, string | undefined>): string;
 export function windowsFile(cli: string, path: string, pathExt?: string): string | null;

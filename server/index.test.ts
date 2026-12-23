@@ -5807,6 +5807,8 @@ describe("project folder in the system prompt", () => {
   it("says nothing when the bot is on its own private workspace", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     try {
+      // the chat opens the files it names from here before its first turn too
+      expect(bot.workspaceDir).toBe(join(home, ".orbit", "workspaces", bot.id));
       expect((await api("PATCH", `/api/bots/${bot.id}`, {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
       })).status).toBe(200);

@@ -673,6 +673,7 @@ describe("send path wiring", () => {
   };
   const body = [
     section("  const webhook = opts?.automationSource", "\n"),
+    section("  const reportTurn =", "\n"),
     section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
     "return turnPrompt;",
@@ -701,6 +702,7 @@ describe("send path wiring", () => {
   it.each([
     ["pane wake", { cardContinuation: true, paneNoteWake: true }],
     ["keep going wake", { cardContinuation: true, keepGoingWake: true }],
+    ["teammate's report", { cardContinuation: true, paneNoteWake: true, webReader: true }],
     ["peer", { commsDepth: 1 }],
     ["webhook", { automationSource: "webhook" }],
     ["schedule", { automationSource: "schedule" }],

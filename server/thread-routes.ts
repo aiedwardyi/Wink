@@ -118,9 +118,11 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
       if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), hasMore: cold.hasMore });
+      const rows = store.messagesFor(threadId);
+      if (!rows.length && store.oldFileWaits(threadId)) return json(res, 500, { error: "Could not read chat history." });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
-      if (before && !store.messagesFor(threadId).some((msg) => msg.id === before)) {
+      if (before && !rows.some((msg) => msg.id === before)) {
         return json(res, 404, { error: "no such message" });
       }
       return json(res, 200, messagePage(threadId, count, before));

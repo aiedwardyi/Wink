@@ -12,6 +12,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { createBotChatRoutes } from "../../server/bot-chat-routes";
 import { Store as ServerStore } from "../../server/store";
@@ -586,7 +587,7 @@ describe("pinned ask_user question", () => {
   it("outlines the choices in secondary ink with a 44px touch target", async () => {
     await mount({ bot: bot([question]) });
     const choice = pinButton("Prod").className;
-    expect(choice).toContain("rounded-full");
+    expect(choice).toContain(CARD_BUTTON);
     expect(choice).toContain("bg-control");
     expect(choice).toContain("border-ink-secondary ");
     expect(choice).toContain("pointer-coarse:after:-inset-y-[5px]");

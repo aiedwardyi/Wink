@@ -2967,6 +2967,17 @@ test("plain panes start a login shell on darwin only", async (t) => {
   assert.deepEqual(f.children[0].args, []);
 });
 
+test("a Mac pane and its helper keep the letters locale, and get no language", async (t) => {
+  let owner;
+  const f = fixture({ platform: "darwin", env: { SHELL: "/bin/zsh", LC_CTYPE: "en_US.UTF-8" }, owner: () => owner,
+    workerLaunch: async ({ command, environment }) => ({ kind: "managed", executable: command, args: [], account: { id: "claude.fixture", generation: 0 }, environment }) });
+  owner = f.owner;
+  t.after(() => f.host.dispose());
+  await f.host.open(f.event, f.input);
+  await f.host.openForBot("bot-1", { label: "builder", command: "claude" });
+  assert.deepEqual(f.children.map(({ options: { env } }) => [env.LANG, env.LC_ALL, env.LC_CTYPE]), [[undefined, undefined, "en_US.UTF-8"], [undefined, undefined, "en_US.UTF-8"]]);
+});
+
 for (const [name, shell] of [
   ["PowerShell 5.1", path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")],
   ["PowerShell 7", path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe")],

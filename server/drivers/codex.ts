@@ -18,7 +18,8 @@ import { z } from "zod";
 
 import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
-import { guardInput } from "../auto-approve.ts";
+import { guardInput, wholeAsk } from "../auto-approve.ts";
+import { inputDigest } from "../repeat-detector.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
@@ -837,6 +838,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         (turn.integrations?.computer || (turn.integrations?.localComputer && !controlsHost)) && "computer",
         ...(turn.integrations?.terminal ? askPreallowedOps("terminal").map((op) => `terminal/${op}`) : []),
       ]);
+      /** What each edit of this turn changes: its approval ask names only the item. */
+      const edits = new Map<string, string>();
       const handleServerRequest = (msg: any) => {
         showedWork = true;
         announceSession?.();
@@ -875,6 +878,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ? params.message
             : typeof params.command === "string"
             ? params.command
+            : Array.isArray(params.command)
+            ? params.command.join(" ")
             : Array.isArray(params.questions)
               ? params.questions.map((q: any) => q.question ?? q.header).filter(Boolean).join(" · ")
               : typeof params.reason === "string"
@@ -917,7 +922,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           requestId,
           requestType: isQuestion ? "question" : "permission",
           tool,
-          summary,
+          summary: isQuestion ? summary : summary.slice(0, 200),
+          ...(isQuestion ? {} : wholeAsk(summary)),
+          // never all of params: its item and turn ids differ even when the same call comes again
+          inputDigest: inputDigest([summary, params.cwd, params._meta?.tool_params, params.fileChanges ?? edits.get(params.itemId)]),
           choices,
           ...(controlsHost && turn.attended ? {} : guardInput(params)),
           approvalScope: controlsHost ? "local-computer" : undefined,
@@ -970,6 +978,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             if (item.type === "reasoning") {
               emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "reasoning_text", delta: "" });
             }
+            if (item.type === "fileChange") edits.set(item.id, inputDigest(item.changes));
             const title =
               item.type === "commandExecution"
                 ? String(item.command ?? "shell")

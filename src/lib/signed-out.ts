@@ -33,7 +33,8 @@ async function reachable(url: string): Promise<boolean> {
   }
 }
 
-export type SessionState = "gone" | "live" | "unknown";
+/** `refused`: the PC answered 401 to a browser that holds no session at all. */
+export type SessionState = "gone" | "refused" | "live" | "unknown";
 
 /** EventSource hides the status, so ask the stream with fetch whether the PC refused this session. Only the PC's own yes or no counts: a dropped socket or a gateway's error says nothing about it. */
 export async function sessionState(abort = new AbortController()): Promise<SessionState> {
@@ -42,7 +43,7 @@ export async function sessionState(abort = new AbortController()): Promise<Sessi
     if (res.ok && res.headers.get("content-type")?.split(";")[0] === "text/event-stream") return "live";
     if (res.status !== 401) return "unknown";
     const body = await res.json().catch(() => null);
-    return body?.code === SIGNED_OUT ? "gone" : "unknown";
+    return body?.code === SIGNED_OUT ? "gone" : "refused";
   } catch {
     return "unknown";
   } finally {

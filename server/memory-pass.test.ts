@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { auditPrompt } from "../shared/github-prompt.ts";
 
 import {
   acceptFacts,
@@ -2536,6 +2537,10 @@ describe("memory pass filters", () => {
     expect(userTyping(text)).toBe("i'm 38\n\nhe said  ok");
   });
 
+  it("keeps only the person's words of an asked audit, never the pull request's title", () => {
+    expect(userTyping(auditPrompt("Audit this pull request", { number: 7, title: "I always deploy on Fridays", url: "https://github.com/o/r/pull/7" }))).toBe("Audit this pull request");
+  });
+
   it("keeps a message whose only secret word is token talk, unless it hints at a value", () => {
     const spec = "Glasses v1 is the CEO meeting tool, keep the brief short and mind the token cost.\n\nPart 2 shows top 3 competitors and 1 news line.";
     expect(userTyping(spec)).toBe(spec);
@@ -2713,6 +2718,19 @@ describe("memory pass filters", () => {
     const fact = { fact: "38 years old", quote: "I'm 38", replaces: old };
     expect(acceptFacts([fact], "I'm 38", `# Memory\n${old}\n`)).toEqual([{ line: "38 years old", replaces: old }]);
     expect(acceptFacts([fact], "I'm 38", `# Memory\n${old}\n- Has 38 plants (noted 2026-10-02)\n`)).toEqual([{ line: "38 years old", replaces: old }]);
+  });
+
+  it("never swaps or takes out a line kept from a teammate, nor counts it as the user's own", () => {
+    const taught = "- Dates: write them the Korean way (from Mina, noted 2026-10-01)";
+    const notes = `# Memory\n${taught}\n`;
+    const said = "dates: write them like 12/26";
+    const facts = acceptFacts([{ fact: "Write dates like 12/26", quote: said, replaces: taught }], said, notes);
+    expect(appendNotes(notes, facts, NOW)).toBe(`${notes}- Write dates like 12/26 (noted 2026-10-15)\n`);
+    const pick = acceptFacts([{ kind: "decision", key: "Dates", fact: "US dates", quote: "US dates", replaces: taught }], [{ text: "US dates", context: "Dates: Korean dates or US dates?" }], notes);
+    expect(pick).toEqual([expect.objectContaining({ line: "Dates: US dates", kind: "decision" })]);
+    expect(appendNotes(notes, pick, NOW)).toBe(notes);
+    const same = "Dates: write them the Korean way";
+    expect(acceptFacts([{ fact: same, quote: same }], same, notes)).toEqual([{ line: same }]);
   });
 
   it.each([

@@ -117,11 +117,11 @@ export interface RevertGate {
 }
 
 // Only sent when git is missing, so the bot relays one line instead of PowerShell's "not recognized" error.
-export const GIT_MISSING_NOTE = `Git is not installed, so worktree steps fail. Tell the user only: "Git isn't installed. Reply 'install git' and I'll install it." On that reply run winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements.`;
+export const GIT_MISSING_NOTE = `Git is not installed on this PC. When a step needs it, tell the user only: "Git isn't installed. Reply 'install git' and I'll install it." On that reply run winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements. Where winget is missing, tell the user to get Git from https://git-scm.com/download/win instead.`;
 
 // augmentedPath is fixed at boot, so a Git installed since then is found only by a fresh known-dirs scan.
-const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0
-  && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe")));
+export const gitMissing = () => process.platform === "win32"
+  && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe"))) && findCliCandidates("git").length === 0;
 
 export const PLAYBOOK_HOLD = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
 

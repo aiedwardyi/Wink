@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { z } from "zod";
 
-import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isOpenCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
+import { readOnlyRefusal } from "../shared/bot-sharing.ts";
+import { CREDENTIAL_TARGETS, builtInLookalike, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isOpenCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
 import { EXTENDED_REACTIONS } from "../shared/reactions.ts";
 import { roomWords } from "../shared/room-routing.ts";
 import type { AskReply } from "./ask-bot.ts";
@@ -45,7 +46,7 @@ import { isRecoveryFlushReason } from "./task-recovery-flush.ts";
 import { mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { foldCompletedNextAction } from "./task-state-fold.ts";
 import { recordedArtifactsPatch } from "./tool-activity.ts";
-import { saveGroupPlan } from "./group-steps.ts";
+import { saveGroupPlan, type EndedStep } from "./group-steps.ts";
 import { assignTaskNextAction, groundTaskArtifacts, taskStateNotice, taskStateUpdateError, taskStateUpdateSchema, type TaskResumePacket } from "./task-state.ts";
 import { workspaceDir } from "./workspace.ts";
 
@@ -75,7 +76,12 @@ type InternalRouteDeps = {
   readOnlyTurn: (botId: string, threadId: string) => boolean;
   guestTurn?: (botId: string, threadId: string) => boolean;
   /** The user line a running room turn was dispatched to answer. */
-  planTurn?: (threadId: string, botId: string) => { lineId?: string; guest?: { id: string; send: () => void } } | undefined;
+  planTurn?: (threadId: string, botId: string) => { lineId?: string; askId?: string; guest?: { id: string; send: () => void } } | undefined;
+  /** Which bots started in this chat since the caller's turn did, told once. */
+  startedSince?: (threadId: string, botId: string) => string;
+  /** the plan steps a save ended, with the files that save names */
+  stepsDone?: (botId: string, threadId: string, steps: EndedStep[], at: number, files: string[]) => void;
+  pictureShown?: (botId: string, threadId: string, name: string) => void;
   answeredLine: (threadId: string, botId: string) => string | undefined;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
@@ -112,7 +118,6 @@ const tokenMismatch = (claimed: { botId: string; threadId: string } | undefined,
 export const PLAN_HINT = "This plan is big: write a card and hand it to a helper (terminal_playbook) before the first edit.";
 
 const OWNER_ASKS_BOTS = "Only the owner can ask you to message other bots.";
-const readOnlyRefusal = (tool: string) => `${tool} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`;
 const roomRefusal = (e: unknown) => ({ status: (e as { status?: number }).status ?? 500, error: `the room refused it: ${(e as Error).message}` });
 
 async function publishRoomPicture(picture: RoomPicture, path: string, name: string, caption: string) {
@@ -162,6 +167,9 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     maybeResumeConnectors,
   } = deps;
   const connectedApps = (owner: NonNullable<ReturnType<typeof connectorThread>>) => composio.configured(cfg) && owner.bot.composio !== false;
+  // A turn going on after its card is no webhook turn any more; the card says that one raised it.
+  const webhookCard = (req: IncomingMessage, botId: string, threadId: string) =>
+    (deps.resolveCommsCaller?.(req.headers?.authorization)?.webhook || turnRegistry.current(threadId, botId)?.unshared) && { webhook: true as const };
   const hinted = new Map<string, string>();
   const planHint = async (botId: string, threadId: string, plan: ReadonlyArray<{ status: string }>) => {
     const turn = turnRegistry.current(threadId, botId);
@@ -203,7 +211,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const conversation = store.conversationForBot(bot.id, body.fromThreadId);
       if (!conversation) return json(res, 403, { error: "source conversation does not belong to sender" });
       if (deps.readOnlyTurn(bot.id, body.fromThreadId)) {
-        return json(res, 403, { error: 'update_task_state is unavailable: the host has to turn on "Can make bots work" for whoever asked.' });
+        return json(res, 403, { error: readOnlyRefusal("update_task_state") });
       }
       const task = store.taskByThread(bot.id, body.fromThreadId);
       const groupTask = conversation.group
@@ -264,8 +272,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           const turn = deps.planTurn?.(body.fromThreadId, bot.id);
           const group = conversation.group;
           if ((group && !group.dm) || turn?.guest) {
-            const changed = saveGroupPlan(body.fromThreadId, turn?.guest?.id ?? bot.id, saved.updatedAt, body, turn?.lineId, group, store);
-            if (changed) turn?.guest?.send();
+            const ended = saveGroupPlan(body.fromThreadId, turn?.guest?.id ?? bot.id, saved.updatedAt, body, turn?.lineId, group, store, turn?.askId);
+            if (ended) {
+              turn?.guest?.send();
+              deps.stepsDone?.(bot.id, body.fromThreadId, ended, saved.updatedAt, artifacts.map((artifact) => artifact.ref));
+            }
           }
         } catch (error) {
           console.warn("group plan could not be saved", error);
@@ -289,7 +300,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const hint = saved && body.plan ? await planHint(bot.id, body.fromThreadId, body.plan) : "";
       return saved
-        ? json(res, 200, { ok: true, updatedAt: saved.updatedAt, nextAction: saved.nextAction, automaticWakesPaused: bot.paneWakePaused === true, notice: [taskStateNotice(clipped, dropped, folder, anywhere), asks?.note, board?.notice, deps.boardCalls?.ownStuck(bot.id, body.fromThreadId), hint].filter(Boolean).join(" ") })
+        ? json(res, 200, { ok: true, updatedAt: saved.updatedAt, nextAction: saved.nextAction, automaticWakesPaused: bot.paneWakePaused === true, notice: [taskStateNotice(clipped, dropped, folder, anywhere), asks?.note, board?.notice, deps.boardCalls?.ownStuck(bot.id, body.fromThreadId), hint, body.plan && deps.startedSince?.(body.fromThreadId, bot.id)].filter(Boolean).join(" ") })
         : json(res, 409, { error: "task record could not be saved" });
     },
     agents: async (res: ServerResponse, url: URL) => {
@@ -552,7 +563,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           ? json(res, 200, { ok: true })
           : json(res, 404, { error: `No pending wake ${body.cancel}. list_routines shows your wakes.` });
       }
-      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: source.webhook, guest: deps.guestTurn?.(from.id, fromThreadId) });
+      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: source.webhook, guest: deps.guestTurn?.(from.id, fromThreadId), asOwner: turnRegistry.current(fromThreadId, from.id)?.asOwner });
       return result.ok ? json(res, 200, result) : json(res, 400, { error: result.error });
     },
     setKeepGoing: async (req: IncomingMessage, res: ServerResponse) => {
@@ -630,6 +641,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         const { status, error } = roomRefusal(e);
         return json(res, status, { error });
       }
+      deps.pictureShown?.(from.id, fromThreadId, basename(String(body.path)));
       if (shared && "messageId" in shared) return json(res, 201, shared);
       const message = store.appendMessage(fromThreadId, {
         role: "bot",
@@ -682,6 +694,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       } catch (e) {
         return json(res, 201, { path: generated.path, showError: roomRefusal(e).error });
       }
+      deps.pictureShown?.(from.id, fromThreadId, basename(generated.path));
       if (shared && "messageId" in shared) return json(res, 201, { path: generated.path, ...shared });
       const name = basename(shown.path);
       const message = store.appendMessage(fromThreadId, {
@@ -977,12 +990,15 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (configured && !replace) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
+      const lookalike = service && !configured ? builtInLookalike(service) : null;
+      if (lookalike) return json(res, 400, { error: lookalike });
       // One open box per chat: a repeat ask posts a fresh box where the user is, then retires the one above.
       const open = store.messagesFor(fromThreadId).filter((message) => isOpenCredentialRequest(message, credentialId, from.id, Boolean(owner.group)));
       const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
       const message = store.appendMessage(fromThreadId, {
         role: "bot",
         kind: "secret",
+        ...webhookCard(req, from.id, fromThreadId),
         ...(owner.group ? { from: { botId: from.id, name: from.name, color: from.color } } : {}),
         secret: {
           target: credentialId,
@@ -1066,6 +1082,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!connectedApps(owner)) {
         return json(res, 409, { error: "connected apps are not enabled for this bot" });
       }
+      const webhook = webhookCard(req, botId, threadId);
       const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs).catch(() => ({}));
       const messageIds: string[] = [];
       for (const slug of slugs) {
@@ -1081,6 +1098,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         const message = store.appendMessage(threadId, {
           role: "bot",
           kind: "connector",
+          ...webhook,
           ...(owner.group ? { from: { botId: owner.bot.id, name: owner.bot.name, color: owner.bot.color } } : {}),
           connector: {
             slug,

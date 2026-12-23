@@ -83,6 +83,20 @@ describe("benchmark hotkey", () => {
     expect(tab()).toBe("Coding");
   });
 
+  it("switches on Option+Shift+I in a text box on a Mac, unless this keyboard types something else there", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const box = document.body.appendChild(document.createElement("textarea"));
+    try {
+      box.focus();
+      expect(press(box, { key: "È" }).defaultPrevented).toBe(false);
+      expect(tab()).toBe("Intelligence");
+      press(box, { key: "ˆ" });
+      expect(tab()).toBe("Coding");
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("leaves Alt+I and other chords alone", () => {
     press(window, { shiftKey: false });
     press(window, { ctrlKey: true });
