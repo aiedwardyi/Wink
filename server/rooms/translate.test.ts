@@ -681,6 +681,18 @@ describe.each([false, true])("translations that stay and come by themselves: joi
   });
 });
 
+it("starts Auto translate now in a joined group whose lines are not here yet", async () => {
+  saveJoined(roomId, "unreachable.example", { id: "me", name: "Viewer" }, "private-guest-key");
+  const send = async (method: string, body: { auto: boolean } | { lang: string; ids: string[] }) => (await fetch(`${base}/api/joined/rooms/${roomId}/translate`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
+  expect(await send("PUT", { auto: true })).toEqual({ available: true, auto: true });
+  const author = { kind: "person" as const, id: "p1", name: "Author" };
+  addJoinedEntries(roomId, [
+    { seq: 1, id: "before", at: Date.now() - 60_000, author, text: "예전에 끝난 일이에요." },
+    { seq: 2, id: "after", at: Date.now() + 60_000, author, text: "방금 시작한 일이에요." },
+  ]);
+  expect(await send("POST", { lang: "en", ids: ["before", "after"] })).toEqual({ lines: {}, wanted: ["after"] });
+});
+
 describe("a bot's local bubble", () => {
   it("is not asked for once its words changed", async () => {
     groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";

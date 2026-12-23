@@ -259,7 +259,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
-      providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),

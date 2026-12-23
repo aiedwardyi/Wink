@@ -42,6 +42,14 @@ describe("translation names", () => {
     expect(protectedNames.restore("Ready")).toBe("Ready");
   });
 
+  it("hides every mention in one pass, also in a long line full of a short name", () => {
+    expect(protectTranslationNames("Ann, A+B, Ann", ["Ann", "A+B"]).hiddenText.replace(/name_[a-f0-9]+_/g, "")).toBe("<0/>, <1/>, <2/>");
+    const started = performance.now();
+    const { hiddenText } = protectTranslationNames("A ".repeat(10_000), ["A"]);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(hiddenText).toMatch(/_9999\/> $/);
+  });
+
   it("keys the cache by protected names rather than random markers or unmentioned members", () => {
     const text = "이서연, Mina";
     const first = protectTranslationNames(text, ["이서연"]);

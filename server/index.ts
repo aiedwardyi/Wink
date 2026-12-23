@@ -7834,7 +7834,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const terminal = terminalIntegration(bot.id, threadId, session?.token);
         if (terminal) integrations.terminal = terminal;
       }
-      const finishedPanes = integrations.terminal ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
+      // Another bot's ask counts as the owner's only while its scope says so.
+      const finishedPanes = integrations.terminal && !webhook && !guestStartedTurn(bot.id, threadId) && (!commsDepth || ["private", "room"].includes(opts?.peerForum?.scope ?? "")) ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
       const selectedSkills = selectBundledSkills(
         text,
         instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : [],
@@ -8150,10 +8151,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // sendTurn is still running, and a clear afterwards would take that
       // new cursor with it.
       if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);
-      watch = watchdog.watch(threadId, bot.id);
       registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", attended: !webhook && !isUnattended(bot.id, threadId), depth: commsDepth, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1", rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, ...(commsDepth > 0 && { peerForum: opts?.peerForum ?? { scope: undefined } }) });
       const started = await dispatchAdapterTurn(threadId, async () => {
         checkPreparation();
+        // Only now: a running AI update may have held this turn for longer than the watchdog waits.
+        watch = watchdog.watch(threadId, bot.id);
         const live = providerReload.started(threadId, instanceId, seed);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
@@ -9560,7 +9562,7 @@ async function runClaimedGroupMemberTurn(
     const terminal = terminalIntegration(bot.id, slot, session?.token);
     if (terminal) integrations.terminal = terminal;
   }
-  const finishedPanes = integrations.terminal ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
+  const finishedPanes = integrations.terminal && !webhook && !guestStartedTurn(bot.id, threadId) ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
   const owned = group.dm || requestId ? [] : ownerChats(bot, notOwnerChats());
   const searchable = instance.adapter.capabilities.agentsMcp === true && hasOwnerChat(store, owned);
   if (instance.adapter.capabilities.agentsMcp === true) {

@@ -484,7 +484,7 @@ describe("finished panes reminder", () => {
     ] as const) {
       const start = server.indexOf(from);
       const turn = server.slice(start, server.replaceAll("\r", "").length === server.length ? server.indexOf(to, start) : server.indexOf(to.replaceAll("\n", "\r\n"), start));
-      const ask = turn.indexOf('const finishedPanes = integrations.terminal ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";');
+      const ask = turn.indexOf("const finishedPanes = integrations.terminal && ");
       expect(ask).toBeGreaterThan(0);
       expect(turn.indexOf("const finishedNotice = await finishedPanes;")).toBeGreaterThan(ask);
       expect(turn.split(sent)).toHaveLength(2);

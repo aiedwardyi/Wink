@@ -205,7 +205,7 @@ describe("summary grace dispatch", () => {
       const scope = {
         currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
         accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
-        providerReload: { started: () => {
+        watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => {
           if (fold === "dispatch") enqueue();
           if (event === "setup note" || event === "held setup note") store.appendMessage("thread", { role: "bot", kind: "note", text: "[pane build] setup finished" });
           return live;
@@ -374,7 +374,7 @@ describe("summary grace dispatch", () => {
     const scope = {
       currentTurnEpoch: () => epoch, epoch: 1, lane: false, beside: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
-      providerReload: { started: () => {
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => {
         queueSteeredMessage("bot", "thread", payload);
         return live;
       } },
@@ -422,7 +422,7 @@ describe("summary grace dispatch", () => {
     const dispatch = runDispatch({
       ...scope, handoffFallback: true, replaysTranscript: false, fresh: false, codexHistory: false,
       task: { resumeCursors: { codex: "live" } },
-      providerReload: { started() {
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started() {
         if (change === "branch") messages.splice(-2, 2, { ...scope.userMessage, id: "different" });
         if (change !== "branch" && change !== "steady" && change !== "first") messages.push({
           ...wait, id: "close", at: 141, quiet: true, workerPermission: "closed",
@@ -476,7 +476,7 @@ describe("summary grace dispatch", () => {
       ...scope, handoffFallback: true, replaysTranscript: false, fresh: false, codexHistory: false,
       task: { resumeCursors: { codex: "live" } }, runningTurnIdByThread: new Map([["thread", "running"]]),
       interruptedTurnIds: new Set(), disownedTurnIds: new Set(), turnRegistry: { started() {} },
-      providerReload: { started() { messages.push(wait); return { adapter }; } },
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started() { messages.push(wait); return { adapter }; } },
     });
     expect(steer).toHaveBeenCalledOnce();
     expect(steer.mock.calls[0]![1].split("PERMISSION: Review")).toHaveLength(2);

@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { OPENAI_SEND_PREFIX, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome } from "../../../shared/live-call";
-import { isOpenRequest, isSentByPerson } from "../../../shared/open-question";
+import { answersQuestion, askStates, isAskUserCard, isOpenRequest, isSentByPerson } from "../../../shared/open-question";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { MIC_ERRORS, reached, told, type CallState, type Posted } from "./controller";
 import { EarlySpeech } from "./openai-early";
 import { spokenPieces } from "./openai-spoken";
-import { PAUSE_MS, VoiceTranscript, liveEvent } from "./openai-transcript";
+import { PAUSE_MS, VoiceTranscript, bareAnswer, liveEvent } from "./openai-transcript";
 import { sendPlain, type PlainMessage } from "./quick";
 
 export type VoicePost = { threadId: string; sdp: string; callId: string } | PlainMessage |
@@ -154,6 +154,10 @@ export class OpenAICall {
   private snapshot: CallState = { status: "starting", muted: false };
   private started = false;
   private ready = false;
+  /** When the session started, which is where its clock begins. */
+  private zero = 0;
+  /** When each open card was first in the chat. The voice may hear of it later. */
+  private readonly cardsSeen = new Map<string, number>();
   private used = false;
   private rtc?: RTCPeerConnection;
   private events?: RTCDataChannel;
@@ -172,10 +176,15 @@ export class OpenAICall {
   private lastLoud?: () => number | undefined;
   private listening?: ReturnType<typeof setInterval>;
   private heardAt = 0;
+  private lastWord?: { at: number; end: number };
   private endedAt = 0;
   private length?: number;
   private readonly spoken = new Map<string, string>();
   private chat?: { messages: readonly Message[]; busy: boolean };
+  /** The request whose turn asked the question the caller was told about. `over`: that question is over, the turn may ask another. */
+  private question?: { sendId: string; seen?: true; over?: boolean };
+  /** The sound stays on after End for words still being played into the line. */
+  private draining = false;
   /** Sentences about a request that wait for the tap a phone needs. */
   private unheard: [string | null, string][] = [];
   private outbox: CallLine[] = [];
@@ -300,6 +309,48 @@ export class OpenAICall {
     return Boolean(last && isOpenRequest(last));
   }
 
+  /** Ends the mark of an open question once its card is over or the caller wrote after it. */
+  private followQuestion() {
+    const { question, chat } = this;
+    if (!question || !chat) return;
+    const from = chat.messages.findLastIndex(row => row.sendId === question.sendId);
+    if (from < 0 && (!question.seen || !chat.messages.length)) return;
+    question.seen = true;
+    // A list that starts below the request still holds its card. Without the card both left the chat.
+    const rows = chat.messages.slice(from + 1);
+    const last = rows.findLastIndex(row => row.kind === "options" && row.card);
+    if (from >= 0 && last < 0) return;
+    const wrote = last < 0 || rows.slice(last + 1).some(row => answersQuestion(row) && !row.queued);
+    const states = askStates(rows);
+    const open = !wrote && rows.some(row => isAskUserCard(row) ? states.get(row)?.state === "waiting" : row.kind === "options" && row.card && !row.card.answered && !row.card.dismissed);
+    if (!open) {
+      if (!question.over) this.transcript.questionOver(wrote);
+      question.over = true;
+      if (wrote) this.question = undefined;
+    } else if (question.over) {
+      question.over = false;
+      this.questionUp();
+    }
+  }
+
+  /** A question the caller can answer aloud is on the screen. A word that arrives now may still be from before it. */
+  private questionUp() {
+    const seen = this.cardsSeen.get(this.openCard?.id ?? "");
+    this.transcript.answered("?", "open", this.place(seen ?? performance.now()));
+  }
+
+  /** The newest card since the caller's last message, while it waits. */
+  private get openCard() {
+    const last = this.chat?.messages.findLast(row => (isSentByPerson(row) && !isVoiceLine(row)) || (row.kind === "options" && row.card));
+    return last?.card && !last.card.answered && !last.card.dismissed ? last : undefined;
+  }
+
+  /** Where a word said at that moment lies on the session clock. After a gap in the line that clock can be behind, which the last word shows. */
+  private place(at: number) {
+    const heard = this.lastWord ? this.lastWord.end + at - this.lastWord.at + ARRIVE_MS : Infinity;
+    return Math.min(at - this.zero + (this.early?.left ?? 0), heard);
+  }
+
   private endQuiet() {
     const minutes = QUIET_MS / 60_000;
     const text = this.setup.korean ? `${minutes}분 동안 조용해서 통화를 끝냈어요.` : `Ended after ${minutes} quiet minutes.`;
@@ -394,6 +445,7 @@ export class OpenAICall {
     if (event.type === "session.started" && !this.ready) {
       clearTimeout(this.handshake);
       this.ready = true;
+      this.zero = performance.now();
       if (this.mic) this.lastLoud = listen(this.setup.sound.ctx, this.mic);
       this.listening = setInterval(() => this.lastLoud?.(), 250);
       this.set({ status: "listening", startedAt: Date.now() });
@@ -430,7 +482,10 @@ export class OpenAICall {
       return;
     }
     const now = performance.now();
-    if (user) this.heardAt = now;
+    if (user) {
+      this.heardAt = now;
+      this.lastWord = { at: now, end: event.end_ms };
+    }
     const added = this.transcript.add(event, user ? "user" : "voice", now);
     if (added) this.keep();
     if (!added || this.ended) return;
@@ -475,6 +530,15 @@ export class OpenAICall {
     return Math.min(due, this.heardAt + NOISE_MS);
   }
 
+  /** The words of a handover may still be on their way, also when the microphone tells nothing. Then it settles once more after them. */
+  private wordsMayCome(turn: RequestTurn) {
+    const left = turn.at + ARRIVE_MS - performance.now();
+    if (left <= 0) return false;
+    turn.readyAt = performance.now();
+    this.settling = setTimeout(() => this.settle(), Math.ceil(left));
+    return true;
+  }
+
   // Live has no final transcript event. Let late input settle during the acknowledgment interval.
   private async settle() {
     clearTimeout(this.settling);
@@ -492,6 +556,16 @@ export class OpenAICall {
       turn.readyAt = undefined;
       const { requests, withdrawn, cancelled, dropped } = this.transcript.pending(this.turns, false);
       const request = requests[0];
+      // Speech that ran on past the handover belongs to it. No second handover is certain to come.
+      const more = request?.through === turn.through && turn.held && this.turns.length === 1 && requests[1]?.last !== undefined ? requests[1] : undefined;
+      const text = request?.through !== turn.through ? this.transcript.heard(turn) : more ? request.text + " " + more.text : request.text;
+      // Only a tap answers that card. A yes or no kept for later would answer something else.
+      if (this.asked && !dropped && bareAnswer(text)) {
+        if (this.wordsMayCome(turn)) return;
+        this.turns.splice(0, index + 1);
+        this.say(turn.id, "question");
+        continue;
+      }
       if (request?.through !== turn.through) {
         if (turn.through === withdrawn) {
           this.transcript.withdraw(cancelled);
@@ -501,13 +575,7 @@ export class OpenAICall {
           // A later handover may still speak for this one.
           const later = withdrawn > turn.through || (request && request.through > turn.through);
           const before = this.transcript.alreadySent(turn);
-          // Its words may still be on their way, also when the microphone tells nothing.
-          const left = later || before ? 0 : turn.at + ARRIVE_MS - performance.now();
-          if (left > 0) {
-            turn.readyAt = performance.now();
-            this.settling = setTimeout(() => this.settle(), Math.ceil(left));
-            return;
-          }
+          if (!later && !before && this.wordsMayCome(turn)) return;
           turn.told = true;
           if (!later) this.update(turn.id, before ? SENT_BEFORE : NOT_PASSED, !before);
           // The caller is asked to say it again, so words that still land for it stay out.
@@ -515,13 +583,11 @@ export class OpenAICall {
         }
         continue;
       }
-      // Speech that ran on past the handover belongs to it. No second handover is certain to come.
-      const more = turn.held && this.turns.length === 1 && requests[1]?.last !== undefined ? requests[1] : undefined;
       this.transcript.sent(more?.last ?? request.correctedThrough ?? turn.through);
       this.turns.splice(0, index + 1);
       // "Stop" only began this request, it was not meant for the voice.
       if (/\p{L}$/u.test(this.hushed) && request.text.startsWith(this.hushed + " ")) this.resume();
-      this.sending = this.submit(turn.id, more ? request.text + " " + more.text : request.text, turn.through);
+      this.sending = this.submit(turn.id, text, turn.through);
       await this.sending;
       this.sending = undefined;
     }
@@ -587,12 +653,16 @@ export class OpenAICall {
     this.told.add(sendId);
     this.submitted.delete(sendId);
     if (job) job.settled = true;
+    if (outcome === "question") {
+      this.questionUp();
+      this.question = { sendId };
+      this.followQuestion();
+    }
     // A request whose receipt was refused has no hand-off left to answer.
     this.say(job?.id ?? null, outcome, job?.quiet);
   }
 
   private say(id: string | null, outcome: keyof typeof NOTICES, quiet = false) {
-    if (outcome === "question") this.transcript.answered("?", "open");
     const text = NOTICES[outcome][this.setup.korean ? 1 : 0];
     if (this.snapshot.noSound && !quiet) this.unheard.push([id, text]);
     else this.update(id, text, !quiet);
@@ -604,6 +674,9 @@ export class OpenAICall {
 
   async observe(messages: readonly Message[], busy: boolean, proof?: VoiceAnswer) {
     this.chat = { messages, busy };
+    const card = this.openCard;
+    if (card && !this.cardsSeen.has(card.id)) this.cardsSeen.set(card.id, performance.now());
+    this.followQuestion();
     if (!this.submitted.size || this.ended) return;
     if (proof) {
       if (proof.callId !== this.callId || proof.botId !== this.setup.botId || proof.threadId !== this.setup.threadId) return;
@@ -809,7 +882,8 @@ export class OpenAICall {
     this.stop();
     const { ctx, voice } = this.setup.sound;
     voice.pause();
-    if (!this.early?.left) void ctx.close().catch(() => {});
+    this.draining = Boolean(this.early?.left);
+    if (!this.draining) void ctx.close().catch(() => {});
     this.set({ status: error ? "failed" : "ended", error, caption: undefined, pending: undefined });
   }
 
@@ -828,9 +902,8 @@ export class OpenAICall {
     }
     this.rtc?.close();
     this.rtc = undefined;
-    const { ctx } = this.setup.sound;
-    if (this.early?.left && ctx.state !== "closed") void ctx.close().catch(() => {});
-    const words = this.hangUp ? this.transcript.pending(this.turns, true, this.endedAt).requests.map(request => request.text) : [];
+    if (this.draining) void this.setup.sound.ctx.close().catch(() => {});
+    const words = this.hangUp ? this.transcript.pending(this.turns, true, this.endedAt).requests.map(request => request.text).filter(text => !(this.asked && bareAnswer(text))) : [];
     this.hangUp = false;
     this.turns.length = 0;
     const lines = this.transcript.take(this.snapshot.startedAt ?? Date.now());

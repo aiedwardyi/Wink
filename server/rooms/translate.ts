@@ -208,8 +208,8 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
   return {
     held,
     auto: () => store.autoSince(roomId),
-    /** A joined room's times are its host's, so its newest line marks the start there. */
-    setAuto: (on: boolean) => store.setAuto(roomId, !on ? null : joined ? joinedEntries(roomId, 1)[0]?.at ?? 0 : Date.now()),
+    /** A joined room's times are its host's, so its newest line marks the start there; with none here yet it is now. */
+    setAuto: (on: boolean) => store.setAuto(roomId, !on ? null : joined ? joinedEntries(roomId, 1)[0]?.at ?? Date.now() : Date.now()),
     /** Someone else's lines among `ids`, each with what is saved for it. */
     lines(ids: readonly string[], lang: Lang) {
       const room = joined ? joinedRoom(roomId) : null;

@@ -391,6 +391,19 @@ it("never refills a spent human root: inherit-thread starts share it, scheduled 
   expect(reserve(next, "ask").ok).toBe(true);
 });
 
+it("counts helper reports apart from alarms and routines, six an hour each", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const fire = (fireKey: string) => rootForStart("chat", { kind: "scheduled", fireKey });
+  const reports = Array.from({ length: 6 }, (_, index) => fire(`pane:${index}`));
+  expect(fire("pane:6")).toBe(reports[5]);
+  const alarms = Array.from({ length: 6 }, (_, index) => fire(`run-${index}`));
+  expect(new Set([...reports, ...alarms]).size).toBe(12);
+  expect(fire("run-6")).toBe(alarms[5]);
+  expect(fire("pane:7")).toBe(alarms[5]);
+  now.mockReturnValue(1_000 + 60 * 60 * 1_000);
+  expect(new Set([...reports, ...alarms, fire("pane:8"), fire("run-8")]).size).toBe(14);
+});
+
 it("stores opaque roots without account identity", () => {
   const email = "fake-account@example.invalid";
   const root = start(email)!;

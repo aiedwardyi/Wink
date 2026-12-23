@@ -60,9 +60,11 @@ export function rootForStart(threadId: string, start: RootStart): string | null 
     for (const [thread, id] of threads) if (!id || !roots.has(id)) threads.delete(thread);
     const key = start.kind === "human" ? start.messageKey : `fire:${start.fireKey}`;
     if (start.kind === "scheduled" && !messages.has(key)) {
-      const recent = (fires.get(threadId) ?? []).filter((at) => now - at < FIRE_WINDOW);
+      // A helper's report never uses up what an alarm or routine has.
+      const count = start.fireKey.startsWith("pane:") ? `pane:${threadId}` : threadId;
+      const recent = (fires.get(count) ?? []).filter((at) => now - at < FIRE_WINDOW);
       if (recent.length >= FIRE_ROOTS) return rootForStart(threadId, { kind: "inherit-thread" });
-      fires.set(threadId, [...recent, now]);
+      fires.set(count, [...recent, now]);
     }
     rootId = messages.get(key) ?? randomUUID();
     messages.set(key, rootId);

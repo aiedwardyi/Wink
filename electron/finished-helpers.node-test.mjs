@@ -307,7 +307,7 @@ test("two bots each keep and lose only their own helpers", async (t) => {
   assert.ok(f.pane(left.id, "bot-a"));
 });
 
-test("the list names finished helpers only: not one at work, blocked, a script or one the person typed in", async (t) => {
+test("the list names finished helpers only: not one at work, at a question, blocked, a script or one the person typed in", async (t) => {
   const f = desk(t);
   await f.helper({ label: "DONE" });
   await f.helper({ label: "FAILED", report: "FAIL Red" });
@@ -315,6 +315,10 @@ test("the list names finished helpers only: not one at work, blocked, a script o
   await f.helper({ label: "ASKS", report: "BLOCKED Which key?" });
   await f.helper({ label: "QUIET", report: "" });
   (await f.helper({ label: "BUSY" })).child.data(BUSY);
+  (await f.helper({ label: "MENU" })).child.data("\x1b[2J\x1b[H" + QUESTION);
+  (await f.helper({ label: "GROK MENU", engine: "grok" })).child.data("\x1b[2J\x1b[H" + QUESTION);
+  wantsLeave(f, await f.helper({ label: "LEAVE", engine: "codex" }));
+  prompted(f, await f.helper({ label: "PROMPT" }));
   f.write(await f.helper({ label: "THEIRS" }), "hello");
   const { sessionId } = await f.host.openForBot("bot", { label: "LOOP", command: "node loop.mjs" });
   f.host.attendBot("bot", sessionId, "report", "DONE one round");
@@ -324,6 +328,28 @@ test("the list names finished helpers only: not one at work, blocked, a script o
 const RULE = "─".repeat(80);
 const AGENT_WAIT = `✻ Waiting for 1 background agent to finish\r\n\r\n${RULE}\r\n> \r\n${RULE}\r\n  ⏵⏵ bypass permissions on\r\n  ● main\r\n  ( ) general-purpose   Running checks  1m 55s\r\n`;
 const LIMIT = `  ⎿  You've hit your session limit · resets 9:20pm (Asia/Seoul)\r\n${RULE}\r\n> \r\n${RULE}\r\n  ⏵⏵ bypass permissions on\r\n`;
+const QUESTION = "● Bash(npm test)\r\n\r\n  Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, and tell Claude what to do differently (esc)\r\n";
+const CODEX_QUESTION = "  Would you like to run the following command?\r\n\r\n  $ npm test\r\n\r\n  1. Yes, proceed (y)\r\n› 2. No, and tell Codex what to do differently (esc)\r\n\r\n  Press enter to confirm or esc to cancel\r\n";
+const CODEX_LIMIT = "■ You’ve hit your usage limit. Try again at 10:14 PM.\r\n\r\n  Approaching rate limits\r\n  Switch to gpt-6-luna for lower credit usage?\r\n\r\n› 1. Switch to gpt-6-luna\r\n  2. Keep current model\r\n";
+const NUMBERED = "❯ 1. Fix the menu\r\n  2. Fix the list\r\n\r\n● All done\r\n\r\n❯ \r\n";
+const boxed = (draft, footer = "  ⏵⏵ bypass permissions on\r\n") => `${RULE}\r\n${draft}\r\n${RULE}\r\n${footer}`;
+const DRAFT = `● All done\r\n\r\n${boxed("❯ 1. Check the calendar")}`;
+const DRAFT_LIST = `● All done\r\n\r\n${boxed("❯ 1. Fix the menu\r\n  2. Fix the list", "")}`;
+const SPACED_DRAFT = DRAFT_LIST.replace("\r\n  2.", "\r\n\r\n  2.");
+const NAMED_BOX_DRAFT = DRAFT_LIST.replace(RULE, `${RULE.slice(12)} my helper ─`);
+const MANUAL_BOX_DRAFT = DRAFT_LIST.replace(RULE, "──⏸─manual─mode─on──────────");
+const NUMBERED_ABOVE_BOX = `❯ 1. Fix the menu\r\n  2. Fix the list\r\n\r\n● All done\r\n\r\n${boxed("> ")}`;
+const NUMBERED_ABOVE_MANUAL_BOX = NUMBERED_ABOVE_BOX.replace(RULE, "──⏸─manual─mode─on──────────").replace(/ {2}⏵⏵.*\r\n$/u, "");
+const CODEX_BARE_DRAFT = "• All done\r\n\r\n› 1. Fix the form\r\n  2. Press Enter to save the form\r\n";
+const CODEX_DRAFT = "• All done\r\n\r\n› 1. Check the calendar\r\n\r\n  gpt-6-astra high · 95% context left\r\n";
+const CODEX_DRAFT_LIST = "• All done\r\n\r\n› 1. Fix the menu\r\n  2. Press Enter to save the form\r\n\r\n  gpt-6-astra high · 95% context left\r\n";
+const CODEX_CHOOSER = "Select Model and Effort\r\n› 1. GPT-6.1-Sol (current)\r\n  2. GPT-6-Astra\r\n\r\n  enter select · esc back";
+// Claude draws this box in place of its input box, with a rule on top. A plan has no line about keys.
+const BOXED_QUESTION = `● Bash(npm test)\r\n\r\n${RULE}\r\n Bash command\r\n\r\n   npm test\r\n\r\n Do you want to proceed?\r\n   1. Yes\r\n ❯ 2. Yes, and don't ask again for npm test commands in\r\n   C:\\Users\\alice\\Projects\r\n   3. No\r\n\r\n Esc to cancel · Tab to amend\r\n`;
+const PLAN_QUESTION = `${RULE}\r\n Ready to code?\r\n\r\n Would you like to proceed?\r\n\r\n ❯ 1. Yes, and auto-accept edits\r\n   2. Yes, and manually approve edits\r\n   3. Type here to tell Claude what to change\r\n`;
+const CHOICE_QUESTION = `${RULE}\r\n ☐ Theme\r\n\r\nWhich theme should I use?\r\n\r\n❯ 1. Dark\r\n${"     Easy on the eyes at night\r\n".repeat(9)}  2. Light\r\n     Clear in a bright room\r\n\r\nEnter to select · ↑/↓ to navigate · Esc to cancel\r\n`;
+// Outside Windows a helper has no session record and no permission hook: its screen is all there is.
+const MAC = { platform: "darwin", sessionBridge: () => null };
 const say = (f, one, row) => fs.appendFileSync(one.hook.transcript_path, JSON.stringify({ timestamp: new Date(f.at).toISOString(), sessionId: one.hook.session_id, ...row }) + "\n");
 const asked = (f, one) => say(f, one, one.engine === "codex" ? { type: "event_msg", payload: { type: "task_started" } } : { type: "user", message: { content: "Check it" } });
 const answered = (f, one) => say(f, one, one.engine === "codex" ? { type: "event_msg", payload: { type: "task_complete" } } : { type: "assistant", message: { content: [], stop_reason: "end_turn" } });
@@ -334,7 +360,32 @@ const failedOn = (f, one) => say(f, one, { type: "assistant", isApiErrorMessage:
 const compacted = (f, one) => say(f, one, { type: "user", isCompactSummary: true, message: { content: "x".repeat(300 * 1024) } });
 // Nobody looks between the error and the question, so the rows of the new turn are read only after it.
 const promptedAfterError = async (f, one) => { await f.host.readTurns(); failedOn(f, one); await f.host.readTurns(); f.at += 1_000; asked(f, one); f.calls(one); f.at += 1_000; prompted(f, one); };
-for (const [why, held, { engine = "claude", report = "", screen = "● All done\r\n\r\n❯ \r\n", act = () => {} }] of [
+for (const [why, held, { engine = "claude", report = "", screen = "● All done\r\n\r\n❯ \r\n", act = () => {}, on }] of [
+  ["stands at a question on a Mac", 1, { on: MAC, screen: QUESTION }],
+  ["stands at a question on a Mac", 1, { on: MAC, engine: "codex", screen: CODEX_QUESTION }],
+  ["reported and then stands at a question on a Mac", 1, { on: MAC, report: "DONE All good", screen: QUESTION }],
+  ["is idle on a Mac", 0, { on: MAC }],
+  ["finished on a Mac", 0, { on: MAC, report: "DONE All good" }],
+  ["is idle on a Mac below a numbered request", 0, { on: MAC, screen: NUMBERED }],
+  ["stands at a boxed question on a Mac", 1, { on: MAC, screen: BOXED_QUESTION }],
+  ["stands at its plan on a Mac", 1, { on: MAC, screen: PLAN_QUESTION }],
+  ["stands at a choice on a Mac", 1, { on: MAC, screen: CHOICE_QUESTION }],
+  ["stands at a question below its last box on a Mac", 1, { on: MAC, screen: boxed("❯ ", "") + QUESTION }],
+  ["stands at its list of models on a Mac", 1, { on: MAC, engine: "codex", screen: CODEX_CHOOSER }],
+  ...[MAC, undefined].flatMap((on) => [
+    ["is idle with an unsent draft that starts with a number", 0, { on, screen: DRAFT }],
+    ["is idle with an unsent numbered list", 0, { on, screen: DRAFT_LIST }],
+    ["is idle with an unsent numbered list with a gap", 0, { on, screen: SPACED_DRAFT }],
+    ["is idle with a numbered list in a named box", 0, { on, screen: NAMED_BOX_DRAFT }],
+    ["is idle with a numbered list in manual mode", 0, { on, screen: MANUAL_BOX_DRAFT }],
+    ["is idle below a numbered request at an older prompt", 0, { on, screen: NUMBERED_ABOVE_BOX }],
+    ["is idle below a numbered request in manual mode", 0, { on, screen: NUMBERED_ABOVE_MANUAL_BOX }],
+    ["is idle with an unsent draft and no footer", 0, { on, engine: "codex", screen: CODEX_BARE_DRAFT }],
+    ["is idle with an unsent draft that starts with a number", 0, { on, engine: "codex", screen: CODEX_DRAFT }],
+    ["is idle with an unsent numbered list", 0, { on, engine: "codex", screen: CODEX_DRAFT_LIST }],
+  ].map(([why, ...rest]) => [`${why} ${on ? "on a Mac" : "on Windows"}`, ...rest])),
+  ["stopped at a usage limit on a Mac", 0, { on: MAC, screen: LIMIT }],
+  ["stopped at a usage limit that offers another model", 0, { on: MAC, engine: "codex", screen: CODEX_LIMIT }],
   ["waits for its background agents", 1, { screen: AGENT_WAIT }],
   ["is in a turn by its own record", 1, { act: (_t, f, one) => asked(f, one) }],
   ["is in a turn by its own record", 1, { engine: "codex", act: (_t, f, one) => asked(f, one) }],
@@ -360,11 +411,11 @@ for (const [why, held, { engine = "claude", report = "", screen = "● All done\
   ["has a record that can no longer be read", 0, { act: async (t, f, one) => { await seenWorking(t, f, one); fs.rmSync(one.hook.transcript_path); } }],
 ]) {
   test(`Sign Out ${held ? "waits for" : "goes past"} a ${engine} helper that ${why}`, async (t) => {
-    const f = desk(t);
+    const f = desk(t, on);
     const bridge = createTerminalBridge({ host: f.host });
     t.after(() => bridge.close());
     const access = await bridge.start();
-    const one = await f.helper({ engine, report });
+    const one = await f.helper({ engine, report, confirmed: !on });
     one.child.data(`\x1b[2J\x1b[H${one.child.writes[0]}\nWelcome\r\n`);
     one.child.data(`\x1b[2J\x1b[H${screen}`);
     await act(t, f, one);

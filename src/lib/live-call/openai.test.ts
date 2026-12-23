@@ -2596,6 +2596,22 @@ describe("A quiet minute in the call", () => {
     expect(r.sentToBot()).toEqual(["Check the agenda", "Add a reminder"]);
   });
 
+  it.each([true, false])("closes the sound once when End comes while the first words still play into the line (page goes away: %s)", async leaves => {
+    const early = { left: 3_000, open: vi.fn(), direct: vi.fn(), finish: vi.fn() };
+    // SAFETY: the call touches no other member of its early speech.
+    const hold = vi.spyOn(EarlySpeech, "hold").mockReturnValue(early as never);
+    const r = live();
+    await r.start();
+    hold.mockRestore();
+    r.call.end();
+    expect(r.ctx.close).not.toHaveBeenCalled();
+    early.left = 0;
+    if (leaves) r.call.revoke();
+    await r.wait(10_000);
+    if (leaves) r.event("session.closed");
+    expect(r.ctx.close).toHaveBeenCalledOnce();
+  });
+
   it("closes the line even when the words cannot be read", async () => {
     const r = live();
     await r.start();
@@ -3092,6 +3108,298 @@ describe("A request while a card waits for the caller's tap", () => {
     expect(r.call.state().status).not.toBe("ended");
     await more(r);
     expect(r.told().slice(r.before)).toEqual([expect.stringMatching(/was passed on/)]);
+    r.call.revoke();
+  });
+
+  async function asks(r: Awaited<ReturnType<typeof sent>>) {
+    const [, offer] = r.post.mock.calls[0]!;
+    if (!("callId" in offer) || !r.ask.sendId) throw new Error("Nothing was sent");
+    await r.call.observe([r.ask, card()], true);
+    r.call.outcome({ botId: "bot-1", threadId: "original", callId: offer.callId, sendId: r.ask.sendId, outcome: "question" });
+    await r.speak("I have a question for you on the screen.");
+  }
+  async function reply(r: Awaited<ReturnType<typeof sent>>, text: string) {
+    await r.wait(1_500);
+    await r.say(text);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(4_000);
+  }
+
+  it.each(["Okay.", "Yes.", "No.", "네."])("does not take a small word after the tap for a request: %s", async text => {
+    const r = await sent();
+    await asks(r);
+    await r.call.observe([r.ask, card({ answered: "Allow" })], true);
+    await r.call.observe([r.ask, card({ answered: "Allow" })], false);
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please send the note"]);
+    r.call.revoke();
+  });
+
+  it.each(["Yes.", "No.", "네."])("sends nothing for a yes or no to a card that only a tap answers: %s", async text => {
+    const r = await sent();
+    await asks(r);
+    await reply(r, text);
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please send the note"]);
+    expect(r.told().slice(r.before).filter(line => /question for you on the screen/.test(line)).length).toBeGreaterThan(1);
+    r.call.revoke();
+  });
+
+  const askCard = (extra: Partial<NonNullable<Message["card"]>> = {}, id = "q"): Message => ({ id, role: "bot", kind: "options", at: 5, card: { title: "Which room?", subtitle: "Book the big one?", options: ["Yes", "No"], askUser: true, ...extra } });
+  const typed: Message = { id: "typed", role: "user", kind: "text", at: 9, text: "Never mind the room, water the roses" };
+  const question = (r: Awaited<ReturnType<typeof sent>>) => {
+    const [, offer] = r.post.mock.calls[0]!;
+    if (!("callId" in offer) || !r.ask.sendId) throw new Error("Nothing was sent");
+    r.call.outcome({ botId: "bot-1", threadId: "original", callId: offer.callId, sendId: r.ask.sendId, outcome: "question" });
+  };
+  const OVER: [string, Message[]][] = [
+    ["tapped", [askCard({ answered: "Yes" }), { id: "tap", role: "user", kind: "text", at: 6, text: "Yes", answersCard: "q" }]],
+    ["answered in the chat", [askCard(), { id: "typed", role: "user", kind: "text", at: 6, text: "The small one" }]],
+    ["closed by the bot", [askCard({ answered: "Answered in chat" })]],
+    ["dismissed", [askCard({ dismissed: true })]],
+    ["left for another message", [askCard({ staysOpen: true }), typed]],
+    ["a tap card that was denied", [card({ answered: "Deny" })]],
+    ["a tap card left for another message", [card(), typed]],
+  ];
+
+  it.each(OVER)("a small word reaches nobody once the question is over, in any order and at End: %s", async (_how, over) => {
+    for (const order of ["card first", "outcome first", "over before the outcome"]) for (const text of ["Okay.", "No.", "네.", "아니요."]) {
+      const r = await sent();
+      const open = over[0]!.card!.requestId ? card() : askCard({ staysOpen: over[0]!.card!.staysOpen });
+      if (order === "card first") await r.call.observe([r.ask, open], true);
+      if (order === "over before the outcome") await r.call.observe([r.ask, ...over], false);
+      question(r);
+      if (order === "outcome first") {
+        await r.call.observe([r.ask], true);
+        await r.call.observe([r.ask, open], false);
+      }
+      await r.speak("There is a question for you. Can you take a look?");
+      if (order !== "over before the outcome") await r.call.observe([r.ask, ...over], false);
+      if (text === "Okay.") await reply(r, text);
+      await r.wait(500);
+      await r.say(text);
+      r.call.end();
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(5_000);
+      expect(r.sentToBot()).toEqual(["Please send the note"]);
+    }
+  });
+
+  it.each(["Yes.", "No.", "네."])("a yes or no to an open ask card goes out once, also around End: %s", async text => {
+    for (const how of ["call", "end"]) for (const early of [true, false]) {
+      const r = await sent();
+      const old = card({ answered: "Allow" });
+      if (early) await r.call.observe([old, r.ask, askCard()], false);
+      question(r);
+      // A list without the card says nothing about it.
+      if (!early) for (const rows of [[old], [old, r.ask]]) await r.call.observe(rows, true);
+      if (!early) await r.call.observe([old, r.ask, askCard()], false);
+      await r.speak("I have a question for you on the screen.");
+      if (how === "call") {
+        await reply(r, text);
+        await reply(r, text);
+      } else {
+        await r.wait(500);
+        await r.say(text);
+        r.call.end();
+        await r.wait(1_750);
+        r.handover();
+      }
+      await r.wait(5_000);
+      expect(r.sentToBot()).toEqual(["Please send the note", text]);
+      r.call.revoke();
+    }
+  });
+
+  it.each([["nothing", []], ["only the newest rows", [askCard()]]])("a yes still answers an open ask card after a look at the chat that brought %s", async (_what, brought) => {
+    const r = await sent();
+    await r.call.observe([r.ask, askCard()], false);
+    question(r);
+    await r.speak("I have a question for you on the screen.");
+    await r.call.observe(brought, false);
+    await r.call.observe([r.ask, askCard()], false);
+    await reply(r, "Yes.");
+    expect(r.sentToBot()).toEqual(["Please send the note", "Yes."]);
+    r.call.revoke();
+  });
+
+  it.each([
+    ["with the end of the turn", "Yes."], ["after the bot went quiet", "Yes."], ["after the bot went quiet", "No."],
+    ["after the bot went quiet", "네."], ["after the bot went quiet", "아니요."],
+  ])("a yes or no still answers the ask card that follows a tapped one in the same turn, %s: %s", async (when, text) => {
+    const r = await sent();
+    await asks(r);
+    await r.call.observe([r.ask, card({ answered: "Allow" })], true);
+    if (when !== "with the end of the turn") await r.call.observe([r.ask, card({ answered: "Allow" })], false);
+    await r.call.observe([r.ask, card({ answered: "Allow" }), askCard()], false);
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please send the note", text]);
+    r.call.revoke();
+  });
+
+  /** The first question closes, and a new one comes up right after a word that was said before it. */
+  async function saidBefore(text: string, closed: string) {
+    const r = await sent();
+    const tap = closed === "tapped";
+    const over = tap ? card({ answered: "Deny" }) : askCard({ staysOpen: true, dismissed: true });
+    const next = askCard({ staysOpen: true, subtitle: "Post this to the whole group?" }, "next");
+    await r.call.observe([r.ask, tap ? card() : askCard({ staysOpen: true })], true);
+    question(r);
+    await r.speak("I have a question for you on the screen.");
+    if (!tap) {
+      await reply(r, "Also check my calendar.");
+      await r.speak("On it.");
+      await r.call.observe([r.ask, over], true);
+    }
+    const before = r.sentToBot();
+    await r.wait(2_000);
+    await r.say(text);
+    await r.wait(150);
+    if (tap) await r.call.observe([r.ask, over], true);
+    await r.wait(350);
+    await r.call.observe([r.ask, over, next], true);
+    return { ...r, since: () => r.sentToBot().slice(before.length) };
+  }
+
+  it.each(["tapped", "dismissed"])("a small word from before a new question never answers it, also at End: the one before was %s", async closed => {
+    for (const text of ["Okay.", "Yes.", "No.", "네."]) for (const how of ["call", "end", "end without a handover"]) {
+      const r = await saidBefore(text, closed);
+      if (how !== "call") r.call.end();
+      await r.wait(1_250);
+      if (how !== "end without a handover") r.handover();
+      await r.wait(4_000);
+      expect([how, text, r.since()]).toEqual([how, text, []]);
+      if (how === "call") await reply(r, text);
+      expect(r.since()).toEqual(how === "call" ? [text] : []);
+      r.call.revoke();
+    }
+  });
+
+  it.each([2_499, 2_501, 6_000])("a word from before a new question never answers it, however late it arrives: %s ms", async late => {
+    for (const how of ["call", "end"]) {
+      const r = await sent();
+      await r.call.observe([r.ask, askCard({ staysOpen: true })], true);
+      question(r);
+      await r.speak("I have a question for you on the screen.");
+      const over = askCard({ staysOpen: true, dismissed: true });
+      await r.call.observe([r.ask, over], true);
+      await r.wait(2_000);
+      const from = r.now();
+      await r.wait(400);
+      await r.call.observe([r.ask, over, askCard({ staysOpen: true }, "next")], true);
+      if (how === "end") r.call.end();
+      await r.wait(late);
+      r.fragment(" Yes.", from, from + 300);
+      r.delegate("late", from + 300);
+      await r.wait(4_000);
+      expect(r.sentToBot()).toEqual(["Please send the note"]);
+      r.call.revoke();
+    }
+  });
+
+  it.each(["Yes.", "No.", "네.", "아니요."])("%s answers a card already on the screen although the voice hears of it later", async text => {
+    for (const how of ["call", "end"]) {
+      const r = await sent();
+      await r.call.observe([r.ask, askCard()], false);
+      await r.wait(900);
+      await r.say(text);
+      await r.wait(200);
+      question(r);
+      if (how === "end") r.call.end();
+      await r.wait(1_550);
+      r.handover();
+      await r.wait(4_000);
+      expect(r.sentToBot()).toEqual(["Please send the note", text]);
+      r.call.revoke();
+    }
+  });
+
+  it("a yes said again once the new question is there answers it, although one handover covers both", async () => {
+    const r = await saidBefore("Yes.", "tapped");
+    await reply(r, "Yes.");
+    expect(r.since()).toEqual(["Yes. Yes."]);
+    r.call.revoke();
+  });
+
+  it.each([["right after it came up", 700, 0], ["at the latest the second time on a call whose clock fell behind", 2_500, 3_000]])("a yes answers the question on the screen: %s", async (_when, pause, behind) => {
+    const r = await sent();
+    await r.wait(5_000);
+    await r.call.observe([r.ask, askCard()], false);
+    question(r);
+    await r.wait(pause);
+    for (let time = 0; time < (behind ? 2 : 1); time++) {
+      const from = r.now() - behind;
+      await r.wait(2_000);
+      r.fragment(" Yes.", from, from + 300);
+      r.delegate("yes" + time, from + 300);
+      await r.wait(4_000);
+      question(r);
+    }
+    expect(r.sentToBot()).toEqual(["Please send the note", "Yes."]);
+    r.call.revoke();
+  });
+
+  it.each(["Okay.", "Yes.", "네."])("waits for the rest of a sentence that began with '%s' while a tap card is up", async first => {
+    const r = live();
+    await r.start();
+    await r.call.observe([card()], true);
+    await r.wait(10_000);
+    r.fragment(" " + first, 9_000, 9_300);
+    r.delegate("late", 9_900);
+    await r.wait(1_300);
+    r.fragment(" Check May", 9_400, 9_800);
+    await r.wait(2_300);
+    expect(r.sentToBot()).toEqual([first + " Check May"]);
+    r.call.revoke();
+  });
+
+  it.each(["Allow.", "Deny.", "No, thanks.", "아니에요.", "하지 마세요.", "Non, merci."])("keeps '%s' to a tap card back, also at End and without a word about the card before, and nothing follows the tap", async text => {
+    for (const answered of ["Allow", "Deny"]) {
+      const r = await sent();
+      await r.call.observe([r.ask, card()], true);
+      await reply(r, text);
+      expect(r.told().slice(r.before)).toEqual(["I have a question for you on the screen."]);
+      await r.call.observe([r.ask, card({ answered })], true);
+      await r.wait(3_000);
+      await r.call.observe([r.ask, card()], true);
+      await r.say(text);
+      r.call.end();
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(5_000);
+      expect(r.sentToBot()).toEqual(["Please send the note"]);
+    }
+  });
+
+  it.each(["No, send it to Sam instead.", "Okay, send it to everyone.", "회의 취소해 줘."])("still passes on real words while a tap card waits: %s", async text => {
+    const r = await sent();
+    await asks(r);
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please send the note", text]);
+    await r.speak("There is a question for you. Can you take a look?");
+    await r.call.observe([r.ask, card({ answered: "Allow" })], true);
+    await reply(r, "Okay.");
+    expect(r.sentToBot()).toEqual(["Please send the note", text]);
+    r.call.revoke();
+  });
+
+  it("looks at the end of a long chat only", async () => {
+    const r = await sent();
+    let reads = 0;
+    const old = Array.from({ length: 2_000 }, (_, i): Message => ({
+      id: "old-" + i, role: "bot", at: 0, text: "Old",
+      get kind() { reads++; return "text" as const; },
+      get sendId() { reads++; return undefined; },
+    }));
+    const rows = [...old, r.ask, askCard()];
+    question(r);
+    await r.call.observe(rows, false);
+    await r.call.observe([...old, r.ask, askCard({ dismissed: true })], false);
+    expect(reads).toBe(0);
+    await reply(r, "Yes.");
+    expect(r.sentToBot()).toEqual(["Please send the note"]);
     r.call.revoke();
   });
 

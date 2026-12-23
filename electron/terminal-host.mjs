@@ -380,6 +380,20 @@ function claudeChatPrompt(screenText) {
   return false;
 }
 
+// A menu stands where the input box would be. An unsent draft that starts with "1. " looks like its first choice.
+function menuUp(screenText) {
+  const lines = screenText.split("\n");
+  const inBox = (index) => /^\s*[─━]{2}/u.test(lines[index - 1] ?? "");
+  const at = lines.findLastIndex((line, index) => /^\s*[❯›]/u.test(line) || (/^\s*>/u.test(line) && inBox(index)));
+  if (!PANE_MENU_RE.test(lines[at] ?? "")) return false;
+  // Codex draws no border around its box, but the last line of every menu of it says how to choose.
+  if (/^\s*›/u.test(lines[at])) return /\b(?:enter (?:to|select)|esc (?:to|back))\b/iu.test(lines.slice(at + 1).findLast((line) => line.trim() && !/^\s*\d+\.\s/.test(line)) ?? "");
+  // The border of Claude's box can hold a name or a mode. An older box is empty below the request it answered.
+  if (inBox(at) || claudeChatPrompt(lines.slice(at).join("\n"))) return false;
+  const picked = Number.parseInt(lines[at].replace(/^\s*❯\s*/u, ""), 10);
+  return lines.slice(Math.max(0, at - 20)).some((line) => new RegExp(`^\\s*(?:${picked - 1}|${picked + 1})\\.\\s`).test(line));
+}
+
 const CLAUDE_THEME_OPTIONS = [
   "Auto (match terminal)",
   "Dark mode",
@@ -816,7 +830,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const record = session.workerSession?.activity;
     if (record?.recorded && activity === record.value) summary.workerRecorded = true;
     if (session.remote) summary.host = session.remote.host;
-    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text())) summary.finished = true;
+    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text()) && activity?.state !== "waiting" && !atQuestion(session)) summary.finished = true;
     return summary;
   };
   const windows = platform === "win32";
@@ -825,11 +839,13 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const text = session.screen.text();
     return usageLimit(text, engine, session.cols) ? "limit" : AGENT_BUSY_RE.test(text) ? "busy" : session.agentSeen ? "idle" : "starting";
   };
+  // It stands at a question: an open permission, or a menu where its input box would be. A numbered request further up is history.
+  const atQuestion = (session) => session.permissions?.pending.length > 0 || menuUp(session.screen.text());
   // A helper can be in the middle of something while its screen rests; one stopped at a usage limit is not.
   const atWork = (session, engine) => {
     const state = runState(session, engine);
     if (state !== "idle") return state !== "limit";
-    return AGENTS_RUNNING_RE.test(session.screen.text()) || (!session.workerFinished && (session.permissions?.pending.length > 0 || turnOpen(session)));
+    return AGENTS_RUNNING_RE.test(session.screen.text()) || (!session.workerFinished && (atQuestion(session) || turnOpen(session)));
   };
   const liveAccountRuns = ({ botId, engine } = {}) => {
     const runs = [];

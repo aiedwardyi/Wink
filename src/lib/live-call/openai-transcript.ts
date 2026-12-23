@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { LIVE_VAD, spokenText, type CallLine } from "../../../shared/live-call";
 import { backchannel, echoOf } from "./guard";
-import { bareYes, consentOf } from "./consent";
+import { bareNo, bareYes, consentOf } from "./consent";
 import { OpenLines, afterCancel, amends, callsOff, onlyCancels, smallTalk, unsaid } from "./quick";
 
 type Speaker = "user" | "voice";
@@ -11,8 +11,8 @@ type Range = { from: number; through: number };
 type Request = { through: number; text: string; correctedThrough?: number; last?: number };
 /** `dropped`: the words that called it off took a waiting request with them. */
 type Pending = { requests: Request[]; withdrawn: number; cancelled?: number; dropped?: boolean };
-/** `screen`: a question waits there, or the caller already answered it. */
-type Answer = { from: number; asks: boolean; screen?: "open" | "answered" };
+/** `screen`: a question waits there, the caller already answered it aloud, or it ended on the screen. `shown`: its place on the session clock. */
+type Answer = { from: number; asks: boolean; screen?: "open" | "answered" | "over"; shown?: number };
 const KEEP_MS = 60_000;
 export const PAUSE_MS = 4_000;
 // A sentence with a breath after it is saved as a line, so a long talk is never at risk as a whole.
@@ -75,6 +75,9 @@ const asks = (text: string) => ASKS.test(text) && !OFFER.test(text);
 
 // The voice only wants to hear it once more.
 const AGAIN = /\b(?:again|repeat)\b|다시/iu;
+
+/** A yes or no and nothing more. */
+export const bareAnswer = (text: string) => bareYes(text) || bareNo(text) || onlyCancels(text);
 
 /** The voice only wants a detail: "To Mina or Sam?", "Sure. Which day?". "Twelve orders went out. Is that all?" has answered. */
 function asksBack(text: string) {
@@ -226,13 +229,19 @@ export class VoiceTranscript {
   }
 
   /** The bot's answer goes to the voice now, so a question near its end is the bot's. */
-  answered(text: string, screen?: "open") {
-    this.answer = { screen, from: this.latest, asks: text.trim().split(/(?<=[.!?。！？])\s+/u).slice(-3).some(asks) };
+  answered(text: string, screen?: "open", shown?: number) {
+    this.answer = { screen, shown, from: this.latest, asks: text.trim().split(/(?<=[.!?。！？])\s+/u).slice(-3).some(asks) };
   }
 
-  /** Whether words of this handover have arrived that no request took yet. */
+  /** The question on the screen was tapped, dismissed or answered in the chat (`wrote`), which may be the caller's spoken answer landing. */
+  questionOver(wrote: boolean) {
+    const { screen } = this.answer;
+    if (screen === "open" || (screen === "answered" && !wrote)) this.answer = { screen: "over", from: this.latest, asks: false };
+  }
+
+  /** The words of this handover that have arrived and no request took yet. */
   heard(turn: Range) {
-    return this.parts.some(p => p.who === "user" && p.start > Math.max(turn.from, this.sentThrough) && p.start <= turn.through && p.text.trim());
+    return joined(this.parts.filter(p => p.who === "user" && p.start > Math.max(turn.from, this.sentThrough) && p.start <= turn.through));
   }
 
   /** Whether the words of an empty handover went out with the request before it. */
@@ -272,18 +281,23 @@ export class VoiceTranscript {
     return [...this.beforeQuestion(before, after), ...before];
   }
 
+  /** Said before the question on the screen was there, so it was for something else. */
+  private readonly early = (part: Fragment) => part.start < (this.answer.shown ?? 0);
+
   /** Whether the line answers a question the caller just heard. */
   private answers(line: Fragment[], after: number) {
     if (this.answersScreen(line)) return true;
+    // The voice may still point at the question that is over. A yes to that would answer something else.
+    if (this.answer.screen === "over") return false;
     const asked = this.parts.findLast(p => p.who === "voice" && p.start < line[0]!.start && p.start > after && p.text.trim());
     if (!asked) return false;
     const said = joined(this.line("voice", asked.start, after));
-    return (asks(said) && !(this.answer.screen === "answered" && AGAIN.test(said))) || (this.answer.asks && asked.start >= this.answer.from);
+    return (asks(said) && !(this.answer.screen === "answered" && AGAIN.test(said))) || (this.answer.asks && asked.start >= this.answer.from && !line.every(this.early));
   }
 
   /** A yes or no said once the question was on the screen answers it, whatever the voice says. */
   private answersScreen(line: Fragment[]) {
-    const text = joined(line);
+    const text = joined(line.filter(part => !this.early(part)));
     return this.answer.screen === "open" && line[0]!.start >= this.answer.from && (bareYes(text) || consentOf(text) === "no");
   }
 
@@ -332,7 +346,7 @@ export class VoiceTranscript {
       const fresh = this.edit(pending, line, text, from, until, Boolean(lines.text()));
       if (fresh !== text) lines.settle(line[0]!.start);
       if (!fresh || old || (answered && (fresh === text || !delegated))) continue;
-      if (!delegated || (!backchannel(fresh) && !bareYes(fresh))) lines.add(line[0]!.start, fresh);
+      if (delegated ? !backchannel(fresh) && !bareYes(fresh) : !bareYes(fresh) || !line.every(this.early)) lines.add(line[0]!.start, fresh);
     }
     let text = lines.text();
     if (!text) return;

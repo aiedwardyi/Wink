@@ -4,6 +4,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderSkillInstructions } from "./skill-library.ts";
+import { TurnWatchdog } from "./turn-watchdog.ts";
 import { workspaceDir } from "./workspace.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -142,6 +143,24 @@ describe("turn setup", () => {
     expect(limited(0, false, true, true, true)).toBe(false);
   });
 
+  it("reminds of finished helpers only in a turn the owner's side asked for", () => {
+    const [own, room] = nodes(ts.isVariableDeclaration).filter((node) => node.name.getText(source) === "finishedPanes")
+      .map((node) => new Function("scope", `with (scope) { return ${node.initializer!.getText(source)}; }`));
+    const told = (turn: typeof own, scope: { webhook?: boolean; guestStartedTurn?: (botId: string, threadId: string) => boolean; integrations?: { terminal?: string }; commsDepth?: number; opts?: { peerForum: { scope?: string } } } = {}) => turn!({
+      integrations: { terminal: "pane" }, terminalBridgeAccess: null, bot: { id: "bot" }, threadId: "chat", webhook: false, commsDepth: 0, opts: undefined,
+      guestStartedTurn: () => false, finishedPanesNotice: () => "told", ...scope,
+    }) === "told";
+    for (const turn of [own, room]) {
+      expect(told(turn)).toBe(true);
+      expect(told(turn, { webhook: true })).toBe(false);
+      expect(told(turn, { guestStartedTurn: (botId: string, threadId: string) => botId === "bot" && threadId === "chat" })).toBe(false);
+      expect(told(turn, { integrations: {} })).toBe(false);
+    }
+    for (const [scope, reminds] of [["private", true], ["room", true], ["guest", false], ["closed", false], [undefined, false]] as const) {
+      expect(told(own, { commsDepth: 1, opts: { peerForum: { scope } } }), String(scope)).toBe(reminds);
+    }
+  });
+
   it("dispatches without waiting for a workspace snapshot", async () => {
     const declarations = nodes(ts.isVariableDeclaration);
     const setupEnd = declarations.find((node) => node.name.getText(source) === "showImagePrompt")!;
@@ -161,6 +180,40 @@ describe("turn setup", () => {
     expect(snapshot).not.toHaveBeenCalled();
     expect(dispatchAdapterTurn).toHaveBeenCalledOnce();
     await pending;
+  });
+
+  it("starts the no-activity clock once a running AI update is over", async () => {
+    const declarations = nodes(ts.isVariableDeclaration);
+    const setupEnd = declarations.find((node) => node.name.getText(source) === "showImagePrompt")!;
+    const dispatch = declarations.find((node) => node.name.getText(source) === "started" && node.initializer?.getText(source).startsWith("await dispatchAdapterTurn("))!;
+    const prefix = source.text.slice(setupEnd.parent.parent.end, dispatch.parent.parent.getStart(source));
+    const { statements } = nodes(ts.isBlock).find((node) => ts.isArrowFunction(node.parent) && node.parent.parent.parent === dispatch.initializer)!;
+    const opening = statements.slice(0, statements.findIndex((node) => node.getText(source).startsWith("const live = "))).map((node) => node.getText(source)).join("\n");
+    const script = ts.transpileModule(`${prefix}\nawait dispatchAdapterTurn(threadId, async () => { ${opening} });`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText;
+    let now = 0;
+    const onStall = vi.fn();
+    const watchdog = new TurnWatchdog({ stallMs: 20, checkMs: 60_000, onStall, onQuiet: vi.fn(), now: () => now });
+    let updated!: () => void;
+    const update = new Promise<void>((resolve) => { updated = resolve; });
+    const run = new Function("scope", `return (async () => { with (scope) { ${script} } })();`);
+    const turn = run({
+      watch: undefined, registration: undefined, webhook: false, bot: { id: "bot" }, threadId: "thread", checkPreparation: vi.fn(), rewound: false, watchdog, turnRegistry: { prepare: vi.fn() },
+      verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn: (_threadId: string, send: () => Promise<void>) => update.then(send),
+      turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false,
+    });
+    now = 25;
+    watchdog.sweep();
+    expect(onStall).not.toHaveBeenCalled();
+    updated();
+    await turn;
+    now += 19;
+    watchdog.sweep();
+    expect(onStall).not.toHaveBeenCalled();
+    now += 1;
+    watchdog.sweep();
+    expect(onStall).toHaveBeenCalledOnce();
   });
 
   it.each([["direct", 0], ["room", 1]] as const)("loads old workspace skills in the %s bot prompt", (_, index) => {

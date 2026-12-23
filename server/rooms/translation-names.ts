@@ -25,11 +25,12 @@ export function protectTranslationNames(text: string, names: readonly string[]) 
     held.push({ tag, name });
     return `<${tag}>${name}</${tag}>`;
   }) : text;
+  let hidden = 0;
   const without = (value: string) => pattern ? value.replace(new RegExp(`(?:${pattern})[님씨]?`, "g"), " ") : value;
   return {
     text: marked,
     /** The same line with each name behind an empty marker: an AI can't respell a name it never saw. */
-    hiddenText: held.reduce((value, { tag, name }) => value.replace(`<${tag}>${name}</${tag}>`, () => `<${tag}/>`), marked),
+    hiddenText: pattern ? text.replace(new RegExp(pattern, "g"), () => `<name_${nonce}_${hidden++}/>`) : text,
     hasNames: held.length > 0,
     cacheKey: createHash("sha256").update(JSON.stringify(held.map(({ name }) => name))).digest("hex"),
     without,
