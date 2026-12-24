@@ -78,7 +78,7 @@ async function boot(google = false) {
     pullSyncedThread: pull, noteTalked: noop, broadcast: noop, resolveReplyTarget: () => undefined,
     turnStartClaims: new Map(), dispatchedAt: () => undefined, botHasActiveTurn: () => false, clearUnattended: noop, resumePaneWakes: noop,
     paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: drain,
-    closeOpenApprovals: noop, routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop },
+    closeOpenApprovals: noop, routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop },
   } as unknown as Parameters<typeof createBotChatRoutes>[0];
   const routes = createBotChatRoutes(deps);
   const post = async (body: object, stop = false) => {

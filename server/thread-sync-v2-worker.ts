@@ -7,7 +7,7 @@ import { closeMessageDb, messageDatabase, scanThreadRows } from "./message-db.ts
 import { noticesOnPath, onActivePath } from "./thread-sync-path.ts";
 import { createSyncEngine, syncOptionsSchema } from "./thread-sync-v2-engine.ts";
 import { createThreadMigration } from "./thread-sync-v2-migration.ts";
-import { findConcurrentMerge, findSplit, findUnseen } from "./thread-sync-v2-split.ts";
+import { findConcurrentMerge, findLeftLines, findSplit, findUnseen } from "./thread-sync-v2-split.ts";
 import type { SyncRequest, SyncScope } from "./thread-sync-v2.ts";
 
 const options = syncOptionsSchema.parse(workerData);
@@ -49,6 +49,7 @@ async function dispatch(request: SyncRequest & { id: number }): Promise<void> {
       case "notices": value = noticesOf(...request.args); break;
       case "split": value = findSplit(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;
       case "unseen": value = findUnseen(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;
+      case "leftLines": value = findLeftLines(messageDatabase(), engine, ...request.args); break;
       case "merge": value = findConcurrentMerge(messageDatabase(), engine, { writer }, ...request.args); break;
       case "legacyThreads": value = migration.discover(...request.args); break;
       case "migrate": value = await migration.step(...request.args); break;

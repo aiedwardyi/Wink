@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, buildOptionalIndexes, missingIndexes, notesBackOn, quickAsksOn, storedHeadOn, storedPathOn } from "./message-db.ts";
+import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, storedHeadOn, storedPathOn, unfilledStepChats } from "./message-db.ts";
 import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { reportNotes } from "./unlanded.ts";
@@ -224,18 +224,20 @@ export function findBootRows(input: BootReadInput): BootRows {
   }
 }
 
-/** Reads what building the missing indexes will read, so the thread that serves the app finds it in the system's cache; false when none is missing. */
+/** Reads what building the missing indexes and copying the worker steps will read, so the thread that serves the app finds it in the system's cache; false when neither is due. */
 export function readForMissingIndexes(dataDir: string): boolean {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return false;
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const missing = missingIndexes(db);
-    if (!missing.length) return false;
+    const unfilled = unfilledStepChats(db);
+    if (!missing.length && !unfilled.length) return false;
     // short statements: the app cannot quit while one runs
     const reads = missing.map(({ where }) => db.prepare(`SELECT COUNT(*) FROM messages NOT INDEXED WHERE rowid > ? AND rowid <= ? AND ${where}`));
     const last = Number(db.prepare("SELECT MAX(rowid) AS last FROM messages").get()!.last);
     for (let from = 0; from < last; from += INDEX_READ_ROWS) for (const read of reads) read.get(from, from + INDEX_READ_ROWS);
+    for (const threadId of unfilled) readUnfilledSteps(db, threadId);
     return true;
   } finally {
     db.close();
@@ -254,8 +256,8 @@ export function bootReads(): Promise<BootRows> {
 /** Spawns the worker once; call it from startupTiming.afterPaint so the read never competes with the first page. */
 export function startBootReads(input: BootReadInput): Promise<void> {
   // inside then(): a Worker that throws while starting settles the rows too
-  return started ??= Promise.resolve().then(() => runWorker(input)).then(settle, (error: unknown) => {
-    console.warn("boot reads failed; this run recovers no boot rows", error);
+  return started ??= Promise.resolve().then(() => runWorker(input)).catch((error: unknown) => {
+    console.warn("boot reads failed", error);
     settle(EMPTY);
   });
 }
@@ -265,18 +267,21 @@ export function skipBootReads(): void {
   settle(EMPTY);
 }
 
-function runWorker(input: BootReadInput): Promise<BootRows> {
+function runWorker(input: BootReadInput): Promise<void> {
   const source = new URL("./boot-reads-worker.ts", import.meta.url);
   const entry = existsSync(source) ? source : new URL("./boot-reads-worker.js", import.meta.url);
   const worker = new Worker(entry, { workerData: input, execArgv: entry.pathname.endsWith(".ts") ? ["--experimental-strip-types"] : [] });
   worker.unref();
-  return new Promise<BootRows>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
+    let answered = false;
     worker.once("message", (reply: { rows?: BootRows; error?: string }) => {
-      worker.once("message", () => void buildOptionalIndexes());
-      if (reply.rows) resolve(reply.rows);
-      else reject(new Error(reply.error));
+      answered = true;
+      if (!reply.rows) console.warn("boot reads failed; this run recovers no boot rows", reply.error);
+      settle(reply.rows ?? EMPTY);
+      // The worker sends a second message only when there is a fill to finish.
+      worker.once("message", () => resolve(buildOptionalIndexes().then(fillWorkerSteps)));
     });
     worker.once("error", reject);
-    worker.once("exit", () => reject(new Error("the boot reads stopped before they finished")));
+    worker.once("exit", () => answered ? resolve() : reject(new Error("the boot reads stopped before they finished")));
   });
 }

@@ -106,6 +106,14 @@ export function createOwnLines(deps: {
       if (deps.group(groupId)?.dm) return;
       kept.set(chain, new Map(botIds.map((botId) => [keyOf(groupId, botId), join(keyOf(groupId, botId))])));
     },
+    /** The bot answered its message without a turn: its next line starts now, not when the message is over. */
+    leave(groupId: string, botId: string, chain: Set<string>) {
+      const key = keyOf(groupId, botId);
+      const place = kept.get(chain)?.get(key);
+      if (!place || place.over) return;
+      place.release();
+      kept.get(chain)!.delete(key);
+    },
     /** The message is over: gives back the places no turn took. */
     drop(chain: Set<string>) {
       for (const place of kept.get(chain)?.values() ?? []) place.release();

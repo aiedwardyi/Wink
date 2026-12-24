@@ -1,24 +1,30 @@
 // Boot reads of threads the store has not loaded, from their newest rows, so opening the app parses no whole transcript.
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
+import { fullBlocks, searchIndexFile } from "./search-index.ts";
+import { startupTiming } from "./startup-timing.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
 import { workerPage } from "./worker-permissions.ts";
 
-type Tail = ThreadRows & { options: Message[] };
+type Tail = ThreadRows & { options: Message[]; lines?: Message[] };
 
 type Read = <R extends TailRead>(request: R) => Promise<TailReply<R>>;
 
 let reader: Read | undefined;
 // its own worker: Map's scans of a long chat would hold up the chat pages queued behind them
 let scans: Read | undefined;
+// its own worker: a search over all chats would hold up the scans queued behind it
+let searches: Read | undefined;
+let builder: Read | undefined;
 
 /** Spawns cold-thread-worker.ts: on a cold disk a 237k-row chat's tail held the thread that serves the app ~800 ms. */
 function startReader(): Read {
@@ -43,6 +49,8 @@ function startReader(): Read {
   const stopped = (error: Error) => {
     if (reader === read) reader = undefined;
     if (scans === read) scans = undefined;
+    if (searches === read) searches = undefined;
+    if (builder === read) builder = undefined;
     for (const wait of waiting.values()) wait.reject(error);
     waiting.clear();
   };
@@ -61,39 +69,43 @@ function chained(tail: Tail, count: number): Tail {
   return tail;
 }
 
-/** The rows messagePage would send, or null when the store must answer (loaded, or no rows here so a legacy file imports). */
+/** A first page with the shown lines it lacks. Its oldest saved row stays first: the next page is asked for from there. */
+export const openedOn = (page: Message[], lines: Message[] = []) => (lines.length ? [page[0]!, ...lines, ...page.slice(1)] : page);
+
+/** The rows messagePage would send, or null when the store must answer (loaded, or no rows here so a legacy file imports). `flat` for a group, which shows every row. */
 export async function chatListPage(
   store: Pick<Store, "loaded">,
   threadId: string,
   limit: number,
   offscreen?: { unread?: boolean; readAt?: number },
   settle = workerPage,
+  flat = false,
 ): Promise<{ messages: Message[]; hasMore: boolean } | null> {
   if (store.loaded(threadId)) return null;
   let tail: Tail;
   try {
     // one row past the page: offscreenLimit compares the first page row's parent with it
-    tail = await (reader ??= startReader())({ threadId, count: limit + 1 });
+    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }) });
   } catch (error) {
     console.error("cold page read failed; the store answers", threadId, error);
     return null;
   }
   // a write during the read loaded the chat, and its newest rows may not be saved yet
   if (store.loaded(threadId) || !tail.messages.length) return null;
-  const { messages, options, activeLeafId } = chained(tail, limit + 1);
+  const { messages, options, activeLeafId, lines } = chained(tail, limit + 1);
   const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
   const start = Math.max(0, messages.length - rows);
-  return { messages: start ? settle(messages.slice(start), threadId, activeLeafId) : messages, hasMore: start > 0 };
+  return { messages: start ? settle(openedOn(messages.slice(start), lines), threadId, activeLeafId) : messages, hasMore: start > 0 };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
-export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: string, before: string, limit: number): Promise<{ messages: Message[]; hasMore: boolean } | null> {
-  const page = await coldMessagePage(store, threadId, before, limit);
+export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: string, before: string, limit: number, from?: string | true | null): Promise<{ messages: Message[]; lines?: Message[]; hasMore: boolean } | null> {
+  const page = await coldMessagePage(store, threadId, before, limit, from);
   return page === "missing" ? null : page;
 }
 
-/** A physical page without the chat list's older options. Only a stored transcript can rule out a cursor. */
-export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: string, before: string | null, limit: number) {
+/** A physical page without the chat list's older options, with the shown lines it lacks: from `from` up, or from the shown end when that is true. Only a stored transcript can rule out a cursor. */
+export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: string, before: string | null, limit: number, from?: string | true | null): Promise<{ messages: Message[]; lines?: Message[]; hasMore: boolean } | "missing" | null> {
   await committed();
   if (store.loaded(threadId)) return null;
   const version = threadVersion(threadId);
@@ -104,7 +116,7 @@ export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: st
   let page: Tail;
   try {
     // one row past the page: chained gives the oldest its parent with it
-    page = await (reader ??= startReader())({ threadId, before: cursor, count: limit + 1 });
+    page = await (reader ??= startReader())({ threadId, before: cursor, count: limit + 1, ...(from && { lines: from }) });
   } catch (error) {
     console.error("cold page read failed; the store answers", threadId, error);
     return null;
@@ -115,10 +127,14 @@ export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: st
     const current = boundary();
     if (current === undefined) return "missing";
     page = threadPageBeforeOn(messageDatabase(), threadId, current, limit + 1);
+    if (from) page.lines = linesUpOn(messageDatabase(), threadId, from, limit, page.messages.slice(-limit));
   }
-  const { messages } = chained(page, limit + 1);
+  const { messages, lines = [] } = chained(page, limit + 1);
   const start = Math.max(0, messages.length - limit);
-  return { messages: start ? workerPage(messages.slice(start), threadId, page.activeLeafId) : messages, hasMore: start > 0 };
+  const rows = start ? messages.slice(start) : messages;
+  const settle = (page: Message[]) => (start ? workerPage(page, threadId, null) : page);
+  return before ? { messages: settle(rows), ...(lines.length && { lines: workerPage(lines, threadId, null) }), hasMore: start > 0 }
+    : { messages: settle(openedOn(rows, lines)), hasMore: start > 0 };
 }
 
 // per unloaded chat, Map's reads of one version of it: each Map refresh asks again, a change to its rows or a load drops them, and the two chats read last keep theirs
@@ -167,43 +183,150 @@ export async function coldWriteRows(store: Pick<Store, "loaded">, threadId: stri
   return store.loaded(threadId) ? null : rows;
 }
 
-/** A page of searchMessages for one chat, read on the scan worker: a gigabyte chat's find held the thread that serves the app ~4 s, its jump to the first hit included. */
-export async function findInChat(threadId: string, query: string, limit: number, options: { before?: string; place?: FindPlace; chips?: boolean; skip: ReadonlySet<string> }): Promise<{ hits: SearchHit[]; more: boolean }> {
-  await committed();
-  // the worker reads the chat as it stood when it began; a hit's row edited or removed since is read again here, as it stands now
+type FindOptions = { chips?: boolean; skip: ReadonlySet<string> };
+
+export const hitKey = ({ threadId, messageId }: Pick<SearchHit, "threadId" | "messageId">) => `${threadId} ${messageId}`;
+
+/** A worker reads the chats as they stood when it began: `live` reads a hit's row edited or removed since again, as it stands now. */
+function watchHits(query: string, { chips, skip }: FindOptions) {
   const changed = new Set<string>();
-  const stop = onMessageChange((thread, id) => {
-    if (thread === threadId) changed.add(id);
-  });
-  const live = (found: SearchHit[]) => {
-    const ids = found.filter((hit) => changed.has(hit.messageId)).map((hit) => hit.messageId);
-    const now = new Map(ids.length ? searchMessages(query, ids.length, threadId, { chips: options.chips, skip: options.skip, ids }).map((hit) => [hit.messageId, hit]) : []);
-    return found.flatMap((hit) => (!changed.has(hit.messageId) ? [hit] : now.has(hit.messageId) ? [now.get(hit.messageId)!] : []));
-  };
+  const stop = onMessageChange((threadId, messageId) => changed.add(hitKey({ threadId, messageId })));
+  const live = (found: SearchHit[]) => found.flatMap((hit) => (
+    changed.has(hitKey(hit)) ? searchMessages(query, 1, hit.threadId, { chips, skip, ids: [hit.messageId] }) : [hit]
+  ));
+  return { live, stop };
+}
+
+type PathStore = Pick<Store, "loaded" | "onActivePath" | "pathHead">;
+
+/** The hitKeys of the hits on their chat's visible branch. A chat not in memory is walked on `read`'s worker, from `head` as Store.onActivePath takes it. */
+async function shownHits(store: PathStore, hits: SearchHit[], read: Read, { head, stop }: { head?: string | null; stop?: Int32Array<SharedArrayBuffer> }): Promise<Set<string>> {
+  const asked = new Map<string, string[]>();
+  for (const { threadId, messageId } of hits) asked.set(threadId, [...asked.get(threadId) ?? [], messageId]);
+  const shown = new Set<string>();
+  const add = (threadId: string, ids: Iterable<string>) => { for (const messageId of ids) shown.add(hitKey({ threadId, messageId })); };
+  try {
+    for (;;) {
+      const paths = [];
+      for (const [threadId, ids] of asked) {
+        if (store.loaded(threadId)) continue;
+        const from = store.pathHead(threadId, head);
+        if (from) paths.push({ threadId, head: from, ids, version: threadVersion(threadId) });
+        else asked.delete(threadId);
+      }
+      if (!paths.length) break;
+      const walked = await read({ paths, stop });
+      for (const [at, { threadId, head: from }] of paths.entries()) {
+        // the branch can switch during the walk
+        if (store.loaded(threadId) || store.pathHead(threadId, head) !== from) continue;
+        add(threadId, walked[at] ?? []);
+        asked.delete(threadId);
+      }
+    }
+  } catch (error) {
+    console.error("chat path read failed; the server thread reads it", [...asked.keys()], error);
+  }
+  for (const [threadId, ids] of asked) add(threadId, store.onActivePath(threadId, ids, head));
+  return shown;
+}
+
+/** A page of searchMessages for one chat, read on the scan worker: a gigabyte chat's find held the thread that serves the app ~4 s, its jump to the first hit included. With `store`, `shown` holds the hitKeys on the visible branch, up from `head`. */
+export async function findInChat(threadId: string, query: string, limit: number, options: FindOptions & { before?: string; place?: FindPlace; store?: PathStore; head?: string | null }): Promise<{ hits: SearchHit[]; more: boolean; shown: ReadonlySet<string> }> {
+  await committed();
+  const { store, head, chips, skip } = options;
+  const { live, stop } = watchHits(query, options);
+  let shown = new Set<string>();
   const found: SearchHit[] = [];
   let hits: SearchHit[] = [];
   try {
-    // hits dropped above leave the page short: read on from the last row scanned until it is full or the chat ends
+    // hits dropped by `live` leave the page short: read on from the last row scanned until it is full or the chat ends
     for (let { before, place } = options; ;) {
       const wanted = limit + 1 - hits.length;
       let page: SearchHit[];
       try {
-        page = await (scans ??= startReader())({ threadId, find: { query, limit: wanted, before, place, chips: options.chips, skip: [...options.skip] } });
+        page = await (scans ??= startReader())({ threadId, find: { query, limit: wanted, before, place, chips, skip: [...skip] } });
       } catch (error) {
         console.error("chat find read failed; the server thread reads it", threadId, error);
-        page = searchMessages(query, wanted, threadId, { ...options, before, place });
+        page = searchMessages(query, wanted, threadId, { before, place, chips, skip });
       }
       found.push(...page);
       hits = live(found);
       const last = page.at(-1);
-      if (hits.length > limit || !last || page.length < wanted) break;
-      before = last.messageId;
-      place = { at: last.at, row: last.row };
+      const full = () => hits.length > limit || !last || page.length < wanted;
+      if (store && full()) {
+        shown = await shownHits(store, hits.slice(0, limit), scans ??= startReader(), { head });
+        hits = live(found);
+      }
+      if (full()) break;
+      before = last!.messageId;
+      place = { at: last!.at, row: last!.row };
     }
   } finally {
     stop();
   }
-  return { hits: hits.slice(0, limit), more: hits.length > limit };
+  return { hits: hits.slice(0, limit), more: hits.length > limit, shown };
+}
+
+/** searchMessages over all chats and which hits are `shown`, on a worker of its own: a scan of every row held the thread that serves the app 1 to 5 s. `signal` ends it for the next one; a failed read throws, never falling back to that thread. */
+export async function findInChats(store: PathStore, query: string, limit: number, options: FindOptions & { signal: AbortSignal }): Promise<{ hits: SearchHit[]; more: boolean; shown: ReadonlySet<string> }> {
+  await committed();
+  const { signal, chips, skip } = options;
+  const dropped = new Int32Array(new SharedArrayBuffer(4));
+  const drop = () => void Atomics.store(dropped, 0, 1);
+  signal.addEventListener("abort", drop);
+  const { live, stop } = watchHits(query, options);
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const read = searches ??= startReader();
+      const found = await read({ search: { query, limit: limit + 1, chips, skip: [...skip], stop: dropped } });
+      const shown = await shownHits(store, live(found).slice(0, limit), read, { stop: dropped });
+      signal.throwIfAborted();
+      const hits = live(found);
+      // a full page that lost a hit meanwhile has older ones to show
+      if (hits.length === found.length || found.length <= limit) return { hits: hits.slice(0, limit), more: hits.length > limit, shown };
+    }
+  } finally {
+    stop();
+    signal.removeEventListener("abort", drop);
+    const file = messageDbFile();
+    const sweep = sweeps.get(file);
+    if (sweep) void sweep.then(() => {
+      if (sweeps.get(file) === sweep) return sweepChangedBlocks(file);
+    }).catch((error) => console.warn("search index: could not clear changed blocks", error));
+    void indexChats();
+  }
+}
+
+let indexing: Promise<void> | undefined;
+const sweeps = new Map<string, Promise<{ busy: boolean }>>();
+
+export async function sweepChangedBlocks(file: string): Promise<void> {
+  // The reader can finish before the builder reports that it held the checkpoint.
+  const sweep = (builder ??= startReader())({ unindexed: true, cleanup: true, file });
+  sweeps.set(file, sweep);
+  let busy = false;
+  try {
+    busy = (await sweep).busy;
+  } finally {
+    if (!busy && sweeps.get(file) === sweep) sweeps.delete(file);
+  }
+}
+
+/** The search reader checks the file, then stays free for searches while another worker builds the missing blocks. */
+export function indexChats(): Promise<void> {
+  return indexing ??= (async () => {
+    await startupTiming.waitFor("bootReads");
+    if (!fullBlocks(messageDatabase()) && !existsSync(searchIndexFile(messageDbFile()))) return;
+    for (const block of await (searches ??= startReader())({ unindexed: true })) {
+      await committed();
+      const stamp = randomUUID();
+      stampSearchBlock(block, stamp);
+      await (builder ??= startReader())({ index: { block, stamp } });
+    }
+  })()
+    .catch((error) => console.warn("search index: could not build; searches scan meanwhile", error))
+    .finally(() => { indexing = undefined; });
 }
 
 /** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */

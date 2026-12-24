@@ -24,6 +24,7 @@ function database() {
   const db = messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS stopped_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS owner_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
@@ -55,6 +56,14 @@ export function panesReported(bot: string, panes: readonly string[], before: num
 
 export function webhookPane(bot: string, pane: string): boolean {
   return Boolean(database().prepare("SELECT 1 FROM webhook_panes WHERE pane = ? AND bot = ?").get(pane, bot));
+}
+
+export function stopPaneWakes(thread: string): void {
+  database().prepare("INSERT OR IGNORE INTO stopped_panes SELECT pane, bot FROM pane_origins WHERE thread = ?").run(thread);
+}
+
+export function paneStopped(bot: string, pane: string): boolean {
+  return Boolean(database().prepare("SELECT 1 FROM stopped_panes WHERE pane = ? AND bot = ?").get(pane, bot));
 }
 
 export function paneOrigin(bot: string, pane: string): string | undefined {
@@ -118,7 +127,7 @@ export function createPaneOwners(deps: PaneDeps) {
         const origin = paneOrigin(botId, recoveredFrom);
         if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
         database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
-        for (const table of ["own_panes", "owner_panes"]) database().prepare(`INSERT OR REPLACE INTO ${table} SELECT ?, bot FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, recoveredFrom, botId);
+        for (const table of ["own_panes", "owner_panes", "stopped_panes"]) database().prepare(`INSERT OR REPLACE INTO ${table} SELECT ?, bot FROM ${table} WHERE pane = ? AND bot = ?`).run(paneId, recoveredFrom, botId);
         return;
       }
       const source = caller && deps.caller(caller);
@@ -135,6 +144,7 @@ export function createPaneOwners(deps: PaneDeps) {
       }
       if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, room, deps.ask?.(source.threadId), source.webhook);
       if (guest) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
+      database().prepare("DELETE FROM stopped_panes WHERE pane = ? AND bot = ?").run(paneId, botId);
       writers.set(paneId, source.threadId);
       return source.threadId;
     },

@@ -89,7 +89,7 @@ export class WebhookSessions extends EventBus {
         return respond(thread, id, decision);
       };
       const interrupt = adapter.interruptTurn.bind(adapter);
-      adapter.interruptTurn = (thread, turn) => interrupt(active(thread), turn);
+      adapter.interruptTurn = (thread, ...args) => interrupt(active(thread), ...args);
       const end = adapter.endTurn?.bind(adapter);
       if (end) adapter.endTurn = (thread, turn) => end(active(thread), turn);
       const has = adapter.hasSession.bind(adapter);

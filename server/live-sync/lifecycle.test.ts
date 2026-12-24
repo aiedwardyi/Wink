@@ -82,6 +82,7 @@ async function makePc(id: string, writerId: string): Promise<Pc> {
       const packets = pc.packets.filter((item) => item.seq > afterSeq);
       return packets.length ? { botSyncId: "bot-1", threadId, writerId, packets } : null;
     },
+    missingPackets: () => null,
     progress: () => [],
     ingestLivePackets: async (input) => {
       pc.ingested.push(input);

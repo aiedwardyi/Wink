@@ -14,7 +14,7 @@ vi.mock("@/state/store", async (original) => ({
   }),
 }));
 
-import { type Bot, type Group } from "@/state/store";
+import { api, type Bot, type Group } from "@/state/store";
 import { Composer } from "./Composer";
 
 let root: ReturnType<typeof createRoot> | null = null;
@@ -111,6 +111,15 @@ describe("mention picker IME confirm", () => {
     await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
     expect(box().value).toBe("@Scout ");
   });
+});
+
+it("gets a group's bots ready once when a tag is typed, and not for plain words", async () => {
+  await mount({ group, members: [scout] });
+  await type("hello");
+  expect(api).not.toHaveBeenCalled();
+  await type("hello @S");
+  await type("hello @Sc");
+  expect(vi.mocked(api).mock.calls).toEqual([["/api/groups/room/prewarm", { method: "POST" }]]);
 });
 
 describe("@ then a space", () => {

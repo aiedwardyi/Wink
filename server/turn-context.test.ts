@@ -28,6 +28,7 @@ import {
   TurnSeeds,
   turnSeedCompactionId,
   turnSeedsSession,
+  withoutRolledNotes,
   withSystemChanges,
   withTaskRecord,
 } from "./turn-context.ts";
@@ -634,6 +635,12 @@ describe("shouldRecycleProviderSession", () => {
     expect(shouldRecycleProviderSession({ compacted: false, rewound: true })).toBe(false);
   });
 
+  it("recycles a session that lost its chat also after a Stop, but not after a rewind", () => {
+    expect(shouldRecycleProviderSession({ compacted: false, recovering: true, shortened: true })).toBe(true);
+    expect(shouldRecycleProviderSession({ compacted: false, recovering: true })).toBe(false);
+    expect(shouldRecycleProviderSession({ compacted: false, rewound: true, recovering: true, shortened: true })).toBe(false);
+  });
+
   it("recycles a new user turn after a heavy tool soak, before the first compact", () => {
     expect(shouldRecycleProviderSession({
       compacted: false,
@@ -1188,6 +1195,30 @@ describe("withSystemChanges", () => {
     const big = (word: string) => withMemory(...Array.from({ length: 200 }, (_, i) => `- ${word} note ${i} ${"x".repeat(40)}`));
     expect(withSystemChanges("hi", big("old"), big("new"))).toBeNull();
     expect(withSystemChanges("hi", big("old"), big("new"), Infinity)).toContain("- new note 199");
+  });
+
+  describe("withoutRolledNotes", () => {
+    const rule = "- Never deploy on a Friday";
+    const delivered = withMemory(rule, "- Drinks: tea", "- City: Seoul");
+
+    it("names a deleted note as removed, never one that only has no room any more", () => {
+      const system = withMemory("- City: Seoul", "- Job: designer");
+      const notes = ["# Memory", rule, "- City: Seoul", "- Job: designer"].join("\n");
+      expect(withSystemChanges("hi", withoutRolledNotes(delivered, system, notes), system)).toBe(
+        [...reminder("[Removed:]", "- Drinks: tea", "[Added:]", "- Job: designer"), "", "hi"].join("\n"),
+      );
+    });
+
+    it("sends nothing when a note only left the prompt", () => {
+      const system = withMemory("- Drinks: tea", "- City: Seoul");
+      expect(withSystemChanges("hi", withoutRolledNotes(delivered, system, [rule, "- Drinks: tea", "- City: Seoul"].join("\n")), system)).toBe("hi");
+    });
+
+    it("keeps the delivered text as it is while every note loads", () => {
+      const spaced = `${delivered}\n\n`;
+      expect(withoutRolledNotes(spaced, spaced, [rule, "- Drinks: tea", "- City: Seoul"].join("\n"))).toBe(spaced);
+      expect(withoutRolledNotes(spaced, withMemory(rule), "")).toBe(spaced);
+    });
   });
 });
 

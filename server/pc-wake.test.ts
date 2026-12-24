@@ -1,8 +1,16 @@
-import { describe, expect, it } from "vitest";
+import os from "node:os";
+import { describe, expect, it, vi } from "vitest";
 
-import { soonAfterWake, wakeClock } from "./pc-wake.ts";
+import { networkAddresses, soonAfterWake, wakeClock } from "./pc-wake.ts";
 
 describe("pc wake", () => {
+  it("keeps the last known addresses when the read fails", () => {
+    const known = networkAddresses();
+    const read = vi.spyOn(os, "networkInterfaces").mockImplementation(() => { throw new Error("uv_interface_addresses returned Unknown system error 1"); });
+    expect(networkAddresses()).toBe(known);
+    read.mockRestore();
+  });
+
   it("counts the first minutes after boot", () => {
     expect(soonAfterWake(Date.now(), 600_000)).toBe(true);
     expect(soonAfterWake(Date.now() + 601_000, 600_000)).toBe(false);

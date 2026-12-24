@@ -99,7 +99,7 @@ const storedDefinitionSchema = z.object({
   instructions: z.string().trim().min(1).max(20_000),
   schedule: storedScheduleSchema,
   runOn: z.enum(["maus", "cloud"]),
-  durationMinutes: z.number().int().positive(),
+  durationMinutes: z.number().int().positive().optional(),
 }).strict();
 const storedChangesSchema = storedDefinitionSchema.partial().refine(
   (changes) => Object.values(changes).some((value) => value !== undefined),
@@ -263,12 +263,12 @@ function runOn(value: RoutineRequestRunOn | undefined): RoutineRequestRunOn {
   return value ?? "maus";
 }
 
-function duration(value: number | undefined): number {
-  const normalized = value ?? 30;
-  if (!Number.isSafeInteger(normalized) || normalized < 1) {
+function duration(value: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isSafeInteger(value) || value < 1) {
     throw new RoutineRequestError("durationMinutes must be a whole number of minutes");
   }
-  return normalized;
+  return value;
 }
 
 function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): RoutineRequestSchedule {
@@ -320,12 +320,13 @@ function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): Rou
 }
 
 function normalizeDefinition(input: RoutineToolDefinitionInput, now: number): RoutineRequestDefinition {
+  const limit = duration(input.durationMinutes);
   return {
     name: text(input.name, "name", 80),
     instructions: text(input.instructions, "instructions", 20_000),
     schedule: normalizeSchedule(input.schedule, now),
     runOn: runOn(input.runOn),
-    durationMinutes: duration(input.durationMinutes),
+    ...(limit !== undefined ? { durationMinutes: limit } : {}),
   };
 }
 
@@ -428,7 +429,7 @@ function effectiveDefinition(operation: RoutineRequestOperation, manager: Routin
     instructions: existing.prompt,
     schedule: { ...existing.schedule },
     runOn: existing.runOn,
-    durationMinutes: existing.durationMinutes,
+    ...(existing.durationMinutes !== undefined ? { durationMinutes: existing.durationMinutes } : {}),
   };
   return operation.action === "update" ? { ...base, ...operation.changes } : base;
 }
@@ -474,14 +475,15 @@ function cardCopy(
   // shows every instruction, but credential-shaped values never travel back
   // through the bot's MCP response or into the transcript.
   const visibleInstructions = redactSecretsInText(definition.instructions);
+  const durationSummary = definition.durationMinutes !== undefined ? ` · ${definition.durationMinutes} min` : "";
   return {
     title,
-    summary: `${actionLabel} “${name}” · ${when} · ${destination} · ${definition.durationMinutes} min${status}`,
+    summary: `${actionLabel} “${name}” · ${when} · ${destination}${durationSummary}${status}`,
     detail: [
       cardHead(operation.action, name, when),
       `Next run: ${nextDescription}`,
       `Runs on: ${destination}`,
-      `Maximum duration: ${definition.durationMinutes} minutes`,
+      ...(definition.durationMinutes !== undefined ? [`Maximum duration: ${definition.durationMinutes} minutes`] : []),
       "",
       "Instructions:",
       visibleInstructions,
@@ -499,7 +501,7 @@ function inputFromDefinition(definition: RoutineRequestDefinition, botId: string
     runOn: definition.runOn,
     enabled: true,
     schedule: asSchedule(definition.schedule),
-    durationMinutes: definition.durationMinutes,
+    ...(definition.durationMinutes !== undefined ? { durationMinutes: definition.durationMinutes } : {}),
   };
 }
 

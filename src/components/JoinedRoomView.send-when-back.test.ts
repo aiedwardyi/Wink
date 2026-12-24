@@ -34,7 +34,7 @@ function computer() {
   const posts: string[] = [];
   const uploads: string[] = [];
   const pc = {
-    kept, posts, uploads, stored: fileStore(), reachable: true,
+    kept, posts, uploads, owner: false, working: false, asker: undefined as string | undefined, stops: [] as number[], stored: fileStore(), reachable: true,
     answer: async (_body: Body, _signal?: AbortSignal | null): Promise<Response | void> => {},
   };
   vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit = {}) => {
@@ -56,8 +56,12 @@ function computer() {
       kept.set(body.sendId, String(init.body));
       return Response.json({ entry: { id: body.sendId, text: body.text } });
     }
+    if (url.pathname === "/api/joined/rooms/r1/stop") {
+      pc.stops.push(JSON.parse(String(init.body)).seq);
+      return Response.json({ ok: true });
+    }
     if (url.pathname === "/api/joined/rooms/r1") return Response.json({ room: {
-      roomId: "r1", status: "joined", link: "live", me: { id: "me", name: "Mina" }, state: { roomName: "Harbor team", host: "Ada", people: [] },
+      roomId: "r1", status: "joined", link: "live", me: { id: "me", name: "Mina", host: pc.owner }, working: pc.working ? [{ id: "remote", since: 1, asker: pc.asker }] : [], state: { roomName: "Harbor team", host: "Ada", people: [] },
       entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "host", id: "host", name: "Ada" }, text: "hello" }], hasMore: false,
     } });
     return Response.json({}, { status: 404 });
@@ -139,6 +143,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   localStorage.clear();
   removeWindowLocks();
+});
+
+it.each([true, false])("offers Stop for the host's work only on an owner seat (owner=%s)", async (owner) => {
+  wink.owner = owner;
+  wink.working = true;
+  const view = await page();
+  const stop = view.host.querySelector<HTMLButtonElement>("[data-orbit-composer-stop]");
+  expect(Boolean(stop)).toBe(owner);
+  if (stop) await view.act(async () => stop.click());
+  expect(wink.stops).toEqual(owner ? [1] : []);
+});
+
+it("lets a teammate stop their own request to a remote bot", async () => {
+  wink.working = true;
+  wink.asker = "person:me";
+  const view = await page();
+  const stop = view.host.querySelector<HTMLButtonElement>("[data-orbit-composer-stop]");
+  await view.act(async () => stop!.click());
+  expect(wink.stops).toEqual([1]);
 });
 
 it("says Reconnecting while this Wink is out of reach, and no more once it is back", async () => {

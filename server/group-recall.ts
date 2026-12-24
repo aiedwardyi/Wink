@@ -1,6 +1,6 @@
 // The group part of search_my_chats in a 1:1: what people and bots said in the groups the bot is in, read only when it searches.
 import { recallInGroup } from "./cold-thread.ts";
-import { groupLineWords, lineAuthor, type GroupLine, type People } from "./group-lines.ts";
+import { groupLineWords, lineAuthor, seenText, type GroupLine, type People } from "./group-lines.ts";
 import { around, clip, filled, HIT_CHARS, LINES, scanRange, type GroupSearch, type RoomReads } from "./one-mind.ts";
 import { clean } from "./recall-row.ts";
 import { redactRoomMemory } from "./redact.ts";
@@ -48,7 +48,7 @@ export function groupSearch(store: Pick<Store, "groups" | "row">, rooms: Pick<Ro
       next++;
       const { chat } = hit;
       const line = chat.line(hit.messageId);
-      const text = line?.text && clean(line.text);
+      const text = line && clean(seenText(line));
       if (!line || !text) continue;
       // the line as it stands now, its secrets masked: one that only matched on a secret is no hit
       const words = groupLineWords(chat.name, line, text, owner, chat.people).toLowerCase();

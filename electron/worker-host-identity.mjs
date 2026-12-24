@@ -36,7 +36,8 @@ export function endedPanes(slot, asked = []) {
   let ids;
   // Only a missing folder holds no ends; one that cannot be listed still opens its files by name.
   try { ids = fs.readdirSync(path.join(slot, "ended")); } catch (error) { ids = error.code === "ENOENT" ? [] : new Set([...lines.keys(), ...asked]); }
-  for (const id of ids) {
+  for (const id of new Set([...ids, ...asked])) {
+    if (!/^[\w-]{1,64}$/.test(id)) continue;
     const line = lines.get(id);
     let text;
     try { text = fs.readFileSync(path.join(slot, "ended", String(id)), "utf8"); } catch (error) {

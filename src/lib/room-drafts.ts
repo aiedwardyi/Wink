@@ -39,7 +39,7 @@ export function useRoomSending(id: string) {
 export const cutRoomSends = () => { for (const send of sends.values()) send.cut?.abort(); };
 
 /** null while a send is already in flight; a retry of an unedited draft reuses its send id. */
-export function startRoomSend(id: string, base: string, text: string, files: File[], chipIds: string[], replyToId?: string, mentionIds?: string[], hold?: HoldLine) {
+export function startRoomSend(id: string, base: string, text: string, files: File[], chipIds: string[], replyToId?: string, mentionIds?: string[], hold?: HoldLine, questionId?: string) {
   const current = sends.get(id);
   if (current?.sending) return null;
   const revision = draftRevision(id);
@@ -49,7 +49,7 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
   const cut = new AbortController();
   const pending = { sendId, revision, sending: true, cut };
   const keep = (fileIds?: string[]) => keepUnconfirmedSend(id, {
-    sendId, text, requestText: text, threadId: base, replyToId, mentionIds, sending: { room: { chipIds, fileIds } },
+    sendId, text, requestText: text, threadId: base, replyToId, mentionIds, questionId, sending: { room: { chipIds, fileIds } },
   });
   const guest = base.startsWith("/api/joined/rooms/");
   // a browser that keeps no site data still sends, as a bot send does, just without picking it up after a reload
@@ -59,7 +59,7 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
   publish();
   let sentIds: string[] | undefined;
   const uploads = guest ? { signal: cut.signal, ready: files.length ? (fileIds: string[]) => (keep(sentIds = fileIds), true) : undefined } : undefined;
-  return holdReload((waits ? Promise.resolve(null) : sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads)).then((failed) => {
+  return holdReload((waits ? Promise.resolve(null) : sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads, questionId)).then((failed) => {
     const held = waits || failed?.lost && hold?.({ sendId, posted: true, reached: Boolean(failed.reached), fileIds: sentIds });
     const problem = held ? null : failed;
     result(problem ? "error" : "ok");
@@ -82,7 +82,7 @@ export function returnRoomLine(id: string, { threadId, text, sendId, replyToId, 
 
 /** Reuse the original post, including already uploaded files. A lost file handle needs a re-pick. */
 export async function resumeRoomSend(id: string, send: FailedComposerSend) {
-  const { threadId, sendId, text, replyToId, mentionIds } = send;
+  const { threadId, sendId, text, replyToId, mentionIds, questionId } = send;
   const room = send.sending?.room;
   const match = /^\/api\/joined\/rooms\/([\w-]+)$/.exec(threadId);
   if (!room || !match || id !== `joined:${match[1]}`) return;
@@ -90,7 +90,7 @@ export async function resumeRoomSend(id: string, send: FailedComposerSend) {
   sends.set(id, { sending: true, sendId, revision: draftRevision(id) });
   publish();
   try {
-    const failed = !room.fileIds || await sendToRoom(threadId, text, [], sendId, replyToId, mentionIds, { fileIds: room.fileIds });
+    const failed = !room.fileIds || await sendToRoom(threadId, text, [], sendId, replyToId, mentionIds, { fileIds: room.fileIds }, questionId);
     settleRoomSend(id, text, new Set(room.chipIds), Boolean(failed), mentionIds, sendId);
     if (failed && replyToId) restoreReplyDraft(threadId, replyToId);
     confirmUnconfirmedSend(id, sendId);

@@ -106,7 +106,7 @@ function pc(person: string, botName: string, secret: string) {
       return turns().findLast((turn) => turn.text.includes(`hold:${hold}`))!;
     },
     open: (hold: string) => writeFileSync(join(holds, hold), ""),
-    tool: (turn: Turn, route: "my-chats" | "post-to-owner" | "task-state" | "group-lesson" | "post-to-group", body: Body) => call("POST", `internal/${route}`, body, turn.integrations.agents.env.OMB_COMMS_TOKEN),
+    tool: (turn: Turn, route: "my-chats" | "post-to-owner" | "task-state" | "group-lesson" | "post-to-group" | "ask-user", body: Body) => call("POST", `internal/${route}`, body, turn.integrations.agents.env.OMB_COMMS_TOKEN),
     events: () => openSse(`${base}/api/events`),
     stop: () => stopHarness(child),
     drop: () => removeTestData(home),
@@ -732,18 +732,25 @@ const wakes = async (side: typeof a, threadId: string, holdsOf: Record<string, b
 
 describe("a bot's own alarm that is due as its PC starts", () => {
   it("runs in the group it hosts, and the bot answers the next line there", async () => {
+    const from = (await entries()).length;
     await a.stop();
     const hold = name("alarm");
     await wakes(a, group.threadId, { [hold]: false });
     await a.boot();
-    await a.held(hold);
-    a.open(hold);
+    expect((await a.held(hold)).threadId).toBe(group.threadId);
+    await answered(hold, from);
     await live();
-    await groupTurn(a, adaSays, async () => {});
+    expect((await groupTurn(a, adaSays, async () => {})).threadId).toBe(group.threadId);
   }, 150_000);
 });
 
 describe("a teammate teaches a bot in a group", () => {
+  const clearNotes = async (side: typeof a) => {
+    const path = `bots/${side.id}/memory`;
+    const { revision } = await side.api("GET", path);
+    await side.api("PUT", path, { text: "", baseRevision: revision });
+    expect((await side.api("GET", path)).text).toBe("");
+  };
   const listed = (turn: Turn) => turn.integrations.agents.env.OMB_GROUP_LESSONS;
   const said = (lesson: string, by: string) => `\n- "${lesson}" (${by}, ${lessonDay(Date.now())})`;
 
@@ -812,7 +819,7 @@ describe("a teammate teaches a bot in a group", () => {
       expect((await teach(a, held, "", keep)).body.text).toBe("Dropped for this group.");
     });
     expect([await notes(), (await groupTurn(a, benSays, async () => {})).system.includes(keep), (await a.say("and now?")).system.includes(keep)]).toEqual(["- Ada likes tea\n", false, false]);
-    await a.api("PUT", `bots/${a.id}/memory`, { text: "" });
+    await clearNotes(a);
   }, 180_000);
 
   it.each([["in the owner's group", a, benSays], ["on a teammate's PC", b, adaSays]] as const)("a turn that only asked its owner keeps what it was taught, and leaves no note in the 1:1, %s", async (_where, side, says) => {
@@ -842,7 +849,7 @@ describe("a teammate teaches a bot in a group", () => {
     expect([[1, []], [1, [card!.id]], [0, [card!.id]]]).toContainEqual([await times(), open]);
     if (open.length) await answer(card!.id, "everywhere");
     expect([await times(), await lessons()]).toEqual([1, []]);
-    await a.api("PUT", `bots/${a.id}/memory`, { text: "" });
+    await clearNotes(a);
     await live();
     await groupTurn(a, adaSays, async (held) => { await teach(a, held, "", lesson); });
   }, 120_000);
@@ -916,8 +923,27 @@ describe("a teammate teaches a bot in a group", () => {
     const undo = () => b.api("POST", `bots/${b.id}/memory/lesson/undo`, { line: `- ${keep} (from Ada, noted ${lessonDay(Date.now())})` }).then(() => "done", (error) => String(error));
     expect([await undo(), (await b.api("GET", `bots/${b.id}/memory`)).text, await undo()]).toEqual(["done", "- Ben likes tea", expect.stringContaining("404")]);
     await groupTurn(b, adaSays, async (held) => { for (const lesson of [keep, here]) await teach(b, held, "", lesson); });
-    await b.api("PUT", `bots/${b.id}/memory`, { text: "" });
+    await clearNotes(b);
   }, 180_000);
+
+  it("a teammate's own bot asks them on their screen alone, and goes on in the group with their answer", async () => {
+    const [hall, song] = [name("Which hall "), name("Which song ")];
+    const open = async (side = b): Promise<{ id: string; text: string }[]> => (await side.api("GET", joined)).room.questions ?? [];
+    const settle = async (id: string, body: Body) => (await b.api("POST", `${joined}/owner-asks/${id}`, body)).ok;
+    await groupTurn(b, adaSays, async (held) => {
+      for (const [question, choices] of [[hall, ["North", "South"]], [song, []]]) await b.tool(held, "ask-user", { fromBotId: b.id, fromThreadId: held.threadId, question, choices });
+    });
+    await poll(async () => (await open()).map((each) => each.text).sort().join()).toBe([hall, song].sort().join());
+    const seen = JSON.stringify([await a.api("GET", "bots"), await a.api("GET", `threads/${group.threadId}/messages`), a.turns(), await entries()]);
+    expect([hall, song].filter((words) => seen.includes(words))).toEqual([]);
+    const card = (await open()).find((each) => each.text === hall)!;
+    const [from, turns] = [(await entries()).length, b.turns().length];
+    expect([await settle(card.id, { choice: "North" }), await settle(card.id, { choice: "South" })]).toEqual([true, false]);
+    await poll(async () => (await entries()).slice(from).map((entry) => entry.author.name).join()).toBe(b.botName);
+    expect(b.turns().slice(turns).map((turn) => /answered your question: .*/s.exec(turn.text)?.[0].includes("North"))).toEqual([true]);
+    expect(await settle((await open())[0]!.id, { dismissed: true })).toBe(true);
+    await poll(async () => (await open()).length).toBe(0);
+  }, 120_000);
 
   it("a shared group with no other people in it has neither the rule nor the tool", async () => {
     const alone = (await a.api("POST", "groups", { name: "Alone", memberIds: [a.id], hosted: true })).group;
@@ -1106,6 +1132,107 @@ describe("a bot shared with everyone in the group", () => {
     await poll(async () => (await cards(c)).length).toBe(0);
     expect(await answer(card.id, "allow", c)).toBe(false);
   }, 90_000);
+
+  it("a bot's open question shows on their other PC with its words, and is answered or closed there for both", async () => {
+    type Card = { subtitle: string; answered?: string; dismissed?: boolean };
+    type Line = { id: string; role: string; from?: { botId: string }; text?: string; card?: Card; answersCard?: string; askedBy?: string };
+    const rows = async (): Promise<Line[]> => (await a.api("GET", `threads/${group.threadId}/messages`)).messages;
+    const open = async (side = c) => (await side.api("GET", joined)).room.questions ?? [];
+    const room = async () => (await a.api("GET", "bots")).groups.find((each: { id: string }) => each.id === group.id);
+    const heard = async (words: string, from: number) => {
+      await poll(() => groupTurns().slice(from).some((turn) => turn.text.includes(words))).toBe(true);
+      await poll(async () => Boolean((await room()).busyBotId)).toBe(false);
+    };
+    const asks = async (question: string, choices: string[]) => {
+      await poll(async () => Boolean((await room()).busyBotId)).toBe(false);
+      await groupTurn(a, adaSays, async (held) => { expect((await a.tool(held, "ask-user", { fromBotId: a.id, fromThreadId: group.threadId, question, choices })).status).toBe(201); });
+      const card = (await rows()).findLast((row) => row.card?.subtitle === question)!;
+      await poll(async () => (await open()).some((each: { id: string }) => each.id === card.id)).toBe(true);
+      return card;
+    };
+    const settle = (id: string, body: Body, side = c) => side.api("POST", `${joined}/owner-asks/${id}`, body);
+    const answerLine = async (card: Line) => {
+      await poll(async () => (await rows()).some((row) => row.answersCard === card.id)).toBe(true);
+      const all = await rows();
+      const { role, text, answersCard, askedBy } = all.find((row) => row.answersCard === card.id)!;
+      return { role, text, sameCard: answersCard === card.id, askedBy, card: all.find((row) => row.id === card.id)!.card!.answered };
+    };
+
+    const [hall, day, menu, free] = [name("Which hall "), name("Which day "), name("Which menu "), name("Which color ")];
+    const first = await asks(hall, ["North", "South"]);
+    expect(await open()).toEqual([expect.objectContaining({ id: first.id, botId: a.id, text: hall, options: ["North", "South"] })]);
+    expect(JSON.stringify(await b.api("GET", joined))).not.toContain(hall);
+    // a teammate's PC is told nothing of it, whatever it sends
+    const tries: Body[] = [{ choice: "North" }, { dismissed: true }];
+    for (const body of tries) await expect(settle(first.id, body, b)).rejects.toThrow("404");
+    let from = groupTurns().length;
+    expect((await settle(first.id, { choice: "North" })).ok).toBe(true);
+    const there = await answerLine(first);
+    await poll(async () => (await open()).length).toBe(0);
+    expect((await settle(first.id, { choice: "South" })).ok).toBe(false);
+    await heard("North", from);
+
+    // the same answer from the PC that keeps the group leaves the same lines
+    const second = await asks(day, ["North", "South"]);
+    from = groupTurns().length;
+    await a.api("POST", `groups/${group.id}/messages`, { text: "North", cardId: second.id, answered: "North" });
+    expect(await answerLine(second)).toEqual(there);
+    await poll(async () => (await open()).length).toBe(0);
+    await heard("North", from);
+
+    const third = await asks(menu, ["Soup", "Salad"]);
+    const turns = groupTurns().length;
+    expect((await settle(third.id, { dismissed: true })).ok).toBe(true);
+    await poll(async () => (await open()).length).toBe(0);
+    expect((await rows()).find((row) => row.id === third.id)!.card).toMatchObject({ dismissed: true });
+    expect([(await rows()).some((row) => row.answersCard === third.id), groupTurns().length]).toEqual([false, turns]);
+
+    // an older one answered there reaches the group, and its other bots, as the answer alone
+    const [road, gate] = [name("Which road "), name("Which gate ")];
+    const older = await asks(road, ["Left", "Right"]);
+    const newer = await asks(gate, ["Left", "Right"]);
+    from = groupTurns().length;
+    expect((await settle(older.id, { choice: "Left" })).ok).toBe(true);
+    expect((await answerLine(older)).text).toBe(`Re: “${road}”\nLeft`);
+    await heard(`Re: “${road}”`, from);
+    expect((await entries()).findLast((entry) => entry.author.name === "Ada")!.text).toBe("Left");
+    expect(JSON.stringify(await b.api("GET", `${joined}?limit=1000`))).not.toContain(road);
+    const zeta = (await a.api("POST", "bots", { notifications: false })).bot.id;
+    await a.api("PATCH", `bots/${zeta}`, { name: "Zeta", autoApprove: true, modelSelection: { instanceId: "claude", model: "claude-fake", mode: "pinned" } });
+    await a.api("PATCH", `groups/${group.id}`, { memberIds: [a.id, zeta] });
+    from = groupTurns().length;
+    await adaSays("@Zeta what was picked?");
+    await heard("what was picked?", from);
+    expect(groupTurns().slice(from).map((turn) => [hall, day, menu, road, gate, "Re: “"].filter((words) => turn.text.includes(words)))).toEqual([[]]);
+    await a.api("PATCH", `groups/${group.id}`, { memberIds: [a.id] });
+    expect((await settle(newer.id, { dismissed: true })).ok).toBe(true);
+    await poll(async () => (await open()).length).toBe(0);
+
+    // one without choices is answered by the next line typed there, and the bot that asked hears it
+    await asks(free, []);
+    const { defaultResponder } = await room();
+    await a.api("PATCH", `groups/${group.id}`, { defaultResponder: { kind: "mentions" } });
+    const said = name("the blue one ");
+    await c.api("POST", `${joined}/send`, { text: said });
+    await poll(async () => (await open()).length).toBe(0);
+    await heard(said, turns);
+
+    // a typed answer goes to the question it was written for, not to the newest, and is refused once that one is closed
+    const both = [name("Which town "), name("Which song ")];
+    await groupTurn(a, adaSays, async (held) => {
+      for (const question of both) expect((await a.tool(held, "ask-user", { fromBotId: a.id, fromThreadId: group.threadId, question, choices: [] })).status).toBe(201);
+    });
+    await poll(async () => (await open()).length).toBe(2);
+    const [town, song] = await Promise.all(both.map(async (question) => (await rows()).find((row) => row.card?.subtitle === question)!));
+    const there2 = name("by the sea ");
+    await c.api("POST", `${joined}/send`, { text: there2, questionId: town.id });
+    expect((await answerLine(town)).sameCard).toBe(true);
+    expect((await open()).map((each: { id: string }) => each.id)).toEqual([song.id]);
+    await expect(c.api("POST", `${joined}/send`, { text: "by the lake", questionId: town.id })).rejects.toThrow("409");
+    expect((await rows()).some((row) => row.text === "by the lake")).toBe(false);
+    expect((await settle(song.id, { dismissed: true })).ok).toBe(true);
+    await a.api("PATCH", `groups/${group.id}`, { defaultResponder });
+  }, 120_000);
 
   it("what a teammate taught shows on their other PC too, and is answered there once for both", async () => {
     const [keep, here] = [name("Start with the date. "), name("End with a question. ")];

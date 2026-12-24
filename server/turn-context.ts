@@ -11,6 +11,9 @@ import { asksBlock, type TaskAsk } from "./task-asks.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 
 export interface ReplayMessage {
+  id?: string;
+  replyToId?: string;
+  withoutQuote?: string;
   role: "user" | "assistant";
   text: string;
   engine?: string;
@@ -64,7 +67,7 @@ export function replayMessageText(message: ReplayMessage, driverKind: string, bo
     : `${day}${tag.trimStart()} ${text}`;
 }
 
-function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
+export function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
   return replayLabeled(message, `${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: `);
 }
 
@@ -250,9 +253,13 @@ export function cappingWindow(driverKind: string, task: { nativePrompt?: NativeP
 
 // A session must also outgrow its own first prompt, or a replay that alone
 // passes a small window's budget would recycle every send.
+export function outgrewFirstPrompt(first: number, last: number, budget: number): boolean {
+  return last - first >= Math.min(NATIVE_PROMPT_GROWTH, Math.floor(budget / 2));
+}
+
 function sessionPromptOverBudget({ first, last, contextWindow }: SessionPrompt, reseedTokens?: number): boolean {
   const budget = nativePromptBudget(contextWindow);
-  return budget > 0 && last > budget && last - first >= Math.min(NATIVE_PROMPT_GROWTH, Math.floor(budget / 2)) &&
+  return budget > 0 && last > budget && outgrewFirstPrompt(first, last, budget) &&
     (reseedTokens === undefined || reseedTokens <= last * RESEED_PROMPT_SHARE);
 }
 
@@ -341,11 +348,14 @@ export function shouldRecycleProviderSession(input: {
   native?: boolean;
   /** what a reseed would replay */
   reseedTokens?: number;
+  /** the engine shortened this session and the chat could not be given back there */
+  shortened?: boolean;
 }): boolean {
   if (input.rewound) return false;
   // Compaction always forces a recycle regardless of recovery state: a
   // recovered session that was then compacted must start fresh.
   if (input.compacted && !input.native) return true;
+  if (input.shortened) return true;
   if (input.recovering) return false;
   if (input.sessionPrompt) return sessionPromptOverBudget(input.sessionPrompt, input.reseedTokens);
   if ((input.lastTurnToolRounds ?? 0) >= PRE_COMPACT_TOOL_ROUND_LIMIT) return true;
@@ -502,6 +512,43 @@ function linesOnlyIn(from: string[], other: string[]): string[] {
     left.set(line, count - 1);
     return count <= 0;
   });
+}
+
+/** Both texts say the same, line for line. */
+export const sameSystem = (one: string, other: string): boolean => systemLines(one).join("\n") === systemLines(other).join("\n");
+
+/** `delivered` less the saved notes `system` has no room for: they still apply,
+ * so a change notice must not list them as removed. */
+export function withoutRolledNotes(delivered: string, system: string, notes: string): string {
+  const saved = new Set(systemLines(notes));
+  for (const line of systemLines(system)) saved.delete(line);
+  const held = systemLines(delivered);
+  const kept = held.filter((line) => !saved.has(line));
+  return kept.length === held.length ? delivered : kept.join("\n");
+}
+
+/** `system` with the saved notes in `delivered` it has no room for, each below the line it stood below: what a resumed
+ * session goes by once it has this text, so a note deleted later is still told to it. */
+export function withRolledNotes(delivered: string, system: string, notes: string): string {
+  const shown = new Set(systemLines(system));
+  const saved = new Set(systemLines(notes));
+  const below = new Map<string, string[]>();
+  let above = "";
+  for (const line of systemLines(delivered)) {
+    if (shown.has(line)) above = line;
+    else if (saved.has(line)) below.set(above, [...(below.get(above) ?? []), line]);
+  }
+  if (!below.size) return system;
+  const rolled = (line: string) => {
+    const last = systemLines(line).at(-1) ?? "";
+    const lines = below.get(last) ?? [];
+    below.delete(last);
+    return lines;
+  };
+  const first = below.get("") ?? [];
+  below.delete("");
+  const text = system.split("\n").flatMap((line) => (line.trim() ? [line, ...rolled(line)] : [line]));
+  return [...first, ...text, ...[...below.values()].flat()].join("\n");
 }
 
 /** A resumed session keeps the system text it started with. Prepends what

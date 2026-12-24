@@ -35,7 +35,7 @@ function routes(deps = {}) {
     routines: { activeRunForBot: () => routine ? { id: "r1", threadId: bot.threadId } : null, cancelRun },
     botHasActiveTurn: () => Boolean(bot.busy),
     turnStartClaims: new Map(), dispatchedAt: () => undefined,
-    taskResumes: { forgetBot: vi.fn() },
+    taskResumes: { forgetThread: vi.fn() },
     broadcast: vi.fn(), bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: vi.fn(),
     closeOpenApprovals: vi.fn(), releaseInterruptedBot: release,
     startTurn, resolveReplyTarget: vi.fn(),

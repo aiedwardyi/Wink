@@ -7,6 +7,7 @@ import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot }
 import { DREAM_GEMINI, type DreamJudges, type JudgeOut } from "./dream-judge.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { noteGenerator, noteOut, type NoteLimits } from "./memory-pass.ts";
+import type { RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { ENGINE_NAMES } from "./turn-context.ts";
@@ -64,6 +65,14 @@ export class BotAccounts {
       throw new AccountError("This account cannot run this bot's tools. Use Set as Main on the Usage page to choose another account");
     }
     return { ...selection, instanceId: accountId };
+  }
+
+  forRetry(selection: ModelSelection, { id, generation }: RetryAccount): ModelSelection {
+    const instance = this.validate(id, selection);
+    if ((this.accounts.get(id)?.of ?? id) !== selection.instanceId || (instance.account?.generation ?? 0) !== generation) {
+      throw new AccountError(SIGN_IN_UNCONFIRMED);
+    }
+    return { ...selection, instanceId: id };
   }
 
   instance(bot: BotRecord, threadId = bot.activeThreadId ?? bot.threadId): ProviderInstance | null {
@@ -195,7 +204,7 @@ export class BotAccounts {
 
   notes(bot: Pick<BotRecord, "modelSelection">, usage?: NoteLimits) {
     if (this.registry.get(bot.modelSelection.instanceId)?.driverKind === "claudeAgent") {
-      return noteGenerator(this.registry.instances(), this.noteAccount());
+      return noteGenerator(this.registry.instances(), this.noteAccount(), undefined, usage);
     }
     try {
       const selection = this.resolve(bot);

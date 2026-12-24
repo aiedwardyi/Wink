@@ -27,9 +27,12 @@ import {
   LIVE_SYNC_MAX_PACKETS_PER_FRAME,
   LIVE_SYNC_MAX_THREADS_PER_PROGRESS,
   LIVE_SYNC_PROTOCOL_VERSION,
+  LIVE_SYNC_REPLAY_LIMIT,
   liveSyncFrameSchema,
   parseLiveSyncCursor,
   type LiveCardFrame,
+  type LiveMissingAsk,
+  type LiveMissingFrame,
   type LiveSyncDeltaFrame,
   type LiveSyncFrame,
   type LiveSyncHelloFrame,
@@ -39,7 +42,6 @@ import {
 } from "./protocol.ts";
 
 const DEFAULT_HEARTBEAT_MS = 15_000;
-const DEFAULT_REPLAY_LIMIT = 1_000;
 const DEFAULT_REPLAY_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_PENDING_FRAMES = 256;
 const DEFAULT_MAX_PENDING_BYTES = 2 * 1024 * 1024;
@@ -57,7 +59,7 @@ export interface LocalPacketRange {
 
 export interface LiveSyncPacketSource {
   readonly writerId: string;
-  localPackets(threadId: string, afterSeq?: number, limit?: number): LocalPacketRange | null;
+  localPackets(threadId: string, afterSeq?: number, limit?: number, maxBytes?: number): LocalPacketRange | null;
   progress(): LiveThreadProgress[];
 }
 
@@ -93,6 +95,8 @@ export interface LiveSyncFeedOptions {
   challengeMaxBytes?: number;
   isThreadEligible?(threadId: string): boolean;
   cardPeerClosed?(deviceId: string): void;
+  /** A PC that answers questions for missed packets began or stopped reading this feed. */
+  missingPeer?(deviceId: string, reads: boolean): void;
 }
 
 export interface LiveSyncFeed {
@@ -106,6 +110,9 @@ export interface LiveSyncFeed {
   clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
   publishProgress(): void;
   sendCard(deviceId: string, frame: LiveCardFrame): boolean;
+  sendMissing(deviceId: string, frame: LiveMissingFrame): boolean;
+  /** Sends the PC the first page of this PC's own packets it asked for, or says there is none. */
+  answerMissing(deviceId: string, ask: LiveMissingAsk): void;
   recheckEligibility(): number;
   stats(): LiveSyncFeedStats;
   close(): void;
@@ -140,6 +147,8 @@ interface FeedClient {
   progress: LiveThreadProgress[][];
   /** Missed frames a resume still has to send, paced the same way. */
   replay: QueuedFrame[];
+  /** The page of missed packets this peer asked for last, sent the same way. */
+  answer: QueuedFrame | null;
 }
 
 interface MaskerEntry {
@@ -248,7 +257,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   const clock = options.clock ?? realClock;
   const streamId = options.streamId ?? randomBytes(6).toString("hex");
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
-  const replayLimit = options.replayLimit ?? DEFAULT_REPLAY_LIMIT;
+  const replayLimit = options.replayLimit ?? LIVE_SYNC_REPLAY_LIMIT;
   const replayMaxBytes = options.replayMaxBytes ?? DEFAULT_REPLAY_BYTES;
   const maxPendingFrames = options.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES;
   const maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
@@ -258,6 +267,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
 
   const clients = new Set<FeedClient>();
   const cardClients = new Map<string, FeedClient>();
+  const missingClients = new Map<string, FeedClient>();
   const maskers = new Map<string, MaskerEntry>();
   const replayBuffer: ReplaySlot[] = [];
   const publishedSeq = new Map<string, number>();
@@ -286,6 +296,10 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     if (cardClients.get(peer) === client) {
       cardClients.delete(peer);
       options.cardPeerClosed?.(peer);
+    }
+    if (missingClients.get(peer) === client) {
+      missingClients.delete(peer);
+      options.missingPeer?.(peer, false);
     }
     try {
       client.res.destroy();
@@ -340,7 +354,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       closeClient(client);
       return false;
     }
-    if (!client.draining && client.queue.length === 0 && client.progress.length === 0 && client.replay.length === 0) {
+    if (!client.draining && client.queue.length === 0 && client.progress.length === 0 && client.replay.length === 0 && !client.answer) {
       return writeNow(client, frame);
     }
     if (frame.kind === "heartbeat") return false;
@@ -406,8 +420,15 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     pump(client);
   }
 
-  // Progress goes first, one chunk per drain, so a big account never piles megabytes into the queue.
+  // Missed frames go first, then progress, so progress names only what the frames did not bring; one chunk per drain, so a big account never piles megabytes into the queue.
   function pump(client: FeedClient): void {
+    while (client.replay.length > 0 && !client.closed && !client.draining) {
+      if (!auth.isSessionEligible(client.session)) {
+        closeClient(client);
+        return;
+      }
+      if (!writeNow(client, client.replay.shift()!)) return;
+    }
     while (client.progress.length > 0 && !client.closed && !client.draining) {
       if (!auth.isSessionEligible(client.session)) {
         closeClient(client);
@@ -415,12 +436,14 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       }
       if (!writeNow(client, progressFrame(client.progress.shift()!))) return;
     }
-    while (client.replay.length > 0 && !client.closed && !client.draining) {
+    if (client.answer && !client.closed && !client.draining) {
       if (!auth.isSessionEligible(client.session)) {
         closeClient(client);
         return;
       }
-      if (!writeNow(client, client.replay.shift()!)) return;
+      const { answer } = client;
+      client.answer = null;
+      if (!writeNow(client, answer)) return;
     }
     if (client.draining) return;
     while (client.queue.length > 0 && !client.closed) {
@@ -511,6 +534,12 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     return false;
   }
 
+  function flushPendingCommits(): void {
+    if (!flushHandle) return;
+    clearImmediate(flushHandle);
+    flushDirtyThreads();
+  }
+
   function publishDelta(input: LiveSyncDeltaInput): boolean {
     if (closed || !everConnected) return false;
     if (input.streamKind !== undefined && input.streamKind !== "assistant_text") return false;
@@ -522,6 +551,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     if (!entry) {
       // With no peer, only a preview one already has part of is kept current, so its refresh says what the answer says.
       if (clients.size === 0) return false;
+      // A late question would clear the new reply as a branch change on the peer.
+      if (dirtyThreads.has(input.threadId)) flushPendingCommits();
       entry = {
         masker: new StreamSecretMasker(),
         offset: 0,
@@ -550,10 +581,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       for (const client of clients) client.previews.delete(key);
     }
     // The reply's saved rows go out before the clear, so a peer never shows a gap between preview and row.
-    if (flushHandle) {
-      clearImmediate(flushHandle);
-      flushDirtyThreads();
-    }
+    flushPendingCommits();
     if (clients.size === 0 && replayLimit <= 0) return;
     const seq = ++lastSeq;
     const cursor = formatLiveSyncCursor(streamId, seq);
@@ -570,6 +598,22 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     const queued: QueuedFrame = { kind: "preview.clear", sse: encoded.sse, bytes: encoded.bytes, threadId: input.threadId, clear };
     recordReplay(queued, seq);
     broadcast(queued);
+  }
+
+  function packetsFrame(range: LocalPacketRange, packets: RawSyncPacket[], cursor?: string): QueuedFrame {
+    const frame: LiveSyncPacketsFrame = {
+      v: LIVE_SYNC_PROTOCOL_VERSION,
+      kind: "packets",
+      source: auth.deviceId,
+      botSyncId: range.botSyncId,
+      threadId: range.threadId,
+      writerId: range.writerId,
+      firstSeq: packets[0]!.seq,
+      lastSeq: packets.at(-1)!.seq,
+      packets,
+    };
+    const encoded = encodeSse(frame, cursor);
+    return { kind: "packets", sse: encoded.sse, bytes: encoded.bytes, threadId: range.threadId };
   }
 
   function flushDirtyThreads(): void {
@@ -590,19 +634,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
         for (const chunk of chunks) {
           const seq = ++lastSeq;
           const cursor = formatLiveSyncCursor(streamId, seq);
-          const frame: LiveSyncPacketsFrame = {
-            v: LIVE_SYNC_PROTOCOL_VERSION,
-            kind: "packets",
-            source: auth.deviceId,
-            botSyncId: range.botSyncId,
-            threadId: range.threadId,
-            writerId: range.writerId,
-            firstSeq: chunk[0]!.seq,
-            lastSeq: chunk.at(-1)!.seq,
-            packets: chunk,
-          };
-          const encoded = encodeSse(frame, cursor);
-          const queued: QueuedFrame = { kind: "packets", sse: encoded.sse, bytes: encoded.bytes, threadId: range.threadId };
+          const queued = packetsFrame(range, chunk, cursor);
           recordReplay(queued, seq);
           broadcast(queued);
         }
@@ -686,6 +718,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     recheckEligibility();
     const session = verified.session;
     const cards = req.headers["x-wink-card-claims"] === "1";
+    const missing = req.headers["x-wink-live-missing"] === "1";
     const previous = cards && cardClients.get(session.peerDeviceId);
     if ((!previous && clients.size >= maxClients) || !auth.isSessionEligible(session)) return refused(res);
 
@@ -706,8 +739,9 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       workspaceId: session.workspaceId,
       now: clock.now(),
     };
-    const [firstProgress = [], ...moreProgress] = resumed ? [] : splitProgress(source.progress());
-    if (!resumed) hello.progress = firstProgress;
+    // A connection can drop between two progress chunks, so a returning PC hears how far each chat is again.
+    const progress = resumed && !missing ? [] : splitProgress(source.progress());
+    if (!resumed) hello.progress = progress.shift() ?? [];
 
     req.socket.setTimeout(0);
     req.socket.setNoDelay(true);
@@ -730,20 +764,27 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       previews: new Set(),
       progress: [],
       replay: [],
+      answer: null,
     };
     res.on("drain", () => flushClient(client));
     res.on("close", () => closeClient(client));
     res.on("error", () => closeClient(client));
     clients.add(client);
     if (cards) cardClients.set(session.peerDeviceId, client);
+    if (missing) missingClients.set(session.peerDeviceId, client);
     if (previous) closeClient(previous);
 
     const encodedHello = encodeSse(hello);
     enqueue(client, { kind: "hello", sse: encodedHello.sse, bytes: encodedHello.bytes });
-    client.progress = moreProgress;
-    if (resumed && offered) client.replay = replayBuffer.filter((slot) => slot.seq > offered.seq).map((slot) => slot.frame);
+    client.progress = progress;
+    if (resumed && offered) {
+      const saved = new Set(missing ? firstHeader(req.headers["x-wink-live-saved"])?.split(",") : []);
+      client.replay = replayBuffer.filter(({ seq, frame }) => seq > offered.seq
+        && (frame.kind !== "packets" || !saved.has(String(seq - offered.seq)))).map((slot) => slot.frame);
+    }
     if (!client.draining && client.queue.length === 0) pump(client);
     scheduleHeartbeat(client);
+    if (missing && !client.closed) options.missingPeer?.(session.peerDeviceId, true);
     return true;
   }
 
@@ -763,6 +804,12 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     auth.clear();
   }
 
+  function sendTo(client: FeedClient | undefined, frame: LiveCardFrame | LiveMissingFrame): boolean {
+    if (!liveSyncFrameSchema.safeParse(frame).success || !client) return false;
+    const { sse, bytes } = encodeSse(frame);
+    return enqueue(client, { kind: frame.kind, sse, bytes });
+  }
+
   return {
     handle,
     heard: () => !closed && everConnected,
@@ -771,12 +818,20 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     publishCommit,
     clearPreview,
     publishProgress,
-    sendCard(deviceId, frame) {
-      if (!liveSyncFrameSchema.safeParse(frame).success) return false;
-      const client = cardClients.get(deviceId);
-      if (!client) return false;
-      const { sse, bytes } = encodeSse(frame);
-      return enqueue(client, { kind: frame.kind, sse, bytes });
+    sendCard: (deviceId, frame) => sendTo(cardClients.get(deviceId), frame),
+    sendMissing: (deviceId, frame) => sendTo(missingClients.get(deviceId), frame),
+    answerMissing(deviceId, { threadId, first, last }) {
+      const client = missingClients.get(deviceId);
+      if (!client) return;
+      const shared = first <= last && (!options.isThreadEligible || options.isThreadEligible(threadId));
+      const range = shared ? source.localPackets(threadId, first - 1, Math.min(LIVE_SYNC_MAX_PACKETS_PER_FRAME, last - first + 1), maxPacketFrameBytes) : null;
+      const packets = range?.packets.filter((packet, index) => packet.seq === first + index);
+      if (!range || !packets?.length) {
+        sendTo(client, { v: LIVE_SYNC_PROTOCOL_VERSION, kind: "missing.none", source: auth.deviceId, threadId, first });
+        return;
+      }
+      client.answer = packetsFrame(range, packets);
+      if (!client.draining) pump(client);
     },
     recheckEligibility,
     stats: () => ({

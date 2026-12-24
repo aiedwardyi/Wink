@@ -1,5 +1,5 @@
 import { dreamedPath } from "./dream-archive.ts";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -434,9 +434,8 @@ describe("dreaming, dry", () => {
   });
 
   it.each([
-    ["no mode file", () => rmSync(join(dataDir, "dream-live.json"), { force: true })],
     ["a mode file that is not JSON", () => writeFileSync(join(dataDir, "dream-live.json"), "{ bots: ")],
-    ["a bot the list leaves out", () => setMode({ "another-bot": "live" })],
+    ["a bot set to practice", () => setMode({ [bot]: "dry" })],
   ])("dreams dry with %s", async (_, set) => {
     set();
     const raw = memory("- Keeps tea in the blue tin", "- Dentist on 11-02 at 3pm");

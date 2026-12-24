@@ -15,11 +15,15 @@ import {
   carriesPicture,
   getRoomHolds,
   keepMentionPicks,
+  keepPrivateQuestion,
   markDraftEdited,
   mentionPicks,
   noteMentionPick,
+  openingPicks,
+  privateQuestion,
   recoverFailedComposerSend,
   restoreComposerDraft,
+  settleRoomSend,
   rememberFailedComposerSend,
   setDraftAttachments,
   rememberQueuedDraft,
@@ -36,6 +40,7 @@ import {
   useComposerDraft,
   useFailedComposerSends,
   type ComposerSendSnapshot,
+  type DraftQuestion,
   type FailedComposerSend,
   type PersistedRoomHold,
 } from "@/lib/drafts";
@@ -84,10 +89,10 @@ import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
 import { pickedList } from "../../shared/chat-options";
-import { EVERYONE_MENTION, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
+import { EVERYONE_MENTION, lineOpensTo, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import type { OwnerAskPin } from "./OwnerAsk";
-import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
+import { foldQuestion, HiddenQuestionDot, openQuestion, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import {
@@ -102,7 +107,7 @@ import {
 import { composerIsBusy, waitingAccepted, withAcceptedMessages } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
-import { fitComposerHeight } from "@/lib/composer-dock";
+import { fitComposerHeight, followCaret } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
 import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, type RoomProblem } from "@/lib/team-rooms";
@@ -117,7 +122,7 @@ import { ARRIVAL_GLOW_ANIMATION, prefersReducedMotion } from "@/lib/arrival-glow
 import { dictationRefused } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
-import { chatMovedOn, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
+import { chatMovedOn, isAskUserCard, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
 import { usePresence } from "@/lib/use-presence";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -197,6 +202,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
     mentionIds: entry.draft.mentionIds,
+    questionId: entry.draft.questionId,
     attachments: entry.draft.attachments,
     at: entry.at,
   };
@@ -219,6 +225,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       replyToId: hold.replyToId,
       threadId: hold.threadId,
       mentionIds: hold.mentionIds,
+      questionId: hold.questionId,
     },
   };
 }
@@ -241,6 +248,8 @@ export function Composer({
   onRestoreReply,
   composerRef,
   mentionRef,
+  questionRef,
+  meters,
   locked = false,
   focusBlocked = false,
   call,
@@ -264,6 +273,10 @@ export function Composer({
   onRestoreReply?: (message: Message, threadId: string) => void;
   composerRef?: { current: HTMLTextAreaElement | null };
   mentionRef?: { current: ((peer: { id: string; name: string }) => void) | null };
+  /** Opens a waiting question's card here, wherever its line is in the chat. */
+  questionRef?: { current: ((id: string) => void) | null };
+  /** The usage bar, right over the box in every state. */
+  meters?: ReactNode;
   /** New rooms keep the composer inert until their setup is saved or skipped. */
   locked?: boolean;
   focusBlocked?: boolean;
@@ -297,7 +310,7 @@ export function Composer({
   const busy = composerIsBusy(group ? Boolean(group.working) : Boolean(bot?.busy), acceptedSends);
   const chain = group?.botChain || room?.chain;
   // room Stop also ends a handoff no host bot is working on
-  const stoppable = busy || Boolean(room?.onStop) || Boolean(group?.botChain);
+  const stoppable = busy || Boolean(room?.onStop) || Boolean(group?.botChain) || Boolean(group?.stoppable);
   // a room steers into its working member's turn
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
   const takesLines = (worker?: Bot) => Boolean(worker) && state.instances.find((i) => i.instanceId === worker!.modelSelection.instanceId)?.capabilities?.queueing === true;
@@ -328,7 +341,7 @@ export function Composer({
   const questions = [...(pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore, activeLeafId }) : []), ...asks.map((ask) => ask.message)];
   const newest = asks.at(-1)?.message ?? pinned;
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
-  const [questionPick, setQuestionPick] = useState<{ id: string; newest: string } | null>(null);
+  const [questionPick, setQuestionPick] = useState<{ id: string; newest: string; typed?: true } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");
   const question = ((!pickHidden || questionPick?.newest === newest?.id) && questions.find((open) => open.id === questionPick?.id)) || newest;
   const ownerAsk = asks.find((ask) => ask.message === question);
@@ -343,7 +356,7 @@ export function Composer({
   const questionAsker = question
     ? group
       ? (members?.find((member) => member.id === question.from?.botId)?.name ?? question.from?.name ?? t("chrome.aBot"))
-      : (bot?.name ?? t("chrome.aBot"))
+      : (bot?.name ?? question.from?.name ?? t("chrome.aBot"))
     : "";
   const approvalBot = group
     ? members?.find((member) => member.id === (approval?.message.from?.botId ?? approval?.message.card?.askerId)) ??
@@ -572,7 +585,7 @@ export function Composer({
   const stopping = !group && Boolean(bot) && stoppingBotId === bot?.id;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const framePress = useRef(true);
-  const frameControl = "button, a, input, textarea, select, label, [role='button'], [role='link'], [role='option'], [contenteditable], [tabindex]";
+  const frameControl = "button, a, input, textarea, select, label, [role='button'], [role='link'], [role='option'], [contenteditable], [tabindex], [data-attachment-tray] [title]";
   const setComposerRef = useCallback(
     (element: HTMLTextAreaElement | null) => {
       inputRef.current = element;
@@ -749,6 +762,10 @@ export function Composer({
   useBackLayer(!preview && pickerOpen, () => setDismissedAt(mention?.start ?? null));
   const pickerRef = useRef<HTMLDivElement>(null);
   const mentionStart = mention?.start ?? null;
+  const tagging = Boolean(group && !group.dm && !preview && !locked && mention);
+  useEffect(() => {
+    if (tagging) void api(`/api/groups/${group!.id}/prewarm`, { method: "POST" }).catch(() => {});
+  }, [tagging, group?.id]);
   useEffect(() => {
     if (!pickerOpen) return;
     const closeOnOutsidePress = (event: PointerEvent) => {
@@ -766,6 +783,8 @@ export function Composer({
     if (nativeSizing) el.style.height = "";
     else fitComposerHeight(el, parseFloat(getComputedStyle(el).lineHeight) || 24);
   }, [text, nativeSizing]);
+
+  useEffect(() => (inputRef.current ? followCaret(inputRef.current) : undefined), []);
 
   const applyMention = useCallback(
     (peer: { id: string; name: string }, replaceFrom: number, replaceTo: number, highlight = false) => {
@@ -811,6 +830,17 @@ export function Composer({
       mentionRef.current = null;
     };
   }, [mentionRef, locked, applyMention]);
+
+  useLayoutEffect(() => {
+    if (!questionRef) return;
+    questionRef.current = (id) => {
+      openQuestion(id);
+      if (newest) setQuestionPick({ id, newest: newest.id });
+    };
+    return () => {
+      questionRef.current = null;
+    };
+  }, [questionRef, newest?.id]);
 
   // Rooms hold client-side lines while a member speaks and flush them FIFO
   // once the room settles. 1:1 mid-turn sends still POST (the harness
@@ -875,6 +905,7 @@ export function Composer({
         replyToId: entry.replyToId,
         threadId: entry.draft.threadId,
         mentionIds: entry.draft.mentionIds,
+        questionId: entry.draft.questionId,
         actedAt: entry.at,
         waited: true,
         keep: { draftId: entry.draft.draftId, text: entry.draft.text, pasted: entry.draft.pasted, ...filesOf(entry.draft) },
@@ -941,6 +972,43 @@ export function Composer({
   const uploading = room
     ? roomSending || unsentFiles.some((attachment) => !roomFile(attachment.id))
     : preparing > 0 || !unsentFiles.every(goesAlong);
+  // the question the words in the box were begun for: it stays theirs when another arrives, or when it closes
+  const [answering, setAnswering] = useState<DraftQuestion | null>(null);
+  const answerFor = (asked: DraftQuestion | null) => {
+    setAnswering(asked);
+    if (room) keepPrivateQuestion(draftId, asked?.own ? asked : undefined);
+  };
+  // a private answer never becomes the group's: its question comes back when the choice could not be sent
+  const freeDraft = (id: string) => { if (answering?.id === id && !answering.own) answerFor(null); };
+  const answeringHidden = useQuestionHidden(answering?.id ?? "");
+  const answerable = question && isAskUserCard(question) && (ownerAsk ? !ownerAsk.head : group) ? question : null;
+  const answerableHidden = useQuestionHidden(answerable?.id ?? "");
+  const openedRevision = useMemo(() => draftRevision(draftId), [draftId]);
+  useEffect(() => {
+    const typedHere = draftRevision(draftId) !== openedRevision;
+    const stepped = questionPick && !questionPick.typed && questionPick.id === answerable?.id;
+    const begun: DraftQuestion | null = (questionPick || typedHere) && answerable && !answerableHidden
+      ? { id: answerable.id, options: answerable.card!.options, picked: stepped || undefined, own: ownerAsk?.onAnswer && answerable.from?.botId }
+      : null;
+    const saved = room ? privateQuestion(draftId) : undefined;
+    // a list nobody picked takes no words of one's own, so those go along with a step
+    const goAlong = stepped && saved?.options?.length && !saved.picked;
+    const asked = hasContent ? (saved && !goAlong ? saved : begun) : null;
+    answerFor(asked);
+    if (!hasContent && questionPick?.typed) setQuestionPick(null);
+    if (asked && newest && !stepped && (asked.picked || !asked.options?.length)) setQuestionPick((pick) => pick?.id === asked.id ? pick : { id: asked.id, newest: newest.id, typed: true });
+  }, [draftId, hasContent, questionPick?.id]);
+  /** A question with choices takes only one of them, as the server reads a line, unless the person picked that question. */
+  const answerTo = (line: string, picks?: readonly string[]) => {
+    const options = answering?.options;
+    if (!answering || replyTo || (options?.length && !answering.picked && questionPick?.id !== answering.id && !options.includes(line.trim()))) return undefined;
+    const bots = [...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? [])];
+    // a private answer may name others: only a line that opens with someone's name is theirs
+    const forOthers = answering.own
+      ? (lineOpensTo(line, [...bots, ...people], answering.own, openingPicks(draftId)) ?? answering.own) !== answering.own
+      : answeringHidden || picks?.length || mentionsAnyone(line, bots);
+    return forOthers ? undefined : answering.id;
+  };
   const ownerAskId = ownerAsk?.message.id;
   useEffect(() => {
     if (ownerAskId && !hasContent) seenBeforeTyping.add(ownerAskId);
@@ -959,13 +1027,30 @@ export function Composer({
     if (!liveText && !files.length) return;
     const sentReply = replyTo ?? null;
     const picks = mentionPicks(draftId);
+    const asked = answerTo(liveText, picks);
+    const own = ownerAsks.find((ask) => ask.message.id === asked)?.onAnswer;
+    if (asked && answering?.own && !own) return showRoomProblem({ key: "serverErrors.questionSettled" });
+    if (own) {
+      if (held.length) return showRoomProblem({ key: "errors.request" });
+      hapticTick();
+      messageSent();
+      if (inputRef.current) inputRef.current.value = "";
+      restoreComposerDraft(draftId, { text: "", attachments: [] });
+      const taken = await own(liveText).catch(() => undefined);
+      if (taken) return;
+      answerFor(answering);
+      settleRoomSend(draftId, liveText, new Set(), true);
+      showRoomProblem({ key: taken === false ? "serverErrors.questionSettled" : "errors.request" });
+      return;
+    }
+    const questionId = asked;
     const replyToId = sentReply?.roomEntryId ?? sentReply?.id;
     const request = startRoomSend(draftId, target.base, liveText, files, held.map((chip) => chip.id), replyToId, picks, (line) => {
       let waits = false;
       const waiting = sent.map((chip) => (roomPicture(chip.id)?.picture ? { ...chip, picture: "image" as const } : chip));
-      dispatch({ type: "sendRoom", threadId: target.base, text: liveText, replyToId, mentionIds: picks, ...line, keep: { draftId, text: liveText, attachments: waiting }, onWaits: () => { waits = true; } });
+      dispatch({ type: "sendRoom", threadId: target.base, text: liveText, replyToId, mentionIds: picks, questionId, ...line, keep: { draftId, text: liveText, attachments: waiting }, onWaits: () => { waits = true; } });
       return waits;
-    });
+    }, questionId);
     if (!request) return;
     setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
@@ -1008,6 +1093,7 @@ export function Composer({
       keep: { draftId, text: failed.text, pasted: failed.pasted, ...filesOf(line), ...took },
       onError: () => {
         result("error");
+        if (failed.questionId) return restoreDraft({ ...failed, draftId, revision: draftRevision(draftId), requestText: line.requestText, attachments: line.attachments, reply: null });
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
           text: failed.text,
@@ -1017,13 +1103,14 @@ export function Composer({
           threadId: failed.threadId,
           after: failed.after,
           mentionIds: failed.mentionIds,
+          questionId: failed.questionId,
           ...unsentChips(line.attachments),
           ...took,
         });
       },
     };
     if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds });
+      dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds, questionId: failed.questionId });
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry,
         onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
@@ -1088,6 +1175,7 @@ export function Composer({
       threadId,
       after,
       mentionIds,
+      questionId: answerTo(liveText, mentionIds),
     };
     const result = trackButton(restored ? "retry" : "send", sentDraft.sendId);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
@@ -1116,6 +1204,7 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         mentionIds: sentDraft.mentionIds,
+        questionId: sentDraft.questionId,
         keep: { draftId, text: liveText, pasted: sentDraft.pasted, ...filesOf(sentDraft), onNoRoom },
         onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
@@ -1240,6 +1329,7 @@ export function Composer({
       replyToId: next.replyToId,
       threadId: next.draft.threadId,
       mentionIds: next.draft.mentionIds,
+      questionId: next.draft.questionId,
       actedAt: next.at,
       waited: true,
       keep: { draftId: next.draft.draftId, text: next.draft.text, pasted: next.draft.pasted, ...filesOf(next.draft), onEnded: flushNext },
@@ -1331,7 +1421,7 @@ export function Composer({
   );
 
   return (
-    <div className="pointer-events-none relative px-5 pb-3">
+    <div data-composer-root="" className="pointer-events-none relative px-5 pb-3">
       {/* No fill or hairline on this wrapper — those were the black frame
           in the pill's top corners. The dock overlays the transcript. */}
       {speechError && (
@@ -1351,8 +1441,10 @@ export function Composer({
           <DismissButton onClick={() => setTerminalSendError(null)} />
         </div>
       )}
-      {/* a tall question, or one only a choice answers, lifts the cap to most of what the keyboard leaves */}
-      <div className="pointer-events-auto relative flex max-h-[60dvh] w-full flex-col has-[[data-tall]]:max-h-[85dvh] has-[[data-card-part]]:max-h-[85dvh]">
+      {/* a tall question, or one only a choice answers, lifts the cap to most of what the keyboard leaves;
+          a folded question, to all but the header, a line of chat and the edge under the box.
+          --bar is the usage bar's height, which takes nothing from the question */}
+      <div data-composer-dock="" className="pointer-events-auto relative flex max-h-[calc(60dvh+var(--bar,0px))] w-full flex-col has-[[data-usage-meter]]:[--bar:28px] has-[[data-tall]]:max-h-[calc(85dvh+var(--bar,0px))] has-[[data-card-part]]:max-h-[calc(85dvh+var(--bar,0px))] max-md:has-[[data-question-row]]:not-has-[[data-question-body]]:max-h-[calc(100dvh-6.5rem)]">
         {pickerOpen && (
           <div
             ref={pickerRef}
@@ -1403,11 +1495,11 @@ export function Composer({
             ))}
           </div>
         )}
-        {/* Notices, reply/approval banners and the attachment tray scroll here
-            first, so a long list of them shrinks instead of pushing the send
-            row (below, shrink-0) off the screen. */}
+        {/* Notices and reply/approval banners scroll here first, so a long
+            list of them shrinks instead of pushing the send row off the
+            screen; then the pictures in the box, down to a folded question. */}
         {/* an approval lifts the cap: under it the card's buttons sit below the fold */}
-        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh] has-[[data-tall]]:flex has-[[data-tall]]:max-h-none has-[[data-tall]]:flex-col">
+        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink-[9999] overflow-y-auto has-[[data-question-row]]:min-h-12 has-[[data-question-row]]:not-has-[[data-question-body]]:min-h-[55px] has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh] has-[[data-tall]]:flex has-[[data-tall]]:max-h-none has-[[data-tall]]:flex-col">
         {group?.waitingBotIds?.map((id) => (
           <p key={id} data-room-bot-wait role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
@@ -1522,7 +1614,7 @@ export function Composer({
               askerName={questionAsker}
               count={questions.length}
               index={questionIndex}
-              onJump={jumpId ? () => dispatch({ type: "focusMessage", threadId, messageId: jumpId }) : undefined}
+              onJump={jumpId ? () => dispatch({ type: "focusMessage", threadId, messageId: jumpId }) : ownerAsk?.onJump}
               onStep={(step, folded) => {
                 const next = questions[questionIndex + step];
                 if (!next || !newest) return;
@@ -1532,40 +1624,38 @@ export function Composer({
               typed={text}
               attached={attachments.length}
               replying={Boolean(replyTo)}
-              movedOn={questionMovedOn}
+              movedOn={ownerAsk?.movedOn ?? questionMovedOn}
               onPick={(choice) => {
+                freeDraft(question.id);
                 if (ownerAsk) ownerAsk.onPick(choice);
                 else if (group) dispatch({ type: "answerGroupCard", groupId: group.id, messageId: question.id, answer: choice });
                 else if (bot) dispatch({ type: "answerCard", botId: bot.id, messageId: question.id, answer: choice });
               }}
-              onDismiss={ownerAsk ? undefined : dismissQuestion}
+              onDismiss={ownerAsk && !ownerAsk.onDismiss ? undefined : () => {
+                freeDraft(question.id);
+                (ownerAsk?.onDismiss ?? dismissQuestion)();
+              }}
             />
           )}
         </DockCard>
         <div inert={locked}>
         {overChat && <div className="pointer-events-none"><FileDropOverlay label={t("composer.dropToAttach")} /></div>}
-        <ComposerAttachments
-          disabled={locked}
-          items={shownAttachments}
-          onAdd={addAttachments}
-          onRemove={removeAttachment}
-          onRetryUpload={retryUpload}
-          onRepickUpload={(id) => {
-            repickTarget.current = id;
-            repickInput.current?.click();
-          }}
-          onDisplayInChatBox={displayPasteInChatBox}
-          allowImages={engineSupportsImages}
-          notice={attachmentNotice}
-          onNotice={showNotice}
-          localFile={room ? roomPicture : undefined}
-          onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
-          dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
-          quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
-        />
+        {attachmentNotice && (
+          <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+            <span className="min-w-0 flex-1">{attachmentNotice}</span>
+            <button
+              onClick={() => showNotice(null)}
+              aria-label={t("chat.dismiss")}
+              className="shrink-0 rounded p-0.5"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
         </div>
         </div>
-        <div data-orbit-composer-host className="relative shrink-0">
+        {meters}
+        <div data-orbit-composer-host className="relative flex min-h-0 flex-col">
           {/* App-ground from the pill's bottom radius down, full-bleed.
               Bubbles may tuck into the pill; they must not paint under it. */}
           <div
@@ -1575,14 +1665,14 @@ export function Composer({
         <div
           data-orbit-composer-frame
           data-rainbow={rainbow === "off" ? undefined : ""}
-          className="relative grid cursor-text grid-cols-[auto_1fr_auto] items-center gap-x-2 rounded-3xl bg-raised px-3 pb-2 pt-1"
+          className="relative grid min-h-0 cursor-text grid-cols-[auto_1fr_auto] grid-rows-[auto_max-content_auto] items-center gap-x-2 rounded-3xl bg-raised px-3 pb-2 pt-1"
           onPointerDownCapture={(e) => {
             framePress.current = e.button === 0 && !(e.target as Element).closest(frameControl);
             if (framePress.current && !inputRef.current?.disabled) e.preventDefault();
           }}
           onClick={(e) => {
             const input = inputRef.current;
-            if (!framePress.current || e.defaultPrevented || !input || input.disabled || (e.target as Element).closest(frameControl)) return;
+            if (!framePress.current || e.defaultPrevented || !input || input.disabled || (e.target as Element).closest(`${frameControl}, [data-reply-quote]`)) return;
             input.focus();
             input.setSelectionRange(input.value.length, input.value.length);
             setCaret(input.value.length);
@@ -1601,6 +1691,29 @@ export function Composer({
             />
           )}
           {question && <HiddenQuestionDot id={question.id} count={questions.length} />}
+          {/* the grid row before the first, which a call's caption takes */}
+          <div inert={locked} data-composer-pictures="" className="col-span-full row-end-1 flex min-h-0 min-w-0 flex-col-reverse self-stretch overflow-y-auto [--thumb:60px]">
+          <div className="w-full shrink-0 *:data-attachment-tray:mb-0.5 *:data-attachment-tray:mt-1">
+          <ComposerAttachments
+            disabled={locked || preview}
+            items={shownAttachments}
+            onAdd={addAttachments}
+            onRemove={removeAttachment}
+            onRetryUpload={retryUpload}
+            onRepickUpload={(id) => {
+              repickTarget.current = id;
+              repickInput.current?.click();
+            }}
+            onDisplayInChatBox={displayPasteInChatBox}
+            allowImages={engineSupportsImages}
+            onNotice={showNotice}
+            localFile={room ? roomPicture : undefined}
+            onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
+            dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
+            quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
+          />
+          </div>
+          </div>
           <input
             ref={fileInput}
             disabled={locked}
@@ -1762,7 +1875,7 @@ export function Composer({
               ? t("composer.finishSetup")
               : recording
               ? t("composer.listening")
-              : pinned && !pinned.card?.options.length
+              : (pinned ?? question) && !(pinned ?? question)!.card?.options?.length
               ? t("ask.typeAnswer")
               : busyChrome.placeholder
           }

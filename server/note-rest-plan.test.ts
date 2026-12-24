@@ -1,0 +1,483 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { nightTokens, recordLabel, restPlan, restWhy, type RestDeps, type RestItem, type UseMemory } from "./note-rest-plan.ts";
+import { sha8 } from "./memory-clean.ts";
+import { backNow, mergeResting, renderResting } from "./note-rest.ts";
+import { applyPicks } from "./picks.ts";
+import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+
+const DAY = 86_400_000;
+const at = (date: string, hour = 4) => new Date(`${date}T${String(hour).padStart(2, "0")}:00`).getTime();
+const NOTES = [
+  "- Reports go out as PDF (noted 2026-10-20)",
+  "- Mina is the user's sister (noted 2026-10-20)",
+  "- Never post on a Sunday (noted 2026-10-20)",
+  "- Read memory/garden.md before garden work (noted 2026-10-20)",
+  "- The archive drive must not be wiped (noted 2026-10-20)",
+];
+const PICKS = [["2026-10-21 09:00", "Page colour", "Green"], ["2026-11-18 09:00", "Print it tonight?", "Yes, print it"], ["2026-10-21 10:00", "Badge", "Leave it out"]] as const;
+// how the stand-in labels a line: harm, then o for a one-off and k for keep
+const LABELS: Record<string, string> = { PDF: "1", Mina: "3k", Sunday: "1", "garden.md": "1", archive: "3", Green: "0", "print it": "1o", "Leave it out": "0" };
+
+describe("the plan", () => {
+  let home: string;
+  let folder: string;
+  let resting: RestItem[];
+  /** the words of the lines each day used */
+  let uses: Record<string, string[]>;
+  let asked: string[];
+  let deps: RestDeps;
+
+  const answer = (prompt: string) => {
+    const date = /The chat of (\S+)\./.exec(prompt)![1]!;
+    asked.push(date);
+    const lines = [...prompt.matchAll(/^(\d+)(\*?) [NC] (.*)$/gm)].map(([, n, star, text]) => ({ n: Number(n), star, text: text! }));
+    const label = (text: string) => Object.entries(LABELS).find(([word]) => text.includes(word))?.[1] ?? "3";
+    const fresh = lines.filter(({ star }) => star);
+    return JSON.stringify({
+      used: lines.filter(({ text }) => uses[date]?.some((word) => text.includes(word))).map(({ n }) => n), broken: [], replaced: [],
+      harm: Object.fromEntries(fresh.map(({ n, text }) => [n, Number(label(text)[0])])),
+      once: fresh.filter(({ text }) => label(text).includes("o")).map(({ n }) => n),
+      keep: fresh.filter(({ text }) => label(text).includes("k")).map(({ n }) => n),
+    });
+  };
+  const write = (notes: readonly string[], picks: readonly (readonly [string, string, string])[] = PICKS, saved = "2026-10-20") => {
+    writeFileSync(join(folder, "MEMORY.md"), `# Memory\n\n${notes.join("\n")}\n`);
+    utimesSync(join(folder, "MEMORY.md"), new Date(at(saved)), new Date(at(saved)));
+    writeFileSync(join(folder, "memory", "decisions.md"), picks.map(([id, key, picked]) => `## ${id} | ${key} | current\n- Picked: ${picked}\n`).join("\n"));
+  };
+  const night = (date: string, more: Partial<RestDeps> = {}) => restPlan("bot-a", { ...deps, now: () => at(date), ...more });
+  const texts = (items: readonly RestItem[] | undefined) => items?.map(({ text }) => text).sort();
+  const file = () => join(home, "note-use", "bot-a.json");
+  const learned = (): UseMemory => JSON.parse(readFileSync(file(), "utf8"));
+
+  beforeEach(() => {
+    home = createFixtureHome("note-rest-plan-");
+    folder = join(home, "folder");
+    mkdirSync(join(folder, "memory"), { recursive: true });
+    resting = [];
+    uses = {};
+    asked = [];
+    deps = {
+      folder: () => folder, dataDir: home, resting: () => resting, since: () => at("2026-10-01"),
+      rows: (_bot, from) => [{ at: from + 9 * 3_600_000, who: "user", text: "hello" }],
+      generate: async (prompt) => answer(prompt),
+    };
+    write(NOTES);
+  });
+  afterEach(() => removeTestData(home));
+
+  it("rests only small things no day used, and never a personal, heavy, never or read-this line", async () => {
+    uses = { "2026-11-13": ["PDF"] };
+    const plan = await night("2026-11-26");
+    expect(plan).toEqual({
+      rest: [
+        { kind: "pick", id: "2026-11-18 09:00", text: "Print it tonight?: Yes, print it", why: "go-ahead" },
+        { kind: "pick", id: "2026-10-21 09:00", text: "Page colour: Green", why: "small-unused" },
+      ],
+      back: [],
+    });
+    expect(texts((await night("2026-12-04"))!.rest)).not.toContain("- Reports go out as PDF (noted 2026-10-20)");
+    expect(texts((await night("2026-12-05"))!.rest)).toContain("- Reports go out as PDF (noted 2026-10-20)");
+  });
+
+  it("reads each finished day once and checks only tonight's candidates against today without saving it", async () => {
+    await night("2026-11-19");
+    asked = [];
+    uses = { "2026-11-26": ["PDF", "Green"] };
+    let today = "";
+    const plan = await night("2026-11-26", { generate: async (prompt) => {
+      today = prompt;
+      return answer(prompt);
+    } });
+    expect(texts(plan!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
+    expect(today).not.toContain("Mina");
+    expect(learned().days["2026-11-26"]).toBeUndefined();
+    expect(learned().items["pick:2026-10-21 09:00"]!.used).toBeUndefined();
+    expect(asked).toHaveLength(8);
+    expect([asked[0], asked.at(-1)]).toEqual(["2026-11-25", "2026-11-26"]);
+    asked = [];
+    uses = {};
+    expect((await night("2026-11-26"))!.rest).toHaveLength(3);
+    expect(asked).toEqual(["2026-11-26"]);
+    asked = [];
+    await night("2026-11-27");
+    expect(asked).toEqual(["2026-11-26", "2026-11-27"]);
+  });
+
+  it("rests nothing when today's check cannot finish", async () => {
+    await night("2026-11-26");
+    for (const more of [{ generate: null }, { fits: () => false }, { generate: async () => '{"used": [' }]) {
+      expect((await night("2026-11-26", more))!.rest).toEqual([]);
+    }
+  });
+
+  it("keeps the last use and only the 21 recheckable days after 60 quiet nights", async () => {
+    uses = { "2026-11-25": ["PDF"] };
+    await night("2026-11-26");
+    const start = at("2026-11-26");
+    const rows: RestDeps["rows"] = (bot, from, to) => from < at("2026-11-26", 0) ? deps.rows(bot, from, to) : [];
+    for (let i = 1; i <= 60; i++) {
+      await night("2026-11-26", { now: () => start + i * DAY, rows });
+    }
+    const { days, items } = learned();
+    expect(items[`note:${sha8(NOTES[0]!)}`]?.used).toBe("2026-11-25");
+    expect(Object.keys(days)).toHaveLength(21);
+    expect(days["2027-01-04"]?.stamp).toBeTruthy();
+    expect(days["2027-01-24"]?.stamp).toBeTruthy();
+  });
+
+  it("checks only days that gained a row or changed words, including the third week for notes", async () => {
+    const today = at("2026-12-03", 0);
+    const chats = new Map<number, string[]>();
+    const rows: RestDeps["rows"] = (_bot, from) => (from >= today ? [] : chats.get(from) ?? ["hello"]).map((text) => ({ at: from, who: "user", text }));
+    await night("2026-11-26", { rows });
+    await night("2026-12-03", { rows });
+    asked = [];
+    chats.set(at("2026-12-01", 0), ["hello", "Green"]);
+    chats.set(at("2026-11-14", 0), ["PDF"]);
+    uses = { "2026-12-01": ["Green"], "2026-11-14": ["PDF"] };
+    expect(texts((await night("2026-12-03", { rows }))!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
+    expect(asked).toEqual(["2026-12-01", "2026-11-14"]);
+    asked = [];
+    await night("2026-12-03", { rows });
+    expect(asked).toEqual([]);
+  });
+
+  it("keeps legacy days and never rests on a stale answer when an empty day fills in", async () => {
+    const rows: RestDeps["rows"] = (_bot, from) => from >= at("2026-11-26", 0) ? [] : [{ at: from, who: "user", text: "hello" }];
+    await night("2026-11-26", { rows: (id, from, to) => from === at("2026-11-22", 0) ? [] : rows(id, from, to) });
+    const state = learned();
+    state.days["2026-11-23"] = {};
+    writeFileSync(file(), JSON.stringify(state));
+    asked = [];
+    expect((await night("2026-11-26", { rows, generate: null }))?.rest ?? []).toEqual([]);
+    await night("2026-11-26", { rows });
+    expect(asked).toEqual(["2026-11-22"]);
+    expect(learned().days["2026-11-23"]).toEqual({});
+  });
+
+  it("asks again under new label wording even when every chat stamp matches", async () => {
+    uses = { "2026-11-24": ["PDF"] };
+    await night("2026-11-26");
+    const state = learned();
+    const key = "pick:2026-10-21 09:00";
+    expect(state.items[key]!.keep).toBe(false);
+    const legacy = { days: state.days, items: state.items };
+    for (const item of Object.values(legacy.items)) delete item.label;
+    writeFileSync(file(), JSON.stringify(legacy));
+    expect(await night("2026-11-26", { generate: null })).toBeNull();
+    expect(learned()).toEqual(legacy);
+    const labels: string[] = [];
+    const generate = async (prompt: string) => {
+      const reply = JSON.parse(answer(prompt));
+      const match = /^(\d+)\* C Page colour:/m.exec(prompt);
+      if (match) {
+        labels.push(prompt);
+        reply.keep.push(Number(match[1]));
+      }
+      return JSON.stringify(reply);
+    };
+    expect(texts((await night("2026-11-26", { generate }))!.rest)).not.toContain("Page colour: Green");
+    expect(learned().items[key]!.keep).toBe(true);
+    expect(learned().items[`note:${sha8(NOTES[0]!)}`]!.used).toBe("2026-11-24");
+    await night("2026-11-26", { generate });
+    expect(labels).toHaveLength(1);
+  });
+
+  it("keeps an outdated choice loaded until a day can give it a new label", async () => {
+    await night("2026-11-26");
+    const state = learned();
+    const key = "pick:2026-10-21 09:00";
+    state.items[key]!.label = "older";
+    for (const date in state.days) delete state.days[date]!.stamp;
+    writeFileSync(file(), JSON.stringify(state));
+    const rows = () => [];
+    expect(texts((await night("2026-11-26", { rows }))!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
+    expect(texts((await night("2026-11-27"))!.rest)).toContain("Page colour: Green");
+    expect(learned().items[key]!.label).not.toBe("older");
+  });
+
+  it("does not reread chats from before the only outdated label was born", async () => {
+    await night("2026-11-26");
+    const state = learned();
+    const choice = state.items["pick:2026-10-21 09:00"]!;
+    choice.label = "older";
+    choice.born = "2026-11-26";
+    writeFileSync(file(), JSON.stringify(state));
+    asked = [];
+    await night("2026-11-26");
+    expect(asked).toEqual(["2026-11-26"]);
+  });
+
+  it("asks nothing on a day without chat", async () => {
+    await night("2026-11-26", { rows: () => [] });
+    expect(asked).toEqual([]);
+  });
+
+  it("rests nothing older than the days it has seen: a new bot, or a look cut short", async () => {
+    write([...NOTES, "- Lamp is on the left (noted 2026-10-20)"]);
+    expect((await night("2026-11-26", { since: () => at("2026-11-13") }))!.rest).toEqual([]);
+    expect(await night("2026-11-26", { dataDir: join(home, "never-chatted"), since: () => undefined })).toBeNull();
+    let calls = 0;
+    const short = { dataDir: join(home, "short"), fits: () => (calls += 1) <= 8 };
+    expect((await night("2026-11-26", short))!.rest).toEqual([]);
+    // the next night goes on with the days that are left
+    calls = -100;
+    expect((await night("2026-11-27", short))!.rest).toHaveLength(2);
+  });
+
+  it.each([
+    ["a torn answer", async () => '{"used": [1'],
+    ["a number no line has", async () => '{"used": [99], "broken": [], "replaced": [], "harm": {"1": 0}}'],
+    ["a failed call", async () => Promise.reject(new Error("out of usage"))],
+  ])("changes nothing on %s", async (_, generate) => {
+    await night("2026-11-26");
+    const before = readFileSync(file(), "utf8");
+    expect(await night("2026-11-27", { generate })).toBeNull();
+    expect(readFileSync(file(), "utf8")).toBe(before);
+    expect(await night("2026-11-27", { generate: null })).toBeNull();
+  });
+
+  it("brings a needed line back the next morning, also a note that already left the file", async () => {
+    await night("2026-11-19");
+    resting = (await night("2026-11-26"))!.rest;
+    expect(texts(resting)).toContain("- Reports go out as PDF (noted 2026-10-20)");
+    write(NOTES.slice(1), PICKS);
+    uses = { "2026-11-26": ["PDF", "Green"] };
+    const plan = await night("2026-11-27");
+    expect(texts(plan!.back)).toEqual(["- Reports go out as PDF (noted 2026-10-20)", "Page colour: Green"]);
+    expect(plan!.back[0]!.lastUsed).toBe("2026-11-26");
+    expect(plan!.rest).toEqual([]);
+  });
+
+  it("leaves a resting note where it is once the person said it again, and lets the new one stand its days", async () => {
+    write(NOTES, PICKS);
+    resting = (await night("2026-11-26"))!.rest;
+    write([...NOTES.slice(1), "- Reports go out as PDF (noted 2026-11-26)"], PICKS, "2026-11-26");
+    uses = { "2026-11-26": ["PDF"] };
+    for (const date of ["2026-11-27", "2026-12-03"]) {
+      const plan = await night(date);
+      expect(texts([...plan!.back, ...plan!.rest])?.filter((text) => text.includes("PDF"))).toEqual([]);
+    }
+  });
+
+  it("brings a needed note back beside one that differs in a sign only", async () => {
+    const [cpp, cs] = ["- Reports go out as PDF+", "- Reports go out as PDF#"] as const;
+    write([cs]);
+    resting = [{ kind: "note", id: sha8(cpp), text: cpp, why: "small-unused" }];
+    uses = { "2026-11-25": ["PDF+"] };
+    expect(texts((await night("2026-11-26"))!.back)).toEqual([cpp]);
+  });
+
+  it("waits as long as before when lines had to come back", async () => {
+    resting = (await night("2026-11-26"))!.rest;
+    uses = Object.fromEntries(["2026-11-26", "2026-11-28", "2026-12-01"].map((date) => [date, ["Green"]]));
+    write(NOTES, [...PICKS, ["2026-11-27 09:00", "Ring the shop?", "Yes, print it"]]);
+    for (const date of ["2026-11-27", "2026-11-29", "2026-12-02"]) expect(texts((await night(date))!.back)).toEqual(["Page colour: Green"]);
+    expect((await night("2026-12-04"))!.rest.map(({ id }) => id)).not.toContain("2026-11-27 09:00");
+    expect((await night("2026-12-05"))!.rest.map(({ id }) => id)).toContain("2026-11-27 09:00");
+  });
+
+  it("does not count a choice's own day as a use", async () => {
+    uses = { "2026-11-18": ["print it"] };
+    expect(texts((await night("2026-11-26"))!.rest)).toContain("Print it tonight?: Yes, print it");
+    uses = { "2026-11-26": ["print it"] };
+    expect(texts((await night("2026-11-27"))!.rest)).not.toContain("Print it tonight?: Yes, print it");
+  });
+
+  it("ages a reworded line from the night it is first seen, and a line with no day from the last save", async () => {
+    write([...NOTES, "- Lamp PDF"], PICKS, "2026-11-20");
+    await night("2026-11-26");
+    write(["- Reports go out as PDF files (noted 2026-10-20)", "- Lamp PDF"], PICKS, "2026-11-26");
+    expect(texts((await night("2026-11-28"))!.rest)).not.toContain("- Lamp PDF");
+    expect(texts((await night("2026-12-11"))!.rest)).not.toContain("- Lamp PDF");
+    expect(texts((await night("2026-12-12"))!.rest)).toContain("- Lamp PDF");
+    expect(texts((await night("2026-12-19"))!.rest)).not.toContain("- Reports go out as PDF files (noted 2026-10-20)");
+    expect(texts((await night("2026-12-20"))!.rest)).toContain("- Reports go out as PDF files (noted 2026-10-20)");
+  });
+
+  it("labels a choice by its words, not by an id another choice had before two PCs' lists were joined", async () => {
+    const [print, wipe] = [["Print it tonight?", "Yes, print it"], ["Wipe the archive?", "Yes, after the backup"]] as const;
+    write(NOTES, [["2026-11-20 09:00", ...print]]);
+    uses = { "2026-11-24": ["print it"] };
+    await night("2026-11-26");
+    write(NOTES, [["2026-11-20 09:00", ...wipe], ["2026-11-20 09:00 (2)", ...print]]);
+    const plan = await night("2026-11-27");
+    expect(texts(plan!.rest)).not.toContain("Wipe the archive?: Yes, after the backup");
+    expect(texts(plan!.rest)).not.toContain("Print it tonight?: Yes, print it");
+    expect(learned().items["pick:2026-11-20 09:00"]).toMatchObject({ harm: 3 });
+    expect(learned().items["pick:2026-11-20 09:00 (2)"]).toMatchObject({ harm: 1, used: "2026-11-24" });
+  });
+
+  it("counts a choice from the newest time the person touched it", async () => {
+    const tapped = (date: string) => [["2026-10-21 09:00", "Page colour", `Green\n- At: ${at(date, 9)}`]] as const;
+    write([], tapped("2026-11-25"));
+    expect(texts((await night("2026-11-26"))!.rest)).toEqual([]);
+    const forget = async () => {
+      rmSync(file());
+      write([]);
+      expect(texts((await night("2026-11-26"))!.rest)).toContain("Page colour: Green");
+    };
+    await forget();
+    // a tap on a day already looked at, synced in later
+    write([], tapped("2026-11-25"));
+    expect(texts((await night("2026-11-27"))!.rest)).toEqual([]);
+    await forget();
+    // changed to blue and back
+    write([], [["2026-11-26 09:00", "Page colour", "Green"]]);
+    expect(texts((await night("2026-11-27"))!.rest)).toEqual([]);
+    expect(texts((await night("2026-12-10"))!.rest)).toEqual([]);
+    expect(texts((await night("2026-12-11"))!.rest)).toEqual(["Page colour: Green"]);
+  });
+
+  it("looks again at a day whose chat another PC synced in later", async () => {
+    write([], [["2026-10-21 09:00", "Page colour", "Green"]]);
+    uses = { "2026-11-24": ["Green"] };
+    const late = (synced: boolean): Partial<RestDeps> => ({
+      rows: (_bot, from) => [{ at: from + 9 * 3_600_000, who: "user", text: "hello" }, ...(synced && from === at("2026-11-24", 0) ? [{ at: from + 10 * 3_600_000, who: "user" as const, text: "keep it green" }] : [])],
+      generate: async (prompt) => (prompt.includes("keep it green") || !prompt.includes("The chat of 2026-11-24") ? answer(prompt) : answer(prompt).replace('"used":[1]', '"used":[]')),
+    });
+    expect(texts((await night("2026-11-26", late(false)))!.rest)).toEqual(["Page colour: Green"]);
+    asked = [];
+    expect(texts((await night("2026-11-27", late(true)))!.rest)).toEqual([]);
+    expect(asked).toEqual(["2026-11-26", "2026-11-24"]);
+    asked = [];
+    await night("2026-11-28", late(true));
+    expect(asked).toEqual(["2026-11-27"]);
+  });
+
+  it("shows each note under its headings", async () => {
+    write(["- Plain PDF", "## Never publish", "- Blue Orchard PDF", "### Clients", "- Red Lantern PDF", "- Green Kettle PDF"]);
+    let prompt = "";
+    await night("2026-11-26", { generate: async (text) => { prompt ||= text; return answer(text); } });
+    expect(prompt).toContain("1* N - Plain PDF\n# Memory > ## Never publish\n2* N - Blue Orchard PDF\n# Memory > ## Never publish > ### Clients\n3* N - Red Lantern PDF\n4* N - Green Kettle PDF\n5* C ");
+  });
+
+  it("asks for a new label once the person adds to a choice", async () => {
+    await night("2026-11-26");
+    expect(learned().items["pick:2026-10-21 09:00"]).toMatchObject({ harm: 0 });
+    const path = join(folder, "memory", "decisions.md");
+    writeFileSync(path, applyPicks(readFileSync(path, "utf8"), [{ kind: "tweak", key: "Page colour", said: "the archive too", at: at("2026-11-26", 15) }])!.text);
+    await night("2026-11-28");
+    expect(learned().items["pick:2026-10-21 09:00"]).toMatchObject({ harm: 3 });
+  });
+
+  it("counts a chat return even without the group chat on either PC", async () => {
+    await night("2026-11-19");
+    const lines = (await night("2026-11-26"))!.rest.map((item) => ({ ...item, mark: "00000000", back: false }));
+    expect(lines).toHaveLength(3);
+    const nights = [{ runId: "first", at: at("2026-11-26"), lines }];
+    const returned = renderResting(backNow(nights, lines, at("2026-11-27")));
+    for (const [dataDir, list] of [[home, returned], [join(home, "peer"), mergeResting(returned, renderResting(nights))]] as const) {
+      writeFileSync(join(folder, "memory", "resting.md"), list);
+      expect((await night("2026-11-28", { dataDir }))!.rest).toEqual([]);
+      expect(texts((await night("2026-12-05", { dataDir }))!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
+      expect(texts((await night("2026-12-12", { dataDir }))!.rest)).toEqual(["Page colour: Green", "Print it tonight?: Yes, print it"]);
+      expect((await night("2026-12-19", { dataDir }))!.rest).toHaveLength(3);
+    }
+  });
+
+  it("brings a resting note back on a PC that never looked before", async () => {
+    resting = [{ kind: "note", id: sha8(NOTES[0]!), text: NOTES[0]!, why: "small-unused" }];
+    // the file came with the sync today
+    write(NOTES.slice(1), PICKS, "2026-11-26");
+    uses = { "2026-11-25": ["PDF"] };
+    expect(texts((await night("2026-11-26"))!.back)).toEqual([NOTES[0]]);
+  });
+
+  it.each(["2026-12-02", "2026-12-20"])("neither rests by a clock ahead at %s nor skips real days after it is set right", async (ahead) => {
+    uses = { "2026-11-25": ["PDF", "Green"], "2026-11-26": ["Green"] };
+    const chat = (_bot: string, from: number) => (from <= at("2026-11-27", 0) ? [{ at: from, who: "user" as const, text: "hello" }] : []);
+    const before = await night("2026-11-26", { rows: chat });
+    expect(texts(before!.rest)).toEqual(["Print it tonight?: Yes, print it"]);
+    const jumped = await night(ahead, { rows: (bot, from) => from < at("2026-11-26", 0) ? chat(bot, from) : [] });
+    expect(jumped!.rest).toEqual(ahead === "2026-12-02" ? before!.rest : []);
+    asked = [];
+    await night("2026-11-28", { rows: chat });
+    const count = ahead === "2026-12-02" ? 2 : 14;
+    expect(asked).toEqual(Array.from({ length: count }, (_, i) => `2026-11-${27 - i}`));
+    expect(learned().items["pick:2026-10-21 09:00"]).toMatchObject({ used: "2026-11-26" });
+    expect(Object.keys(learned().days).filter((date) => date >= "2026-11-28")).toEqual([]);
+  });
+
+  it("gives a new note its full days when the clock was set back for a night", async () => {
+    const fresh = "- Green stickers are round";
+    await night("2026-11-25");
+    write([...NOTES, fresh]);
+    for (const date of ["2026-11-26", "2026-11-21", "2026-11-23", "2026-12-05"]) await night(date);
+    expect(texts((await night("2026-12-17"))!.rest)).not.toContain(fresh);
+    expect(texts((await night("2026-12-18"))!.rest)).toContain(fresh);
+  });
+
+  it("counts every bot's looks against one night, also after a restart, and gives a long day no clock", async () => {
+    const now = () => at("2026-11-26");
+    const clocks: Array<number | undefined> = [];
+    const generate: RestDeps["generate"] = async (prompt, _signal, onUsage, timeoutMs) => {
+      clocks.push(timeoutMs);
+      onUsage?.({ input: 100_000, output: 10_000 });
+      return answer(prompt);
+    };
+    await night("2026-11-26", { generate, ...nightTokens(home, now) });
+    expect(asked).toHaveLength(4);
+    expect(Math.min(...clocks.map(Number))).toBeGreaterThan(DAY);
+    expect(await night("2026-11-26", { generate, dataDir: join(home, "other"), ...nightTokens(home, now) })).toBeNull();
+    expect(nightTokens(home, () => at("2026-11-27")).fits(30_000)).toBe(true);
+  });
+
+  it("learns again from the chats when its own file is missing or broken", async () => {
+    const plan = await night("2026-11-26");
+    writeFileSync(file(), "{ torn");
+    expect(await night("2026-11-26")).toEqual(plan);
+    expect(asked).toHaveLength(30);
+  });
+
+  it("writes nothing but its own file", async () => {
+    const before = readFileSync(join(folder, "MEMORY.md"), "utf8");
+    await night("2026-11-26");
+    expect(readFileSync(join(folder, "MEMORY.md"), "utf8")).toBe(before);
+    expect(existsSync(file())).toBe(true);
+  });
+});
+
+describe("the rule", () => {
+  it("adds a lasting wish without changing an existing rating, wait or last use", () => {
+    const prior = { born: "2026-11-01", used: "2026-11-03", harm: 1, once: true, keep: false };
+    const item = { ...prior };
+    recordLabel(item, { harm: 2, once: false, keep: true });
+    recordLabel(item, { harm: 0, once: false, keep: false });
+    expect(item).toEqual({ ...prior, keep: true, label: expect.any(String) });
+    const fresh = { born: prior.born };
+    recordLabel(fresh, { harm: 3, once: false, keep: false });
+    expect(fresh).toMatchObject({ harm: 3, once: false, keep: false, label: expect.any(String) });
+  });
+
+  const today = "2026-11-26";
+  const why = (kind: "pick" | "note", known: Partial<Parameters<typeof restWhy>[1]>, more: { stays?: boolean; seen?: string } = {}) =>
+    restWhy({ kind, stays: more.stays ?? false }, { born: "2026-10-01", harm: 1, ...known }, { today, seen: more.seen ?? "2026-11-01" });
+  const ago = (days: number) => new Date(at(today, 12) - days * DAY).toLocaleDateString("sv-SE");
+
+  it.each([
+    ["a go-ahead was quiet for over 7 days", why("pick", { once: true, born: ago(8) }), "go-ahead"],
+    ["a go-ahead is 7 days old", why("pick", { once: true, born: ago(7) }), null],
+    ["a go-ahead was used 7 days ago", why("pick", { once: true, used: ago(7) }), null],
+    ["a go-ahead was used 8 days ago", why("pick", { once: true, used: ago(8) }), "go-ahead"],
+    ["a small choice is over 14 days old", why("pick", { born: ago(15) }), "small-unused"],
+    ["a small choice is 14 days old", why("pick", { born: ago(14) }), null],
+    ["a small choice was used 14 days ago", why("pick", { used: ago(14) }), null],
+    ["a small choice was used 15 days ago", why("pick", { used: ago(15) }), "small-unused"],
+    ["a small note is over 21 days old", why("note", { born: ago(22) }), "small-unused"],
+    ["a small note is 21 days old", why("note", { born: ago(21) }), null],
+    ["a small note was used 21 days ago", why("note", { used: ago(21) }), null],
+    ["a small note was used 22 days ago", why("note", { used: ago(22) }), "small-unused"],
+    ["it was written before the days looked at", why("note", {}, { seen: ago(20) }), null],
+    ["forgetting it would hurt", why("pick", { harm: 2, once: true }), null],
+    ["it has no label", why("pick", { harm: undefined, once: true }), null],
+    ["it is personal or still open", why("note", { keep: true }), null],
+    ["it is a rule that stays", why("note", {}, { stays: true }), null],
+  ])("when %s", (_, got, want) => {
+    expect(got).toBe(want);
+  });
+});

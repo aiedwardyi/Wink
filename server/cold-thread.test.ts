@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, openedOn, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
 import { offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
 import { applySyncedRows, insertMessage, messageDatabase, messageDbFile, readThread, withMessageTransaction } from "./message-db.ts";
@@ -24,7 +24,9 @@ function fullPage(threadId: string, limit: number, chat?: Chat) {
   const all = store.messagesFor(threadId);
   const rows = chat ? offscreenLimit(all, limit, chat, store.activeLeaf(threadId)) : limit;
   const start = Math.max(0, all.length - rows);
-  return { messages: all.slice(start), hasMore: start > 0 };
+  const page = all.slice(start);
+  const lines = rows ? store.activePath(threadId).slice(-rows).filter((row) => !page.includes(row)) : [];
+  return { messages: openedOn(page, lines), hasMore: start > 0 };
 }
 
 async function expectSamePages(threadId: string) {

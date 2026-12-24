@@ -87,6 +87,15 @@ describe("OptionCard language", () => {
     expect(render(firstQuestion, "ko").text).toBe("");
   });
 
+  it.each([undefined, "main.ts"])("shows a question without an options field when the answer is %s", (answered) => {
+    const question = msg({
+      id: "q", kind: "options",
+      card: { title: "Question", subtitle: "Which file?", options: [], requestId: "req-2", answered },
+    });
+    Reflect.deleteProperty(question.card!, "options");
+    expect(render(question, "en").text).toContain("Which file?");
+  });
+
   it("keeps a live question's own text in Korean", () => {
     const question = msg({
       id: "q",

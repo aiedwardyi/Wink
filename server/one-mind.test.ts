@@ -170,6 +170,15 @@ describe("search_my_chats", () => {
     expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "배포 일정", "Edward")).toContain("Edward: 배포 날짜는 금요일로");
   });
 
+  it("finds a Korean word whatever particle it carries, from the 1:1 and from a room", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서는 둘째 서랍에 있어");
+    for (const query of ["보고서를", "보고서까지 어디", "서랍은 어디"]) {
+      expect(await searchOwnerChats(store, [rando.threadId], query, "Edward")).toContain("보고서는 둘째 서랍에");
+      expect(await searchOwnerChatsFromRoom(store, [rando.threadId], query, "Edward")).toContain("보고서는 둘째 서랍에");
+    }
+  });
+
   it("answers only a bot turn's own token, scoped to that bot, and leaves no chip in the room", async () => {
     const { store, rando, other, say } = starzum();
     say(other.threadId, "user", "starzum secret of another bot");
@@ -209,6 +218,79 @@ describe("search_my_chats", () => {
     expect(text).toContain("Other (a bot): The demo slides are blue.");
     expect(text).toContain("You replied: Noted: blue slides.");
     expect(text).not.toContain("Edward:");
+  });
+
+  it("finds a question card by its words, once, with the newest answer to it", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, { role: "bot", kind: "options", card: { title: "Ask", subtitle: "The invoice printing fix passed its checks. Push it?", options: ["Push it", "Not yet"], askUser: true } });
+    say(rando.threadId, "user", "Not yet", { answersCard: card.id });
+    say(rando.threadId, "bot", "Waiting.");
+    say(rando.threadId, "user", "Push it", { answersCard: card.id });
+    say(rando.threadId, "bot", "Pushed.");
+    const ask = say(rando.threadId, "user", "did I let you push the invoice printing fix?");
+    for (const query of ["invoice printing", "push invoice printing", "push it"]) {
+      const { body } = await myChats(store, () => ({ before: ask.id }))({ botId: rando.id, threadId: rando.threadId }, query);
+      expect(body.text.match(/invoice printing fix passed/g)).toHaveLength(1);
+      expect(body.text).toContain("You asked: The invoice printing fix passed its checks. Push it?\n  Edward answered: Push it\n  You replied: Pushed.");
+      expect(body.text).not.toContain("Not yet");
+    }
+  });
+
+  it("shows what the person typed after a question card that no tap answered", async () => {
+    const { store, rando, say } = world();
+    store.appendMessage(rando.threadId, { role: "bot", kind: "options", card: { title: "Ask", subtitle: "The invoice printing fix passed its checks. Push it?", options: ["Push it", "Not yet"], askUser: true } });
+    say(rando.threadId, "user", "push it");
+    say(rando.threadId, "bot", "Pushed.");
+    expect(await searchOwnerChats(store, [rando.threadId], "invoice printing", "Edward")).toContain("Push it?\n  Edward said next: push it\n  You replied: Pushed.");
+  });
+
+  const question = (subtitle: string, more: Partial<NonNullable<Message["card"]>> = {}): Omit<Message, "id" | "at"> =>
+    ({ role: "bot", kind: "options", card: { title: "Ask", subtitle, options: ["Dark blue", "Teal"], askUser: true, ...more } });
+
+  it("shows a card's recorded answer, never what was said later", async () => {
+    const { store, rando, say } = world();
+    store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?", { answered: "Dark blue" }));
+    store.appendMessage(rando.threadId, question("Use teal for the yearly chart?", { dismissed: true }));
+    say(rando.threadId, "user", "Can you fix the login timeout?");
+    say(rando.threadId, "bot", "Fixed the login timeout.");
+    const recorded = await searchOwnerChats(store, [rando.threadId], "quarterly chart", "Edward");
+    expect(recorded).toContain("quarterly chart?\n  Answered: Dark blue");
+    expect(recorded).not.toContain("login timeout");
+    const dismissed = await searchOwnerChats(store, [rando.threadId], "yearly chart", "Edward");
+    expect(dismissed).toContain("yearly chart?");
+    expect(dismissed).not.toContain("login timeout");
+  });
+
+  it("shows the message that answered a card the bot closed", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?"));
+    say(rando.threadId, "user", "one moment");
+    const by = say(rando.threadId, "user", "dark blue is fine");
+    say(rando.threadId, "bot", "Dark blue it is.");
+    store.patchMessage(rando.threadId, card.id, { card: { ...card.card!, answered: "Answered in chat", answeredBy: by.id } });
+    expect(await searchOwnerChats(store, [rando.threadId], "quarterly chart", "Edward")).toContain("Edward answered: dark blue is fine\n  You replied: Dark blue it is.");
+  });
+
+  it("never takes a teammate bot's line for the person's answer to a card", async () => {
+    const { store, rando, other, say } = world();
+    const channel = store.createGroup("Review channel", [rando.id, other.id]);
+    store.appendMessage(rando.threadId, question("Restart the billing worker now?", { options: ["Restart", "Wait"] }));
+    store.appendMessage(rando.threadId, {
+      role: "user", kind: "text", text: "Hey, what is the deploy status?", from: { botId: other.id, name: "Scout", color: "" },
+      comm: { groupId: channel.id, withBotId: other.id, withName: "Scout", withColor: "" },
+    });
+    say(rando.threadId, "user", "Yes, restart the worker");
+    say(rando.threadId, "bot", "Restarted.");
+    const text = await searchOwnerChats(store, [rando.threadId], "billing worker", "Edward");
+    expect(text).not.toContain("Scout");
+    expect(text).toContain("Edward said next: Yes, restart the worker\n  You replied: Restarted.");
+  });
+
+  it("shows the part of a long card answer that holds the searched word", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, question("Which database setup should the new service use?"));
+    say(rando.threadId, "user", `Let's keep the main cluster in one region with daily encrypted snapshots, ${"and keep the old one running for now, ".repeat(8)}and use pgvector for search.`, { answersCard: card.id });
+    expect(await searchOwnerChats(store, [rando.threadId], "pgvector", "Edward")).toContain("pgvector");
   });
 
   it("searches only before the ask that searches, so the question can't hide its answer", async () => {

@@ -31,8 +31,6 @@ export interface ApprovalBus {
 
 interface Pending {
   resolve: (result: "allow" | "deny") => void;
-  /** Frees the requestId if the user never answers. */
-  timer: ReturnType<typeof setTimeout>;
   fromBotId: string;
   toBotId: string;
   message: string;
@@ -40,6 +38,7 @@ interface Pending {
    * never settled keeps matching the client's "unanswered" filter, and the
    * composer stays disabled behind it — the thread is unusable from then on. */
   threadId: string;
+  root?: string;
   messageId: string;
   bus: ApprovalBus;
 }
@@ -60,8 +59,6 @@ function settleCard(pending: Pending, behavior: string, source: "user" | "system
 /** requestId → pending ask. Lives only in memory — restarting the
  * server cancels every in-flight approval, like provider permissions do. */
 const pendingComms = new Map<string, Pending>();
-
-const APPROVAL_TIMEOUT_MS = 15 * 60_000;
 
 /** The narrow grant "always allow" remembers for a peer comm. Mirrored
  * back into `bot.alwaysAllow` when the user picks "Always allow" on the
@@ -107,32 +104,23 @@ export function requestPeerApproval(
   message: string,
   action: PeerAction,
   sourceThreadId = from.threadId,
+  root?: string,
 ): Promise<"allow" | "deny"> {
   if (allowKeyAllowed(from, peerAllowKey(action, target.id))) {
     return Promise.resolve("allow");
   }
   return new Promise((resolve) => {
     const requestId = newId();
-    // the card has to exist before the entry, so a timeout or an answer can
+    // the card has to exist before the entry, so an answer or cancel can
     // always find it to settle
     const card = pushApprovalCard(bus, from, target, message, action, requestId, sourceThreadId);
-    const timer = setTimeout(() => {
-      // 15 minutes without an answer → deny. Keeps an unattended bot from
-      // stalling its own turn forever (matches the Claude broker timeout).
-      const pending = pendingComms.get(requestId);
-      if (!pending) return;
-      pendingComms.delete(requestId);
-      settleCard(pending, "deny", "system");
-      resolve("deny");
-    }, APPROVAL_TIMEOUT_MS);
-    timer.unref?.(); // a waiting card must never hold the process open
     pendingComms.set(requestId, {
       resolve,
-      timer,
       fromBotId: from.id,
       toBotId: target.id,
       message,
       threadId: sourceThreadId,
+      root,
       messageId: card.id,
       bus,
     });
@@ -151,7 +139,6 @@ export function resolvePeerComms(
   const pending = pendingComms.get(requestId);
   if (!pending) return false;
   pendingComms.delete(requestId);
-  clearTimeout(pending.timer);
   const allow = behavior === "allow";
   settleCard(pending, allow ? "allow" : "deny", "user");
   pending.resolve(allow ? "allow" : "deny");
@@ -159,12 +146,11 @@ export function resolvePeerComms(
 }
 
 /** Drop every approval waiting on a bot that no longer exists (or is being
- * deleted), denying it so the caller's turn doesn't wait out the timeout. */
+ * deleted), denying it so the caller's turn doesn't hang. */
 export function cancelPeerApprovalsFor(botId: string): void {
   for (const [requestId, pending] of [...pendingComms]) {
     if (pending.fromBotId !== botId && pending.toBotId !== botId) continue;
     pendingComms.delete(requestId);
-    clearTimeout(pending.timer);
     settleCard(pending, "deny", "system");
     pending.resolve("deny");
   }
@@ -172,12 +158,11 @@ export function cancelPeerApprovalsFor(botId: string): void {
 
 /** Deny every peer-communication approval owned by a thread whose turn was
  * interrupted. Patching the card alone is not enough: the in-memory promise
- * must resolve too, or the delegation queue waits until its 15-minute timer. */
-export function cancelPeerApprovalsForThread(threadId: string, fromBotId?: string): void {
+ * must resolve too, or the delegation queue waits forever. */
+export function cancelPeerApprovalsForThread(threadId: string, fromBotId?: string, root?: string): void {
   for (const [requestId, pending] of pendingComms) {
-    if (pending.threadId !== threadId || (fromBotId && pending.fromBotId !== fromBotId)) continue;
+    if (pending.threadId !== threadId || (root && pending.root !== root) || (fromBotId && pending.fromBotId !== fromBotId)) continue;
     pendingComms.delete(requestId);
-    clearTimeout(pending.timer);
     settleCard(pending, "deny", "system");
     pending.resolve("deny");
   }

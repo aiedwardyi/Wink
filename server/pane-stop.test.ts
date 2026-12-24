@@ -91,7 +91,7 @@ function openChat(id: string, threadId: string) {
     instanceForBot: () => ({ adapter: { async interruptTurn() {} } }), clientMessage: identity,
     noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: noop, ensureChatLatency: noop, markChatLatency: noop,
     markThreadInterrupted: noop, flushInterruptedTask: noop, closeOpenApprovals: noop, releaseInterruptedBot: noop,
-    taskResumes: { forgetBot: noop }, cancelPeerUserReplies: noop, broadcast: noop, routines: { activeRunForBot: noop }, drainQueuedSends: noop,
+    taskResumes: { forgetThread: noop }, cancelPeerUserReplies: noop, broadcast: noop, routines: { activeRunForBot: noop }, drainQueuedSends: noop,
   } as never);
   async function post(body: object, op: "send" | "interrupt" | "activeBranch" = "send") {
     let status = 0;

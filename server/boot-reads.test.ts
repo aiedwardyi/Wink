@@ -286,7 +286,7 @@ describe("boot reads of messages.db", () => {
   });
 
   it("answers the first chat list without walking worker history in chats with no report or request", () => {
-    const walks = statements().filter((row) => row.t >= servingAt && row.t <= servedAt && /\bworker_steps\b/.test(row.sql));
+    const walks = statements().filter((row) => row.t >= servingAt && row.t <= servedAt && /\bworker_step(?:s|_rows)\b/.test(row.sql));
     expect(walks.map((row) => `${row.sql.replace(/\s+/g, " ").trim()} (${[row.at, ...(row.via ?? [])].join(" < ")})`)).toEqual([]);
   });
 

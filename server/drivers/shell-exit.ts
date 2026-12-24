@@ -12,7 +12,7 @@ const CHECK_MAX = 60;
 const FIRST_WORDS = 4;
 const EXIT = /^Exit code (\d+)/;
 // The CLI moves a long or interrupted command to the background and says so in its result; nobody saw that run end.
-const BACKGROUND = /\b(?:running in|moved to) (?:the )?background\b/i;
+const BACKGROUND = /\b(?:(?:running in|moved to) (?:the )?background|manually backgrounded)\b/i;
 const SHELLS = /^(?:pwsh|powershell|cmd|bash|sh|zsh)$/i;
 const SCRIPT_FLAG = /^(?:-command|-c|-lc|[/]c|[/]s[/]c)$/i;
 // A word kept for the row: no quotes, variables, redirects or globs, so no message text, file contents or substitutions.

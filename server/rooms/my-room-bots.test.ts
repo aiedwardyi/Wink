@@ -18,7 +18,7 @@ import { createMemoryPass } from "../memory-pass.ts";
 import type { RoomLimitNext } from "../room-limit.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { memoryFileRaw, writeMemoryFile } from "../workspace.ts";
-import { addJoinedEntries, botLineKey, closeJoinedDb, dropMyBotJob, endJoined, holdMyBotAsk, joinedRoom, keepBotAnswer, keepSentLine, myBotAsks, myBotJobs, myBotLessons, myRoomBotThreads, myYeses, personLineKey, resetJoined, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedBotShared, setJoinedLinks, setJoinedState, setJoinedWorks, takeMyBotAsk, type JoinedEntry, type JoinedState } from "./joined.ts";
+import { addJoinedEntries, botLineKey, closeJoinedDb, dropMyBotJob, endJoined, holdMyBotAsk, joinedRoom, keepBotAnswer, keepSentLine, myBotAsks, myBotJobs, myBotLessons, myRoomBotThreads, myYeses, personLineKey, resetJoined, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedBotShared, setJoinedLinks, setJoinedState, setJoinedWorks, setMyRoomBotTurn, takeMyBotAsk, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { LINKED_FILES_LINE } from "./multiplayer.ts";
 import { GuestClient } from "./guest-client.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
@@ -251,6 +251,16 @@ describe("this PC's bot in a joined room", () => {
     new MyRoomBotTurns(deps).restarted();
     await settle();
     expect(deps.client.botSend.mock.calls.map(([, , text]) => text)).toEqual(["It is 20."]);
+  });
+
+  it("sends only tags from the answer when a visible note promises follow-up", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    turns.sent(ROOM, line(peter, "@Pete-Coder check"));
+    await settle();
+    thread.push({ id: "p", at: 1, role: "bot", kind: "text", text: "I'll ask @Pine about plan.txt", replySource: "commentary" });
+    thread.push({ id: "a", at: 2, role: "bot", kind: "text", text: "@Lake go", replySource: "final_answer" });
+    await turns.settled("task-1", true);
+    expect(deps.client.botSend.mock.calls[0]?.[9]).toEqual({ handoff: "@Lake go" });
   });
 
   it("names the seat whose line started the running turn", async () => {
@@ -974,7 +984,7 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(typed().slice(2)).toEqual(["@Pete-Coder check the title"]);
   });
 
-  it("wakes nobody after 24 bot turns that are quick or on one request until a person writes, and never tires of slow ones on their own", async () => {
+  it("wakes after 60 bot turns with no person writing: slow ones on their own, quick ones and ones on one request", async () => {
     const from = Date.now();
     const run = (turns: number, apart: number, request?: string) => {
       for (let n = turns; n > 0; n--) line(n % 2 ? edbot : mini, "go on", { at: from - n * apart, replyToId: request ?? `ask-${apart}-${n}` });
@@ -985,19 +995,13 @@ describe("a room bot's @ to this PC's bot", () => {
       await settle();
       return deps.startTurn.mock.calls.length - before;
     };
-    run(40, 24 * 60 * 60_000);
+    run(60, 24 * 60 * 60_000);
     expect(await wakes()).toBe(1);
-    run(40, 10 * 60_000);
+    run(60, 10 * 60_000);
     expect(await wakes()).toBe(1);
-    line(peter, "go", { at: from });
-    run(23, 1_000);
-    expect(await wakes()).toBe(0);
-    line(peter, "go on", { at: from });
+    run(60, 1_000);
     expect(await wakes()).toBe(1);
-    line(peter, "and on", { at: from });
-    run(23, 10 * 60_000, "ask");
-    expect(await wakes()).toBe(0);
-    line(peter, "once more", { at: from });
+    run(60, 10 * 60_000, "ask");
     expect(await wakes()).toBe(1);
   });
 
@@ -1404,6 +1408,8 @@ describe("a room bot's @ to this PC's bot", () => {
 
     it("are on this PC, or named as missing, before its bot starts", async () => {
       const lands = deferred<void>();
+      const started = deferred<void>();
+      deps.startTurn.mockImplementationOnce(async () => started.resolve());
       const linksLanded = wakes(lands.promise);
       const turns = new MyRoomBotTurns(deps);
       const quoted = line(mini, WORDS);
@@ -1412,7 +1418,8 @@ describe("a room bot's @ to this PC's bot", () => {
       expect([linksLanded.mock.calls, deps.startTurn.mock.calls.length, turns.turn(ROOM, PETE.id)?.working]).toEqual([[[ROOM, quoted.id]], 0, true]);
       setJoinedLinks(ROOM, [{ id: quoted.id, links: { [HREF]: COPY } }]);
       lands.resolve();
-      await vi.waitFor(() => expect(deps.startTurn).toHaveBeenCalledOnce());
+      await started.promise;
+      expect(deps.startTurn).toHaveBeenCalledOnce();
       expect(deps.client.file).toHaveBeenCalledWith(ROOM, COPY.id);
       expect(deps.startTurn.mock.calls[0]![2]).toContain(`${FILES_LINE}\nreport.md: C:\\cache\\q3.pdf\ngone.md: (could not download)`);
     });
@@ -1538,7 +1545,7 @@ describe("a room bot's @ to this PC's bot", () => {
     const turns = new MyRoomBotTurns(deps);
     const mina = { kind: "person" as const, id: "p2", name: "Mina" };
     const before = line(mina, "@EdBot prepare the invoice", now());
-    turns.stop(ROOM, seq);
+    turns.stop(ROOM, seq, undefined, mina.id);
     line(mina, "lunch at noon", now());
     turns.heard(ROOM, line(edbot, "@Pete-Coder send it", { ...now(), turnRootId: before.id }));
     await settle();
@@ -1565,7 +1572,7 @@ describe("a room bot's @ to this PC's bot", () => {
     };
     const old = await round(line(edbot, "@Pete-Coder draft it", { ...now(), turnRootId: line(mina, "@EdBot prepare the invoice", now()).id }));
     expect(old).toBeDefined();
-    turns.stop(ROOM, seq);
+    turns.stop(ROOM, seq, undefined, mina.id);
     const note = line(mina, "@EdBot and book a table", now());
     expect(await round(line(edbot, "@Pete-Coder once more", { ...now(), replyToId: old!.id }))).toBeUndefined();
     let last = await round(line(edbot, "@Pete-Coder call them", { ...now(), turnRootId: note.id }));
@@ -1819,7 +1826,7 @@ describe("a room bot's @ to this PC's bot", () => {
     if (words) says(words);
     await turns.settled("task-1", false);
     await turns.settled("task-1", false);
-    expect(lines()).toEqual([[before + askLimitLine(PETE.name, resetsAt), ask.id, words ? undefined : { askEnd: "failed", askWhy: askLimitWhy(resetsAt) }]]);
+    expect(lines()).toEqual([[before + askLimitLine(PETE.name, resetsAt), ask.id, words ? { untagged: true } : { askEnd: "failed", askWhy: askLimitWhy(resetsAt) }]]);
     expect(turns.turn(ROOM, PETE.id)).toEqual({ error: "failed" });
   });
 
@@ -1870,6 +1877,60 @@ describe("a room bot's @ to this PC's bot", () => {
     posted.resolve({ ok: true, value: { seq: 99 } });
     await settled;
     expect(lines().map(([text]) => text)).toEqual(["Done."]);
+  });
+
+  it("leaves this PC's own running and waiting requests alone on host Stop", async () => {
+    const interrupt = vi.fn(async () => {});
+    const onStopThread = vi.fn();
+    const turns = new MyRoomBotTurns({ ...deps, interrupt, onStopThread });
+    turns.sent(ROOM, line(peter, "@Pete-Coder first"));
+    await settle();
+    const next = line(peter, "@Pete-Coder second");
+    turns.sent(ROOM, next);
+    turns.stop(ROOM, seq);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(onStopThread).not.toHaveBeenCalled();
+    expect(myBotJobs().some(job => job.entry.id === next.id)).toBe(true);
+    await turns.stopMine(ROOM);
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("local-pete", "task-1");
+    expect(myBotJobs()).toEqual([]);
+  });
+
+  it("honours the host's Stop for running and waiting human requests", async () => {
+    deps.interrupt = vi.fn(async () => {});
+    const turns = new MyRoomBotTurns(deps);
+    const host = { kind: "host" as const, id: "host", name: "Ada" };
+    turns.heard(ROOM, line(host, "@Pete-Coder first", now()));
+    await settle();
+    turns.heard(ROOM, line(host, "@Pete-Coder second", now()));
+    turns.stop(ROOM, seq);
+    expect(myBotJobs()).toEqual([]);
+    expect(deps.interrupt).toHaveBeenCalledExactlyOnceWith("local-pete", "task-1");
+    thread.push({ id: "late", at: 1, role: "bot", kind: "text", text: "@Mini go" });
+    await turns.settled("task-1", true);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledOnce();
+    expect(deps.client.botSend.mock.calls.map(call => call[2])).not.toContain("@Mini go");
+  });
+
+  it("retires an idle room bot's helpers without interrupting another task", async () => {
+    const onStopThread = vi.fn();
+    const turns = new MyRoomBotTurns({ ...deps, onStopThread, interrupt: vi.fn() });
+    setMyRoomBotTurn(ROOM, PETE.id, "task-1", 0);
+    line({ kind: "host", id: "host", name: "Ada" }, "@Pete-Coder start a helper");
+    turns.stop(ROOM, seq);
+    expect(onStopThread).toHaveBeenCalledExactlyOnceWith("task-1");
+  });
+
+  it("keeps a newer request running when an earlier Stop falls back to this PC", async () => {
+    deps.interrupt = vi.fn(async () => {});
+    const turns = new MyRoomBotTurns(deps);
+    const earlier = line(peter, "first");
+    turns.sent(ROOM, line(peter, "@Pete-Coder second"));
+    await settle();
+    await turns.stopMine(ROOM, earlier.seq);
+    expect(turns.turn(ROOM, PETE.id)).toMatchObject({ working: true });
+    expect(deps.interrupt).not.toHaveBeenCalled();
   });
 
   it("stops only this room's own turn on the owner's Stop, without a failure row", async () => {

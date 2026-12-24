@@ -118,11 +118,11 @@ export function useFindCurrentId(): string | null {
 }
 
 /** The landed copy inside the row, else a link whose href holds the phrase. */
-function currentRange(wrapper: Element, query: string, ranges: readonly Range[], occurrence = 0): Range | null {
-  const inRow = ranges.filter((range) => wrapper.contains(range.startContainer));
+function currentRange(wrappers: readonly Element[], query: string, ranges: readonly Range[], occurrence = 0): Range | null {
+  const inRow = ranges.filter((range) => wrappers.some((wrapper) => wrapper.contains(range.startContainer)));
   if (inRow.length) return inRow[Math.min(occurrence, inRow.length - 1)];
   const phrase = query.trim().toLowerCase();
-  const link = [...wrapper.querySelectorAll("a[href]")].find((anchor) =>
+  const link = wrappers.flatMap((wrapper) => [...wrapper.querySelectorAll("a[href]")]).find((anchor) =>
     (anchor.getAttribute("href") ?? "").toLowerCase().includes(phrase),
   );
   if (!link) return null;
@@ -136,7 +136,7 @@ function clearChatFindHighlight(): void {
   highlightHost().CSS?.highlights?.delete(CURRENT_HIGHLIGHT);
 }
 
-/** The landed row, or the step an approval notice was folded onto. */
+/** The landed row and the card under it, or the step an approval notice was folded onto. */
 export function findRowSelector(messageId: string): string {
   const id = CSS.escape(messageId);
   return `[data-mid="${id}"], [data-find-for~="${id}"]`;
@@ -166,10 +166,8 @@ export function paintChatFindHighlight(root: ParentNode, query: string): Range |
     }
     node = walker.nextNode();
   }
-  const wrapper = current && sameQuery(current.query, query)
-    ? root.querySelector(findRowSelector(current.messageId))
-    : null;
-  const strong = wrapper ? currentRange(wrapper, query, ranges, current?.occurrence) : null;
+  const wrappers = current && sameQuery(current.query, query) ? [...root.querySelectorAll(findRowSelector(current.messageId))] : [];
+  const strong = currentRange(wrappers, query, ranges, current?.occurrence);
   const soft = ranges.filter((range) => range !== strong);
   if (soft.length) registry.set(FIND_HIGHLIGHT, new HighlightCtor(...soft));
   if (strong) registry.set(CURRENT_HIGHLIGHT, new HighlightCtor(strong));
@@ -180,7 +178,7 @@ export function paintChatFindHighlight(root: ParentNode, query: string): Range |
 export function revealFindMatch(root: ParentNode, messageId: string): Range | null {
   if (current?.messageId !== messageId) return null;
   const range = paintChatFindHighlight(root, current.query);
-  const wrapper = range && root.querySelector(findRowSelector(messageId));
+  const wrapper = range && [...root.querySelectorAll(findRowSelector(messageId))].find((row) => row.contains(range.startContainer));
   if (!range || !wrapper) return range;
   for (let element = range.startContainer.parentElement; element && element !== wrapper; element = element.parentElement) {
     const style = getComputedStyle(element);

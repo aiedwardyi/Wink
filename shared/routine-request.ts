@@ -23,7 +23,7 @@ export interface RoutineRequestDefinition {
   instructions: string;
   schedule: RoutineRequestSchedule;
   runOn: RoutineRequestRunOn;
-  durationMinutes: number;
+  durationMinutes?: number;
 }
 
 export type RoutineRequestChanges = Partial<RoutineRequestDefinition>;

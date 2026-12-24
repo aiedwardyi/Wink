@@ -16,9 +16,9 @@ import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { roomStepClock } from "@/lib/turn-origin";
-import { joinedActivity } from "@/lib/activity-pages";
+import { joinedActivity, withOwnAsks } from "@/lib/activity-pages";
 import { helperJobs, roomAway, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
-import { answerOwnerAsk, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, workingLine, type JoinedEntry, type RoomLine } from "@/lib/team-rooms";
+import { answerOwnerAsk, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, settleQuestion, workingLine, type JoinedEntry, type RoomLine, type RoomQuestion } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore, type Message } from "@/state/store";
 import type { OwnerAsk } from "@/state/store-types";
 
@@ -32,13 +32,14 @@ import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { buildPeopleRoster, type MentionPeer, type PeopleRosterIdentity, type ShownRun } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
-import { useOwnerAsks } from "./OwnerAsk";
+import { useOwnerAsks, useRoomQuestions } from "./OwnerAsk";
 import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence, roomTurnDriver } from "./TurnPresence";
 
 const NO_RUNS: ShownRun[] = [];
 const NO_ASKS: OwnerAsk[] = [];
+const NO_QUESTIONS: RoomQuestion[] = [];
 
 export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hidden?: boolean }) {
   const preview = useChatPreview();
@@ -148,7 +149,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     const local = state.bots.find((candidate) => candidate.id === bot.botId);
     return { ...bot, local, driverKind: roomTurnDriver(local, state.instances) ?? listed?.model?.kind, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
-  const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
+  const starter = entries?.findLast(entry => entry.author.kind !== "bot");
+  const mine = meHost || room?.working?.some(work => work.asker === `person:${me}`) || (starter && roomAuthorIsMine(starter.author, room?.me));
+  const stoppable = myTurns.some((bot) => bot.working || bot.waiting) || (mine && (room?.working?.length || room?.waiting?.length || room?.botChain));
   const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
     const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
@@ -177,18 +180,26 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const away = useMemo(() => roomAway({ ...readMembers(), answers, heard: entries?.at(-1)?.at }, () => joinedActivity(base, entries ?? []).lines), [readMembers, answers, base, entries]);
   const helpers = useHelperReceipts(room?.helpers, room ? `${room.roomId}:${room.me.id}` : undefined);
   const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: bots ?? [], people: people ?? [], host: host ?? "", me: { id: meId ?? "", host: meHost }, here: new Set((myBots ?? []).map((bot) => bot.id)), online, live }) : undefined, [helpers, bots, people, host, meId, meHost, myBots, online, live]);
-  const readJobs = useCallback((): GroupJobsInput => ({
-    ...readMembers(),
-    ...joinedActivity(base, entries ?? [], room?.hasMore),
-    name, plans: room?.plans,
-    answers: room?.state?.answers,
-    needs: new Set([...(room?.waiting ?? []), ...(myBots ?? []).filter(bot => bot.waiting).map(bot => bot.id)]),
-    answerable: new Set(meHost ? room?.waiting : []),
-    offline,
-    helpers,
-    heard: entries?.at(-1)?.at,
-  }), [readMembers, name, meHost, room?.plans, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers, offline, helpers]);
-  const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
+  const questions = room?.questions ?? NO_QUESTIONS;
+  const readJobs = useCallback((): GroupJobsInput => {
+    const members = readMembers();
+    const page = joinedActivity(base, entries ?? [], room?.hasMore);
+    return {
+      ...members,
+      ...page,
+      working: withOwnAsks(members.working, page.lines, questions.map(({ botId, askId }) => [botId, askId])),
+      questions: questions.map(({ id, botId, at, text }) => ({ id, botId, at, card: { title: "", subtitle: text, askUser: true } })),
+      name, plans: room?.plans,
+      answers: room?.state?.answers,
+      needs: new Set([...(room?.waiting ?? []), ...(myBots ?? []).filter(bot => bot.waiting).map(bot => bot.id), ...questions.map(({ botId }) => botId)]),
+      answerable: new Set([...(meHost ? room?.waiting ?? [] : []), ...questions.map(({ botId }) => botId)]),
+      offline,
+      helpers,
+      heard: entries?.at(-1)?.at,
+    };
+  }, [readMembers, questions, name, meHost, room?.plans, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers, offline, helpers]);
+  const questionRef = useRef<((id: string) => void) | null>(null);
+  const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => (questions.some((question) => question.id === id) ? questionRef : jumpRef).current?.(id) }), [readJobs, questions]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
@@ -204,6 +215,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     },
     answer: (askId, answer) => answerOwnerAsk(base, askId, answer),
   });
+  const asked = useRoomQuestions({ questions, bots: bots ?? [], entries: entries ?? [], answer: (id, reply) => settleQuestion(base, id, reply), onJump: (entryId) => jumpRef.current?.(entryId) });
+  const pins = asked.length ? [...asked, ...ownerAsks.pins.filter((pin) => !pin.onSend)] : ownerAsks.pins;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
     activeIds: readMembers().working.map(bot => bot.id), waitingIds: room?.waiting, photos: { base: photoBase, host: hostPhoto, mine: myPhoto },
     name, face, leadId, members: bots, people, host, hostSeats, meId, meName, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
@@ -262,6 +275,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         atEndRef={atEnd}
         working={working && !hidden}
         lines={lines}
+        councils={room?.councils}
         loading={room === undefined}
         hasMore={Boolean(room?.hasMore && first !== exhausted)}
         loadOlder={loadOlder}
@@ -316,14 +330,15 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               onRestoreReply={restoreReply}
               offline={phase !== "live"}
               status={myTurns.flatMap((bot) => bot.waiting ? [{ id: bot.id, text: t("teamRoom.botBusy", { name: bot.name }) }] : bot.error ? [{ id: bot.id, text: t("teamRoom.botFailed", { name: bot.name }), failed: true }] : [])}
-              onStop={stoppable ? () => void request(`${base}/stop`, { method: "POST" }).catch(() => {}) : undefined}
+              onStop={stoppable ? () => void request(`${base}/stop`, { method: "POST", body: JSON.stringify({ seq: entries?.at(-1)?.seq ?? 0 }) }).catch(() => {}) : undefined}
               onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }}
               chain={chain}
               readOnly={readOnly}
               call={call}
               mentionRef={mentionRef}
+              questionRef={questionRef}
               away={away}
-              ownerAsks={ownerAsks.pins}
+              ownerAsks={pins}
               heldSlot={heldSlot}
             />
           </>

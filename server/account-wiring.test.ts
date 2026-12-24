@@ -172,7 +172,7 @@ it("tracks room and continuation turns on their captured accounts", async () => 
   const oneToOne = section("      accountNote.commit();\n      if (memoryNotes.length)", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
   const room = section("          accountNote.commit();", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
-  const settle = section("  if (event.turnId) {\n    if (settleMail(", "\n  drainQueuedSends();");
+  const settle = section("  if (event.turnId) {\n    settleMail(", "\n  drainQueuedSends();");
   expect(settle).toContain("usageBoard.turnSettled(event.turnId, event.ok);");
 
   const s = await wired();

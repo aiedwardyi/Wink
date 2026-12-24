@@ -138,6 +138,33 @@ describe("composer reply focus", () => {
     expect(document.activeElement).not.toBe(textarea);
   });
 
+  it("focuses from the free space beside a picture in the box, not from the picture, the clip or the file", async () => {
+    vi.stubGlobal("localStorage", window.localStorage);
+    localStorage.setItem("omb-draft-attachments", JSON.stringify({ "bot:pictures:pictures-thread": [
+      { kind: "image", id: "one", name: "one.png", path: "/tmp/one.png", size: 3, mime: "image/png" }, { kind: "file", id: "two", name: "two.pdf", path: "/tmp/two.pdf", size: 3 },
+    ] }));
+    const bot: Bot = {
+      id: "pictures", threadId: "pictures-thread", name: "Pictures", title: "", description: "",
+      notifications: false, color: "blue", unread: false, messages: [], modelSelection: { instanceId: "claude", model: "claude" },
+    };
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(Composer, { bot, focusBlocked: true })));
+    const textarea = host.querySelector("textarea")!;
+    const row = host.querySelector("[data-orbit-composer-frame] [data-attachment-tray]")!;
+    const focusedFrom = async (part: Element) => {
+      textarea.blur();
+      await act(async () => {
+        part.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+        part.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      return document.activeElement === textarea;
+    };
+    expect({ picture: await focusedFrom(row.querySelector('[title="one.png"]')!), file: await focusedFrom(row.querySelector('[title="/tmp/two.pdf"] svg')!), space: await focusedFrom(row) })
+      .toEqual({ picture: false, file: false, space: true });
+    localStorage.removeItem("omb-draft-attachments");
+  });
+
   it("does not force focus while locked", async () => {
     const textarea = await mount(null, false, true);
     const focus = vi.spyOn(textarea, "focus");

@@ -371,13 +371,15 @@ describe("group activity over the frames the server sent", () => {
     const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
     const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
-    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end && !member\?\.snapshot && !roomHeld\))/.test(node.getText(parsed)));
+    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const asked =|const voted =|const end = groupTurn|if \(end && !member\?\.snapshot && !roomHeld\))/.test(node.getText(parsed)));
     const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: groupLines.busy(roomThreadId),"))!;
     const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
-    const rows: Message[] = [];
+    const rows: Message[] = [hostSays("m1", T0, "@Pixel plan the launch")];
     const group = { id: "g1", busyBotId: "pixel" as string | null };
     let published: Message | undefined;
     const store = {
+      row: (_threadId: string, id: string) => rows.findLast((row) => row.id === id),
+      messagesFor: () => rows,
       rowMark: () => ({ count: rows.length }),
       rowsSince: (_threadId: string, mark: { count: number }) => rows.slice(mark.count),
       patchRow: (_threadId: string, id: string, patch: Partial<Message>) => Object.assign(rows.find((row) => row.id === id)!, patch),
@@ -412,7 +414,7 @@ describe("group activity over the frames the server sent", () => {
       turnEnds();
     }
     expect(group).not.toHaveProperty("unread", true);
-    return { rows, published: published! };
+    return { rows: rows.slice(1), published: published! };
   };
 
   for (const order of ["completed first", "completed after Stop"] as const) {

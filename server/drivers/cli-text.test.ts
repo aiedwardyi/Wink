@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ProviderInstance } from "../contracts.ts";
+import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { isFallbackSummary, prepareModelContext } from "../context-compaction.ts";
 import * as procs from "../procs.ts";
 import type { Message } from "../store.ts";
@@ -28,7 +28,7 @@ type Child = ReturnType<typeof procs.spawnCli>;
 type Spawn = { cli: string; args: string[]; cwd: string; prompt: string; child: Child };
 
 let home: string;
-let mode: "summary" | "recorded" | "hang" | "fail";
+let mode: "summary" | "recorded" | "hang" | "fail" | "refuse" | "tool";
 const spawns: Spawn[] = [];
 
 const engines = {
@@ -73,11 +73,12 @@ describe.each(["grok", "muse"] as const)("%s summaries", (name) => {
       if (name === "grok") mkdirSync(grokSession(cwd), { recursive: true });
       queueMicrotask(() => {
         if (mode === "hang") return;
-        if (mode === "fail") {
+        if (mode === "refuse") child.stderr!.push("error: unexpected argument '--tools' found\n");
+        if (mode === "fail" || mode === "refuse") {
           Object.assign(child, { exitCode: 1 });
           return child.emit("close", 1);
         }
-        stdout.end(mode === "recorded" ? engine.reply("SUMMARY", cwd) : engine.reply(SUMMARY, cwd));
+        stdout.end(mode === "tool" ? JSON.stringify({ text: "", stopReason: "max_turns" }) : mode === "recorded" ? engine.reply("SUMMARY", cwd) : engine.reply(SUMMARY, cwd));
         Object.assign(child, { exitCode: 0 });
         stdout.on("end", () => child.emit("close", 0));
       });
@@ -145,6 +146,14 @@ describe.each(["grok", "muse"] as const)("%s summaries", (name) => {
       expect(existsSync(spawn.cwd)).toBe(false);
       expect(existsSync(grokSession(spawn.cwd))).toBe(false);
     }
+  });
+
+  if (name === "grok") it("answers a group's question without tools, or leaves it to the normal turn", async () => {
+    const ask = () => instance.generateText!("Train or bus?", { quick: {} });
+    await expect(ask()).resolves.toBe(SUMMARY);
+    const { args } = spawns[0]!;
+    expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 4)).toEqual(["--tools", "todo_write", "--disallowed-tools", "todo_write,search_tool,use_tool"]);
+    for (mode of ["refuse", "tool"] as const) await expect(ask()).rejects.toBeInstanceOf(NeedsTurn);
   });
 
   it("honors an abort signal and disposal", async () => {

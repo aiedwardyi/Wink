@@ -360,7 +360,7 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
       spokenIds.current.add(question.id);
       const name = member?.name ?? question.from?.name ?? "A group member";
       const detail = question.card.subtitle.trim();
-      const choices = question.card.options.length
+      const choices = question.card.options?.length
         ? " The options are " + question.card.options.join(", ") + "."
         : "";
       enqueueSpeech(

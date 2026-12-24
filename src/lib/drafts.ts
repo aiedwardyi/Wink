@@ -9,6 +9,7 @@ const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
+const PRIVATE_KEY = "omb-draft-private";
 export const FAILED_SENDS_KEY = "omb-failed-sends";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 // A task can be unmounted and mounted again while its POST is still in
@@ -37,6 +38,8 @@ export interface FailedComposerSend {
   after?: boolean;
   /** Group members picked from the @ menu for this line. */
   mentionIds?: string[];
+  /** The group question this line was typed for. */
+  questionId?: string;
   /** Its chips, when some of their files never reached the PC: Retry uploads those first. */
   attachments?: Attachment[];
   /** The files the box took for it. */
@@ -75,8 +78,8 @@ const failedSends = new Map<string, FailedComposerSend[]>();
 const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
 const restoredSendIds = new Map<string, string>();
 let failedSendSequence = 0;
-// Which member each @ pick meant, per draft, by where its tag sits in the text, so two members with one name stay apart.
-type MentionPick = { id: string; at: number | null };
+// Which member each @ pick meant, per draft, by where its tag sits in the text, so two members with one name stay apart. `guess`: the place was looked up by name.
+type MentionPick = { id: string; at: number | null; guess?: true };
 const mentionPickIds = new Map<string, { text?: string; picks: MentionPick[] }>();
 
 export function noteMentionPick(id: string, memberId: string, at: number, text: string): void {
@@ -87,6 +90,12 @@ export function noteMentionPick(id: string, memberId: string, at: number, text: 
 export function mentionPicks(id: string): string[] | undefined {
   const picks = mentionPickIds.get(id)?.picks;
   return picks?.length ? [...new Set(picks.map((pick) => pick.id))] : undefined;
+}
+
+/** The picks that can be for the tag a line opens with. A restored text keeps no places, so its picks are not sure. */
+export function openingPicks(id: string): Array<{ id: string; sure: boolean }> {
+  const { text = "", picks = [] } = mentionPickIds.get(id) ?? {};
+  return picks.flatMap(({ id: memberId, at, guess }) => (at === null || !text.slice(0, at).replace(/[\s*_]/g, "") ? [{ id: memberId, sure: at !== null && !guess }] : []));
 }
 
 /** Picks put back with a restored `text`; each takes the first free tag of its name there. */
@@ -120,7 +129,7 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
   const placed: MentionPick[] = [];
   for (const pick of entry.picks) {
     const at = pick.at ?? prevTags.find((tag) => tag.name === nameOf(pick.id) && !placed.some((each) => each.at === tag.at) && !entry.picks.some((each) => each.at === tag.at))?.at;
-    if (at !== undefined) placed.push({ id: pick.id, at });
+    if (at !== undefined) placed.push(pick.at === null ? { id: pick.id, at, guess: true } : pick);
   }
   // the edit sits between the unchanged start and the unchanged end
   let start = 0;
@@ -130,7 +139,7 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
   const nextTags = tagsIn(text);
   const kept = placed.flatMap((pick) => {
     const at = pick.at! + 1 + nameOf(pick.id).length <= start ? pick.at! : pick.at! >= prev.length - end ? pick.at! + text.length - prev.length : -1;
-    return nextTags.some((tag) => tag.at === at && tag.name === nameOf(pick.id)) ? [{ id: pick.id, at }] : [];
+    return nextTags.some((tag) => tag.at === at && tag.name === nameOf(pick.id)) ? [{ ...pick, at }] : [];
   });
   if (kept.length) mentionPickIds.set(id, { text, picks: kept });
   else mentionPickIds.delete(id);
@@ -261,6 +270,7 @@ export interface PersistedRoomHold {
   revision: number;
   replyToId?: string;
   mentionIds?: string[];
+  questionId?: string;
   attachments: Attachment[];
   at?: number;
 }
@@ -277,6 +287,7 @@ function isPersistedRoomHold(value: unknown): value is PersistedRoomHold {
     (hold.replyToId === undefined || typeof hold.replyToId === "string") &&
     (hold.at === undefined || typeof hold.at === "number") &&
     isIdList(hold.mentionIds) &&
+    (hold.questionId === undefined || typeof hold.questionId === "string") &&
     Array.isArray(hold.attachments)
   );
 }
@@ -312,6 +323,7 @@ function holdsIn(all: Values, id: string): PersistedRoomHold[] {
       revision: item.revision,
       ...(item.replyToId !== undefined ? { replyToId: item.replyToId } : {}),
       ...(item.mentionIds !== undefined ? { mentionIds: item.mentionIds } : {}),
+      ...(item.questionId !== undefined ? { questionId: item.questionId } : {}),
       attachments: item.attachments.filter(isAttachment),
       ...(item.at !== undefined ? { at: item.at } : {}),
     });
@@ -504,6 +516,23 @@ function setStoredSendId(store: Store, draftId: string, sendId: string | undefin
   saveEntry(store, SEND_IDS_KEY, draftId, sendId);
 }
 
+/** The question the words in a box were begun for. */
+export interface DraftQuestion {
+  id: string;
+  /** Only one of these answers it, unless the person picked it. */
+  options?: string[];
+  picked?: boolean;
+  /** The id of the person's own bot that asked: no one else in the group may read the answer. */
+  own?: string;
+}
+
+/** The own bot's question of a box, also after a visit elsewhere or a restart. */
+export const privateQuestion = (draftId: string) => read(getStore(), PRIVATE_KEY)[draftId] as DraftQuestion | undefined;
+
+export function keepPrivateQuestion(draftId: string, question: DraftQuestion | undefined): void {
+  if (question || privateQuestion(draftId)) saveEntry(getStore(), PRIVATE_KEY, draftId, question);
+}
+
 /** Restores a rejected send into storage and whichever task view is mounted. */
 export function restoreComposerDraft(id: string, draft: DraftRestore): void {
   const store = getStore();
@@ -603,6 +632,7 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     (send.replyToId === undefined || typeof send.replyToId === "string") &&
     (send.after === undefined || typeof send.after === "boolean") &&
     isIdList(send.mentionIds) &&
+    (send.questionId === undefined || typeof send.questionId === "string") &&
     (send.attachments === undefined || (Array.isArray(send.attachments) && send.attachments.every(isAttachment))) &&
     (send.sending === undefined || isUnconfirmedSend(send.sending))
   );
@@ -740,6 +770,7 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       threadId: sent.threadId,
       after: sent.after,
       mentionIds: sent.mentionIds,
+      questionId: sent.questionId,
       ...unsentChips(sent.attachments),
     });
     return "outbox";

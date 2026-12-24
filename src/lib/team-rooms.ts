@@ -2,6 +2,7 @@
 import type { Group, Message, OwnerAsk, RoomJoin, TeamBot } from "@/state/store-types";
 import { formatAskReset, readCantWork, type AskEnd } from "../../shared/ask-end";
 import { BOTS_PAUSED_LINE } from "../../shared/bot-chain";
+import type { LiveCouncil, RoomCouncil } from "../../shared/council";
 import type { RoomModel } from "../../shared/room-model";
 import type { RoomRule } from "../../shared/room-routing";
 import type { ToolStep } from "../../shared/tool-step";
@@ -31,6 +32,8 @@ export interface RoomLine {
   links?: Message["roomLinks"];
   replyToId?: string;
   reactions?: ReactionMark[];
+  /** what several bots answered to this line */
+  card?: RoomCouncil;
   message?: Message;
   color?: string;
   portrait?: string;
@@ -103,6 +106,9 @@ export interface JoinedPerson {
   name: string;
 }
 
+/** `askId` is the line whose turn asked it, `entryId` what the bot wrote with it. */
+export interface RoomQuestion { id: string; botId: string; at: number; text: string; options: string[]; details?: string[]; entryId?: string; askId?: string; /** Asked by a bot of this PC: the answer stays here and the group is not told. */ own?: true }
+
 export interface JoinedView {
   plans?: import("../../shared/group-steps").GroupPlan[];
   roomId: string;
@@ -121,6 +127,8 @@ export interface JoinedView {
   syncedBotIds?: string[];
   /** Teammates' questions to my bots that wait for my yes. */
   ownerAsks?: OwnerAsk[];
+  /** The open questions of my bots here, and of the host's bots when I am the host on another PC. */
+  questions?: RoomQuestion[];
   /** What teammates taught my bots, until I say where it counts. */
   lessons?: OwnerAsk[];
   /** Bot lines in a live handoff, for the strip. */
@@ -131,6 +139,8 @@ export interface JoinedView {
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */
   waiting?: string[];
+  /** The questions host bots answer now. */
+  councils?: LiveCouncil[];
   helpers?: import("../../shared/helper-job").HelperStatus[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
@@ -164,6 +174,7 @@ export interface JoinedEntry {
   /** Beside askEnd, from a newer host: who stopped it, or why it failed. */
   askWhy?: string;
   reactions?: ReactionMark[];
+  card?: RoomCouncil;
 }
 
 type Names = Parameters<typeof roomByName>[1];
@@ -202,7 +213,7 @@ export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly Join
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
     const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate, locale) : entry.text;
-    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], ...(entry.links ? { links: entry.links } : {}), replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
+    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], ...(entry.links ? { links: entry.links } : {}), replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(entry.card ? { card: entry.card } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
   });
 
 /** Reactor names by mark `by`, for chip hovers. */
@@ -225,6 +236,10 @@ export function setJoinedNotice(roomId: string, entryId: string | null): Promise
 export function setHostNotice(groupId: string, entryId: string | null): Promise<unknown> {
   return request(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ notice: entryId }) });
 }
+
+/** Answers that show inside their question's card, by the question's line. A page without the question shows them as plain lines. */
+export const foldedLines = (lines: readonly RoomLine[]): ReadonlyMap<string, string> =>
+  new Map(lines.flatMap(({ id, card }) => (card?.answers ?? []).flatMap((answer) => (answer.vote.full ? [] : [[answer.id, id] as const]))));
 
 export const roomMessage = (line: RoomLine): Message => line.message ?? ({
   id: line.id, at: line.at, role: "user", kind: "text", text: line.text,
@@ -258,7 +273,6 @@ export const roomPhotoBase = (roomId: string) => `/api/room-photos/${roomId}`;
 
 export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
-const MAX_ROOM_FILES = 50;
 
 export function createTeamRoom(name: string): Promise<{ group: Group }> {
   return request("/api/groups", { method: "POST", body: JSON.stringify({ name, hosted: true, peopleOnly: true, memberIds: [] }) });
@@ -333,11 +347,16 @@ export function shareHostBot(roomId: string, botId: string, on: boolean): Promis
   return request(`${hostRoomBase(roomId)}/bots/${botId}/share`, { method: "POST", body: JSON.stringify({ on }) });
 }
 
+export type QuestionReply = { choice: string } | { dismissed: true };
 export type OwnerAnswer = "allow" | "share" | "deny" | "everywhere" | "here";
 
 /** `ok` is false when another screen answered first. */
 export function answerOwnerAsk(base: string, askId: string, answer: OwnerAnswer): Promise<{ ok: boolean }> {
-  return request(`${base}/owner-asks/${askId}`, { method: "POST", body: JSON.stringify({ answer }) });
+  return settleQuestion(base, askId, { answer });
+}
+
+export function settleQuestion(base: string, id: string, body: QuestionReply | { answer: OwnerAnswer }): Promise<{ ok: boolean }> {
+  return request(`${base}/owner-asks/${id}`, { method: "POST", body: JSON.stringify(body) });
 }
 
 export function removeTeamBot(roomId: string, botId: string): Promise<{ ok: true }> {
@@ -387,9 +406,8 @@ export async function rejoinRoom(roomId: string, code?: string): Promise<{ room:
 /** `lost`: no answer came, so the line may be there. `reached`: this PC answers other requests. */
 export type RoomProblem = { key: MessageKey; vars?: Record<string, string>; lost?: true; reached?: boolean };
 
-/** Size and count checks before any byte leaves this PC; the server checks again. */
+/** Size checks before any byte leaves this PC; the server checks again. */
 export function filesProblem(files: readonly Pick<File, "name" | "size" | "type">[]): RoomProblem | null {
-  if (files.length > MAX_ROOM_FILES) return { key: "teamRoom.tooMany" };
   const big = files.find((file) => file.size > (isRoomPicture(file) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
@@ -418,7 +436,7 @@ export function roomFileRefusal(error: unknown): string | null {
 const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
-export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[]; signal?: AbortSignal }): Promise<RoomProblem | null> {
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[]; signal?: AbortSignal }, questionId?: string): Promise<RoomProblem | null> {
   const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
   const signal = uploads?.signal;
@@ -441,13 +459,14 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       fileIds.push(held.id!);
     }
     if (uploads?.ready && !uploads.ready(fileIds)) return { key: "teamRoom.sendFailed" };
-    const res = await fetchResponse(`${base}/send`, { method: "POST", signal, body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
+    const res = await fetchResponse(`${base}/send`, { method: "POST", signal, body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}), ...(questionId === undefined ? {} : { questionId }) }) });
     if (res.ok) {
       // an older host PC cuts a line and still answers 200
       const kept = (await responseBody(res))?.entry?.text;
       return typeof kept === "string" && kept.length < cleanRoomText(text).length ? { key: "teamRoom.cut" } : null;
     }
     if (res.status === 404) for (const file of files) uploaded.delete(file);
+    if (res.status === 409 && questionId !== undefined && (await responseBody(res))?.error === "question already settled") return { key: "serverErrors.questionSettled" };
     return { key: res.status === 429 ? "teamRoom.askLimit" : "teamRoom.sendFailed" };
   } catch {
     if (!signal) return { key: "teamRoom.sendFailed" };

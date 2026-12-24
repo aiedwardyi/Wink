@@ -177,9 +177,8 @@ describe("sending to a room", () => {
     expect(filesProblem([image])).toBeNull();
     expect(filesProblem([{ ...image, size: 101 * 1024 ** 2 }])?.key).toBe("teamRoom.tooBig");
     expect(filesProblem([{ name: "plan.pdf", type: "application/pdf", size: 1024 ** 3 }])).toBeNull();
-    const files = Array.from({ length: 50 }, () => ({ name: "a.txt", type: "text/plain", size: 1 }));
+    const files = Array.from({ length: 55 }, () => ({ name: "a.txt", type: "text/plain", size: 1 }));
     expect(filesProblem(files)).toBeNull();
-    expect(filesProblem([...files, files[0]!])?.key).toBe("teamRoom.tooMany");
   });
 
   it.each(["/api/rooms/r1", "/api/joined/rooms/r9"])("carries the reply id to %s", async (base) => {
@@ -189,9 +188,16 @@ describe("sending to a room", () => {
     expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toEqual({ text: "reply", sendId: "send-0123456789abcdef", replyToId: "original-entry" });
   });
 
-  it("refuses too many or too big before any upload", () => {
-    const many = Array.from({ length: 51 }, (_, index) => ({ name: `${index}.txt`, size: 1, type: "text/plain" }));
-    expect(filesProblem(many)).toEqual({ key: "teamRoom.tooMany" });
+  it("sends the question a typed answer belongs to, and says when it is closed", async () => {
+    const fetch = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ error: "question already settled" }, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await sendToRoom("/api/joined/rooms/r9", "the blue one", [], "send-0123456789abcdef", undefined, undefined, undefined, "card-1")).toEqual({ key: "serverErrors.questionSettled" });
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toEqual({ text: "the blue one", sendId: "send-0123456789abcdef", questionId: "card-1" });
+  });
+
+  it("refuses too big before any upload and allows more than 50 files", () => {
+    const many = Array.from({ length: 55 }, (_, index) => ({ name: `${index}.txt`, size: 1, type: "text/plain" }));
+    expect(filesProblem(many)).toBeNull();
     expect(filesProblem([{ name: "huge.png", size: IMAGE_MAX_BYTES + 1, type: "image/png" }])).toEqual({ key: "teamRoom.tooBig", vars: { name: "huge.png" } });
     expect(filesProblem([{ name: "plan.pdf", size: DOCUMENT_MAX_BYTES, type: "application/pdf" }])).toBeNull();
   });

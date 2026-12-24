@@ -99,6 +99,25 @@ test("short helper retries a lost start acknowledgment before delivering exit", 
   assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line).event), ["start", "start", "exit"]);
 });
 
+test("a local helper follows the published mailbox port for its receipts", { skip: process.platform !== "win32" }, t => {
+  const profile = mkdtempSync(join(tmpdir(), "helper-port-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const original = "http://127.0.0.1:9";
+  const current = "http://127.0.0.1:12345";
+  const remote = "http://fixture.invalid";
+  for (const [url, mailboxUrl, expected] of [[original, current, current], [original, remote, original], [remote, current, remote]]) {
+    writeFileSync(join(profile, "terminal-discovery.json"), JSON.stringify({ mailboxUrl }));
+    const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) [Console]::WriteLine($Uri) }\n"
+      + helperScript("d".repeat(36), [process.execPath, "-e", "process.exit(0)"], profile);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+      env: { ...system, PATH: process.env.PATH, ORBIT_URL: url, ORBIT_MSG_AUTH: "fixture" },
+      windowsHide: true, encoding: "utf8", timeout: 10000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), Array(2).fill(expected + "/api/mailbox"));
+  }
+});
+
 test("a short offline helper queues its start and exit together", { skip: process.platform !== "win32" }, t => {
   const profile = mkdtempSync(join(tmpdir(), "helper-offline-"));
   t.after(() => rmSync(profile, { recursive: true, force: true }));

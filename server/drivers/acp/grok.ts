@@ -776,12 +776,14 @@ export const grokSupport: AcpSupport = {
     name: "Grok",
     model: GROK_TEXT_MODEL,
     timeoutMs: GROK_TEXT_TIMEOUT_MS,
-    command: async (promptFile) => ({
+    command: async (promptFile, quick) => ({
       cli: await cli(),
       args: [
         "--prompt-file", promptFile, "--output-format", "json", "--verbatim",
         "-m", GROK_TEXT_MODEL, "--reasoning-effort", "low",
         "--max-turns", "1", "--disable-web-search", "--no-subagents", "--no-plan",
+        // an empty or unknown --tools leaves every tool on, and an allowed list keeps the tool servers' two
+        ...(quick ? ["--tools", "todo_write", "--disallowed-tools", "todo_write,search_tool,use_tool"] : []),
       ],
       env: { ...env(), GROK_MEMORY: "0" },
     }),

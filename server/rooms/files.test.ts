@@ -11,8 +11,8 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 import { attachmentExists, ATTACHMENTS_DIR, readAttachment } from "../attachments.ts";
 import { DATA_DIR } from "../config.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
-import { FILE_PATH, fileRoute } from "./file-routes.ts";
-import { MAX_MESSAGE_FILES, ROOM_DISK_BYTES, roomFileCheck, saveRoomStream, sweepRoomFiles } from "./files.ts";
+import { FILE_PATH, fileIdsOf, fileRoute } from "./file-routes.ts";
+import { ownRoomFiles, ROOM_DISK_BYTES, roomFileCheck, saveRoomStream, sweepRoomFiles } from "./files.ts";
 import { moveRoomFiles, roomFilesRoot } from "./files-folder.ts";
 
 const disk = vi.hoisted(() => ({ shortWrites: false, failSync: null as { path: string; code: string } | null }));
@@ -268,11 +268,19 @@ describe("room file limits", () => {
     expect(await upload(createRoom("Other").id, Buffer.alloc(200, "a"))).toMatchObject({ status: 200 });
   });
 
+  it("allow attaching more than 50 files to a single message", async () => {
+    const room = createRoom("Team").id;
+    const ids: string[] = [];
+    for (let i = 0; i < 55; i++) ids.push((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).json.file.id);
+    expect(fileIdsOf(ids)).toEqual(ids);
+    expect(ownRoomFiles(room, "p1", ids)).toHaveLength(55);
+  });
+
   it("allow several full messages of uploads per person per 10 minutes", async () => {
     const room = createRoom("Team").id;
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     try {
-      for (let i = 0; i < MAX_MESSAGE_FILES * 4; i++) expect((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).status).toBe(200);
+      for (let i = 0; i < 200; i++) expect((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).status).toBe(200);
       expect(await upload(room, Buffer.from("one more"), {}, "p1")).toMatchObject({ status: 429, json: { error: "too many files at once, try again in a few minutes" } });
       expect((await upload(room, Buffer.from("someone else"), {}, "p2")).status).toBe(200);
     } finally {

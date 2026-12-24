@@ -10,6 +10,7 @@ import type { AccountService } from "./accounts.ts";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { coldLoad } from "./cold-thread.ts";
+import { memoryNotesEnabled } from "./config.ts";
 import { createCrossChatPause } from "./cross-chat-pause.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -52,6 +53,7 @@ const code = [
   section("function describeInstances(", "async function defaultSelection("),
   section("function seedFromLastUser(", "function releaseInterruptedBot("),
   section("function takeStartingHold(", "/** A driver still owns"),
+  section("const notesOff =", "function notesChanged("),
   section("function tryClaimTurnStart(", "/** A startTurn 409"),
   section("async function startTurn(botId:", "// The spawn shape"),
   section("async function startClaimedTurn(", "  ensureChatLatency({ sendId: latencySendId, threadId, userMessageId: userMessage.id });"),
@@ -106,7 +108,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
-    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
+    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED, memoryNotesEnabled,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
@@ -116,7 +118,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
-    roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
+    roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
     holdOtherNotes, webhookWork, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,

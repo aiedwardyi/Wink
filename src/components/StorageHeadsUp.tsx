@@ -24,7 +24,8 @@ import { api, useOptionalStoreDispatch, useStore } from "@/state/store";
 
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { UPDATE_CARD, UpdateBanner, useUpdateCard } from "./UpdateBanner";
+import { UpdateBanner, useUpdateCard } from "./UpdateBanner";
+import { UpdateCard } from "./UpdateCard";
 
 const POLL_MS = 1_500;
 const RECHECK_MS = 30 * 60_000;
@@ -275,7 +276,7 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
   return (
     <>
       {showing && state && (
-        <div data-storage-card={state} className={UPDATE_CARD}>
+        <UpdateCard about={state} data-storage-card={state} close={ask ? later : close}>
           <div className="flex items-start gap-2.5">
             <span
               data-update-logo=""
@@ -323,7 +324,7 @@ export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
               </button>
             </div>
           )}
-        </div>
+        </UpdateCard>
       )}
       <Presence open={asking}>
         {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}

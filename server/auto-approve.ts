@@ -624,9 +624,9 @@ export const UNCHECKED_DESKTOP_DENY_NOTE = {
 export const AWAY_DESKTOP_DENY_NOTE =
   "Wink: desktop control needs the user present. Skip this step and continue with the rest.";
 
-/** The deny for an Auto bot's out-of-folder delete or unreadable step in a run a webhook started. */
+/** The deny for an Auto bot's key read, out-of-folder delete or unreadable step in a run a webhook started. */
 export const WEBHOOK_DENY_NOTE =
-  "Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.";
+  "Wink: this run was started from outside Wink, so reading keys, deletes outside the project folder, and steps Wink can't read in full, are off.";
 
 /** The deny for a helper's ask that only a person could approve, once its turn has ended. */
 export const BACKGROUND_DENY_NOTE =
@@ -711,6 +711,9 @@ export function autoVerdict(
     if (context.refused) return { approve: null, source: "unattended-deny", rule: context.refused };
     const { blocked } = checkDeletes(tool, summary, context.workspace);
     if (blocked) return { approve: null, source: "unattended-deny", rule: blocked.target };
+    // `sensitive` is null next to a delete, which may be allowed here.
+    const keys = matchFirst(SENSITIVE, summary);
+    if (keys) return { approve: null, source: "unattended-deny", rule: keys };
   }
   if (context?.unattended && !bot.autoApprove) {
     // Auto mode covers a turn nobody started, but an Ask bot's grants wait

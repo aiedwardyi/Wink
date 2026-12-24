@@ -880,9 +880,9 @@ describe("harness HTTP API", () => {
       })).body.group;
       const outsiderHeaders = await agentsHeaders(api, fakeClaudeDump, outsider.id, outsiderChannel.threadId, outsiderChannel.id);
       const nonChief = await createOperator(outsiderChannel.threadId, "Non-Chief Operator", outsider.id, outsiderHeaders);
-      expect(nonChief).toEqual({
-        status: 403,
-        body: { error: "only a section's Chief of Staff can create operator bots" },
+      expect(nonChief).toMatchObject({
+        status: 201,
+        body: { name: "Non-Chief Operator", section: "General" },
       });
       expect((await api("PATCH", `/api/groups/${channel.id}`, {
         memberIds: [outsider.id], defaultResponder: { kind: "member", botId: outsider.id },
@@ -4009,7 +4009,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("tracks and cancels a queued channel credential continuation before provider dispatch", async () => {
+  it("tracks a channel credential continuation and stops it with the room", async () => {
     const first = (await api("POST", "/api/bots", {})).body.bot;
     const second = (await api("POST", "/api/bots", {})).body.bot;
     const room = (await api("POST", "/api/groups", {
@@ -4028,7 +4028,6 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "start the lead" })).status).toBe(202);
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
-      const firstDump = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { pid: number };
 
       const requested = await fetch(`${BASE}/api/internal/request-credential`, {
         method: "POST",
@@ -4066,10 +4065,15 @@ describe("harness HTTP API", () => {
         };
       }, { timeout: 5_000 }).toEqual({ working: false, secondBusy: false });
 
-      // The continuation sat behind the lead's hanging provider. Interrupting
-      // the room must cancel it before a second provider process is spawned.
+      // The continuation may already work beside the lead. The stop ends the last process started, and no other follows.
+      const last = () => (JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { pid: number }).pid;
+      await expect.poll(() => {
+        const pid = last();
+        try { process.kill(pid, 0); return "running"; } catch { return "gone"; }
+      }, { timeout: 5_000 }).toBe("gone");
+      const stopped = last();
       await new Promise((resolve) => setTimeout(resolve, 250));
-      expect(JSON.parse(readFileSync(fakeClaudeDump, "utf8")).pid).toBe(firstDump.pid);
+      expect(last()).toBe(stopped);
     } finally {
       await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
       await expect.poll(async () => {

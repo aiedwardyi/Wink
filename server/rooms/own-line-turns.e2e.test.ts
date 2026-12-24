@@ -1,7 +1,7 @@
 // Two bots of one group at work at once: whose line, order, question and run each thing belongs to. Each held
 // turn names hold:<name> as its last marker and answers once the test writes that file.
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -116,8 +116,8 @@ beforeAll(async () => {
     claude: claude(),
     helpers: claude({ FAKE_CLAUDE_HELPERS: holds }),
     broken: claude({ FAKE_CLAUDE_MODE: "exit-early" }),
-    back: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("back", "@Aster the amount is set hold:back-aster") }),
-    final: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("final", "@Birch replace the draft amount with 43 on the invoice hold:final-birch") }),
+    back: claude({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("back", "@Aster the amount is set{{step}} hold:back-aster") }),
+    final: claude({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("final", "@Birch replace the draft amount with 43 on the invoice{{step}} hold:final-birch") }),
     slow: claude({ FAKE_CLAUDE_HOLD_DIR: join(holds, "slow") }),
     alarm: claude({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("alarm", "Fixture alarm report") }),
     ending: {
@@ -465,11 +465,13 @@ describe("two bots of one group at work at once", () => {
     open("back-aster");
     await hold(room.id, "chain-a", "Aster");
     await early("chain-a", "Changed words", "@Birch check the draft amount of 24");
+    writeFileSync(join(home, "tags"), "59");
     open("chain-a");
     await idle(room.id);
-    // both always tag back: 12 turns each until they stop, and its post
-    expect([(await said(room.id, b)).length, (await said(room.id, a)).length]).toEqual([12, 13]);
-  }, 40_000);
+    rmSync(join(home, "tags"));
+    // 30 turns each until one tags nobody, and its post
+    expect([(await said(room.id, b)).length, (await said(room.id, a)).length]).toEqual([30, 31]);
+  }, 90_000);
 
   it.each(["dies", "is taken out"])("wakes the bot a post tagged once the turn that wrote it is over, also when that bot %s", async (how) => {
     const [a, b] = [await newBot("claude", "Aster"), await newBot("claude", "Birch")];

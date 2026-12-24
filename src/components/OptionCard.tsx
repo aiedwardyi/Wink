@@ -27,7 +27,7 @@ export function OptionCard({
   const [custom, setCustom] = useState("");
   const card = message.card;
   if (!card || shouldHideOnboardingCard(message)) return null;
-  const { title, subtitle, options } = card;
+  const { title, subtitle, options = [] } = card;
   const answered = card.answered ?? null;
   const selectedOption = answered && options.includes(answered) ? answered : null;
   const customAnswered = Boolean(answered) && !selectedOption;

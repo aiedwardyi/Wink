@@ -214,6 +214,27 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect(reopened.disk).toEqual(original.disk);
   });
 
+  it.each(["existing", "new", "still running"])("shows a line received during a turn after restart without a folder copy (%s)", async kind => {
+    const a = pc(temp(), "a");
+    const b = pc(temp(), "b");
+    const threadId = kind === "new" ? (await a.call<TaskRecord>("create")).threadId : "thread";
+    const line = await a.call<Message>("append", { threadId, text: "Across the desk" });
+    const batch = await a.call<LivePacketBatch>("packets", { threadId });
+    await b.call("live", { value: true });
+    expect(await b.call("ingest", { batch })).toMatchObject({ staged: batch.packets.length, deferred: true });
+    await b.call("live", { value: kind === "still running" });
+    await b.call("restart");
+    await b.call("poll");
+    if (kind === "still running") {
+      expect((await b.snapshot()).rows).toEqual([]);
+      await b.call("live", { value: false });
+      await b.call("settle");
+    }
+    const shown = await b.call<Snapshot>("snapshot", { threadId });
+    expect(shown.rows.map(row => row.id)).toEqual([line.id]);
+    expect(shown.pending).toBe(0);
+  });
+
   it("does not turn an empty pull into a chat at restart and still imports it when it arrives", async () => {
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");

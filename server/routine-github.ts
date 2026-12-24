@@ -38,10 +38,15 @@ export interface PullRead {
   events: PullEvent[];
   /** When each closed pull request was closed. */
   closed: Map<string, number>;
+  /** When this PC's own account opened a pull request, by event id and, unlike the rest, by this PC's clock. */
+  own: Map<string, number>;
 }
 
 /** The pull request an event id belongs to: "owner/name/7". */
 export const pullOf = (eventId: string) => eventId.split("/", 3).join("/");
+
+/** The commit a checks event belongs to, whichever outcome it tells; any other event id as it is. */
+export const commitOf = (eventId: string) => eventId.split("/", 5).join("/");
 
 const OLD_CHECKS_PASSES = 10;
 
@@ -63,22 +68,22 @@ const check = z.object({
   status: z.string(), completed_at: z.string().nullish(), conclusion: z.string().nullish(),
   app: z.object({ slug: z.string().nullish() }).nullish(),
 });
-const status = z.object({ state: z.string(), updated_at: z.string() });
-const workflow = z.object({ actor: actor.nullish(), triggering_actor: actor.nullish() });
+const status = z.object({ state: z.string(), updated_at: z.string(), avatar_url: z.string().nullish() });
+const workflow = z.object({ status: z.string().nullish(), actor: actor.nullish(), triggering_actor: actor.nullish() });
 const writers = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 // A full page of pull requests is megabytes. gh keeps only what is read here, so the server never parses the rest.
 const who = (key: string) => `${key}:(.${key}|if .login? then {login} else null end)`;
 const KEEP = {
-  user: "{login}",
+  user: "{login,avatar_url}",
   repo: "{private}",
   pulls: `map({number,title,updated_at,created_at,state,closed_at,author_association,${who("user")},head:{sha:.head.sha,ref:.head.ref,repo:(.head.repo|if . then {full_name} else null end)}})`,
   events: `map({type,created_at,${who("actor")},payload:{head:.payload.head?,ref:.payload.ref?}})`,
   responses: `map({id,author_association,created_at,submitted_at,state,pull_request_review_id,${who("user")},body:(.body // "" | .[0:4000])})`,
   checks: "{check_runs:(.check_runs|map({status,completed_at,conclusion,app:(.app|if . then {slug} else null end)}))}",
-  statuses: "{statuses:(.statuses|map({state,updated_at}))}",
+  statuses: "{statuses:(.statuses|map({state,updated_at,avatar_url}))}",
   commit: `{${who("author")},${who("committer")}}`,
-  workflows: `{workflow_runs:(.workflow_runs|map({${who("actor")},${who("triggering_actor")}}))}`,
+  workflows: `{workflow_runs:(.workflow_runs|map({status,${who("actor")},${who("triggering_actor")}}))}`,
 };
 
 type Page = { tag?: string; more: boolean; body: unknown };
@@ -218,11 +223,14 @@ export class GithubReader {
     if (!(at > since)) return "old";
     const head = z.object({ author: actor.nullish(), committer: actor.nullish() }).parse((await this.page(commit, KEEP.commit)).body);
     if (isSelf(head.author) || isSelf(head.committer)) return "old";
-    if (checks.some(c => c.app?.slug === "github-actions")) {
-      const runs = await this.list(base + "/actions/runs?head_sha=" + sha, workflow, KEEP.workflows, "workflow_runs");
-      if (runs.some(r => isSelf(r.actor) || isSelf(r.triggering_actor))) return "old";
-    }
-    return { at, conclusions: [...checks.map(c => c.conclusion), ...statuses.map(s => s.state)] };
+    // GitHub lists a job only when it can start: until then only its workflow says that more is to come.
+    const runs = await this.list(base + "/actions/runs?head_sha=" + sha, workflow, KEEP.workflows, "workflow_runs");
+    if (runs.some(r => isSelf(r.actor) || isSelf(r.triggering_actor))) return "old";
+    if (runs.some(r => r.status && r.status !== "completed")) return;
+    // A status names its author only by picture. One the bot set itself must not start it again.
+    const { avatar_url: own } = z.object({ avatar_url: z.string().nullish() }).parse(this.now.get("user")!.body);
+    const outcome = Math.max(0, ...checks.map(c => Date.parse(c.completed_at ?? "")), ...statuses.filter(s => !own || s.avatar_url !== own).map(s => Date.parse(s.updated_at)));
+    return { at, outcome, conclusions: [...checks.map(c => c.conclusion), ...statuses.map(s => s.state)] };
   }
 
   /** One read of a repository at a time. The next one asks again only for the pages this one used. */
@@ -261,6 +269,7 @@ export class GithubReader {
     }
     const result: PullEvent[] = [];
     const closed = new Map<string, number>();
+    const own = new Map<string, number>();
     const wereOld = this.oldChecks.get(repo);
     const old = new Map<string, number>();
     for (const pr of byNumber.values()) {
@@ -276,6 +285,7 @@ export class GithubReader {
       };
       const watched = allowed(pr) || isSelf(pr.user);
       if (events.has("opened") && watched) add("opened", "open", Date.parse(pr.created_at ?? ""));
+      if (isSelf(pr.user)) own.set(idOf("open"), Date.parse(pr.created_at ?? "") - this.skew!);
       if (events.has("comment") && Date.parse(pr.updated_at) >= since) {
         const comments = await this.list(`${base}/issues/${number}/comments`, response, KEEP.responses);
         const reviews = await this.list(`${base}/pulls/${number}/reviews`, response, KEEP.responses);
@@ -310,8 +320,9 @@ export class GithubReader {
       for (const sha of heads) {
         const id = idOf("checks/" + sha);
         // Only a push to this pull request's own branch says who pushed its commit.
-        if (settled(id) || (here && pushes.some(p => p.head === sha && p.self && p.ref === branch))) continue;
-        const left = wereOld?.get(id) ?? 0;
+        if (here && pushes.some(p => p.head === sha && p.self && p.ref === branch)) continue;
+        // A later check or a re-run can still change an outcome that started a bot.
+        const left = wereOld?.get(id) ?? (settled(id) ? OLD_CHECKS_PASSES - 1 : 0);
         if (left > 0) {
           old.set(id, left - 1);
           for (const [path, page] of this.last) if (path.includes(sha)) this.now.set(path, page);
@@ -319,10 +330,11 @@ export class GithubReader {
         }
         const done = await this.completed(base, sha, checksFrom, isSelf);
         if (done === "old") old.set(id, OLD_CHECKS_PASSES - 1);
-        else if (done) add("checks", "checks/" + sha, done.at, { sha, conclusions: done.conclusions });
+        else if (!done) old.set(id, 0);
+        else add("checks", "checks/" + sha + "/" + done.outcome, done.at, { sha, conclusions: done.conclusions });
       }
     }
     this.oldChecks.set(repo, old);
-    return { at: readAt, events: result.sort((a, b) => a.at - b.at), closed };
+    return { at: readAt, events: result.sort((a, b) => a.at - b.at), closed, own };
   }
 }

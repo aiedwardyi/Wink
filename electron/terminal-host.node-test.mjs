@@ -71,6 +71,21 @@ for (const failure of ["missing folder", "oversized prompt"]) {
   });
 }
 
+test("a hosted close stays recorded until the shell is gone", async t => {
+  const calls = [];
+  const gone = Promise.withResolvers();
+  const paneRuns = { started() {}, requestClose() { calls.push("closing"); return true; }, closed() { calls.push("closed"); return true; } };
+  const f = fixture({ owner: () => f.owner, paneRuns });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { command: "work" });
+  Object.assign(f.children[0], { hosted: () => true, exited: gone.promise });
+  await f.host.closeForBot("bot-1", pane.sessionId);
+  gone.resolve();
+  assert.deepEqual(calls, ["closing"]);
+  await gone.promise;
+  assert.deepEqual(calls, ["closing", "closed"]);
+});
+
 test("a possible first write never permits a second launch", { skip: process.platform !== "win32" }, async t => {
   let writes = 0;
   const f = fixture({ platform: "win32", owner: () => f.owner });
@@ -1560,7 +1575,7 @@ test("closing a Windows bot pane stops a tagged pid only while the process that 
   let owner;
   let time = 1_000_000;
   const tagged = async ([pane]) => [...[101, 9100, 9101, 9103].map((pid) => ({ pane, pid })), { pane: "another-pane", pid: 9102 }];
-  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), now: () => time, processes: { list: async () => table, tagged, stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), now: () => time, processes: { list: async () => table, tagged, stop: (pid, created) => stopped.push([pid, created]) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const pane = await f.host.openForBot("bot-1", { label: "PID-1" });
@@ -1570,7 +1585,7 @@ test("closing a Windows bot pane stops a tagged pid only while the process that 
   // 9100 ended and its pid went to a newer process; 9103 started after the close.
   table = [table[0], { pid: 9100, ppid: 1, created: 1_002_500 }, table[2], table[3], { pid: 9103, ppid: 1, created: 1_002_600 }];
   await recheckWait(t);
-  assert.deepEqual(stopped, [9101]);
+  assert.deepEqual(stopped, [[9101, 1_000_600]]);
 });
 
 test("a pane whose worker host connection went is released: closing it stops nothing, even when the loss lands during the wait", async (t) => {
@@ -1824,17 +1839,20 @@ test("a refused pane names each bot holding terminals, then the main ones", asyn
   assert.equal(lookups, 2);
 });
 
-test("worker panes drop to below-normal priority, main terminals stay normal, and a refusal never fails the spawn", async () => {
+test("worker panes drop to below-normal priority for good, main terminals stay normal, and a refusal never fails the spawn", async () => {
   let owner;
   const calls = [];
+  const held = [];
   let refuse = false;
-  const f = fixture({ owner: () => owner, setPriority: (...args) => { calls.push(args); if (refuse) throw new Error("EACCES"); } });
+  const f = fixture({ owner: () => owner, setPriority: (...args) => { calls.push(args); held.push([args[0], f.children.at(-1).writes.length]); if (refuse) throw new Error("EACCES"); } });
   owner = f.owner;
   await f.host.open(f.event, f.input);
   await f.host.openForBot("bot-1", { label: "w1" });
   refuse = true;
-  await f.host.openForBot("bot-1", { label: "w2" });
+  await f.host.openForBot("bot-1", { label: "w2", command: "codex go" });
   assert.deepEqual(calls, [[102, os.constants.priority.PRIORITY_BELOW_NORMAL], [103, os.constants.priority.PRIORITY_BELOW_NORMAL]]);
+  assert.deepEqual(held, [[102, 0], [103, 0]]);
+  assert.deepEqual(f.children[2].writes, ["codex go\r"]);
 });
 
 test("a pane opens exactly when free memory covers its own floor, as in 1.0.208", async () => {
@@ -3947,6 +3965,25 @@ test("a bot send mid-respawn waits for the new shell", async (t) => {
   f.release();
   await f.settle();
   assert.deepEqual(f.children[1].writes, ["codex go\r", "y\r"]);
+});
+
+test("a respawned shell gives way before its command, and one that ends meanwhile reports its own exit code", async (t) => {
+  for (const ends of [false, true]) {
+    let release;
+    const held = [];
+    const f = slowRespawnFixture({ slow: () => false, setPriority: (pid) => { held.push(pid); return held.length === 1 ? Promise.resolve() : new Promise((resolve) => { release = resolve; }); } });
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { label: "AGENT", command: "codex go" });
+    f.children[0].exit({ exitCode: DLL_INIT_FAILED });
+    await f.settle();
+    assert.deepEqual(held, [101, 102]);
+    assert.deepEqual(f.children[1].writes, []);
+    if (ends) f.children[1].exit({ exitCode: 7 });
+    release();
+    await f.settle();
+    assert.deepEqual(f.children[1].writes, ends ? [] : ["codex go\r"]);
+    assert.deepEqual(f.notes.map((note) => note.text.slice(0, 37)), ends ? ["EXITED: pane shell ended with code 7 "] : []);
+  }
 });
 
 test("a pane closed mid-respawn kills the new shell and sends no note", async (t) => {
@@ -6417,7 +6454,7 @@ const realPanes = (t) => {
   const output = new Map();
   const stopped = [];
   let owner;
-  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { ...paneProcesses, stop: (pid) => { stopped.push(pid); paneProcesses.stop(pid); } },
+  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { ...paneProcesses, stop: (pid, created) => { stopped.push(pid); return paneProcesses.stop(pid, created); } },
     loadPty: () => ({ spawn: (shell, args, options) => {
       const pty = spawnTerminalPty(createRequire(import.meta.url).resolve("node-pty"), shell, args, options);
       pty.onData((data) => { output.set(options.env.ORBIT_PANE, (output.get(options.env.ORBIT_PANE) ?? "") + data); });
@@ -6615,7 +6652,7 @@ test("closing a pane keeps a Wink started from it, the process that left the pan
 
 test("closing a pane keeps a development desktop started from it, with its launcher, server and Vite", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
   const { dir, start, pids, close } = await handoffPane(t);
-  copyInto(dir, "scripts/dev.mjs", "electron/local-api-auth.mjs", "electron/pane-reap.mjs");
+  copyInto(dir, "scripts/dev.mjs", "electron/local-api-auth.mjs", "electron/pane-reap.mjs", "electron/give-way.mjs", "electron/resources/give-way.cs");
   const stand = (name, listen) => `import fs from "node:fs";\nimport http from "node:http";\nhttp.createServer((request, response) => response.end(JSON.stringify({ pid: process.pid }))).listen(${listen}, "127.0.0.1", () => {\n  fs.writeFileSync("${name}.pid", \`\${process.pid}\\n\`);\n  process.send?.({ type: "orbit:api-token", token: "a".repeat(48) });\n});\n`;
   writeInto(dir, {
     "package.json": '{ "type": "module", "main": "desktop.mjs" }\n',

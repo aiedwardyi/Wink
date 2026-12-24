@@ -720,7 +720,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     const page = await browser.newPage();
     const roster = buildPeopleRoster({
       name: "Launch Crew",
-      room: { bots: [scout, juno], people: [{ id: "mina", name: "Mina" }], online: ["mina"], host: "Edward", me: { id: "host", host: true }, working: [{ id: "juno", since: 1 }] },
+      room: { bots: [scout, juno], people: [{ id: "mina", name: "Mina" }], online: ["mina"], host: "Edward", me: { id: "host", host: true }, working: [], needs: new Set(["scout"]), queued: ["juno"] },
       directory: [scout, juno], instances: INSTANCES, t: (key, vars) => translate("en", key, vars),
     });
     const { build } = require("esbuild") as typeof import("esbuild");
@@ -757,7 +757,7 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     return { page, row, more, opacity };
   }
 
-  it("keeps status positions fixed on hover and aligned with the row without actions", async () => {
+  it("keeps status words fixed on hover and ending on one line", async () => {
     const { page, row, opacity } = await openRoster();
     const edges = () => page.locator("[data-worker-state]").evaluateAll((els: Element[]) => els.map(el => el.getBoundingClientRect().right));
     await expect.poll(opacity).toBe("0");
@@ -765,7 +765,30 @@ describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
     await row.hover();
     await expect.poll(opacity).toBe("1");
     expect(await edges()).toEqual(rest);
-    expect(new Set(rest).size).toBe(1);
+    expect([rest.length, new Set(rest).size]).toEqual([2, 1]);
+  });
+
+  it("shows a bot's model name whole or not at all as the row gets tight, before its own name is cut", async () => {
+    const { page } = await openRoster();
+    const seen = new Set<string>();
+    for (let width = 440; width >= 144; width -= 8) {
+      const rows: string[] = await page.evaluate((px: number) => {
+        document.querySelector<HTMLElement>("main")!.style.width = `${px}px`;
+        return [...document.querySelectorAll("[data-bot-model-line]")].map((line) => {
+          const box = line.getBoundingClientRect(), model = line.lastElementChild!, name = model.getBoundingClientRect();
+          const own = line.parentElement!.querySelector(".font-medium")!;
+          const whole = model.scrollWidth <= model.clientWidth && name.right <= box.right + 0.5 && name.bottom <= box.bottom + 0.5;
+          const icon = line.querySelector("svg")!.getBoundingClientRect();
+          return `model ${whole ? "whole" : name.top >= box.bottom ? "gone" : "cut"}, own name ${own.scrollWidth > own.clientWidth ? "cut" : "whole"}, icon ${icon.top >= box.top && icon.bottom <= box.bottom ? "there" : "gone"}, hint ${(line as HTMLElement).title === model.textContent}`;
+        });
+      }, width);
+      rows.forEach((row) => seen.add(row));
+    }
+    expect([...seen].sort()).toEqual([
+      "model gone, own name cut, icon there, hint true",
+      "model gone, own name whole, icon there, hint true",
+      "model whole, own name whole, icon there, hint true",
+    ]);
   });
 
   it("hides ⋯ after pointer leave when a second click, Escape or an outside click closes the menu", async () => {

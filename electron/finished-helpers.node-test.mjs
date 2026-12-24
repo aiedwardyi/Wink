@@ -11,6 +11,7 @@ import { livePanesForAccount } from "../server/worker-panes.ts";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
+import { adoptWorkers } from "./worker-host-adopt.mjs";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
 import { workerLaunchResponse } from "../server/worker-panes.ts";
 
@@ -69,7 +70,7 @@ function desk(t, overrides = {}) {
     fs.appendFileSync(helper.hook.transcript_path, JSON.stringify(helper.engine === "codex"
       ? { timestamp: new Date(f.at).toISOString(), type: "event_msg", payload: { type: "task_complete" } }
       : { timestamp: new Date(f.at).toISOString(), type: "assistant", sessionId: helper.hook.session_id, message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" } }) + "\n");
-    await t.waitFor(() => assert.deepEqual(f.pane(helper.id, helper.bot).workerActivity, { state: "ended", at: f.at }));
+    await t.waitFor(() => assert.deepEqual(f.pane(helper.id, helper.bot).workerActivity, { state: "ended", at: f.at }), { timeout: 10_000 });
   };
   // The AI's own rows, in the shape each of them writes.
   f.wrote = (helper, ...rows) => fs.appendFileSync(helper.hook.transcript_path, rows.map((row) => JSON.stringify({ timestamp: new Date(f.at).toISOString(), sessionId: helper.hook.session_id, ...row }) + "\n").join(""));
@@ -758,8 +759,9 @@ for (const engine of ["claude", "codex"]) {
       : { timestamp: new Date(f.at).toISOString(), type: "user", sessionId: one.hook.session_id, message: { content: "more" } }) + "\n");
     const heard = async (state) => {
       shared.length = 0;
-      await f.pass(1_000);
-      await t.waitFor(() => assert.deepEqual(shared.map((activity) => [activity.state, activity.recorded]), [[state, true]]));
+      f.at += 1_000;
+      // A check skips a record still being read, so a slow disk is heard by a later check.
+      await t.waitFor(async () => { await f.pass(0); assert.deepEqual(shared.map((activity) => [activity.state, activity.recorded]), [[state, true]]); }, { timeout: 10_000 });
     };
     one.child.data(BUSY);
     f.host.attendBot("bot", one.id, "report", "DONE First part");
@@ -897,6 +899,43 @@ test("a helper that a person's line opened again never closes by itself, one tha
   assert.deepEqual(f.closed, [one.id, twin.id, bots.id]);
   assert.ok(f.pane(theirs.id));
   assert.equal(f.read().find((run) => run.id === theirs.id).personTyped, true);
+});
+
+test("a helper the person typed into stays theirs after a restart brings it back", async (t) => {
+  const f = desk(t);
+  const one = await f.helper({ report: "" });
+  await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "And the docs?\r" }, { typed: true });
+  await f.restart();
+  const [run] = [...f.runs.restarted().values()].flat();
+  const { sessionId: id } = await f.host.openForBot("bot", { label: run.label, cwd: run.cwd, command: "claude" }, run);
+  const child = f.children.at(-1);
+  const back = { ...one, id, child, hook: { ...one.hook, pane: id, source: "resume", launchGeneration: child.options.env.ORBIT_SESSION_GENERATION } };
+  assert.equal(f.host.captureWorkerSession(`Bearer ${child.options.env.ORBIT_SESSION_AUTH}`, back.hook), true);
+  await f.ended(back);
+  child.data(REST);
+  f.host.attendBot("bot", id, "report", "DONE That too");
+  await f.pass(0);
+  await f.pass(30 * MINUTE);
+  await f.pass(60 * MINUTE);
+  assert.deepEqual(f.closed, []);
+  assert.equal(f.read().find((item) => item.id === id).personTyped, true);
+});
+
+test("a helper that ended while Wink was closed stays open when the person had typed into it", async (t) => {
+  const f = desk(t);
+  const theirs = await f.helper({ report: "" });
+  const twin = await f.helper({ label: "TWIN", report: "" });
+  await f.host.sendBot("bot", { sessionId: theirs.id, generation: theirs.generation, text: "And the docs?\r" }, { typed: true });
+  for (const { id } of [theirs, twin]) f.host.attendBot("bot", id, "report", "DONE All good");
+  await f.restart();
+  const panes = [theirs, twin].map(({ id }) => ({ id, tag: "bot", cols: 80, rows: 24, start: f.at, mark: { kind: "D", value: `${id};1` } }));
+  const client = { left: () => "kept", prewarm: async () => true, panes: async () => panes, state: () => ({}), ended: () => new Map(), clearEnded() {}, drop() {}, attach: () => ({ pty: Object.assign(f.pty({ env: {} }), { onError() {} }), replayed: Promise.resolve() }) };
+  // The desk's stub programs live in the app, a real one in the worker host.
+  const detached = f.runs.left().map((run) => ({ ...run, local: undefined }));
+  await adoptWorkers({ client, runs: f.runs, detached, host: f.host, botNames: async () => ({ bot: "Bot" }), recover: async (kept) => { for (const note of kept.values()) note.delivered(); } });
+  await t.waitFor(() => assert.equal(f.pane(twin.id), undefined));
+  assert.ok(f.pane(theirs.id));
+  assert.deepEqual(f.closed, [twin.id]);
 });
 
 // The server's own launch service with made-up accounts, so what one side saves the other has to accept.

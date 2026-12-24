@@ -86,6 +86,8 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
   const lines = new Map(input.lines.map(line => [line.id, line]));
   const jobs = groupJobs(input);
   const waiting = new Set(input.answerable ?? input.needs);
+  const open = input.questions?.filter(question => waiting.has(question.botId)) ?? [];
+  const newest = new Map(input.questions?.map(question => [question.botId, question]));
   const steps = [...items.values()].sort((a, b) => placeOf(a.key) - placeOf(b.key));
   const taken = new Set<Item>();
   for (const job of jobs) {
@@ -99,16 +101,16 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
     const label = job.state === "queued" ? t("groupJobs.queuedAlone") : job.state === "unreachable" ? t("chrome.deviceOffline")
       : work?.label || t(work?.step ? `activity.${work.step}` : job.state === "waiting" ? "workers.needsSomeone" : "activity.preparing");
     const request = job.askId && lines.get(job.askId);
-    const question = input.questions?.get(bot.id);
+    const question = newest.get(bot.id);
     const text = active?.step || (request && roomWords(request.text ?? "", members).replace(/^[,:\s]+/, "")) || label;
     const asks = waiting.delete(bot.id);
-    const answer = asks && job.answerId ? lines.get(job.answerId)?.text : undefined;
     const key = active?.key ?? job.id;
     current.push({
       id: job.id, key, place: placeOf(key), state: asks ? "ask" : job.state === "working" ? "run" : "queued",
-      text, title: active && titleOf(active), owner: { name: bot.name, bot }, detail: asked(question) || answer || label,
+      text, title: active && titleOf(active), owner: { name: bot.name, bot }, detail: asked(question) || label,
       step: stepOf(work || undefined, label, t),
-      since: question?.at ?? job.since, waiting: asks, target: question?.id ?? job.answerId ?? job.askId,
+      // an older host names no question: its bot's newest line is not one
+      since: question?.at ?? (asks ? undefined : job.since), waiting: asks, target: question?.id ?? (asks ? undefined : job.answerId ?? job.askId),
     });
   }
   for (const item of steps) {
@@ -130,13 +132,12 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
     } else {
       const id = owner.bot?.id;
       if (id && waiting.delete(id)) {
-        const question = input.questions?.get(id);
-        const job = jobs.find(j => j.botId === id && j.state === "waiting");
+        const question = newest.get(id);
         row.waiting = true;
         row.state = "ask";
-        row.since = question?.at ?? job?.since;
-        row.target = question?.id ?? job?.answerId ?? row.target;
-        row.detail = asked(question) ?? (job?.answerId ? lines.get(job.answerId)?.text : undefined);
+        row.since = question?.at;
+        row.target = question?.id ?? row.target;
+        row.detail = asked(question);
       }
       // Keep an explicit time on the right. Never infer a deadline from chat.
       const title = row.title ?? row.text;
@@ -147,6 +148,16 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
       }
       next.push(row);
     }
+  }
+  const shown = new Set([...current, ...next].map(row => row.target));
+  for (const question of open) {
+    const bot = bots.get(question.botId);
+    if (!bot || shown.has(question.id)) continue;
+    const key = `question:${question.id}`;
+    current.push({
+      id: key, key, place: placeOf(key), state: "ask", text: t("workers.needsSomeone"), owner: { name: bot.name, bot },
+      detail: asked(question), since: question.at, waiting: true, target: question.id,
+    });
   }
   if (!items.size && !current.length) return;
   done.sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0) || b.place - a.place);

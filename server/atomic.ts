@@ -5,7 +5,7 @@
 // ones. Without this, an interrupted writeFileSync produces half-written JSON
 // that fails to parse on next boot and is silently treated as empty state.
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { z } from "zod";
 
@@ -41,8 +41,14 @@ export function writeFileAtomic(path: string, data: string | Uint8Array, options
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    if (options.keep) linkSync(path, options.keep);
-    renameRetrying(tmp, path);
+    // linked anew for each try: a save that lands while a lock holds the rename back is the file it replaces
+    retryingBusy(() => {
+      if (options.keep) {
+        rmSync(options.keep, { force: true });
+        linkSync(path, options.keep);
+      }
+      renameSync(tmp, path);
+    });
   } catch (e) {
     if (fd !== null) {
       try {

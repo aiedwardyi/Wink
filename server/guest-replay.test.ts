@@ -19,6 +19,7 @@ import { guestTurnInput } from "./drivers/turn-access.ts";
 import * as mail from "./mail.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { orderPrompt } from "./main-order.ts";
 import { closeMessageDb } from "./message-db.ts";
 import * as procs from "./procs.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
@@ -60,7 +61,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = evalSlice<any>({}, `${javascript}\nreturn run;`, "runDispatch scope in server/guest-replay.test.ts");
 // The joined room's startTurn and the user row it appends
-const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next) => {", "\n  readOnlyTurns:");
+const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next, answer) => {", "\n  readOnlyTurns:");
 const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`async function row(scope) { with (scope) {
   const opts = await ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
@@ -167,7 +168,7 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   const completion = section("          const seed = turnSeeds.take(", "          let flushNotes = false;");
   new Function("scope", `with (scope) { ${completion} }`)({
     origin: undefined, event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
-    interrupted: stop, turnSeedsSession: turns.turnSeedsSession,
+    interrupted: stop, turnSeedsSession: turns.turnSeedsSession, restBack: { settled: () => [] },
   });
   const task = store.taskByThread(bot.id, threadId)!;
   expect(task).toMatchObject({ lastInstanceId: "codex", lastModel: "gpt-6.3-astra" });
@@ -249,11 +250,11 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     rmSync(out, { force: true });
     const recorder = recordEvents(instance.adapter);
     await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, orderPrompt, ownerHandoff: false, handoffFallback: false, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       requestedModel: model, astra: false,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
-      finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
+      finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null, ownChat: false, chatLost: false, shortened: undefined,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },

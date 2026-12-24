@@ -109,6 +109,7 @@
 [data-skin="code-review"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #885d04; }
 [data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #187733; }
 [data-skin="github-dimmed"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #cc952b; }
+:is([data-skin="gruvbox"], [data-skin="github-dimmed"], [data-skin="code-review"], [data-skin="nord"], [data-skin="wink-day"], [data-skin="snow"], [data-skin="dracula"], [data-skin="terminal-dracula"], [data-skin="messenger"], [data-skin="astra"], [data-skin="blueprint-gray"]) .show-workers [data-bot-shared] { color: color-mix(in oklab, var(--color-accent-text) 60%, var(--color-ink)); }
 @media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
 @keyframes worker-breathe { 50% { opacity: .4; } }
 

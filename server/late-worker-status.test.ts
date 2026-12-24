@@ -76,7 +76,7 @@ function walkedThreads(from: number, to: number): string[] {
   // SAFETY: main-sql-spy.ts writes one JSON record per line, a statement or a mark.
   return [...new Set(readFileSync(spyLog, "utf8").trim().split("\n").filter(Boolean)
     .map((line) => JSON.parse(line) as SpyRow)
-    .filter((row): row is Statement => "sql" in row && /\bworker_steps\b/.test(row.sql) && row.t >= from && row.t <= to)
+    .filter((row): row is Statement => "sql" in row && /\bworker_step(?:s|_rows)\b/.test(row.sql) && row.t >= from && row.t <= to)
     .map((row) => row.params[0]!))];
 }
 

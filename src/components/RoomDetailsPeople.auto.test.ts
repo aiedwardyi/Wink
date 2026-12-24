@@ -179,6 +179,19 @@ for (const [where, panel] of Object.entries(panels)) {
     expect(modes()).toEqual([]);
   });
 
+  it(`${where}: my shared bot carries the tag, and only its menu switches it`, async () => {
+    save().mockClear();
+    const tag = () => host.querySelector<HTMLElement>("[data-bot-shared]");
+    await render(panel(["auto"]));
+    expect(tag() === null).toBe(true);
+    await render(panel(["auto"], ["auto"]));
+    expect([tag()?.textContent, tag()?.title]).toEqual(["Shared", "Shared with everyone"]);
+    await act(async () => tag()?.click());
+    expect(save()).not.toHaveBeenCalled();
+    await unshare("auto");
+    expect(save().mock.calls).toEqual([[...target("auto"), false]]);
+  });
+
   it(`${where}: a save the host refuses says so and asks nothing more`, async () => {
     save().mockRejectedValueOnce(new Error("save failed"));
     await render(panel(["ask"]));

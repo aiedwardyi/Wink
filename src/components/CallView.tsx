@@ -453,7 +453,7 @@ function Call({ bot }: { bot: Bot }) {
       askedQuestion.current = { requestId: question.card.requestId, messageId: question.id };
       spokenIds.current.add(question.id);
       const detail = question.card.subtitle.trim();
-      const choices = question.card.options.length
+      const choices = question.card.options?.length
         ? ` The options are ${question.card.options.join(", ")}.`
         : "";
       void sayThenListen(`${bot.name} asks: ${detail}${/[.!?]$/.test(detail) ? "" : "."}${choices}`);

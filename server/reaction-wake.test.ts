@@ -84,7 +84,7 @@ describe("reaction wake", () => {
     const marked = store.toggleReaction(threadId, ferry.id, "👎", "user")!;
     turn("ok");
     // compaction covered train: the replay holds the summary and ferry with its mark
-    replay([{ text: "[summary of earlier turns]" }, { text: transcriptText(marked, new Map([[marked.id, marked]]), "User") }]);
+    replay([{ text: "[summary of earlier turns]" }, { text: transcriptText(marked, new Map([[marked.id, marked]]), "User").text }]);
     await react("👎", train.id);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain(`On “${train.text}”: ${THUMBS_DOWN_LINE}`);
@@ -153,7 +153,7 @@ describe("reaction wake", () => {
     const { store, threadId } = chat({ group: true });
     const row = store.activePath(threadId).at(-1)!;
     const marked = store.toggleReaction(threadId, row.id, "👎", "user")!;
-    const replayed = transcriptText(marked, new Map([[marked.id, marked]]), "User", true);
+    const replayed = transcriptText(marked, new Map([[marked.id, marked]]), "User", true).text;
     expect(replayed).toContain("👎 User — reject/negative");
     expect(replayed).not.toContain("ask once");
     expect(reactionSystemGuidance()).toContain("👎 as reject/negative");

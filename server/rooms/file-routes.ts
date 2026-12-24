@@ -13,7 +13,7 @@ import type { Store } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
 import { committedRoomText, roomEntry, type RoomFile } from "./db.ts";
 import { broadcastDoorDeleted, doorEntry } from "./door-streams.ts";
-import { deletedRoomFiles, deleteRoomFile, listRoomFiles, MAX_MESSAGE_FILES, roomFile, roomFilePath, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
+import { deletedRoomFiles, deleteRoomFile, listRoomFiles, roomFile, roomFilePath, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
 import { moveRoomFiles, roomFilesFolder } from "./files-folder.ts";
 import { hostedSend } from "./send.ts";
 import { unlinkRoomFile } from "./shared-links.ts";
@@ -69,7 +69,7 @@ export async function fileRoute(match: RegExpExecArray, req: IncomingMessage, re
 export const sameFiles = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, at) => id === b[at]);
 
 export const fileIdsOf = (value: unknown): string[] | null =>
-  value === undefined ? [] : Array.isArray(value) && value.length <= MAX_MESSAGE_FILES && value.every((id) => typeof id === "string") ? value : null;
+  value === undefined ? [] : Array.isArray(value) && value.every((id) => typeof id === "string") ? value : null;
 
 const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
 const HOST_ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/(send|files(?:\/[A-Za-z0-9_-]{24}(?:\/preview)?)?)$/;

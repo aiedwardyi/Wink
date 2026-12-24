@@ -171,3 +171,15 @@ describe("Escape in the box without a quote", () => {
     expect(onWindow).toHaveBeenCalledTimes(1);
   });
 });
+
+it("a click on the reply quote leaves the caret and the selection where they were", async () => {
+  await mount("1:1");
+  await type("draft");
+  box().setSelectionRange(1, 3);
+  const words = [...host!.querySelectorAll("[data-orbit-composer-frame] span")].find((el) => el.textContent === "hi")!;
+  await act(async () => {
+    words.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    words.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  expect([box().selectionStart, box().selectionEnd]).toEqual([1, 3]);
+});

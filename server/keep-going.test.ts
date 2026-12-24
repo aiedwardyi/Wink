@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { estimateContextTokens } from "./context-compaction.ts";
 import {
-  KEEP_GOING_DAILY_CAP,
   KEEP_GOING_INTERVAL_MS,
   KEEP_GOING_RULES,
   KEEP_GOING_USAGE_FRESH_MS,
@@ -116,21 +115,15 @@ describe("KeepGoing gate", () => {
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
   });
 
-  it("skips at the daily cap", async () => {
+  it("keeps starting approved steps past twelve times in one day", async () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);
-    for (let i = 0; i < KEEP_GOING_DAILY_CAP; i++) {
+    for (let i = 0; i < 15; i++) {
       h.keepGoing.enable("b1", "t1", h.state.packet);
       await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
       h.state.now += 60_000;
     }
-    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "daily-cap" });
-    expect(h.dispatch).toHaveBeenCalledTimes(KEEP_GOING_DAILY_CAP);
-    // the next Seoul day starts a new count
-    h.state.now = Date.parse("2026-10-20T20:00:00Z");
-    h.state.usage = { ...h.state.usage!, observedAt: new Date(h.state.now).toISOString() };
-    h.keepGoing.enable("b1", "t1", h.state.packet);
-    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    expect(h.dispatch).toHaveBeenCalledTimes(15);
   });
 
   it("starts the first approved pending step when every gate passes", async () => {
@@ -191,9 +184,9 @@ describe("KeepGoing and a task that needs the person", () => {
     expect(h.waiting).toHaveBeenLastCalledWith("b1", "t2", "Which repo?");
   });
 
-  it("says it for a login on a step already under way, and after the day's last start", async () => {
+  it("says it for a login on a step already under way, also after many starts", async () => {
     const h = harness();
-    for (let i = 0; i < KEEP_GOING_DAILY_CAP; i++) {
+    for (let i = 0; i < 12; i++) {
       h.keepGoing.enable("b1", "t1", h.state.packet);
       await h.keepGoing.check("b1");
       h.state.now += 60_000;
@@ -386,7 +379,6 @@ describe("KeepGoing failure pause", () => {
     ["an added item", [...plan, { step: "Re-walk demo", status: "pending" }]],
     ["a removed item", plan.filter((_, i) => i !== 1)],
     ["a reworded item", plan.map((item, i) => i === 1 ? { ...item, step: "Checked setup" } : item)],
-    ["reordered items", [plan[0]!, plan[2]!, plan[1]!, ...plan.slice(3)]],
     ["a duplicate added", [...plan, plan[0]!]],
     ["a duplicate changing status", plan.map((item, i) => i === 4 ? { ...item, status: "done" } : item)],
   ];
@@ -400,6 +392,24 @@ describe("KeepGoing failure pause", () => {
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
     expect(h.keepGoing.receipts("b1")[0]!.outcome).toBe("progress");
     expect(h.paused).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["later pending steps", ["Write tests", "Build UI", "Review"], ["Write tests", "Review", "Build UI"]],
+    ["the first pending step", ["Write tests", "Build UI"], ["Build UI", "Write tests"]],
+  ] as const)("pauses when only the order changes, including %s", async (_what, first, next) => {
+    const h = harness();
+    const pending = (steps: readonly string[]): Plan => steps.map(step => ({ step, status: "pending" }));
+    setPlan(h, pending(first));
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    for (const steps of [next, first]) {
+      await h.keepGoing.check("b1");
+      setPlan(h, pending(steps));
+      h.state.now += KEEP_GOING_INTERVAL_MS;
+    }
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    expect(h.keepGoing.view("b1")).toEqual({ paused: "no-progress" });
   });
 
   it("does not count unrelated task metadata as plan progress", async () => {

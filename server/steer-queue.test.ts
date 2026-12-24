@@ -118,6 +118,22 @@ describe("steer-queue module", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
   });
 
+  it("keeps a retry's account local through a restart and out of a different turn", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "fake-model" }));
+    const bot = store.createBot();
+    const retryAccount = { id: "red", generation: 7 };
+    queueSteeredMessage(bot.id, bot.threadId, "Private line", { selection: bot.modelSelection, retryAccount });
+    _resetSteerQueue();
+    initializeSteerQueue(store);
+    expect(JSON.stringify(waitingSends())).not.toContain('"red"');
+    expect(takeQueuedSteers(bot.id, bot.threadId, 0, true, bot.modelSelection)).toEqual([]);
+    expect(takeQueuedSteers(bot.id, bot.threadId, 0, true, bot.modelSelection, { id: "red", generation: 8 })).toEqual([]);
+    const run = vi.fn();
+    drainSteeredMessages(store, run);
+    expect(run.mock.calls[0]?.at(-1)).toEqual(retryAccount);
+    expect(JSON.stringify(store.messagesFor(bot.threadId))).not.toContain('"red"');
+  });
+
   it("keeps waiting messages through a start whose bot list does not load", () => {
     const selection = () => ({ instanceId: "fake", model: "fake-model" });
     const { id: botId, threadId } = new Store(selection).createBot();
@@ -951,7 +967,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           // Immediate echo — the free room member while another bot is gated.
           steerNow: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "echo-gated" },
+            environment: { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_UNTAGGED: "1" },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           // a steerable engine whose reload can be held pending, parking the
@@ -963,7 +979,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           },
           steerRoomBusy: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: roomBusyGate },
+            environment: { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_UNTAGGED: "1", FAKE_ACP_GATE_FILE: roomBusyGate },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
         },
@@ -1338,8 +1354,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ) ?? [];
         const skyeBusy = snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
-        const paused = current?.messages.some((message: any) => message.tool?.name === "Bot messaging paused. Send a message to reset it.");
-        return !skyeBusy && !current?.working && paused && skyeReplies.length >= 1;
+        return !skyeBusy && !current?.working && skyeReplies.length >= 1;
       }, "Skye's queued room turn");
 
       const drained = snapshot.groups.find((candidate: any) => candidate.id === room.id);
@@ -1350,8 +1365,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ),
-        // the echo repeats the prompt's tags: 12 turns each until they stop
-      ).toHaveLength(12);
+      ).toHaveLength(1);
       expect(
         drained.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === nova.id,

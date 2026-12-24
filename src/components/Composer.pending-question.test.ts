@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CARD_BUTTON } from "@/lib/button-style";
+import { failedComposerSends, rememberFailedComposerSend, setDraft } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { createBotChatRoutes } from "../../server/bot-chat-routes";
 import { Store as ServerStore } from "../../server/store";
@@ -389,6 +390,24 @@ describe("pinned ask_user question", () => {
     expect(row()).not.toBeNull();
   });
 
+  it("lifts the dock's cap on a phone while the question is folded, not while the card folds or opens", async () => {
+    const lifted = () => {
+      const dock = host!.querySelector(":has(> [data-composer-tray])")!;
+      const name = [...dock.classList].find((each) => each.startsWith("max-md:has-[[data-question-row]]")) ?? "no lift";
+      const met = (rule: string) => (dock.querySelector(rule.slice(rule.indexOf("[") + 1, -1)) === null) === rule.startsWith("not-");
+      return [name.split(":").at(-1), name.split(":").slice(1, -1).every(met)];
+    };
+    await mount({ bot: bot([question]) });
+    await type("S");
+    const folding = lifted();
+    await settle();
+    const resting = lifted();
+    await act(async () => row()!.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    expect({ folding, resting, opening: lifted() }).toEqual({
+      folding: ["max-h-[calc(100dvh-6.5rem)]", false], resting: ["max-h-[calc(100dvh-6.5rem)]", true], opening: ["max-h-[calc(100dvh-6.5rem)]", false],
+    });
+  });
+
   it("shrinks to one row: the count, who asks, the question's first line, its choices and an x", async () => {
     await mount({ bot: bot([question]) });
     await shrink();
@@ -603,6 +622,14 @@ describe("pinned ask_user question", () => {
 
   it("asks to type the answer while an open question is pinned", async () => {
     await mount({ bot: bot([ask({ options: [] })]) });
+    expect(textarea()?.placeholder).toBe("Type your answer");
+  });
+
+  it("keeps a question without options open for a typed answer when folded", async () => {
+    await mount({ bot: bot([ask({ options: undefined })]) });
+    expect(textarea()?.placeholder).toBe("Type your answer");
+    await shrink();
+    expect(row()).not.toBeNull();
     expect(textarea()?.placeholder).toBe("Type your answer");
   });
 
@@ -837,6 +864,123 @@ describe("pinned ask_user question", () => {
     ]);
   });
 
+  it("shows the newest question once the earlier answer is erased", async () => {
+    const member = bot([]);
+    const from = { botId: member.id, name: member.name, color: member.color };
+    const free = (subtitle: string) => ({ ...ask({ subtitle, options: [], staysOpen: true }), from });
+    const first = free("Which day?");
+    const group: Group = {
+      id: "room", threadId: "erase-answer", name: "Team", memberIds: [member.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages: [first],
+    };
+    await mount({ group, members: [member] });
+    await type("Friday");
+    await rerender({ group: { ...group, messages: [first, free("Which place?")] }, members: [member] });
+    expect(pin()!.textContent).toContain("Which day?");
+    await type("");
+    await settle();
+    expect(pin()!.textContent).toContain("Which place?");
+  });
+
+  it("does not attach an existing draft to a question that arrived while away", async () => {
+    const member = bot([]);
+    const group: Group = {
+      id: "room", threadId: "return-draft", name: "Team", memberIds: [member.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1,
+      messages: [{ ...ask({ options: [], staysOpen: true }), from: { botId: member.id, name: member.name, color: member.color } }],
+    };
+    setDraft(localStorage, "group:room:return-draft", "Separate note");
+    await mount({ group, members: [member] });
+    expect(textarea()!.value).toBe("Separate note");
+    await act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(sent("POST", "/api/groups/room/messages")[0]!.body).not.toHaveProperty("questionId");
+  });
+
+  it("sends a typed group answer with the question it was begun for, and gives the words back once that one is closed", async () => {
+    const member = bot([]);
+    const from = { botId: member.id, name: member.name, color: member.color };
+    const free = (subtitle: string) => ({ ...ask({ subtitle, options: [], staysOpen: true }), from });
+    const [first, second, third] = [free("Which color?"), free("Which day?"), free("Which hall?")];
+    const group = (messages: Message[]): Group => ({
+      id: "room", threadId: "typed-thread", name: "War room", memberIds: [member.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages,
+    });
+    await mount({ group: group([first, second]), members: [member] });
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || path !== "/api/groups/room/messages") return served(path, init);
+      calls.push({ method: "POST", path, body: JSON.parse(String(init.body)) });
+      return Promise.resolve(new Response(JSON.stringify({ error: "question already settled", message: { ...first, card: { ...first.card!, dismissed: true } } }), { status: 409 }));
+    }));
+    const enter = () => act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const posts = () => sent("POST", "/api/groups/room/messages").map((call) => call.body as { text: string; questionId?: string });
+    await type("the blue one");
+    await rerender({ group: group([first, second, third]), members: [member] });
+    expect(pin()!.textContent).toContain("Which day?");
+    await enter();
+    expect(posts()).toEqual([expect.objectContaining({ text: "the blue one", questionId: second.id })]);
+    await vi.waitFor(() => expect(textarea()!.value).toBe("the blue one"));
+    await type("");
+    await rerender({ group: group([first, { ...question, from }]), members: [member] });
+    await type("good morning");
+    await enter();
+    expect(posts()[1]!.questionId).toBeUndefined();
+  });
+
+  it("sends other words to the choice question the person picked, never to another bot's open one", async () => {
+    const members = ["asker", "other"].map((id) => ({ ...bot([]), id, threadId: `${id}-thread` }));
+    const [picked, open] = [ask({ staysOpen: true }), ask({ subtitle: "What should the note say?", options: [], staysOpen: true })].map((row, at) => ({ ...row, from: { botId: members[at]!.id, name: "Ada", color: "blue" as const } }));
+    const group = (messages: Message[]): Group => ({
+      id: "room", threadId: "picked-thread", name: "War room", memberIds: members.map(({ id }) => id), bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages,
+    });
+    const questionRef: { current: ((id: string) => void) | null } = { current: null };
+    await mount({ group: group([picked!, open!]), members, questionRef });
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || path !== "/api/groups/room/messages") return served(path, init);
+      const body = JSON.parse(String(init.body));
+      calls.push({ method: "POST", path, body });
+      return Promise.resolve(new Response(JSON.stringify({ message: { id: body.sendId, role: "user", kind: "text", at: 9, text: body.text, sendId: body.sendId } }), { status: 202 }));
+    }));
+    const enter = () => act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const posts = () => sent("POST", "/api/groups/room/messages").map((call) => call.body as { text: string; questionId?: string });
+    await act(async () => questionRef.current!(picked!.id));
+    await type("Neither, use West");
+    await enter();
+    expect(posts()).toEqual([expect.objectContaining({ text: "Neither, use West", questionId: picked!.id })]);
+    expect(textarea()!.value).toBe("");
+    // nobody picked this one: other words stay an ordinary line
+    await rerender({ group: group([{ ...picked!, id: "unpicked" }]), members, questionRef });
+    await type("good morning");
+    await enter();
+    expect(posts()[1]).toMatchObject({ text: "good morning" });
+    expect(posts()[1]!.questionId).toBeUndefined();
+  });
+
+  it("retries a typed group answer for the question it was written for, and gives the words back when that one is closed", async () => {
+    const member = bot([]);
+    const from = { botId: member.id, name: member.name, color: member.color };
+    const [closed, newer] = ["Which color?", "Which day?"].map((subtitle) => ({ ...ask({ subtitle, options: [], staysOpen: true }), from }));
+    closed!.card!.dismissed = true;
+    const group: Group = {
+      id: "room", threadId: "retry-thread", name: "War room", memberIds: [member.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages: [closed!, newer!],
+    };
+    rememberFailedComposerSend("group:room:retry-thread", { sendId: "late-answer", text: "the blue one", requestText: "the blue one", threadId: "retry-thread", questionId: closed!.id });
+    await mount({ group, members: [member] });
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || path !== "/api/groups/room/messages") return served(path, init);
+      calls.push({ method: "POST", path, body: JSON.parse(String(init.body)) });
+      return Promise.resolve(new Response(JSON.stringify({ error: "question already settled", message: closed }), { status: 409 }));
+    }));
+    await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Retry")!.click());
+    expect(sent("POST", "/api/groups/room/messages").map((call) => call.body)).toEqual([expect.objectContaining({ text: "the blue one", questionId: closed!.id })]);
+    await vi.waitFor(() => expect(textarea()!.value).toBe("the blue one"));
+    expect(failedComposerSends("group:room:retry-thread")).toEqual([]);
+  });
+
   it.each([false, true])("closes a tapped group question while in flight and sends one POST on a double tap (phone: %s)", async (phone) => {
     screen(phone);
     const member = bot([]);
@@ -904,7 +1048,7 @@ describe("pinned ask_user question", () => {
   });
 });
 
-describe("one tray over the message box", () => {
+describe("the tray over the message box and the row inside it", () => {
   const replied: Message = { id: "said-1", role: "bot", kind: "text", text: "Staging is ready", at: 1 };
 
   it("arrives as the row while the box holds a reply, and a tap still opens it", async () => {
@@ -915,18 +1059,39 @@ describe("one tray over the message box", () => {
     expect(card()?.getAttribute("aria-label")).toBe("Ada asks");
   });
 
-  it("puts the reply quote and the pictures on one row inside the capped tray", async () => {
-    const shot = { kind: "image", path: "/tmp/shot.png", size: 3, mime: "image/png" };
+  const shot = { kind: "image", path: "/tmp/shot.png", size: 3, mime: "image/png" };
+  const order = (parts: Record<string, Element | null | undefined>) => Object.entries(parts)
+    .sort(([, a], [, b]) => (a!.compareDocumentPosition(b!) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)).map(([name]) => name);
+
+  it("stands the usage bar between the question and the box, and the reply quote beside the pictures in the box before its text and buttons", async () => {
     localStorage.setItem("omb-draft-attachments", JSON.stringify({
       "bot:asker:tray-thread": [{ ...shot, id: "one", name: "one.png" }, { ...shot, id: "two", name: "two.png" }],
     }));
-    await mount({ bot: { ...bot([]), threadId: "tray-thread" }, replyTo: replied });
-    const tray = host!.querySelector("[data-composer-tray]");
-    expect(tray?.className).toContain("max-h-[35dvh]");
-    expect(tray?.className).toContain("overflow-y-auto");
-    const together = tray?.querySelector('[data-attachment-tray="row"]');
+    await mount({ bot: { ...bot([question]), threadId: "tray-thread" }, replyTo: replied, meters: createElement("i", { "data-meters": "" }) });
+    const tray = host!.querySelector("[data-composer-tray]")!;
+    const frame = host!.querySelector("[data-orbit-composer-frame]")!;
+    expect(tray.textContent).not.toContain("Replying to Ada");
+    const together = frame.querySelector('[data-attachment-tray="row"]');
     expect(together?.textContent).toContain("Replying to Ada");
     expect(together?.querySelectorAll('[aria-label="Remove image"]')).toHaveLength(2);
+    expect(order({ text: textarea(), attach: frame.querySelector('[aria-label="Attach a file"]'), picture: frame.querySelector("[data-attachment-tray]"), box: frame, meters: host!.querySelector("[data-meters]"), question: row(), tray }))
+      .toEqual(["tray", "question", "meters", "box", "picture", "attach", "text"]);
+  });
+
+  it("stands a reply quote alone in the box over its text", async () => {
+    await mount({ bot: { ...bot([]), threadId: "quote-thread" }, replyTo: replied });
+    const quote = [...host!.querySelectorAll("span.block")].find((each) => each.textContent === "Replying to Ada");
+    expect(quote?.closest("[data-composer-tray]") ?? null).toBeNull();
+    expect(quote?.closest("[data-orbit-composer-frame]") ?? null).not.toBeNull();
+    expect(order({ text: textarea(), quote })).toEqual(["quote", "text"]);
+  });
+
+  it("keeps a warning about a file over the box", async () => {
+    await mount({ bot: { ...bot([]), threadId: "warning-thread" } });
+    await attach(new File([], "empty.txt", { type: "text/plain" }));
+    const warning = [...host!.querySelectorAll('[class*="bg-warning"]')].find((each) => each.textContent?.includes("empty.txt"));
+    expect(warning?.closest("[data-composer-tray]")).not.toBeNull();
+    expect(warning?.closest("[data-orbit-composer-frame]") ?? null).toBeNull();
   });
 });
 

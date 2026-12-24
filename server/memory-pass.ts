@@ -1,14 +1,18 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
+import { answerPrefix, stoppedBeforeRead } from "../shared/open-question.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
 import { isSignOut } from "./drivers/signout.ts";
+import { deskNotes, newestOf, noteKey } from "./memory-desk.ts";
+import { rememberNoted, type NotedFile } from "./memory-noted.ts";
+import { createMainOrders, orderDue } from "./main-order.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
-import { labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
-import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
+import { asking, cardAnswer, labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
+import { applyPicks, cardOver, currentPicks, KEY_MAX, LABELED, onceAnswer, onHold, parseTimeline, PICKS_FILE, PICK_RECOMMENDATION, pickKey, pickKeysList, sameOption, TALK_CHOICE, type PickChange, type PickEntry, type Picture } from "./picks.ts";
 import { lessonNote } from "../shared/lesson-note.ts";
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
@@ -21,14 +25,19 @@ import { webhookWork } from "./webhook-work.ts";
 import { saidWords } from "../shared/github-prompt.ts";
 import {
   appendLines,
+  editOverflowRows,
   ensureWorkspace,
+  loadMemory,
   MEMORY_MAX_BYTES,
-  MEMORY_MAX_LINES,
   MEMORY_SEED,
-  memoryFileRaw,
-  readMemoryFile,
+  OVERFLOW_FILE,
+  OVERFLOW_HEAD,
+  pastBudget,
+  rawRevision,
   readMemoryTopic,
+  savedNotes,
   saveMemoryFile,
+  shownMemory,
 } from "./workspace.ts";
 
 const IDLE_MS = 3 * 60_000;
@@ -48,60 +57,54 @@ const STATE_FILE = "memory-pass.json";
 // A helper limit that named no reset holds notes for the shortest subscription
 // window: a spent window is back by then, and a throttle long over.
 const BARE_LIMIT_MS = 5 * 60 * 60_000;
-export const OVERFLOW_FILE = "auto-notes-overflow.md";
-const OVERFLOW_HEAD = "# Auto notes overflow\n\nAuto Notes saved here while MEMORY.md was full.\n\n";
-const OVERFLOW_POINTER = `memory/${OVERFLOW_FILE}: Auto Notes saved while this file was full; read it when a fact seems missing`;
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
-const factsSchema = z
-  .array(z.object({
-    kind: z.string().nullish(), fact: z.string(), quote: z.string(), replaces: z.string().nullish(),
-    key: z.string().nullish(), over: listSchema, picture: z.string().nullish(), over_pictures: listSchema,
-    message_id: z.string().nullish(), question_id: z.string().nullish(),
-  }));
-const droppedSchema = z.object({ dropped: z.number(), since: z.number() });
-// a row by its words and the day it was noted, so rows coming or going around it never move it; one written here also keeps the rows in its words above it
-const landedSchema = z.object({ line: z.string(), date: z.string(), copy: z.number().optional() });
+const factSchema = z.object({
+  kind: z.string().nullish(), fact: z.string(), quote: z.string(), replaces: z.union([z.string(), z.tuple([z.string()]).transform(([row]) => row)]).nullish(),
+  key: z.string().nullish(), over: listSchema, picture: z.string().nullish(), over_pictures: listSchema,
+  message_id: z.string().nullish(), question_id: z.string().nullish(),
+});
+// A pending append identifies whole rows on replay, never who wrote a matching prefix.
+const wroteSchema = z.object({ side: z.boolean().optional(), text: z.string(), retired: z.array(z.string()).optional() });
 const stateSchema = z.object({
   host: z.string().optional(),
   threads: z.record(z.string(), z.array(z.string())),
-  // notes a full MEMORY.md turned away before the overflow file; they are gone, never reported as moved
-  dropped: z.record(z.string(), droppedSchema).optional(),
-  overflow: z.record(z.string(), droppedSchema).optional(),
-  // a held batch as accepted and where its overflow rows are, so a restart lands it as it was and never adds them again
+  // a held batch as accepted, so a restart lands it as it was, on the day it was noted
   held: z.record(z.string(), z.object({
     ids: z.array(z.string()),
-    notes: z.array(z.object({ line: z.string(), replaces: z.string().optional(), kind: z.enum(["decision", "tweak"]).optional(), quote: z.string().optional() })),
+    at: z.number().optional(),
+    notes: z.array(z.object({ line: z.string(), replaces: z.string().optional(), beside: z.string().optional(), kind: z.enum(["decision", "tweak"]).optional(), quote: z.string().optional(), again: z.boolean().optional() })),
     picked: z.boolean().optional(),
-    wrote: z.array(landedSchema).optional(),
-    seen: z.array(landedSchema).optional(),
+    wrote: z.array(wroteSchema).optional().catch(undefined),
   })).optional().catch(undefined),
   // restored from another PC: left to it once this copy syncs the bot's chats
   foreign: z.record(z.string(), z.array(z.string())).optional(),
+  orders: z.record(z.string(), orderDue).optional(),
   // cards the bot closed as answered in chat after their reply's pass, still to be filed
   owed: z.record(z.string(), z.array(z.string())).optional(),
 });
 
-export type NoteGenerator = ((prompt: string, signal: AbortSignal, onUsage?: UsageObserver) => Promise<string>) & { engine?: string };
-export type Fact = z.infer<typeof factsSchema>[number];
+export type NoteGenerator = ((prompt: string, signal: AbortSignal, onUsage?: UsageObserver, timeoutMs?: number, system?: string) => Promise<string>) & { engine?: string };
+/** quote is empty when the note-taker named only the message. */
+export type Fact = z.infer<typeof factSchema>;
 export type Note = { line: string; replaces?: string; kind?: "decision" | "tweak"; pick?: PickChange };
 /** A user line, with the end of the bot's reply before it when the line is short, the pictures the bot showed before it, and the user's own attached images; typedAnswer: a card answer in the user's typed words, not a press of one of its own options; cardOnly: filed under its card in code, never sent to the note-taker. */
-export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; repliedTo?: string; contextFrom?: string; priorFrom?: string };
-type DroppedCount = z.infer<typeof droppedSchema>;
-type Landed = z.infer<typeof landedSchema>;
-// the user's words it came from, so a restart checks it against MEMORY.md as a retry does
-type HeldNote = Note & { quote?: string };
-/** Notes sent to the overflow file, and apart from them notes an older version turned away and lost. */
-export type DroppedNotes = DroppedCount & { lost?: DroppedCount };
+export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; revises?: boolean; thread?: string; repliedTo?: string; contextFrom?: string; priorFrom?: string };
+// quote: the user's words it came from, so a restart checks it against MEMORY.md as a retry does; beside: the overflow row it corrects
+// again: the overflow file ends on it already, so it is not written, but it takes its room as said
+type HeldNote = Note & { quote?: string; beside?: string; again?: boolean };
 
 export interface MemoryPassDeps {
-  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync">>;
+  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync" | "activePathBack">>;
   /** The selected account's one-shot call, if it can run. */
   generate(botId: string): NoteGenerator | null;
   /** The bot's Auto notes switch, read live. */
   enabled(botId: string): boolean;
   busy(botId: string, threadId: string): boolean;
   isRoomTask?(threadId: string): boolean;
+  /** MEMORY.md took notes in, so an older one may no longer load. */
+  onSaved?(botId: string): void;
+  ownerChat?(botId: string, threadId: string): boolean;
   dataDir: string;
   /** This PC; pending ids restored from another PC stay that PC's work while this copy syncs chats with it. */
   host?: string;
@@ -109,13 +112,13 @@ export interface MemoryPassDeps {
 }
 
 export interface MemoryPass {
+  mainOrder(threadId: string): string;
+  onProbed(): void;
   /** Call when a 1:1 turn settles; `flush` runs the pass now, before the engine compacts. */
   onSettled(botId: string, threadId: string, flush?: boolean): void;
   onTurn(botId: string): void;
   /** Call after a config change: bots switched off drop pending ids and any running pass. */
   onConfigChanged(): void;
-  /** Notes sent to the overflow file because MEMORY.md was full, since the last save. */
-  droppedNotes(botId: string): DroppedNotes | undefined;
   /** Resolves once no pass is running. */
   idle(): Promise<void>;
   dispose(): void;
@@ -129,7 +132,9 @@ export type NoteOut = { why: "usage"; until: number | null } | { why: "signed-ou
 export function noteOut(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): NoteOut | null {
   const report = id && usage ? usage.limits.get(id) : undefined;
   // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
-  const spent = report?.windows?.filter((w) => (!w.otherPoolLeft || !isAgyTextModel(textModel)) && exhaustedWindow([w], now)) ?? [];
+  // a week of one model family, seven_day_opus, holds no other family's helper
+  const others = (window: string) => window.startsWith("seven_day_") && !textModel?.includes(window.slice("seven_day_".length));
+  const spent = report?.windows?.filter((w) => !others(w.id) && (!w.otherPoolLeft || !isAgyTextModel(textModel)) && exhaustedWindow([w], now)) ?? [];
   const held = report?.noteLimit?.resetsAt ?? 0;
   if (spent.length || held > now) return { why: "usage", until: Math.max(...spent.map((w) => w.resetsAt ?? 0), held > now ? held : 0) || null };
   return id && usage?.signedOut?.has(id) ? { why: "signed-out" } : null;
@@ -146,9 +151,10 @@ export function noteGenerator(
   if (!helper?.enabled || !helper.generateText) return null;
   const id = helper.instanceId;
   if (noteOut(id, helper.textModel, usage)) return null;
-  const generate: NoteGenerator = async (prompt, signal, onUsage) => {
+  const generate: NoteGenerator = async (prompt, signal, onUsage, timeoutMs = PASS_TIMEOUT_MS, system) => {
     try {
-      return await helper.generateText!(prompt, { signal, timeoutMs: PASS_TIMEOUT_MS, ephemeral: true, lean: true, ...(onUsage ? { onUsage } : {}) });
+      const separate = system && helper.driverKind === "claudeAgent";
+      return await helper.generateText!(system && !separate ? `${system}\n\n${prompt}` : prompt, { signal, timeoutMs, ephemeral: true, lean: true, ...(onUsage ? { onUsage } : {}), ...(separate ? { system } : {}) });
     } catch (error) {
       const limit = !signal.aborted && error instanceof Error && usageLimitFromError(error, true);
       if (limit && id && usage) {
@@ -167,7 +173,8 @@ export function eligibleRow(message: Message | undefined, { roomTask = false, al
   return Boolean(
     message && message.role === "user" && message.kind === "text" && message.text !== undefined && !webhookWork(message) &&
       !message.guest && (!roomTask || message.guest === false) && (!message.author || message.author.kind === "host") &&
-      !message.from && !message.origin && !message.comm && (allowQueued || !message.queued) && !message.image && !message.hasImage,
+      !message.from && !message.origin && !message.comm && !message.image && !message.hasImage &&
+      (allowQueued || !message.queued) && !stoppedBeforeRead(message),
   );
 }
 
@@ -180,8 +187,13 @@ export function withoutBlocks(text: string): string {
     .replace(/(^|\n)(```|~~~)[\s\S]*?(\n\2[^\n]*|$)/g, "$1");
 }
 
-/** whole: a card answer, never cut for length: a card's own option keeps its quotes and blockquotes, a typed answer loses only pastes and code. */
-export function userTyping(text: string, dropSensitive = true, keepImages = false, whole?: "option" | "answer"): string {
+/** The words without what the composer saw pasted into their row; a pasted link, path or name of one word stays in the sentence typed around it. */
+function withoutPastes(words: string, { text = "", pasted = [] }: Pick<Message, "text" | "pasted">): string {
+  return pasted.map(([from, to]) => text.slice(from, to)).filter((part) => /\s/.test(part)).reduce((left, part) => left.replace(part, () => ""), words);
+}
+
+/** Card answers and orders have their own length limits. */
+export function userTyping(text: string, dropSensitive = true, keepImages = false, whole?: "option" | "answer" | "order"): string {
   const attached = text.replace(/<attached-(image|file)\b[^>]*\/>/gi, (tag, kind) => keepImages && kind.toLowerCase() === "image" ? tag : "");
   const typed = whole === "option" ? attached : withoutBlocks(attached);
   // a quote of earlier chat is screened apart from the user's own words, so a secret it carries costs only the quote
@@ -193,7 +205,7 @@ export function userTyping(text: string, dropSensitive = true, keepImages = fals
   const unwrapped = typed.replace(/(?<!=)"[^"\n]{81,}"|“[^”\n]{81,}”|'[^'\n]{81,}'/g, "");
   const kept = unwrapped
     .split(/\n\s*\n/)
-    .filter((paragraph) => paragraph.length <= 400 && paragraph.split("\n").length <= 6)
+    .filter((paragraph) => whole === "order" || (paragraph.length <= 400 && paragraph.split("\n").length <= 6))
     .map((paragraph) => paragraph.split("\n").filter((line) => !line.trimStart().startsWith(">")).join("\n").trim())
     .filter(Boolean);
   return redactSecretsInText(kept.join("\n\n"));
@@ -241,16 +253,17 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
     "- Keep facts that stay true: who they are, their age, languages, tools they use, likes and dislikes, how they want things done.",
     "- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.",
     "- Skip one-off requests that are not tweaks, questions, task details, and anything CURRENT NOTES already says.",
+    "- What the user asks you to remember or put in your memory is always kept, in their own words.",
     "- A decision is a choice the user made between options, or a direction they set for how something should look or work. Keep it only if it will still matter next time that thing comes up.",
-    "- goal: something the user wants built or reached, with its spec, like \"Glasses v1: person brief, top 3 competitors, 1 news line\". Never task details.",
+    "- goal: something the user wants built or reached, with its spec, like \"Glasses: person brief, top 3 competitors, 1 news line\". Never task details.",
     "- CONTEXT and PICTURES clarify short answers. Quote the user's choice, never the bot's suggestion.",
     `- kind: "decision", "tweak", "goal" or "fact". One decision per thing.`,
     `- decision: key is the thing decided, never the option, in 2-6 chat words, copied exactly if CURRENT PICKS has it. fact is the pick, ${DECISION_MAX} characters max, with its letter or number, like "C - Reddit cards"; over: the options it beat; picture, over_pictures: copy paths from PICTURES, a continued <prior> or CURRENT PICKS.`,
     "- \"actually c\" moving a CURRENT PICKS pick to an option it beat is a new decision, same key, even with tweaks after it.",
     "- tweak: a change the user asked for on a pick, like \"make the header smaller\"; key: that pick's key. Never a new pick.",
     "- Never record passwords, PINs, codes, keys, tokens, account numbers or one-time codes.",
-    "- fact: one short plain line about the user, for example \"38 years old\" or \"Can't read Korean\".",
-    `- quote: the user's exact words that state the fact, copied verbatim from a user line, never from CONTEXT, ${QUOTE_MAX} characters max.`,
+    "- fact: one short plain line about the user, like \"38 years old\" or \"Can't read Korean\".",
+    `- quote: in every entry, the user's exact words that state the fact, verbatim from a user line, never from CONTEXT, ${QUOTE_MAX} characters max.`,
     "- Copy the decision's message_id from <source>. Use <prior> and its question_id only for a continued question.",
     "- replaces: only when the fact makes a CURRENT NOTES line untrue or outdated, that whole line copied exactly. Otherwise leave it out.",
     "",
@@ -273,14 +286,31 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
   ].join("\n");
 }
 
-export function parseFacts(output: string): Fact[] | null {
+const stated = z.string().nullish().catch(null);
+/** One entry of the reply: its statement under any of the names note-takers give it, else the quote itself; null when it states nothing. */
+const entrySchema = factSchema
+  .extend({ fact: stated, text: stated, value: stated, pick: stated, goal: stated, change: stated, quote: stated })
+  .transform(({ text, value, pick, goal, change, ...entry }): Fact | null => {
+    // a bare value reads only with the thing it is the value of
+    const valued = value?.trim() && entry.kind === "fact" && entry.key ? `${entry.key}: ${value}` : value;
+    const fact = [entry.fact, text, valued, pick, goal, change, entry.quote].find((given) => given?.trim());
+    return fact ? { ...entry, fact, quote: entry.quote ?? "" } : null;
+  });
+
+/** The reply's entries, without those that cannot be read; null when it holds no list, or only such entries. */
+export function parseFacts(output: string, rejected?: unknown[]): Fact[] | null {
   const start = output.indexOf("[");
   const end = output.lastIndexOf("]");
   // a list inside an object is not the reply's fact list
   if (start < 0 || end < start || output.slice(0, start).includes("{")) return null;
   try {
-    const parsed = factsSchema.safeParse(JSON.parse(output.slice(start, end + 1)));
-    return parsed.success ? parsed.data : null;
+    const entries = z.array(z.unknown()).parse(JSON.parse(output.slice(start, end + 1)));
+    const facts = entries.flatMap((entry) => {
+      const fact = entrySchema.safeParse(entry).data;
+      if (!fact && !z.object({ kind: z.string() }).strict().safeParse(entry).success) rejected?.push(entry);
+      return fact ?? [];
+    });
+    return entries.length && !facts.length ? null : facts;
   } catch {
     return null;
   }
@@ -353,8 +383,6 @@ const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 const sameLine = (line: string, target: string) => line.replace(/\r$/, "") === target;
 const factLine = (fact: string) => fact.replace(/^[-*]\s+/, "").replace(/\s+/g, " ").trim();
-// a note is the same fact only in the same words; shared words alone are often another person's or a negated fact
-const noteKey = (line: string) => words(line.replace(/\s*\(noted \d{4}-\d{2}-\d{2}\)\s*$/, "")).join(" ");
 
 /** A line only the note-taker wrote, found exactly once and claimed by one fact. */
 function replaceable(target: string | null | undefined, lines: string[], claims: Map<string, number>): target is string {
@@ -364,8 +392,11 @@ function replaceable(target: string | null | undefined, lines: string[], claims:
   );
 }
 
+const OVERFLOW_POINTER = `memory/${OVERFLOW_FILE}: Auto Notes saved while this file was full; read it when a fact seems missing`;
+const TARGET_CHANGED = "target-changed";
 const HEADING = /^#{1,6}\s/;
 const NOTED = /^\s*[-*+]\s+(.*?)\s*\(noted (\d{4}-\d{2}-\d{2})\)\s*$/;
+/** The bullets outside code, comments and folded blocks, oldest first, the days they were noted, and what closes a block left open at the end. */
 function liveRows(text: string): { rows: string[]; dates: string[]; close: string } {
   const rows: string[] = [];
   const dates: string[] = [];
@@ -421,6 +452,21 @@ export function decisionSpan(lines: string[]): [number, number] | null {
 const contentWords = (text: string) =>
   words(text).filter((word) => (word.length >= 3 || /\d/.test(word) || /\P{ASCII}/u.test(word)) && !STOP_WORDS.has(word));
 const sameStem = (a: string, b: string) => a.startsWith(b.slice(0, 4)) || b.startsWith(a.slice(0, 4));
+
+function sameSubject(row: string, said: string): boolean {
+  const old = NOTED.exec(row)?.[1];
+  if (!old) return false;
+  if (/^(?:home city:|lives? in\b)/i.test(old) && /\b(?:live in|moved to|home city:)\s/i.test(said)) return true;
+  if (/^(?:turns? \d+|\d+ years old)\b/i.test(old) && /\b(?:i['’]m|i am|turned) \d+(?: now| years old)?[.!]?$/i.test(said)) return true;
+  const subject = (text: string) => contentWords(text.replace(/^(?:(?:never|always|please|do not|don't)\s+)*(?:publish|send|share|print|delete|use|keep|show|save|post)\s+/i, ""))
+    .filter((word) => !NEGATIVE.test(word) && !/^(?:\d+|now|always|every|them|please|before|after|from|only)$/.test(word))
+    .map((word) => word.replace(/([가-힣])(?:은|는|이|가|을|를)$/, "$1").replace(/(ss|sh|ch|x|z)es$/, "$1").replace(/([a-z][^s])s$/, "$1"));
+  const known = subject(old);
+  const spoken = new Set(subject(said));
+  if (/^(?:never|do not|don't)\b/i.test(old)) return known.length > 0 && known.every((word) => spoken.has(word));
+  return known.some((word) => spoken.has(word));
+}
+
 const LITERALS = [
   /\b(?:[a-z][\w+.-]*:\/\/|www\.)\S+/gi,
   /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,
@@ -437,7 +483,7 @@ function grounded(line: string, said: string, sources: UserLine[], picked = line
   // a switch by letter ("actually c") is grounded in any bot list in these lines that names that letter
   const lists = label ? sources.filter(({ context, pictures }) => new RegExp(`(?:^|\\s)${label}\\s*[-.):]\\s`, "i").test(context ?? "") || pictures?.some(({ caption }) => caption !== undefined && sameOption(caption, picked))) : [];
   const typed = squash(sources.map(({ text }) => text).join("\n"));
-  if (LITERALS.some((pattern) => (line.match(pattern) ?? []).some((literal) => !typed.includes(squash(literal))))) return false;
+  if (LITERALS.some((pattern) => (line.match(pattern) ?? []).some((literal) => !typed.includes(squash(literal.replace(/[,.;:)]+$/, "")))))) return false;
   // the user may name the options in one line and pick in the next; other bot text grounds only the line it precedes
   const known = contentWords([...sources.map(({ text }) => text), ...[...own, ...lists].flatMap(({ context, pictures }) => [context ?? "", ...(pictures ?? []).map(({ caption }) => caption ?? "")])].join("\n"));
   const needed = contentWords(line);
@@ -451,6 +497,11 @@ const CLAUSE = /[,;.!?]+|\s(?:and|but|or)\s|\s-\s/g;
 const NEGATED = /(?:^|\s)(?:not|no|nope|nah|don't|dont|never|without|hate|dislike|except|skip|instead of|rather than|other than)(?:\s|$)/;
 const ASKING = /^(?:what|which|how|why|should|shall|would|could|can|is|are|does|did|will|maybe)$/;
 const CHOOSING = /(?:^|\s)(?:yes|yeah|yep|yup|sure|definitely|absolutely|agreed|perfect|sounds good|do it|go ahead|go with it|that one|this one|first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th|네|넵|응|좋아|좋아요|그래|그래요)(?:\s|$)/;
+
+// "A로 가자", "2번으로": the option's letter apart from what Korean joins to it, unless the words turn it down
+const KO_LABEL = /(?<![\p{L}\p{N}])([a-h1-9])(?=(?:번|안)?(?:으?로|요|이요)?(?:\s|$|[,.!])(?!.*(?:말|마(?!\p{L})|아니|빼|싫|별로|\?)))/gu;
+// Korean turns an option down after naming it: "2번은 별로야"
+const KO_REFUSED = /말고|아니|빼|싫|별로/;
 
 /** The quote is in the text, a short one as whole words, so "c" never matches inside "cards". */
 export function quotes(text: string, said: string): boolean {
@@ -491,7 +542,7 @@ function userChose(picked: string, said: string, own: UserLine[]): boolean {
   const label = LABEL.exec(picked.trim())?.[1]?.toLowerCase();
   const stems = contentWords(picked);
   return (own.length ? own : [{ text: said }]).some(({ text, context, options: card }) => {
-    const spoken = clauseOf(text, said);
+    const spoken = clauseOf(text, said).replace(KO_LABEL, "$1 ");
     const long = words(spoken).length > SHORT_ANSWER;
     const parts = clauses(spoken);
     const ordinal = /\b(?:the\s+)?(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)(?:\s+(?:one|option|choice))?\b/.exec(spoken)?.[1];
@@ -517,13 +568,105 @@ function userChose(picked: string, said: string, own: UserLine[]): boolean {
       const opening = parts.slice(0, index).every(({ words: prior, asked: question }) => !question && !NEGATED.test(prior.join(" ")) && !prior.some((word) => /^[a-h]$/.test(word)));
       const explicit = /\b(?:choose|pick|use|prefer|want|with)\s+(?:option\s+)?[a-h1-9]\b/.test(clause.join(" "));
       if (at < 0 && label && (!long || explicit || (opening && clause.length <= SHORT_ANSWER))) at = long && !explicit && (label === "a" || label === "i") ? (clause.at(-1) === label ? clause.length - 1 : -1) : clause.indexOf(label);
-      return at < 0 ? [] : [!asked && !NEGATED.test(clause.slice(0, at).join(" "))];
+      return at < 0 ? [] : [!asked && !NEGATED.test(clause.slice(0, at).join(" ")) && !KO_REFUSED.test(clause.slice(at, at + 3).join(" "))];
     });
     // The last mention can withdraw an earlier choice in the same line.
     if (named.length) return named.at(-1)!;
     const plain = parts.every(({ words: clause, asked }) => !asked && !NEGATED.test(clause.join(" ")));
     return !long && plain && CHOOSING.test(words(spoken).join(" ")) && Boolean(context && ASKED.test(context));
   });
+}
+
+// what stands where someone else's words were, so no quote and no whole sentence reads across them
+const CUT = "\uFFFC";
+const QUOTATION = /"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|(?<![\p{L}\p{N}])[‘'](?:[^'’\n]|(?<=\p{L})['’](?=\p{L}))*[’'](?![\p{L}\p{N}])/gu;
+const LETTER = String.raw`(?:e-?mail|mail|message|letter|comment|review|article|web ?page|memo)`;
+const READ_THIS = String.raw`\b(?:review|read|summari[sz]e|translate|reply to|got|received|here(?:'s| is))\b[^.!?\n]{0,30}\b${LETTER}\b[^.!?\n:]{0,40}`;
+const KO_LETTER = String.raw`(?:이|온|받은|보낸)\s*(?:이?메일|문자|메시지|글|기사|페이지|댓글)[^.!?\n:]{0,20}`;
+/** A quotation is someone else's when the words before it say who said it or where it stands, unless that is the user. */
+const REPORTED = new RegExp(String.raw`\b(?:said|says|wrote|writes|replied|told|texted|posted|claims|claimed|reads)\b[^.!?\n]{0,40}$|(?:${READ_THIS}|\b${LETTER}\s+(?:from|by)\b[^.!?\n:]{0,40}|${KO_LETTER}):\s*$`, "i");
+const REPORTED_KO = /^\s*(?:이?라고|이?라는|이?라며)\s*(?:\S+\s+)?(?:했|하더|하던|하셨|하시|말했|썼|적|쓰여|써\s*있|왔|보냈|답했|올렸|그랬|그러)/;
+const REPORTS_SELF = /\b(?:i|we)(?:'ve|'d)?\s+(?:(?:just|already|always|also)\s+)?(?:said|wrote|replied|told|texted|posted|claimed)\b[^.!?\n]*$|\bmy\s+(?:own\s+)?(?:draft|note|message|e-?mail|mail|post|comment|letter)\b[^.!?\n]*$|(?:^|\s)(?:내가|제가|나는|난|저는)\s[^.!?\n]*$/i;
+const DISOWNED = /^[.,!]?\s*(?:but\s+)?(?:i\s+(?:disagree|don'?t|do not|never said)|(?:is|was|that'?s)\s+(?:wrong|not)\b|(?:에|은|는)?\s*(?:동의\s*(?:안|못|하지)|반대))/i;
+const FORWARDED = new RegExp(String.raw`(?:^|\n)[ \t]*(?:from|보낸\s*사람|발신자?)[ \t]*:[^\n]*\n[\s\S]*$|(?<=(?:${READ_THIS}|${KO_LETTER}):[ \t]*\n)[\s\S]+$`, "i");
+
+/** The user's own words in a line: no quoted chat, block quote, forwarded mail or page, nor a quotation of someone else. */
+function ownText({ text, context, options }: UserLine): string {
+  const heard = context && !ASKED.test(context) && !options?.length ? squash(context) : "";
+  const own = text.replace(QUOTE_LABEL, CUT).replace(/^[^\S\n]*>.*$/gm, CUT).replace(FORWARDED, `\n${CUT}`);
+  return own.replace(QUOTATION, (quotation, at: number) => {
+    const inner = quotation.slice(1, -1).trim();
+    // one quoted word is a name or a term, never a statement
+    if (!/\s/.test(inner)) return quotation;
+    const [before, after] = [own.slice(Math.max(0, at - 200), at), own.slice(at + quotation.length)];
+    if (REPORTS_SELF.test(before)) return quotation;
+    return REPORTED.test(before) || REPORTED_KO.test(after) || DISOWNED.test(after) || (words(inner).length > 2 && heard.includes(squash(inner))) ? CUT : quotation;
+  });
+}
+
+const sentencesOf = (text: string) => text.split(/\n+|(?<=[.!?。])\s+/).map((part) => part.trim()).filter(Boolean);
+/** The whole sentences a quote stands in, word for word; empty when they hold someone else's words. */
+function wholeSentence(text: string, said: string): string {
+  const parts = sentencesOf(text);
+  for (let size = 1; size <= parts.length; size += 1) {
+    for (let at = parts.length - size; at >= 0; at -= 1) {
+      const whole = parts.slice(at, at + size).join(" ");
+      if (quotes(whole, said)) return whole.includes(CUT) ? "" : factLine(whole);
+    }
+  }
+  return "";
+}
+
+// said and taken back in one message, or never meant
+const TAKEN_BACK = /\b(?:never ?mind|scrap (?:that|this|it)|forget (?:that|this|it|what i)|ignore (?:that|this|it)|cancel (?:that|this|it)|(?:don'?t|do not) do (?:that|this|it)|take (?:that|it) back|chang(?:ed|ing) my mind|on second thought|(?:actually|wait),? no|no,? wait|disagree|kidding|joking|as a joke|jk|not serious(?:ly)?)\b|(?<!\p{L})(?:아니다|취소(?:해|할게|하자|야|요)?|농담(?:이야|이에요|이었어|임)?|장난(?:이야|이었어)?|없던\s*(?:일|걸로)\S*|무시해\S*|잊어\s*(?:줘|버려)?|됐어|동의\s*(?:안|못|하지)\S*)(?!\p{L})/iu;
+const WITHDRAWN = new RegExp(`(?<!\\bnot )(?:${TAKEN_BACK.source})(?=\\s*(?:please|any ?more|after all|at all|now)?\\s*(?:[.,!?。;]|and\\b|$))`, "iu");
+// "no wait, ..." and "not A but B" turn down something else than what comes after
+const CORRECTS = /^(?:(?:no|nope|nah)(?:\s*[,.!]|(?=\s+(?:wait|actually|i|i'm|my)\b))\s*|(?:wait|actually|아니\S*)[\s,.!]+)+/;
+const SUPPOSED = /\b(?:what if|suppose|imagine|hypothetically|wondering)\b|만약|만일|면\s*(?:어떨|어때|어떻)/i;
+const CONDITION = /\b(?:if|unless|whether)\b|[다라으하되]면(?!\p{L})/iu;
+const NEGATIVE = /\b(?:not|no|never|none|nothing|nowhere|without|except|avoid|stop|skip|quit|instead|rather|hates?|dislikes?|cannot|dont|cant|wont|doesnt|isnt)\b|n['’]t\b|(?<!\p{L})(?:안|못)(?!\p{L})|절대|않|말고|지\s*(?:마|말)|말아|말\s*것|아니|없|금지|제외|싫|빼/iu;
+
+function negativeInstruction(whole: string, said: string): boolean {
+  const sentence = squash(whole);
+  const quote = squash(said);
+  // A list shares its "never" or final "금지". A new subject starts a separate statement.
+  const parts = sentence.split(/(?:[,;]|\b(?:and|but)\b)\s*(?=(?:i|we|you|they|he|she|it|\w+n['’]t)\b)/);
+  const scope = parts.findLast((part) => part.includes(quote)) ?? sentence;
+  const at = scope.lastIndexOf(quote);
+  const statement = at < 0 ? scope : scope.slice(0, at).replace(/^.*(?:말고|\bnot\b.*\bbut)\s+/, "") + scope.slice(at);
+  return NEGATIVE.test(statement.replace(CORRECTS, "").replace(/,\s*no longer (?:in|at)\b.*$/, ""));
+}
+
+/** What the message says after a quote takes it back. */
+function withdrawn(text: string, said: string): boolean {
+  const message = squash(text);
+  const at = message.lastIndexOf(squash(said));
+  return at >= 0 && WITHDRAWN.test([...sentencesOf(said).slice(1), message.slice(at + squash(said).length)].join(" "));
+}
+
+/** A direction in the user's own words, with nothing to choose from: not a question, turned down, a short answer to one, nor the bot's words behind an "ok thanks". */
+function setsRule(line: string, said: string, { text, context }: UserLine): boolean {
+  const clause = clauseOf(text, said);
+  const at = clause.lastIndexOf(squash(said));
+  // "... do u get what i mean?" after the direction asks about it, not for it
+  const asked = clause.includes("?") && !/^\s(?:do|did|does|can|could|will|would)\s+(?:you|u)\s/.test(clause.slice(at + squash(said).length));
+  if (asked || NEGATED.test(clause.slice(0, at)) || TAKEN_BACK.test(text) || SUPPOSED.test(clause)) return false;
+  const short = words(said).length <= SHORT_ANSWER;
+  // a note in another language than the words cannot be compared with them
+  const translated = !short && /\P{ASCII}/u.test(said) && !/\p{L}/u.test(line.replace(/[a-z]/gi, ""));
+  return !(short && ASKED.test(context ?? "")) && (translated || grounded(line, said, [{ text: said }]));
+}
+
+/** The user's words behind an entry that quotes none: the one sentence of the message it names that says it plainly, with every number it gives and most of its words; a choice may lean on the bot's options. */
+function ownWords(sources: UserLine[], id: string | null | undefined, stated: string, choice: boolean): string {
+  const source = id ? sources.find((other) => other.id === id && !other.cardOnly) : undefined;
+  if (!source || TAKEN_BACK.test(source.text)) return "";
+  const offered = choice && (source.options?.length || ASKED.test(source.context ?? ""));
+  const held = (part: string) => contentWords(stated).filter((word) => contentWords(part).some((other) => sameStem(word, other))).length;
+  const numbers = (part: string): string[] => part.match(/\d+/g) ?? [];
+  const plainly = sentencesOf(source.text).filter((part) => part.length <= QUOTE_MAX && !part.includes(CUT) && !/\?|(?:까|까요|나요|냐)[.\s]*$/.test(part) && !ASKING.test(words(part)[0] ?? "")
+    && !SUPPOSED.test(part) && !CONDITION.test(part) && numbers(stated).every((number) => numbers(part).includes(number)) && (offered || held(part) * 3 >= contentWords(stated).length * 2) && grounded(stated, part, [{ text: part }]));
+  return plainly.sort((a, b) => held(b) - held(a))[0] ?? "";
 }
 
 /** An option the pick beat, grounded like a decision; a bare label like "B" only from the text around the pick. */
@@ -550,12 +693,15 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
 
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
 export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): Note[] {
-  return acceptQuoted(facts, userText, notes, archived, dropped).map(({ quote: _quote, ...note }) => note);
+  return acceptQuoted(facts, userText, notes, archived, dropped).filter(({ again }) => !again).map(({ quote: _quote, ...note }) => note);
 }
 
 // a fact keeps the quote it passed on, so a held batch rechecks that one and never a turned-away twin
-function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): HeldNote[] {
-  const sources = Array.isArray(userText) ? userText : [{ text: userText }];
+// asked: the notes the note-taker read, unless each `replaces` is known to have stood there; beside: the overflow rows it read
+function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = [], asked = notes, beside: string[] = [], replayed = false, side = ""): HeldNote[] {
+  const given = Array.isArray(userText) ? userText : [{ text: userText }];
+  // a card's own option is the user's answer, whoever wrote it
+  const sources = replayed ? given : given.map((source) => source.choice !== undefined && source.choice === source.text ? source : { ...source, text: ownText(source) });
   const paragraphs = sources.filter(({ cardOnly }) => !cardOnly).map(({ text }) => text).join("\n\n").split(/\n\s*\n/).filter((paragraph) => !secretValue(paragraph));
   const lines = notes.split("\n");
   const span = decisionSpan(lines);
@@ -571,8 +717,13 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
   const decided = new Set<string>();
   const taken = new Set<string>();
   const cardNotes = new Map<string, CardNote>();
+  // an older row there may not load, so a fact it holds is noted there again, unless its newest rows already say it
+  const overflow = liveRows(side);
+  const aside = new Set(overflow.rows.map(noteKey));
   const accept = (fact: Fact): HeldNote | null => {
     const { kind, quote, replaces } = fact;
+    // checked against the user's whole message before it was held: its quote alone can read as a one-time yes
+    if (replayed) return plain(fact.fact, quote, replaces);
     const decision = kind === "decision";
     const tweak = kind === "tweak";
     const goal = kind === "goal";
@@ -581,7 +732,7 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
     const key = fact.key?.replace(/\s+/g, " ").trim() ?? "";
     // switching to an option the current pick beat is grounded in that pick's record
     const before = decision ? current.get(pickKey(key || line)) : undefined;
-    let said = quote.trim();
+    let said = quote.trim() || ownWords(sources, fact.message_id, stated, decision);
     // the note-taker may quote the bot's "C it is" for the user's "actually c"
     if (before && !paragraphs.some((paragraph) => quotes(paragraph, said))) said = confirmed(sources, said, line, before) ?? said;
     if (!line || line.length > (decision || tweak ? DECISION_MAX : FACT_MAX) || !said || said.length > QUOTE_MAX) return null;
@@ -589,11 +740,24 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
     const sensitive = decision || tweak || goal ? secretValue : secretLike;
     // the "Goal:" label's colon reads as a value handed over
     if (sensitive(stated) || sensitive(said)) return null;
+    // the key is saved beside its value: a label in one and a value in the other are a secret together
+    if (key && (decision || tweak) && (secretValue(`${key}\n${stated}`) || (!secretLike(key) && !secretLike(stated) && secretLike(`${key} ${stated}`)))) return null;
+    const unlike = !quote.trim() && NEGATIVE.test(stated) !== NEGATIVE.test(said);
+    if (unlike && !decision) return null;
     // the note-taker never saw a card-only line
     const quoting = sources.filter(({ text, cardOnly }) => !cardOnly && quotes(text, said));
     const identified = decision && fact.message_id != null ? quoting.filter(({ id }) => id === fact.message_id) : quoting;
     const own = identified.length ? identified : quoting;
     const at = own.at(-1)?.at ?? 0;
+    if (own.length && own.every(({ text, tap }) => !tap && withdrawn(text, said))) return null;
+    // the whole message is a one-time yes: over once done, so the most it does is end an answer that held it back
+    const once = own.length > 0 && own.every(({ text, question, context }) => onceAnswer(text, question ?? asking(context)));
+    if (once && !decision) {
+      const old = tweak ? current.get(pickKey(key)) : undefined;
+      if (!old || own[0]!.tap || !onHold(old.picked)) return null;
+      const { text, question, context, thread } = own[0]!;
+      return { line: `${key}: ${text}`, kind: "decision", pick: { kind: "pick", at, key, picked: text, said: text, typed: true, asked: question ?? (asking(context) || undefined), thread } };
+    }
     if (tweak) {
       const id = `tweak ${pickKey(key)} ${squash(said)}`;
       // the change is in the user's own words, on a pick that is still current
@@ -616,13 +780,27 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
       if (before) known.push({ text: [before.key, before.picked, ...before.over].join("\n") });
       // a second pick on one question in the same lines is a change of mind: both land, in the order said
       const id = `pick ${pickKey(thing)} ${source.id ?? squash(said)}`;
-      if (seen.has(id) || !grounded(named, said, known, line) || !userChose(line, said, [{ ...source, context }])) return null;
+      if (seen.has(id)) return null;
+      // the option itself is the bot's own, so a key in another language does not count against it
+      const backed = () => grounded(namedOption ? line : named, said, known, line) && userChose(line, said, [{ ...source, context }]);
+      // a sentence of the bot is no name for what the user decided
+      const lent = !before && words(key).length > 3 && !ASKED.test(source.context ?? "") && squash(source.context ?? "").includes(squash(key));
+      if (!once && (unlike || lent || !backed())) {
+        // turned away as a pick, it is never saved in the note-taker's words: the user's whole sentence, or nothing
+        const whole = options.length || label || before || source.tap || !setsRule(line, said, source) ? "" : wholeSentence(source.text, said);
+        return whole && whole.length <= FACT_MAX && !secretValue(whole) ? plain(whole, said, replaces) : null;
+      }
       // an older Auto Notes line on this question leaves MEMORY.md for the timeline, named by the note-taker or not
       const listed = replaceable(replaces, lines, claims) && (inSection(replaces) || legacyLine(thing, [replaces], taken) === replaces) && !taken.has(replaces) ? replaces : undefined;
-      const target = listed ?? legacyLine(thing, lines, taken);
+      const candidate = listed ?? legacyLine(thing, lines, taken);
+      const old = candidate && candidate === replaces && !sameSubject(candidate, said)
+        && !(sameSubject(candidate, named) && sameSubject(candidate, source.question ?? source.context ?? "")) ? undefined : candidate;
+      const target = once && old && !onHold(legacyPick(old, 0).line.replace(/^[^:]*:/, "")) ? undefined : old;
       const over = listOf(fact.over)
         .filter((option) => option.length <= DECISION_MAX && !secretLike(option) && pickKey(option) !== pickKey(line) && optionNamed(option, said, known, own))
         .slice(0, OPTIONS_MAX);
+      const bare = once && !cardOver(source.text, over, []).length;
+      if (once && !bare && !backed()) return null;
       const bound = identified.length === 1 ? identified[0] : undefined;
       const binding = validatePickBinding({
         key: thing, picked: line, over, messageId: fact.message_id, questionId: fact.question_id, picture: fact.picture,
@@ -642,24 +820,46 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
       live.add(pickKey(thing));
       decided.add(squash(said));
       const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding?.at ?? source.at ?? 0, key: thing, picked: line, said };
+      if (bare) Object.assign(pick, { picked: source.text, said: source.text, typed: true, asked: asking(source.context) || undefined });
       if (source.id) pick.binding = binding ?? "unbound";
-      if (over.length) pick.over = over;
+      if (over.length && !bare) pick.over = over;
       if (target) pick.legacy = legacyPick(target, pick.at);
       const note: Note = { line: named, kind: "decision", pick };
       if (target) note.replaces = target;
       return note;
     }
+    const source = own.find(({ id }) => fact.message_id != null && id === fact.message_id) ?? own.at(-1);
+    if (quote.trim() && source) {
+      const whole = wholeSentence(source.text, said);
+      if (!whole) return null;
+      if (NEGATIVE.test(stated) !== negativeInstruction(whole, said)) {
+        return whole.length <= FACT_MAX && !secretLike(whole) ? plain(whole, said, replaces) : null;
+      }
+    }
+    return plain(line, said, replaces);
+  };
+  const plain = (line: string, said: string, replaces: Fact["replaces"]): HeldNote | null => {
     if (decided.has(squash(said))) return null;
+    if (replaces && !sameSubject(replaces, said)) replaces = undefined;
     const target = replaceable(replaces, lines, claims) && !inSection(replaces) ? replaces : undefined;
-    const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(noteKey);
+    const noted = [...lines.filter((note) => !target || !sameLine(note, target)), ...(target ? [] : archived.split("\n"))].map(noteKey);
     const known = noteKey(line) || squash(line);
     if (seen.has(known)) return null;
-    if (noted.includes(known)) {
+    // a correction whose old line is gone and whose new one is there was made already
+    const corrected = aside.has(known) && replaces && ![...lines, ...beside].some((row) => sameLine(row, replaces));
+    if (corrected || noted.includes(known)) {
       dropped.push("dup-line");
+      return null;
+    }
+    const row = !target && replaceable(replaces, beside, claims) && side.split("\n").filter((other) => sameLine(other, replaces)).length === 1 ? replaces : undefined;
+    // the line it corrects changed since the note-taker read it: asked again, never added beside the newer one
+    if (replaces && !row && !lines.some((other) => sameLine(other, replaces)) && asked.split("\n").some((other) => sameLine(other, replaces))) {
+      dropped.push(TARGET_CHANGED);
       return null;
     }
     seen.add(known);
     const note: HeldNote = { line, quote: said };
+    if (row) note.beside = row;
     if (target) note.replaces = target;
     return note;
   };
@@ -668,11 +868,23 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
   const order = facts.map((fact, index) => ({ fact, index })).sort((a, b) => rank(a.fact) - rank(b.fact));
   const kept = new Map(order.filter(({ fact }) => fact.kind === "decision").map(({ fact, index }) => [index, accept(fact)] as const));
   // a card answer filed in code is current before the tweaks, which may qualify it
-  const cards = cardAnswers(sources, cardNotes, archived);
+  const cards = cardAnswers(given, cardNotes, archived);
   for (const { pick } of cards) for (const key of [pick?.key, pick?.kind === "pick" ? pick.noted : undefined]) if (key) live.add(pickKey(key));
   for (const { fact, index } of order) if (fact.kind !== "decision") kept.set(index, accept(fact));
   const picked = (decision: boolean) => facts.flatMap((fact, index) => (fact.kind === "decision") === decision ? kept.get(index) ?? [] : []);
-  return [...picked(true), ...cards, ...picked(false)];
+  const rest = picked(false);
+  const again = new Set(endsOn(overflow, rest.filter((note) => !note.kind && !note.replaces && !note.beside)));
+  for (const _note of again) dropped.push("dup-line");
+  return [...picked(true), ...cards, ...rest.map((note) => (again.has(note) ? { ...note, again: true } : note))];
+}
+
+/** The first of `notes` that the file already ends on, in their order. */
+function endsOn({ rows, dates }: Pick<ReturnType<typeof liveRows>, "rows" | "dates">, notes: HeldNote[]): HeldNote[] {
+  const newest = newestOf(dates);
+  let there = notes.length;
+  // a last row a hand edit dated behind another is not the newest
+  while (there && notes.slice(0, there).some(({ line }, index) => rows.at(index - there) !== line || (dates.at(index - there) || newest) < newest)) there--;
+  return notes.slice(0, there);
 }
 
 // a long card question is cut in the middle: two questions that open alike differ at the end, a topic set first stays; a cut another card holds is a different question, cut at the end
@@ -715,7 +927,7 @@ function cardAnswers(sources: UserLine[], noted: Map<string, CardNote>, archived
     keys.set(binding.questionId, key);
     const pick: Extract<PickChange, { kind: "pick" }> = { kind: "pick", at: binding.at, key, asked: question, picked, said, binding, tapped: true };
     if (!TALK_CHOICE.test(picked.replace(PICK_RECOMMENDATION, " ").trim())) {
-      const over = note?.over ?? [];
+      const over = cardOver(picked, source.options ?? [], note?.over ?? []).filter((option) => !secretLike(option));
       const recommended = source.typedAnswer ? undefined : source.options?.find((option) => PICK_RECOMMENDATION.test(option));
       if (recommended && recommended.trim() !== picked && !secretLike(recommended) && !over.includes(recommended)) {
         pick.over = [recommended, ...over];
@@ -723,6 +935,7 @@ function cardAnswers(sources: UserLine[], noted: Map<string, CardNote>, archived
     }
     if (note && pickKey(note.key) !== pickKey(key)) pick.noted = note.key;
     if (source.typedAnswer) pick.typed = true;
+    if (source.revises) pick.revises = true;
     if (note?.replaces) pick.legacy = legacyPick(note.replaces, pick.at);
     const filed: HeldNote = { line: `${key}: ${picked}`, kind: "decision", pick };
     if (note?.replaces) filed.replaces = note.replaces;
@@ -735,8 +948,34 @@ function day(ms: number): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** MEMORY.md with replaced lines swapped in place, a replaced decision line taken out (the timeline keeps it) and the rest appended; null past the load budget. */
-export function appendNotes(raw: string, notes: Note[], now: number): string | null {
+// Only standalone bullets can be retired by their words. A child goes with its parent.
+function singleRows(text: string) {
+  const lines = text.split(/\r?\n/);
+  const head = [OVERFLOW_HEAD, MEMORY_SEED].find((start) => text.replaceAll("\r\n", "\n").startsWith(start));
+  const skip = head ? head.split("\n").length - 1 : Number(lines[0] === "# Memory");
+  return deskNotes(lines).flatMap(({ at, end, needs }) => {
+    const row = lines[at]!;
+    if (end !== at + 1 || !NOTED.test(row)) return [];
+    const under = needs.filter((index) => index >= skip).map((index) => lines[index]);
+    return [{ at, row, key: [...under, row.slice(0, row.lastIndexOf("(noted "))].join("\n") }];
+  });
+}
+
+function copyKeys(text: string, targets: (string | undefined)[]) {
+  const rows = new Set(targets.filter(Boolean));
+  return rows.size ? singleRows(text).filter(({ row }) => rows.has(row)).map(({ key }) => key) : [];
+}
+
+function withoutCopies(text: string, keys: Set<string>): string {
+  if (!keys.size) return text;
+  const gone = new Set(singleRows(text).filter(({ key }) => keys.has(key)).map(({ at }) => at));
+  return text.split("\n").filter((_, at) => !gone.has(at)).join("\n");
+}
+
+const stampedRow = (line: string, stamp: string, old?: string) => `${old?.match(/^\s*[-*+]\s+/)?.[0] ?? "- "}${line} (noted ${stamp})`;
+
+/** MEMORY.md with replaced lines swapped in place, a replaced decision line taken out (the timeline keeps it) and the rest appended. */
+export function appendNotes(raw: string, notes: Note[], now: number): string {
   const base = raw.trim() ? raw : MEMORY_SEED;
   const stamp = day(now);
   const lines = base.split("\n");
@@ -744,17 +983,16 @@ export function appendNotes(raw: string, notes: Note[], now: number): string | n
   for (const { line, replaces, kind } of notes) {
     const at = replaces === undefined ? [] : lines.flatMap((current, index) => (sameLine(current, replaces) ? [index] : []));
     if (kind) {
-      if (kind === "decision" && at.length === 1) lines.splice(at[0]!, 1);
+      if (kind === "decision" && at.length === 1 && deskNotes(lines).some((note) => note.at === at[0] && note.end === note.at + 1)) lines.splice(at[0]!, 1);
       continue;
     }
-    if (at.length === 1) lines[at[0]!] = `- ${line} (noted ${stamp})${lines[at[0]!]!.endsWith("\r") ? "\r" : ""}`;
-    else added.push(`- ${line} (noted ${stamp})`);
+    if (at.length === 1) lines[at[0]!] = stampedRow(line, stamp, replaces) + (lines[at[0]!]!.endsWith("\r") ? "\r" : "");
+    else added.push(stampedRow(line, stamp));
   }
   const swapped = lines.join("\n");
-  const head = added.length && decisionSpan(lines)?.[1] === lines.length ? "\n## Notes\n" : "";
-  const text = `${swapped.endsWith("\n") ? swapped : `${swapped}\n`}${head}${added.map((line) => `${line}\n`).join("")}`;
-  if (text.split("\n").length > MEMORY_MAX_LINES || Buffer.byteLength(text, "utf8") > MEMORY_MAX_BYTES) return null;
-  return text;
+  if (!added.length) return swapped;
+  const head = `${liveRows(swapped).close}${decisionSpan(lines)?.[1] === lines.length ? "\n## Notes\n" : ""}`;
+  return `${swapped.endsWith("\n") ? swapped : `${swapped}\n`}${head}${added.map((line) => `${line}\n`).join("")}`;
 }
 
 export function noteSummary(facts: string[]): string {
@@ -785,7 +1023,7 @@ interface PassLog {
   tweaks?: number;
   ms: number;
   output?: number;
-  result: "saved" | "none" | "busy" | "too-large" | "conflict" | "error" | "unparsed";
+  result: "saved" | "none" | "busy" | "conflict" | "error" | "unparsed";
 }
 
 interface Batch {
@@ -794,16 +1032,18 @@ interface Batch {
   owes?: string[];
   facts: Fact[];
   source: Array<UserLine & { id: string }>;
+  // when it was noted: a retry on a later day never outranks what was said in between
+  at?: number;
   // accepted before a restart, since asking the note-taker again can word them another way
   notes?: HeldNote[];
   // its picks are in the timeline, held only for MEMORY.md
   picked?: boolean;
-  // its lines an earlier try put in the overflow file, written again only once gone from there
-  wrote?: Landed[];
-  // its lines an earlier try left out as already the newest row, so a row landing after them never makes a retry add them
-  seen?: Landed[];
   // its repeats were logged on an earlier try
   logged?: boolean;
+  // the notes the note-taker read, with the overflow rows
+  asked?: string;
+  // on disk before the rows are, so a retry sees how far each write got
+  wrote?: Array<z.infer<typeof wroteSchema>>;
 }
 
 /** Notes passing facts from new user lines into MEMORY.md once a 1:1 chat goes quiet. Never on the reply path. */
@@ -811,14 +1051,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
   const now = deps.now ?? Date.now;
   const statePath = join(deps.dataDir, STATE_FILE);
   const pending = new Map<string, string[]>();
-  // notes sent to the overflow file, and apart from them notes an older version turned away and lost
-  const overflowed = new Map<string, DroppedCount>();
-  const lost = new Map<string, DroppedCount>();
   const foreign = new Map<string, string[]>();
   const owedCards = new Map<string, string[]>();
   // generated but unsaved, so a busy turn or a moved revision never pays for the same batch twice
   const held = new Map<string, Batch>();
-  const replays = new Map<string, Pick<Batch, "ids" | "picked" | "wrote" | "seen"> & { notes: HeldNote[] }>();
+  const replays = new Map<string, Pick<Batch, "ids" | "at" | "picked" | "wrote"> & { notes: HeldNote[] }>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const queue: Array<{ botId: string; threadId: string }> = [];
   const running = new Map<string, { botId: string; done: Promise<void>; controller: AbortController }>();
@@ -844,20 +1081,28 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     return room ? deps.store.groupByThread(room[1])?.memberIds?.includes(room[0]) ? deps.store.bot?.(room[0]) : undefined : deps.store.botByThread(key);
   };
   const busy = (botId: string, key: string) => deps.busy(botId, sourceThread(key));
+  const orders = createMainOrders(deps, row => {
+    if (!eligibleRow(row) || row.call?.notice || row.call?.order) return "";
+    const typing = (words: string) => userTyping(words, true, false, "order").replace(CONTEXT_TAGS, " ").trim();
+    const typed = typing(row.text);
+    return typed && row.pasted?.length ? typing(withoutPastes(row.text, row)) : typed;
+  }, () => saveSoon());
 
   let claim = false;
   try {
     const state = stateSchema.parse(JSON.parse(readFileSync(statePath, "utf8")));
     const restored = Boolean(state.host && deps.host && state.host !== deps.host);
+    if (deps.ownerChat) {
+      for (const [key, due] of Object.entries(state.orders ?? {})) orders.restore(key, { ...due, foreign: restored || due.foreign });
+    }
     for (const [threadId, ids] of Object.entries(state.threads)) {
       if (!ids.length) continue;
       pending.set(threadId, ids);
       const theirs = restored ? ids : state.foreign?.[threadId];
       if (theirs?.length) foreign.set(threadId, [...theirs]);
+      if (deps.ownerChat && !roomSource(threadId) && !orders.pending.has(threadId)) orders.restore(threadId, { at: 0, foreign: Boolean(theirs?.length) });
     }
     for (const [threadId, cards] of Object.entries(state.owed ?? {})) if (cards.length) owedCards.set(threadId, cards);
-    for (const [botId, record] of Object.entries(state.dropped ?? {})) lost.set(botId, record);
-    for (const [botId, record] of Object.entries(state.overflow ?? {})) overflowed.set(botId, record);
     for (const [threadId, batch] of Object.entries(state.held ?? {})) {
       replays.set(threadId, batch);
       held.set(threadId, { ...batch, facts: [], source: [] });
@@ -872,10 +1117,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     saveTimer = undefined;
     try {
       const state: z.infer<typeof stateSchema> = { host: deps.host, threads: Object.fromEntries(pending) };
-      if (lost.size) state.dropped = Object.fromEntries(lost);
-      if (overflowed.size) state.overflow = Object.fromEntries(overflowed);
       if (replays.size) state.held = Object.fromEntries(replays);
       if (foreign.size) state.foreign = Object.fromEntries(foreign);
+      if (orders.pending.size) state.orders = Object.fromEntries(orders.pending);
       if (owedCards.size) state.owed = Object.fromEntries(owedCards);
       writeFileAtomic(statePath, `${JSON.stringify(state)}\n`, { mode: 0o600 });
     } catch (error) {
@@ -950,33 +1194,78 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
 
   const hold = (threadId: string, batch: Batch, notes: HeldNote[]) => {
     held.set(threadId, batch);
-    if (!batch.wrote?.length && !batch.seen?.length) return;
-    replays.set(threadId, { ids: batch.ids, notes: notes.map((note) => ({ line: note.line, replaces: note.replaces, kind: note.kind, quote: note.quote })), picked: batch.picked, wrote: batch.wrote, seen: batch.seen });
+    replays.set(threadId, { ids: batch.ids, at: batch.at, notes: notes.map((note) => ({ line: note.line, replaces: note.replaces, beside: note.beside, kind: note.kind, quote: note.quote, again: note.again })), picked: batch.picked, wrote: batch.wrote });
     save();
   };
 
-  const land = (botId: string, threadId: string, batch: Batch, memory: { text: string; revision: string }, raw: string, ms: number) => {
-    let timeline: string;
+  // a file that is there but cannot be read throws: taken for an empty one, it would be written over
+  const read = (botId: string) => {
+    try {
+      return readFileSync(notesPath(botId), "utf8");
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      return "";
+    }
+  };
+
+  const notesPath = (botId: string, side = false) => join(ensureWorkspace(botId), side ? `memory/${OVERFLOW_FILE}` : "MEMORY.md");
+  // the rows beside MEMORY.md load only in the owner's own chat
+  const notesOf = (botId: string, threadId: string) => {
+    const owner = !roomSource(threadId) && !deps.isRoomTask?.(threadId);
+    const { own, side, all } = savedNotes(botId);
+    return { owner, all: owner ? all : own, beside: owner ? side.split("\n") : [] };
+  };
+
+  const land = (botId: string, threadId: string, batch: Batch, before: string, ms: number) => {
+    let timeline: string | undefined;
+    let raw = before;
+    let side = "";
+    let beside: string[] = [];
     try {
       timeline = readMemoryTopic(botId, PICKS_FILE) ?? "";
+      side = readMemoryTopic(botId, OVERFLOW_FILE) ?? "";
+      // past the load budget notes only go below what is there, so an edit made during the call never holds them back
+      if (batch.wrote || pastBudget(before)) raw = read(botId);
+      beside = notesOf(botId, threadId).beside;
     } catch (error) {
       held.set(threadId, batch);
       log({ botId, threadId, lines: batch.source.length, ms, result: "error" });
-      console.warn(`[memory-pass] ${PICKS_FILE} read failed (${error instanceof Error ? error.name : "error"})`);
+      console.warn(`[memory-pass] ${timeline === undefined ? PICKS_FILE : "MEMORY.md"} read failed (${error instanceof Error ? error.name : "error"})`);
       return arm(botId, threadId);
     }
     const dropped: string[] = [];
     // an edit since the batch was read takes its old rows off the branch, and they no longer back a note
     const live = deps.store.onActivePath(sourceThread(threadId), batch.source.map(({ id }) => id));
     const source = batch.source.filter(({ id }) => live.has(id));
-    const checked = batch.notes?.map((note) => note.kind || note.quote === undefined ? [note] :
-      acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline, dropped));
-    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, source, memory.text, timeline, dropped);
+    // the rows an earlier try got into a file: there they stay, whatever it could not finish
+    const stamp = day(batch.at ?? now());
+    const rowOf = ({ line, replaces, beside }: HeldNote) => stampedRow(line, stamp, replaces ?? beside);
+    const standing = (aside: boolean) => {
+      const there = new Set((aside ? side : raw).split("\n").map((line) => line.trimEnd()));
+      const rows = (batch.wrote ?? []).filter((wrote) => Boolean(wrote.side) === aside).flatMap(({ text }) => text.split("\n").filter(Boolean));
+      // from the first one gone on they land again, so what was said last stays last
+      const gone = rows.findIndex((row) => !there.has(row));
+      return new Set(gone < 0 ? rows : rows.slice(0, gone));
+    };
+    const inMain = standing(false), inSide = standing(true);
+    const landedRow = (note: Note) => !note.kind && (inMain.has(rowOf(note)) || inSide.has(rowOf(note)));
+    const earlier = inMain.size || inSide.size ? replays.get(threadId)?.notes : batch.notes;
+    const facts = earlier?.filter((note) => !note.kind && !note.again && !landedRow(note)).map(({ line, quote, replaces, beside: row }) => ({ fact: line, quote: quote ?? line, replaces: replaces ?? row }));
+    const all = earlier && facts
+      ? [...earlier.filter((note) => note.kind || note.again || landedRow(note)), ...acceptQuoted(facts, facts.map(({ quote }) => ({ text: quote })), raw, timeline, dropped, facts.map(({ replaces }) => replaces).join("\n"), beside, true, side)]
+      : acceptQuoted(batch.facts, source, raw, timeline, dropped, batch.asked, beside, false, side);
+    const accepted = all.filter((note) => !note.again);
+    const repeats = all.filter((note) => note.again);
+    if (dropped.includes(TARGET_CHANGED)) {
+      held.delete(threadId);
+      replays.delete(threadId);
+      save();
+      log({ botId, threadId, lines: batch.source.length, ms, result: "conflict" });
+      return arm(botId, threadId);
+    }
     if (!batch.logged) for (const reason of dropped) console.info(`[memory-pass] ${JSON.stringify({ result: "dropped", reason })}`);
     batch.logged = true;
-    // MEMORY.md may have taken a note in before the restart; the overflow row this batch wrote for it still earns its receipt
-    const owed = batch.notes?.filter((note, index) => !checked?.[index]?.length && batch.wrote?.some(({ line }) => line === note.line)) ?? [];
-    if (!accepted.length && !owed.length) {
+    if (!accepted.length) {
       log({ botId, threadId, lines: batch.source.length, facts: 0, ms, result: "none" });
       return done(threadId, batch.ids, batch.owes);
     }
@@ -986,23 +1275,21 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       log({ botId, threadId, facts: accepted.length, ms, result: "busy" });
       return arm(botId, threadId);
     }
-    const facts = accepted.filter((note) => !note.kind);
+    const noted = accepted.filter((note) => !note.kind);
     const moved = accepted.filter((note) => note.kind === "decision" && note.replaces);
-    const text = facts.length || moved.length ? appendNotes(raw, [...facts, ...moved], now()) : null;
-    const full = text === null && (facts.length > 0 || moved.length > 0);
-    // a full MEMORY.md sends facts to the overflow file; a pick still lands in the timeline, its old line left in place
-    const changes = accepted.flatMap(({ pick }) => {
+    const landing = new Map<PickChange, Note>();
+    const changes = accepted.flatMap((note) => {
+      const { pick } = note;
       if (!pick) return [];
       const change = { ...pick, at: pick.kind === "pick" && pick.binding && pick.binding !== "unbound" ? pick.binding.at : pick.at || now() };
-      if (full && change.kind === "pick") delete change.legacy;
+      landing.set(change, note);
       return [change];
     });
-    if (full && !changes.length && !facts.length) {
-      log({ botId, threadId, facts: facts.length, ms, result: "too-large" });
-      return done(threadId, batch.ids, batch.owes);
-    }
     // before MEMORY.md drops a replaced decision line, so a failed write never loses it; a retry lands each pick once
-    const landed = changes.length ? applyPicks(timeline, changes) : null;
+    const unsaved = new Set<PickChange>();
+    const landed = changes.length ? applyPicks(timeline, changes, unsaved) : null;
+    // a one-time yes is not saved, so no receipt names it
+    const told = accepted.filter((note) => ![...unsaved].some((change) => landing.get(change) === note));
     if (landed) {
       try {
         writeFileAtomic(join(ensureWorkspace(botId), "memory", PICKS_FILE), landed.text, { mode: 0o600 });
@@ -1014,108 +1301,95 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       }
     }
     const picked = Boolean(landed) || Boolean(batch.picked);
-    // at the limit a correction still swaps in place, or else its old line comes out, so MEMORY.md never asserts the old value
-    const rows = raw.split("\n");
-    const stamp = day(now());
-    const swaps = full
-      ? facts.filter(({ replaces }) => replaces !== undefined && rows.filter((row) => sameLine(row, replaces)).length === 1 && facts.filter((other) => other.replaces === replaces).length === 1)
-      : [];
-    const swapFor = new Map(swaps.map(({ replaces, line }) => [replaces, line]));
-    // in place, so the line count never grows and only the byte budget can refuse it
-    const edited = rows.map((row) => {
-      const line = swapFor.get(row.replace(/\r$/, ""));
-      return line === undefined ? row : `- ${line} (noted ${stamp})${row.endsWith("\r") ? "\r" : ""}`;
-    }).join("\n");
-    const swapped = swaps.length && Buffer.byteLength(edited, "utf8") <= MEMORY_MAX_BYTES ? edited : null;
-    const corrected = swapped ?? (swaps.length ? rows.filter((row) => !swapFor.has(row.replace(/\r$/, ""))).join("\n") : null);
-    const overflow = full ? facts.filter((note) => swapped === null || !swaps.includes(note)) : [];
-    const noted = text !== null ? facts : swapped !== null ? swaps : [];
-    const base = text ?? corrected ?? raw;
-    // with no spare line the pointer goes last with no line break, and only where the prompt still reads it
-    const ending = `${base}- ${OVERFLOW_POINTER} (noted ${stamp})`;
-    const pointer = overflow.length && !base.includes(OVERFLOW_FILE)
-      ? appendNotes(base, [{ line: OVERFLOW_POINTER }], now()) ??
-        (base.endsWith("\n") && ending.split("\n").length <= MEMORY_MAX_LINES && Buffer.byteLength(ending, "utf8") <= MEMORY_MAX_BYTES ? ending : null)
-      : null;
-    const saved = pointer ?? text ?? corrected;
-    // before MEMORY.md drops a corrected line, so a failed write never loses the new value; a retry finds it written
-    let wrote = batch.wrote ?? [];
-    let seen = batch.seen ?? [];
-    if (overflow.length) {
-      const path = join(ensureWorkspace(botId), "memory", OVERFLOW_FILE);
+    // a correction of a row there, or a fact it holds already, stays in the overflow file; so does what MEMORY.md has no room for
+    const sideKeys = new Set(liveRows(side).rows.map(noteKey));
+    let aside = noted.filter((note) => inSide.has(rowOf(note)) || (!inMain.has(rowOf(note)) && (note.beside || (!note.replaces && sideKeys.has(noteKey(note.line))))));
+    let full = false;
+    if (noted.length || moved.length) {
+      const own = noted.filter((note) => !aside.includes(note) && !inMain.has(rowOf(note)));
+      let text = own.length || moved.length ? appendNotes(raw, [...own, ...moved], batch.at ?? now()) : raw;
+      // what the overflow file holds already counts too, or a private note said beside it would load for everybody
+      const there = [...repeats, ...aside].map(({ line }) => ({ line }));
+      if (own.length && pastBudget(there.length ? appendNotes(text, there, batch.at ?? now()) : text)) {
+        // at the limit a correction still swaps in place, or its old line comes out and the new one goes beside
+        const swaps = own.filter(({ replaces }) => replaces);
+        text = appendNotes(raw, [...swaps, ...moved], batch.at ?? now());
+        const fits = Buffer.byteLength(text, "utf8") <= MEMORY_MAX_BYTES;
+        if (!fits) text = moved.length ? appendNotes(raw, moved, batch.at ?? now()) : raw;
+        aside = noted.filter((note) => aside.includes(note) || (own.includes(note) && (!fits || !note.replaces)));
+      }
+      full = aside.length > 0 && (pastBudget(raw) || pastBudget(appendNotes(raw, aside.map(({ line }) => ({ line })), now())));
+      const said = new Set(noted.map((note) => note.line));
+      const retired = (row?: string) => row && !said.has(NOTED.exec(row)?.[1] ?? "") ? row : undefined;
+      const old = new Set([
+        ...copyKeys(raw, [...noted, ...moved].map((note) => retired(note.replaces))),
+        ...copyKeys(side, aside.map((note) => retired(note.beside))),
+      ]);
+      text = withoutCopies(text, old);
+      if (aside.length && !text.includes(OVERFLOW_FILE)) {
+        // with no spare line the pointer goes last with no line break, and only where the prompt still reads it
+        const below = [appendNotes(text, [{ line: OVERFLOW_POINTER }], now()), `${text}- ${OVERFLOW_POINTER} (noted ${day(now())})`];
+        text = below.find((next, index) => (!index || text.endsWith("\n")) && !pastBudget(next)) ?? text;
+      }
+      const wrote = [...batch.wrote ?? []];
+      const holdWith = (entry?: (typeof wrote)[number]) => {
+        if (entry) wrote.push(entry);
+        hold(threadId, { ...batch, picked, wrote }, [...told, ...repeats]);
+      };
+      // new lines alone are appended, so a line another writer lands meanwhile stays, and count only once read back:
+      // a writer may have put a new file in place of the one they went to
+      const append = (beside: boolean, added: string) => {
+        const path = notesPath(botId, beside);
+        appendLines(path, added, (text) => holdWith({ side: beside, text }));
+        return readFileSync(path, "utf8").includes(added);
+      };
+      let conflict = false;
+      let target = OVERFLOW_FILE;
       try {
-        // a locked file must hold the batch, never be rewritten from the header
-        const current = existsSync(path) ? readFileSync(path, "utf8") : "";
-        const { rows, dates, close } = liveRows(current);
-        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days or no more rows in its words are left than it went under, so a hand-edited date alone never hides it
-        const older = (index: number, date: string, copy?: number) => {
-          const noted = dates[index]!;
-          const below = dates.slice(index + 1).filter(Boolean);
-          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && (below.some((day) => day > noted && day < date) || rows.filter((row) => row === rows[index]).length <= (copy ?? 0))));
-        };
-        // recall keeps a label's newest-dated rows, so a row it hides is there only when a copy as new as its write was outdated by a later row
-        const modified = current ? day(statSync(path).mtimeMs) : stamp;
-        const label = (row: string) => (/^([^:]{2,60}):\s/.exec(row)?.[1] ?? row).toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ");
-        const shown = ({ line, date }: Landed) => {
-          const own = rows.reduce((max, row, index) => (row === line && (dates[index] || modified) > max ? dates[index] || modified : max), "");
-          return own >= date || rows.every((row, index) => (dates[index] || modified) <= own || label(row) !== label(line));
-        };
-        const stays = (landed: Landed) => shown(landed) && rows.some((row, index) => row === landed.line && !older(index, landed.date, landed.copy));
-        wrote = wrote.filter(stays);
-        seen = seen.filter(stays);
-        // from its first row gone on, so a later line of the batch still lands after an earlier one written again
-        const gone = overflow.findIndex(({ line }) => ![...wrote, ...seen].some((row) => row.line === line));
-        const due = gone < 0 ? [] : overflow.slice(gone);
-        // written again on the day it was first noted, so it never outranks a row said after it
-        const first = (line: string) => batch.wrote?.find((row) => row.line === line)?.date ?? stamp;
-        // a row in its words counts as there only when it is as new as the note or no later-dated row of its label outdates it
-        const present = (line: string | undefined) => line !== undefined && shown({ line, date: first(line) });
-        // a restart can replay a batch whose notes already landed in order
-        let ends = due.length;
-        while (ends && due.slice(0, ends).some(({ line }, index) => rows.at(index - ends) !== line || !present(line))) ends -= 1;
-        // a line said again lands unless it is already the newest row, so the newest row is what was said last
-        let newest = present(rows.at(-1)) ? rows.at(-1) : undefined;
-        const fresh = due.slice(ends).filter(({ line }) => {
-          if (line === newest) return false;
-          newest = line;
-          return true;
-        });
-        seen = [...seen, ...due.filter((note) => !fresh.includes(note)).map(({ line }) => ({ line, date: dates[rows.lastIndexOf(line)] ?? "" }))];
-        if (fresh.length) {
-          const added = fresh.map(({ line }) => `- ${line} (noted ${first(line)})\n`).join("");
-          appendLines(path, `${current ? close : OVERFLOW_HEAD}${added}`);
-          const prior = overflowed.get(botId);
-          overflowed.set(botId, { dropped: (prior?.dropped ?? 0) + fresh.filter(({ line }) => !batch.wrote?.some((row) => row.line === line)).length, since: prior?.since ?? now() });
-          const placed = fresh.map(({ line }) => ({ line, date: first(line), copy: rows.filter((row) => row === line).length }));
-          wrote = [...wrote.filter(({ line }) => !fresh.some((note) => note.line === line)), ...placed];
+        // first, so a failed write never loses a new value whose old line is gone
+        const fresh = aside.filter((note) => !inSide.has(rowOf(note)));
+        if (fresh.some((note) => note.beside)) {
+          holdWith({ side: true, text: fresh.map(rowOf).join("\n") });
+          const swaps = fresh.map(({ line, beside }) => ({ line, replaces: beside }));
+          conflict = !editOverflowRows(botId, (current) => current === side ? appendNotes(side, swaps, batch.at ?? now()) : undefined);
+        } else if (fresh.length) {
+          const rows = fresh.map((note) => `${rowOf(note)}\n`).join("");
+          conflict = !append(true, `${side.trim() ? liveRows(side).close : OVERFLOW_HEAD}${rows}`);
         }
+        target = "MEMORY.md";
+        if (!conflict && text !== raw) {
+          if (text.startsWith(raw)) conflict = read(botId) !== raw || !append(false, text.slice(raw.length));
+          else {
+            holdWith({ text: own.filter((note) => !aside.includes(note)).map(rowOf).join("\n"), retired: [...old] });
+            conflict = saveMemoryFile(botId, text, rawRevision(raw)).conflict;
+          }
+        }
+        target = OVERFLOW_FILE;
+        // Once the swap lands, its old row and heading are gone from MEMORY.md.
+        for (const swap of batch.wrote ?? []) {
+          if (!swap.retired || !swap.text.split("\n").every((row) => inMain.has(row))) continue;
+          for (const key of swap.retired) old.add(key);
+        }
+        // the new row stands, so what it corrects goes, and the copy of a fact MEMORY.md holds now
+        const shared = noted.filter((note) => !aside.includes(note) && sideKeys.has(noteKey(note.line)));
+        for (const key of copyKeys(text, shared.map(rowOf))) old.add(key);
+        if (!conflict && old.size) conflict = !editOverflowRows(botId, (current) => withoutCopies(current, old));
       } catch (error) {
-        hold(threadId, { ...batch, picked, wrote, seen }, accepted);
+        holdWith();
         log({ botId, threadId, facts: accepted.length, ms, result: "error" });
-        console.warn(`[memory-pass] ${OVERFLOW_FILE} write failed (${error instanceof Error ? error.name : "error"})`);
+        console.warn(`[memory-pass] ${target} write failed (${error instanceof Error ? error.name : "error"})`);
         return arm(botId, threadId);
       }
+      if (conflict) {
+        holdWith();
+        log({ botId, threadId, facts: accepted.length, ms, result: "conflict" });
+        return arm(botId, threadId);
+      }
+      const files: Array<[NotedFile, Note[]]> = [["MEMORY.md", noted.filter((note) => !aside.includes(note))], [`memory/${OVERFLOW_FILE}`, aside]];
+      for (const [name, notes] of files) if (notes.length) rememberNoted(ensureWorkspace(botId), notes.map(rowOf), name);
+      deps.onSaved?.(botId);
     }
-    // a pointer alone is appended, so a line another writer lands after the revision check stays
-    const tail = pointer !== null && base === raw ? pointer.slice(raw.length) : null;
-    let conflict: boolean;
-    try {
-      conflict = tail !== null ? readMemoryFile(botId).revision !== memory.revision : saved !== null && saveMemoryFile(botId, saved, memory.revision).conflict;
-      if (tail !== null && !conflict) appendLines(join(ensureWorkspace(botId), "MEMORY.md"), tail);
-    } catch (error) {
-      // the overflow notes are on disk; a retry finds them there, then finishes MEMORY.md and the receipt
-      hold(threadId, { ...batch, picked, wrote, seen }, accepted);
-      log({ botId, threadId, facts: accepted.length, ms, result: "error" });
-      console.warn(`[memory-pass] MEMORY.md write failed (${error instanceof Error ? error.name : "error"})`);
-      return arm(botId, threadId);
-    }
-    if (conflict) {
-      hold(threadId, { ...batch, picked, wrote, seen }, accepted);
-      log({ botId, threadId, facts: accepted.length, ms, result: "conflict" });
-      return arm(botId, threadId);
-    }
-    // a repeat left out of the overflow file was not written, so it gets no receipt; one an earlier try wrote does
-    const kept = [...accepted.filter((note) => (note.kind ? picked : !overflow.includes(note) || [...wrote, ...batch.wrote ?? []].some(({ line }) => line === note.line))), ...owed];
+    const kept = told.filter((note) => !note.kind || picked);
     if (!kept.length) {
       log({ botId, threadId, lines: batch.source.length, facts: 0, ms, result: "none" });
       return done(threadId, batch.ids, batch.owes);
@@ -1123,16 +1397,12 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     deps.store.appendMessage(sourceThread(threadId), {
       role: "bot",
       kind: "activity",
-      tool: { name: MEMORY_SAVE_TOOL, ok: true, spoken: `${noteSummary(kept.map((note) => note.line))}${kept.some((note) => overflow.includes(note)) ? ` (MEMORY.md is full, saved in memory/${OVERFLOW_FILE})` : ""}`, memoryBotId: botId },
+      tool: { name: MEMORY_SAVE_TOOL, ok: true, spoken: `${noteSummary(kept.map((note) => note.line))}${full ? ` (MEMORY.md is full, saved in memory/${OVERFLOW_FILE})` : ""}`, memoryBotId: botId },
     });
     log({
       botId, threadId, lines: batch.source.length, facts: noted.length, decisions: landed?.picks ?? 0, tweaks: landed?.tweaks ?? 0,
-      replaced: (landed?.replaced ?? 0) + noted.filter((note) => note.replaces).length, ms, result: full ? "too-large" : "saved",
+      replaced: (landed?.replaced ?? 0) + noted.filter((note) => note.replaces || note.beside).length, ms, result: "saved",
     });
-    if (!full) {
-      overflowed.delete(botId);
-      lost.delete(botId);
-    }
     done(threadId, batch.ids, batch.owes);
   };
 
@@ -1146,6 +1416,13 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const owes = [...(owedCards.get(threadId) ?? [])];
     if (!ids.length && !owes.length) return;
     if (busy(botId, threadId)) return arm(botId, threadId);
+    let raw: string;
+    try {
+      raw = read(botId);
+    } catch (error) {
+      console.warn(`[memory-pass] MEMORY.md read failed (${error instanceof Error ? error.name : "error"})`);
+      return arm(botId, threadId);
+    }
     const roomTask = deps.isRoomTask?.(sourceThread(threadId));
     const kept = held.get(threadId);
     if (kept) {
@@ -1153,7 +1430,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       const rows = restored && pendingRows(deps.store.messagesFor(sourceThread(threadId)), kept.ids);
       const live = rows && deps.store.onActivePath(sourceThread(threadId), kept.ids);
       if (!rows || kept.ids.every((id) => live && live.has(id) && eligibleRow(rows.get(id), { roomTask }))) {
-        land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
+        land(botId, threadId, kept, raw, 0);
         if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
         return;
       }
@@ -1186,7 +1463,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         if (cardOnly && !reply?.cardId) return [];
         // a pasted tag cannot open or close a prompt block
         // a card answer is the user's own words after the question it quotes, whole
-        const text = userTyping(reply?.answer ?? row.text!, true, false, reply?.answer === undefined ? undefined : reply.choice === reply.answer ? "option" : "answer").replace(CONTEXT_TAGS, " ").trim();
+        const kind = reply?.answer === undefined ? undefined : reply.choice === reply.answer ? "option" as const : "answer" as const;
+        const typing = (words: string) => userTyping(words, true, false, kind).replace(CONTEXT_TAGS, " ").trim();
+        const words = reply?.answer ?? row.text!;
+        // screened with its pastes in: a pasted label can name a typed secret
+        const text = typing(words) && typing(kind === "option" ? words : withoutPastes(words, row));
         const pressed = Boolean(row.answersCard) && reply?.choice !== undefined && reply.choice === reply.answer;
         return text ? [{ id, reply, text, at: Math.max(row.actedAt ?? row.at, (reply?.edits ?? -Infinity) + 1), tap: Boolean(row.answersCard || reply?.cardId), pressed, cardOnly, files: attachedImages(row.text ?? "") }] : [];
       });
@@ -1205,6 +1486,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.invalidCard = reply.invalidCard;
         line.question = reply.question;
         line.choice = reply.choice;
+        if (tap && onceAnswer(text, reply.question)) {
+          const card = messages.find((row) => row.id === reply.cardId);
+          const before = card && messages.slice(0, messages.indexOf(rows.get(id)!)).findLast((row) => row.answersCard === card.id || row.text?.startsWith(answerPrefix(card)));
+          line.revises = before && !onceAnswer(cardAnswer(card!, before).answer, reply.question);
+        }
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
       }
       const { replyToId, repliedTo } = rows.get(id)!;
@@ -1220,10 +1506,10 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       return line;
     });
     if (!lines.length) return done(threadId, ids, owes);
-    const memory = readMemoryFile(botId);
-    const raw = memoryFileRaw(botId);
     const asked = lines.filter(({ cardOnly }) => !cardOnly);
-    if (!asked.length) return land(botId, threadId, { ids, owes, facts: [], source: lines }, memory, raw, 0);
+    if (!asked.length) return land(botId, threadId, { ids, owes, facts: [], source: lines, at: now() }, raw, 0);
+    const notes = notesOf(botId, threadId);
+    const loaded = loadMemory(botId, { owner: notes.owner });
     const started = now();
     const trace = startTurnTrace(() => ({ engine: generate.engine, botId, threadId, batchId: `${threadId}:${ids.join(":")}`, sourceMessageIds: ids, sourceSendIds: ids.flatMap((id) => rows.get(id)?.sendId ? [rows.get(id)!.sendId!] : []) }));
     const endPass = trace?.span("background_pass");
@@ -1231,7 +1517,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     let outcome = "helper-failed";
     let output: string;
     try {
-      output = await generate(notePrompt(memory.text, asked, pickKeysList(readMemoryTopic(botId, PICKS_FILE))), signal, trace ? (usage, id) => {
+      output = await generate(notePrompt(loaded ? shownMemory(loaded) : "", asked, pickKeysList(readMemoryTopic(botId, PICKS_FILE))), signal, trace ? (usage, id) => {
         request++;
         trace.request(id ?? `helper:${request}`, usage);
       } : undefined);
@@ -1250,13 +1536,22 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
     // switched off mid-pass: write nothing, and the dropped ids stay dropped
     if (disposed || signal.aborted || !deps.enabled(botId)) return;
-    const facts = parseFacts(output);
+    const rejected: unknown[] = [];
+    const facts = parseFacts(output, rejected);
     if (facts === null) {
       log({ botId, threadId, lines: lines.length, ms: now() - started, output: output.length, result: "unparsed" });
       return retryOnce(botId, threadId, ids);
     }
-    retried.delete(threadId);
-    land(botId, threadId, { ids, owes, facts, source: lines }, memory, raw, now() - started);
+    const pendingIds = new Set<string>();
+    for (const entry of rejected) {
+      const source = z.object({ message_id: stated, quote: stated }).safeParse(entry).data;
+      const matching = asked.filter(({ id, text }) => source?.message_id ? id === source.message_id : source?.quote && quotes(text, source.quote));
+      if (matching.length !== 1 || !matching[0]!.id) return retryOnce(botId, threadId, ids);
+      pendingIds.add(matching[0]!.id);
+    }
+    if (pendingIds.size) retryOnce(botId, threadId, [...pendingIds]);
+    else retried.delete(threadId);
+    land(botId, threadId, { ids: ids.filter((id) => !pendingIds.has(id)), owes, facts, source: lines, at: now(), asked: notes.all }, raw, now() - started);
   };
 
   const pump = () => {
@@ -1290,6 +1585,12 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
 
   const unsubscribe = deps.store.onChange((change: StoreChange) => {
     if (disposed) return;
+    if (change.type === "thread.deleted") return orders.forget(change.threadId);
+    if (deps.ownerChat && (change.type === "thread" || (change.type === "message" && change.branched))) {
+      orders.recheck(change.threadId);
+    } else if (deps.ownerChat && (change.type === "message" || (change.type === "message.patch" && change.message.queueId)) && eligibleRow(change.message)) {
+      orders.typed(change.threadId, change.message, change.imported);
+    }
     if (change.type === "bot.deleted" || (change.type === "bot" && !deps.enabled(change.botId))) return stop();
     const targetsOf = (threadId: string) => {
       const group = deps.store.groupByThread(threadId);
@@ -1339,6 +1640,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const before = pending.size;
     for (const threadId of pending.keys()) if (off(threadId)) pending.delete(threadId);
     for (const threadId of foreign.keys()) if (!pending.has(threadId)) foreign.delete(threadId);
+    for (const threadId of orders.pending.keys()) if (off(threadId)) orders.forget(threadId);
     const owing = owedCards.size;
     for (const threadId of owedCards.keys()) if (off(threadId)) owedCards.delete(threadId);
     if (pending.size !== before || owedCards.size !== owing) save();
@@ -1347,10 +1649,13 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
   stop();
   for (const threadId of new Set([...pending.keys(), ...owedCards.keys()])) {
     const bot = sourceBot(threadId);
-    if (bot) arm(bot.id, threadId);
+    if (!bot) continue;
+    arm(bot.id, threadId);
   }
 
   return {
+    mainOrder: orders.block,
+    onProbed: orders.onProbed,
     onSettled(botId, threadId, flush) {
       const group = deps.store.groupByThread(threadId);
       const targets = group ? (group.memberIds ?? []).map((id) => ({ botId: id, key: roomKey(id, threadId) })) : [{ botId, key: threadId }];
@@ -1367,19 +1672,13 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     onConfigChanged() {
       if (!disposed) stop();
     },
-    droppedNotes: (botId) => {
-      const sent = overflowed.get(botId);
-      const gone = lost.get(botId);
-      if (!gone) return sent;
-      const notes: DroppedNotes = { ...(sent ?? { dropped: 0, since: gone.since }) };
-      notes.lost = gone;
-      return notes;
-    },
     async idle() {
+      await orders.idle();
       while (running.size) await Promise.all([...running.values()].map((pass) => pass.done));
     },
     dispose() {
       disposed = true;
+      orders.dispose();
       unsubscribe();
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();

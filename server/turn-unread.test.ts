@@ -22,6 +22,18 @@ function compile(body: string, deps: Record<string, unknown>) {
   return evalSlice<any>(deps, `{${javascript}}`, "rig deps in server/turn-unread.test.ts");
 }
 
+it.each([
+  ["the bot's own turn", "chat-b", false, true],
+  ["a late background end in another chat", "chat-a", true, false],
+  ["a late background end in the same chat", "chat-b", true, false],
+])("settles the live screen at the end of %s: %s, %s", (_whose, threadId, disowned, settles) => {
+  const screen = find(parsed, (node) => ts.isIfStatement(node) && node.expression.getText(parsed).startsWith("screenPollers.")) as ts.IfStatement;
+  expect(screen.thenStatement.getText(parsed)).toContain("finalScreenFrame(bot.id)");
+  expect(compile(`return ${screen.expression.getText(parsed)};`, {
+    screenPollers: new Map([["bot-1", { threadId: "chat-b" }]]), bot: { id: "bot-1" }, event: { threadId }, disowned,
+  })).toBe(settles);
+});
+
 function rig(target: "bot" | "group") {
   const messages: Message[] = [];
   const state = { unread: false, busyBotId: "bot-1" as string | null };
@@ -78,7 +90,7 @@ function rig(target: "bot" | "group") {
     capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     speaker: undefined, paneWake: { errorRow: (_owner: unknown, _thread: string, write: () => unknown) => write() },
-    memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, ownNoteEngine: () => true,
+    memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, restBack: { onTurn() {}, onSettled() {} }, ownNoteEngine: () => true,
     roomThreadId: "thread-1", member: undefined, continuation: undefined,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(), groupLines: { busy: () => null },
     onRoomLane: () => false, lane: false, roomTurnLines: new Map(), turnEndStamp,

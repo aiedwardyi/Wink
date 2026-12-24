@@ -30,6 +30,7 @@ import { recoverWorkers } from "./worker-resume.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { createCredentialWriter } from "./credential-writer.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
+import { stageGiveWay } from "./give-way.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
 import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
@@ -394,7 +395,12 @@ const terminalHost = createTerminalHost({
   paneCleanup: createPaneCleanupWorker({ home: app.getPath("home"), tempRoot: scratchRoot, worktreeRoot: process.env.ORBIT_WORKTREE_ROOT || path.join(app.getPath("home"), "orbit-wt"), dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit"), warn: slog }),
   snag: (snag) => spoolTeamSnag(path.join(app.getPath("userData"), "team-snags"), errorReports.consent, snag),
   loadPty: () => ({ spawn: (shell, args, options) => spawnTerminalPty(ptyModule(), shell, args, options) }),
-  hostPty: workerHost.spawn,
+  hostPty: process.platform === "win32" ? workerHost.open : null,
+  priorityHelper: process.platform === "win32" ? stageGiveWay(path.join(app.getPath("userData"), "worker-host")).catch((error) => {
+    slog(`worker priority unavailable: ${error.message}`);
+    return null;
+  }) : null,
+  log: slog,
   async resolveCwd(botId) {
     if (app.isPackaged && !serverToken) throw new Error("Server is not ready");
     const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
@@ -2471,9 +2477,13 @@ app.whenReady().then(async () => {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
-    void adoptWorkers({ client: workerHost, runs: paneRuns, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
+    const takeWorkers = detached => adoptWorkers({ client: workerHost, runs: paneRuns, detached, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
       // Queued reports reach their bots before any KEPT or RESTARTED note.
       const result = serverReady ? await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns).catch(slog) : undefined;
+      for (const report of result?.reports ?? []) {
+        const end = kept.get(report.pane)?.finished;
+        if (end && report.bot === end.run.botId && report.teacher === (end.run.teacher ?? end.run.botId)) end.reported = true;
+      }
       const held = new Set();
       for (const panes of paneRuns.restarted().values()) {
         for (const run of panes) {
@@ -2484,11 +2494,17 @@ app.whenReady().then(async () => {
         ...paneRuns,
         restarted: () => paneRuns.restarted(held),
         forget: botId => paneRuns.forget(botId, held),
-        missed: botId => paneRuns.missed(botId, held),
+        missed: (botId, _, id) => paneRuns.missed(botId, held, id),
       };
       await recoverWorkers({ runs, host: terminalHost, mailbox: paneMailbox, notePane: postPaneNote, warn: slog, kept });
       if (serverReady) await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns);
     } }).catch(slog);
+    workerHost.onDisconnect((ids, fenced) => {
+      if (fenced) return paneRuns.fence();
+      const detached = paneRuns.detached(ids);
+      if (detached.length) void takeWorkers(detached);
+    });
+    void takeWorkers();
   }
   // The companion the user left on comes back without anyone finding the
   // toggle again — one attempt, after the harness port is settled, with the

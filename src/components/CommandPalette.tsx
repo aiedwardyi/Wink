@@ -100,8 +100,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     setSearchError(null);
     setMoreHits(false);
     let alive = true;
+    const request = new AbortController();
     const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
+      api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
         .then((result: { hits?: SearchHit[]; more?: boolean }) => {
           if (!alive) return;
           setMessageHits(result.hits ?? []);
@@ -112,6 +113,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     return () => {
       alive = false;
       clearTimeout(timer);
+      request.abort();
     };
   }, [open, q]);
 

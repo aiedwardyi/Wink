@@ -497,6 +497,20 @@ describe("a group line nobody answers", () => {
     expect(JSON.parse(localStorage.getItem("omb-room-holds")!)[`group:${idle.id}:${idle.threadId}`]).toEqual([expect.objectContaining({ sendId: "h2" })]);
   });
 
+  it("names the newest line for Stop until the group's state has it", async () => {
+    const busy = { ...idle, busyBotId: bot.id, dispatchKey: "m-s0", messages: [line("s0")] } as Group;
+    const fetch = await mount(() => Response.json({ messages: [], hasMore: false }), receipt({ idle: false }), [bot], [busy]);
+    const route = fetch.getMockImplementation()!;
+    fetch.mockImplementation((url: string, init?: RequestInit) =>
+      String(url).endsWith("/interrupt") ? Promise.resolve(Response.json({ ok: true })) : route(url, init));
+    await sendHi("s1");
+    await vi.waitFor(() => expect(store.state.acceptedSends[idle.threadId]).toBeUndefined());
+    await act(async () => store.dispatch({ type: "interruptGroup", groupId: idle.id }));
+    expect(fetch).toHaveBeenCalledWith(`/api/groups/${idle.id}/interrupt`, expect.objectContaining({
+      body: JSON.stringify({ threadId: idle.threadId, dispatchKey: "m-s0", sendId: "s1" }),
+    }));
+  });
+
   it("drops Thinking for a line sent after Stop", async () => {
     const fetch = await mount(() => Response.json({ messages: [], hasMore: false }), receipt({ idle: true }), [bot], [idle]);
     const route = fetch.getMockImplementation()!;
@@ -826,6 +840,34 @@ describe("stop", () => {
     await botFrame(false);
     await botFrame(true);
     expect(busyNow()).toBe(true);
+  });
+
+  it("uses the dispatch frame for Stop before the bot record catches up", async () => {
+    await mountStop(async () => Response.json({ ok: true }), [{ ...bot, dispatchKey: "previous" }]);
+    const createdAt = new Date().toISOString();
+    await act(async () => liveFrame(JSON.stringify({ kind: "turn.dispatch", threadId: bot.threadId, seq: 2, createdAt })));
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    expect(fetch).toHaveBeenCalledWith("/api/bots/b1/interrupt", expect.objectContaining({
+      body: JSON.stringify({ threadId: bot.threadId, dispatchKey: createdAt, requireSettled: false }),
+    }));
+  });
+
+  it("offers Stop again immediately when a newer turn kept running", async () => {
+    const interrupts = await mountStop(async () => Response.json({ ok: true, stopped: false }));
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    expect(busyNow()).toBe(true);
+    expect(store.state.stoppingBots[bot.id]).toBeUndefined();
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    expect(interrupts()).toBe(2);
+  });
+
+  it("keeps the hold for a successful ordinary Stop until the idle frame", async () => {
+    await mountStop(async () => Response.json({ ok: true, returned: [] }));
+    await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+    await botFrame(true);
+    expect(busyNow()).toBe(false);
+    await botFrame(false);
+    expect(store.state.stoppingBots[bot.id]).toBeUndefined();
   });
 
   it("sends one interrupt for repeat stops", async () => {

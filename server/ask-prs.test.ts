@@ -488,7 +488,7 @@ describe("a closing turn in index.ts", () => {
 
   it("puts the close line in every turn note list, rebuilt ones too, and in a room's context", () => {
     const source = index();
-    const notes = source.split("\n").filter((line) => /const (turnNotes|notes) = \[\.\.\.accountNotes, \.\.\.paneNotes/.test(line));
+    const notes = source.split("\n").filter((line) => /(?:let )?turnNotes = \[\.\.\.accountNotes, \.\.\.paneNotes/.test(line));
     expect(notes).toHaveLength(2);
     expect(notes[0]).toContain("...askNotes,");
     expect(source).toContain("  const askNotes = closes.notes(");

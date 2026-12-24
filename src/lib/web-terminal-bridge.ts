@@ -65,7 +65,7 @@ export function loadWebTerminalFonts(): Promise<void> {
 }
 
 // Each piece stays under BATCH_CHARS and never ends between a surrogate pair.
-function pieces(data: string): string[] {
+export function terminalInputPieces(data: string): string[] {
   const out: string[] = [];
   for (let at = 0; at < data.length;) {
     let end = Math.min(at + BATCH_CHARS, data.length);
@@ -109,7 +109,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
   const errorListeners = new Set<(event: { id: string; message: string }) => void>();
   const openedListeners = new Set<(event: { id: string; botId: string; label: string | null; script?: boolean; generation: number }) => void>();
   const closedListeners = new Set<(event: { id: string; botId: string }) => void>();
-  let attached: { sessionId: string; generation: number; seq: number; lease: string; exited: boolean } | null = null;
+  let attached: { sessionId: string; generation: number; seq: number; offset: number; lease: string; exited: boolean } | null = null;
   let stream: AbortController | null = null;
   let lease: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -157,7 +157,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
         resume();
       }
     };
-    const event = { id: attached.sessionId, data, seq, done };
+    const event = { id: attached.sessionId, data, seq: seq + attached.offset, done };
     for (const cb of dataListeners) cb(event);
     if (!paused && unparsed > PAUSE_BYTES) {
       paused = true;
@@ -263,7 +263,9 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
     void connect(target.sessionId, (snapshot) => {
       if (attached !== target) return;
       retries = 0;
-      const missed = snapshot.seq > target.seq || snapshot.generation !== target.generation;
+      const missed = snapshot.seq !== target.seq || snapshot.generation !== target.generation;
+      // A shorter replay starts a new stream while the mounted terminal still remembers the old sequence.
+      if (missed && snapshot.seq <= target.seq) target.offset += target.seq + 1 - snapshot.seq;
       target.generation = snapshot.generation;
       target.seq = snapshot.seq;
       target.lease = snapshot.lease;
@@ -407,7 +409,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
       const mine = epoch;
       const adopt = (snapshot: Snapshot) => {
         if (mine !== epoch) return;
-        attached = { sessionId: snapshot.sessionId, generation: snapshot.generation, seq: snapshot.seq, lease: snapshot.lease, exited: snapshot.exitCode !== null };
+        attached = { sessionId: snapshot.sessionId, generation: snapshot.generation, seq: snapshot.seq, offset: 0, lease: snapshot.lease, exited: snapshot.exitCode !== null };
         remote = snapshot.cols && snapshot.rows ? { cols: snapshot.cols, rows: snapshot.rows } : null;
         if (!live()) close();
       };
@@ -438,7 +440,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
     write(id, data) {
       if (!attached || attached.sessionId !== id) return Promise.reject(new Error("Terminal is not attached"));
       owner = true;
-      const sent = Promise.all(pieces(data).map((piece) => new Promise<void>((resolve, reject) => writes.push({ data: piece, resolve, reject }))));
+      const sent = Promise.all(terminalInputPieces(data).map((piece) => new Promise<void>((resolve, reject) => writes.push({ data: piece, resolve, reject }))));
       void pump();
       return sent.then(() => {});
     },

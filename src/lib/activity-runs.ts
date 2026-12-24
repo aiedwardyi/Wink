@@ -92,7 +92,7 @@ interface ServerLine {
   re: RegExp;
   pick: (m: RegExpExecArray) => [MessageKey, Record<string, string | number>];
   /** fixed English the server must keep writing, in `file`; the drift guard scans for it */
-  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
+  file: "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
   needles: string[];
   /** the words take {bot}, {name} and {engine} from the row */
   names?: true;
@@ -210,18 +210,9 @@ export const SERVER_LINES: ServerLine[] = [
     file: "index.ts",
     needles: ["Delegated turn could not start \u2014 "],
   },
-  {
-    re: /^Bot messaging limit reached\. Send a message to reset it\.$/,
-    pick: () => ["chat.comms.paused", {}],
-    file: "comms-notice.ts",
-    needles: ["Bot messaging limit reached. Send a message to reset it."],
-  },
-  {
-    re: /^Bot messaging paused\. Send a message to reset it\.$/,
-    pick: () => ["chat.comms.unavailable", {}],
-    file: "comms-notice.ts",
-    needles: ["Bot messaging paused. Send a message to reset it."],
-  },
+  // stored rows only: the server no longer counts the turns bots start for each other
+  { re: /^Bot messaging limit reached\. Send a message to reset it\.$/, pick: () => ["chat.comms.paused", {}], file: "index.ts", needles: [] },
+  { re: /^Bot messaging paused\. Send a message to reset it\.$/, pick: () => ["chat.comms.unavailable", {}], file: "index.ts", needles: [] },
   {
     re: /^(\S.*?) was replaced by (\S.*)$/,
     pick: (m) => ["chat.modelReplaced", { from: m[1], to: m[2] }],
@@ -264,7 +255,7 @@ export const SERVER_LINES: ServerLine[] = [
 
 /** The bots-paused lines: finished server notices, never a running step. */
 export function isCommsNotice(name: string): boolean {
-  return SERVER_LINES.some((line) => line.file === "comms-notice.ts" && line.re.test(name));
+  return /^Bot messaging (?:limit reached|paused)\. Send a message to reset it\.$/.test(name);
 }
 
 /** Translate stored notices; raw failures belong in Details. */

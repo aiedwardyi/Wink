@@ -62,7 +62,7 @@ export type RoomFixDeps = {
   git: (cwd: string, args: string[]) => Promise<string>;
   gh: (cwd: string, args: string[]) => Promise<string>;
   /** Posts as this PC's bot into a joined room through the guest client; omitted in hosted-only tests. */
-  botSend?: (roomId: string, id: string, text: string, syncId?: string, unshared?: boolean, share?: (posted: PostedLines) => void, asOwner?: boolean) => Promise<GuestResult<JoinedEntry | null>>;
+  botSend?: (roomId: string, id: string, text: string, syncId?: string, unshared?: boolean, share?: (posted: PostedLines) => void, asOwner?: boolean, threadId?: string) => Promise<GuestResult<JoinedEntry | null>>;
   localBotId?(syncId: string): string | undefined;
   /** The routine this chat is a run of, or is running now. */
   routineOf?: (botId: string, threadId: string) => string | undefined;
@@ -250,7 +250,7 @@ export function createRoomFixes(deps: RoomFixDeps) {
       const { roomId, roomBotId, syncId } = target.room;
       look?.sending(text);
       const share = shares ? deps.shareMemberLinks?.(roomId, bot.id, from, text) : undefined;
-      const sent = await deps.botSend!(roomId, roomBotId, text, syncId, context?.unshared, share, context?.asOwner);
+      const sent = await deps.botSend!(roomId, roomBotId, text, syncId, context?.unshared, share, context?.asOwner, context?.threadId);
       if (!sent.ok || sent.value) look?.sent(sent.ok ? sent.value?.id : undefined, text);
       if (!sent.ok) return { error: joinedPostError(target.room.name, sent) };
       if (!sent.value) return { text: `Queued for "${target.room.name}": the host is offline right now, so your post waits and goes out automatically when it is back.` };

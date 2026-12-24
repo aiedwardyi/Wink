@@ -2,6 +2,58 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.354] - 2026-12-25
+
+### Added
+- With Auto Notes on, a quiet bot tidies its memory so its chats stay sharp: small notes and old choices nobody needed lately stop loading.
+- Nothing is deleted: a resting note can come back when a message needs it, one tap undoes a night, also from your other PC, and turning Auto Notes off brings everything back.
+- Standing rules and lasting wishes never rest.
+- A calm line in the chat says so, with Undo, and a tap on the newest one opens the list of what rests.
+- A quick question to several bots in a group gets one card, with a short answer from each and then one verdict with a percent.
+- With Auto Notes on, a bot keeps your main request in view in your own chat while you send it smaller asks.
+- A bot you bring into someone else's group can ask you a question on your own PC and goes on with your answer.
+- Any of your bots can create new bots, and a bot answering another bot can ask further ones, up to four steps.
+- Members marks the bots a group shares, and shows who is working or online with a small sign instead of words.
+- Both Arcade themes also stand under Animated, and their tiles play the light as an empty chat does.
+
+### Changed
+- Between two connected PCs, missed lines come straight from the other one, and the chat says so while many are still on the way.
+- Between your PCs, lines in a chat with two versions arrive at once instead of up to half a minute late, and long waits catch up faster.
+- Question and permission cards stay open until you answer, instead of closing by themselves after 15 minutes.
+- With Claude, a line you type while a command runs can be read right away, while the command carries on in the background.
+- Wink opens a little sooner, and search over all your chats answers faster.
+- A routine with no length set no longer stops after 30 minutes, and Agentic Mode no longer has a daily limit on starts.
+- Groups take more than 50 files in one message and more than five bots per person, and Wink takes more than 100 bots.
+- Bots in a group or on pull requests are no longer paused by a count, and bots that only thank each other now stop.
+- Auto Notes keeps more of what you tell a bot and gets less of it wrong, and a yes to one push is not kept as a rule.
+- The message box holds its pictures and the message you reply to, and question cards fit small screens and every theme.
+- On Windows, helpers and what their terminals start give way to your own apps, so your PC stays smoother while they work.
+- Cards at the lower left slide away when they close.
+- The Circuit theme is gone.
+
+### Fixed
+- When two of your PCs write in one chat at once, no line, picture or link stays away for good, and ones hidden that way come back.
+- Scrolling up in a chat written on two PCs no longer leaves out lines.
+- While a bot works here, a finished line from your other PC now stays on screen until its saved copy shows.
+- When your PCs change one chat, each reply stays under the message it answered, and an edited message shows once.
+- A question you have not seen yet on another PC stays open when you type something else.
+- A line you type while a bot works keeps its place in the chat and goes to the AI you picked for it.
+- After a change of Wi-Fi or VPN, or when your PC wakes up, your next message goes out instead of hanging.
+- Stop in a group works while a reply is being prepared or handed on, also on your own PC when the host is away.
+- A question a group's bot asks you shows on each of your PCs, and an answer on one closes it on all.
+- Your answer to a bot's question in a group no longer shows that question to everyone.
+- A typed or tapped answer in a group goes to the question it was meant for, and only the first one counts.
+- Every open question in a group has its own row in the Plan.
+- In a group, a bot's answer now arrives even when the one before it ended very quickly.
+- Only the words of an answer you can see start the bots they tag.
+- A bot now finds the question cards it asked, with your answers, and finds a Korean note whatever particle the word carries.
+- When Claude shortens a long chat in the middle of an answer, the bot gets its newest lines back word for word.
+- Helper terminals come back after a busy start or a dropped connection, a finished one stays finished, and a command that already printed something is not run again.
+- On a phone, the menu you open by holding a bot's name now stays open.
+- The Code tab lists the pull requests of the project a chat's helpers work in.
+- Escape closes a page in the side pane, also after a click into the page.
+- Every terminal theme now shows the model's icon while a bot works, with the ring clear around it.
+
 ## [1.0.352] - 2026-12-24
 
 ### Added

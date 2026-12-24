@@ -437,15 +437,23 @@ describe("pictures and files in a team room, through the real door", () => {
     expect((await call("GET", `/api/rooms/${roomId}/files/${file.id}`)).body).toEqual(bytes);
   });
 
-  it("accepts 50 files in one message and refuses 51", async () => {
+  it("keeps all 51 files in order for both guest and host posts", async () => {
     const { c, roomId } = await joinedTeam();
     const files = [];
     for (let n = 0; n < 50; n++) files.push((await guestUpload(roomId, pdf(20), `plan-${n}.pdf`)).json.file);
     expect(files.every(Boolean)).toBe(true);
     const ids = files.map((file) => file.id);
-    expect(await c.send(roomId, "fifty", undefined, undefined, ids)).toMatchObject({ ok: true });
-    expect(await c.send(roomId, "fifty-one", undefined, undefined, [...ids, ids[0]])).toMatchObject({ ok: false, status: 400 });
-    expect((await call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "fifty-one", fileIds: [...ids, ids[0]] })))).status).toBe(400);
+    expect(await c.send(roomId, "fifty", undefined, undefined, ids)).toMatchObject({ ok: true, value: { files } });
+    const many = [...ids, ids[0]];
+    expect(await c.send(roomId, "fifty-one", undefined, undefined, many)).toMatchObject({ ok: true, value: { files: [...files, files[0]] } });
+    expect(recentRoomEntries(roomId, 1)[0]?.files?.map((file) => file.id)).toEqual(many);
+    const post = (fileIds: unknown[]) => call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "fifty-one", fileIds })));
+    expect(await post(many)).toMatchObject({ status: 404, json: { error: "no such file in this room" } });
+    const mine = await hostUpload(roomId, pdf(20), "mine.pdf");
+    expect((await post([mine.id, 1])).status).toBe(400);
+    const batch = Array.from({ length: 51 }, () => mine.id);
+    expect((await post(batch)).status).toBe(200);
+    expect(recentRoomEntries(roomId, 1)[0]?.files?.map((file) => file.id)).toEqual(batch);
   });
 
   it("fetches a room picture once per id, persists it and refuses removed or unrelated pictures", async () => {

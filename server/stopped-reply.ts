@@ -1,5 +1,7 @@
 import type { AskEnd } from "../shared/ask-end.ts";
 import type { RuntimeEvent } from "./contracts.ts";
+import { hasSeat } from "../shared/council.ts";
+import { readVote } from "./rooms/verdict.ts";
 import type { Message } from "./store.ts";
 
 /** Replay mark on a stopped row: the engine never finished it, so the next turn must not read it as a whole answer. */
@@ -46,10 +48,10 @@ export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message |
   return own.findLast((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized) ?? own.findLast((row) => row.kind === "screen");
 }
 
-/** A completed group turn's stamp on its end row. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
-export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined): { id: string; patch: Pick<Message, "turnEnd" | "askEnd"> } | undefined {
+/** A completed group turn's stamp on its end row; `voted`: its bot has its answer to the question already. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
+export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined, line?: Message | null, voted = false): { id: string; patch: Pick<Message, "turnEnd" | "askEnd" | "vote"> } | undefined {
   const row = turnEndRow(rows, turn);
-  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}) } };
+  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}), ...(line?.council && hasSeat(line.council, turn.from.botId) && !cut && !voted ? { vote: { ...readVote([row.text ?? ""], line.text ?? ""), full: true as const } } : {}) } };
 }
 
 /** A resumed session never got the words it was stopped in; carry the stopped rows since the last user turn. */

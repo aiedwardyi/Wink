@@ -170,6 +170,10 @@ describe("home-screen app shell", () => {
       expect(firstSkin(true, id), id).toBe(id);
       expect(bar.content, id).toBe("saved");
     }
+    for (const light of [true, false]) {
+      expect(firstSkin(light, "circuit")).toBe("astra-dark");
+      expect(bar.content).toBe(desktop.skinChrome("astra-dark").color);
+    }
     await browser.close();
   });
 

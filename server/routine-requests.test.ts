@@ -172,7 +172,7 @@ describe("RoutineRequestService", () => {
     const reordered: typeof original = {
       operation: {
         routine: {
-          durationMinutes: routine.durationMinutes,
+          ...(routine.durationMinutes !== undefined ? { durationMinutes: routine.durationMinutes } : {}),
           schedule: routine.schedule.type !== "daily"
             ? routine.schedule
             : { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" },
@@ -320,6 +320,15 @@ describe("RoutineRequestService", () => {
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(5);
     await confirm({ action: "update", routineId: routines.listRoutines()[0]!.id, changes: { durationMinutes: 600 } });
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(600);
+  });
+
+  it("sets no default time limit when a proposed routine omits durationMinutes", async () => {
+    const { service, routines } = harness();
+    const card = await service.propose({ botId: "bot-a", threadId: "thread-a", proposal: createProposal() });
+    expect(card.summary).not.toContain("30 min");
+    expect(card.detail).not.toContain("Maximum duration");
+    expect(service.resolve({ botId: "bot-a", threadId: "thread-a", requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    expect(routines.listRoutines()[0]!.durationMinutes).toBeUndefined();
   });
 
   it("expires the confirmed maximum once and starts the queued self-wake on the same sweep", async () => {
@@ -516,7 +525,6 @@ describe("RoutineRequestService", () => {
       runOn: "maus",
       enabled: true,
       schedule: { type: "daily", time: "09:00", weekdays: [1, 3] },
-      durationMinutes: 30,
     }, {
       requestId: proposal.requestId,
       messageId: message.id,

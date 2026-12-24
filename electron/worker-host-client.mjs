@@ -15,6 +15,11 @@ const down = (reason, detail) => Object.assign(new Error(detail), { reason });
 const readRecord = async (file) => {
   try { return JSON.parse(await fs.promises.readFile(file, "utf8")); } catch { return null; }
 };
+// Windows can still hold host.lock after the process that owned the panes has exited.
+const hostGone = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
+};
 // A listener that throws must not tear down the socket every other pane shares.
 const fire = (listeners, value) => {
   for (const listener of listeners) {
@@ -25,7 +30,7 @@ const fire = (listeners, value) => {
 export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "runtime"), executable = process.execPath, ptyModule, install = path.dirname(executable), adopt = false, platform = process.platform, env = process.env, launch = launchWorkerHost, log = () => {}, answerMs = 2_000, retryMs = 30_000, publishMs = 20_000 }) {
   const slot = path.join(root, `v${WORKER_HOST_PROTOCOL}`);
   const handles = new Map();
-  const orphans = new Set();
+  const orphans = new Map();
   const told = new Set();
   let peer = null;
   let host = null;
@@ -34,22 +39,27 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   let retryAt = 0;
   let stalled = false;
   let closed = false;
+  let disconnected;
 
   const tell = (reason, detail) => {
     if (told.has(reason)) return;
     told.add(reason);
-    log(`worker host ${reason} (${detail}): panes open locally`);
+    log(`worker host ${reason} (${detail}): ${adopt ? "hosted panes unavailable" : "panes open locally"}`);
   };
   const lost = (connection, detail) => {
     if (peer !== connection) return;
+    const pid = host?.pid;
     peer = null;
     host = null;
     stalled = false;
     fault = { reason: "missing", detail };
     if (!closed) tell("missing", detail);
-    for (const handle of handles.values()) handle.lost(detail);
+    const detached = adopt && workerHostLock(path.join(slot, "host.lock")) !== "dead" && !hostGone(pid);
+    const ids = [...handles.keys()];
+    for (const handle of handles.values()) handle.lost(detail, detached);
     handles.clear();
     orphans.clear();
+    if (detached && !closed) disconnected?.(ids, retryAt === Infinity);
   };
   const events = {
     ready: ({ id, pid }) => handles.get(id)?.started(pid),
@@ -57,9 +67,10 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     exit: ({ id, exitCode, error }) => { if (!handles.get(id)?.replaying) handles.get(id)?.ended(exitCode, error); },
     gone({ id }) {
       const handle = handles.get(id);
-      if (handle?.replaying || (!handle && !orphans.delete(id))) return;
-      handles.delete(id);
-      handle?.gone();
+      if (handle?.replaying || (!handle && !orphans.has(id))) return;
+      if (handle) return handle.gone();
+      orphans.get(id)?.();
+      orphans.delete(id);
       void peer.request("forget", [{ id }]).catch(() => {});
     },
     fenced() {
@@ -78,13 +89,20 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   };
 
   const bind = (id, local, begin) => {
-    const listeners = { data: new Set(), exit: new Set(), error: new Set() };
+    const listeners = { detach: new Set(), data: new Set(), exit: new Set(), error: new Set() };
     let mode = begin.mode;
     let inner = null;
     let seen = begin.seen;
     // Output in flight from an earlier attach would move `seen` past the replay that follows the reply.
     let replaying = begin.mode === "host";
     let finished = false;
+    let gone = false;
+    let saved = !replaying;
+    const forget = () => {
+      if (!gone || !saved || handles.get(id) !== entry) return;
+      handles.delete(id);
+      void peer.request("forget", [{ id }]).catch(() => {});
+    };
     let released = false;
     let timer = null;
     let settle;
@@ -103,6 +121,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       finished = true;
       if (error) fire(listeners.error, new Error(error));
       fire(listeners.exit, { exitCode });
+      caughtUp();
     };
     const fall = (reason, detail) => {
       if (mode) return;
@@ -111,7 +130,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       handles.delete(id);
       if (peer) {
         // The host may still start its copy once it catches up; that copy must not run beside the local one.
-        orphans.add(id);
+        orphans.set(id, null);
         void peer.request("kill", [{ id }], 60_000).catch(() => {});
       }
       tell(reason, detail);
@@ -136,6 +155,12 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     const handle = {
       pid: null,
       onData: (listener) => listeners.data.add(listener),
+      onDetach: (listener) => listeners.detach.add(listener),
+      // The host can finish replay before the app has drained its output and saved the end.
+      endSaved(value) {
+        saved = value;
+        forget();
+      },
       onExit: (listener) => listeners.exit.add(listener),
       onError: (listener) => listeners.error.add(listener),
       ready,
@@ -149,8 +174,13 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       /** True once the host connection went while it ran the pane: it may run on under another Wink, which alone may end what it left. */
       released: () => released,
       /** Lets go of a hosted pane without stopping it; false means the pane is local and cannot outlive this app. */
-      detach() {
-        if (mode !== "host" || finished) return false;
+      detach(error) {
+        if (mode !== "host" || handles.get(id) !== entry) return false;
+        if (error) {
+          entry.detached(error);
+          return true;
+        }
+        if (finished) return false;
         handles.delete(id);
         leave();
         return true;
@@ -180,12 +210,28 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
         settle();
       },
       ended: (exitCode, error) => mode ? finish(exitCode, error) : fall("failed to start a pane", error ?? `exit ${exitCode}`),
-      gone: leave,
-      lost(detail) {
+      gone() {
+        gone = true;
+        leave();
+        forget();
+      },
+      lost(detail, detached) {
+        if (detached && mode === "host") return entry.detached(new Error(detail));
         if (mode === "host") released = true;
         return mode || closed ? entry.failed(new Error(`Worker host lost: ${detail}`)) : fall("not answering", detail);
       },
       fall,
+      detached(error) {
+        if (released) return;
+        released = true;
+        finished = true;
+        if (handles.get(id) === entry) handles.delete(id);
+        fire(listeners.detach, error);
+        rejectReady(error);
+        caughtUp();
+        leave();
+        settle();
+      },
       failed(error) {
         handles.delete(id);
         caughtUp();
@@ -293,9 +339,15 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     return connecting;
   };
 
-  return {
+  const client = {
     /** Starts or finds the host in the background; resolves true once connected. */
     prewarm: connect,
+    onDisconnect(listener) { disconnected = listener; },
+    async open(input) {
+      const unavailable = () => { throw new Error("Worker host unavailable"); };
+      if (!await connect()) return unavailable();
+      return client.spawn(input, unavailable) ?? unavailable();
+    },
     /** A PTY handle when the host can take the pane right now, else null. It never waits for the host. */
     spawn({ id, tag = null, shell, args, options }, local) {
       if (platform !== "win32" || closed) return null;
@@ -319,9 +371,10 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       const entry = handles.get(id);
       const replay = peer.request("attach", [{ id, fromSeq }], 10_000, (reply) => {
         entry.started(reply.pid);
-        entry.replays(reply.seq);
+        // An exited pane sends its exit after the ring, even when the ring is empty.
+        if (reply.exit == null) entry.replays(reply.seq);
       });
-      replay.catch(entry.failed);
+      replay.catch(entry.detached);
       return { pty, replay, replayed: entry.replayed };
     },
     /** What an earlier run of the app left: "kept" is a host this app can talk to, "unknown" one it cannot, "none" nothing. */
@@ -342,13 +395,13 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     clearEnded(id) {
       try { fs.rmSync(path.join(slot, "ended", id), { force: true }); } catch {}
     },
-    panes: () => peer ? peer.request("list") : Promise.resolve([]),
+    panes: () => peer ? peer.request("list") : Promise.reject(new Error("Worker host disconnected")),
     /** Ends a kept pane nobody will take back: stops it if it still runs, then has the host forget it. */
-    drop(id) {
+    drop(id, onGone) {
       if (!peer || handles.has(id)) return;
       const connection = peer;
-      orphans.add(id);
-      void connection.request("kill", [{ id }], 60_000).then(() => connection.request("forget", [{ id }])).then(() => orphans.delete(id), () => {});
+      orphans.set(id, onGone);
+      void connection.request("kill", [{ id }], 60_000).then(() => connection.request("forget", [{ id }])).then(() => { if (orphans.delete(id)) onGone?.(); }, () => {});
     },
     state: () => ({ connected: Boolean(peer), stalled, fault, host, panes: handles.size }),
     close() {
@@ -358,4 +411,5 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       connection?.close();
     },
   };
+  return client;
 }

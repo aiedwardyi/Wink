@@ -854,7 +854,7 @@ describe("linked files", () => {
       expect(page).toMatch(/\/page\/[^/]+\/docs\/index\.html$/);
       expect((await ask(page)).text).toBe(main);
       const second = await ask(new URL("../second page.html", page).href, { "sec-fetch-dest": "iframe" });
-      expect([second.status, second.text.endsWith("<p>second</p>"), second.text.includes("winkLink")]).toEqual([200, true, true]);
+      expect([second.status, second.text.endsWith("<p>second</p>"), second.text.includes("winkLink"), second.text.includes("winkEscape")]).toEqual([200, true, true, true]);
       expect(second.policy).toBe((await ask(page)).policy);
       expect((await ask(new URL("deep/last.html", page).href)).text).toBe("last");
       const lost = new URL("gone.html", page).href;

@@ -573,7 +573,7 @@ describe("localizeServerLine", () => {
   });
 
   it("keeps the raw English bots-paused notices for a reader without their lines", () => {
-    const known = SERVER_LINES.splice(0, SERVER_LINES.length, ...SERVER_LINES.filter((line) => line.file !== "comms-notice.ts"));
+    const known = SERVER_LINES.splice(0, SERVER_LINES.length, ...SERVER_LINES.filter((line) => !line.re.source.startsWith("^Bot messaging ")));
     try {
       for (const line of ["Bot messaging limit reached. Send a message to reset it.", "Bot messaging paused. Send a message to reset it."]) expect(localizeServerLine(line, ko)).toBe(line);
     } finally {

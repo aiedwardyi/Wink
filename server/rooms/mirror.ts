@@ -9,7 +9,7 @@ import { teamBot, teamBots } from "./team-bots.ts";
 
 type MirrorStore = Pick<Store, "appendMessage" | "messagesFor" | "bot">;
 
-export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "steered" | "pasted" | "sendSeq" | "sentAfterId" | "posted">;
+export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "steered" | "pasted" | "sendSeq" | "sentAfterId" | "posted" | "council">;
 
 function mirrorRoomEntry(store: MirrorStore, roomId: string, threadId: string, entry: RoomEntry, sendId?: string, local: LocalRow = {}): Message {
   const { text: _text, replyToId: _replyToId, ...marks } = local;
@@ -45,17 +45,18 @@ export function writeRoomEntry(store: MirrorStore, group: GroupRecord & { hosted
 export const holdsRoomLine = (row: Pick<Message, "roomEntryId" | "roomParts">, entryId: string) =>
   row.roomEntryId === entryId || Boolean(row.roomParts?.includes(entryId));
 
-/** Commit a bot's words as the room's lines, each like `draft`, and link its thread row to them. */
-export function commitBotLines(store: Pick<Store, "patchMessage">, group: GroupRecord & { hosted: { roomId: string } }, rowId: string, text: string, draft: Omit<RoomEntryDraft, "text">): RoomEntry[] {
+/** Commit a bot's words as the room's lines, each like `draft`, and link its thread row to them. `logged`: the first of them, written before a power cut left the row without its link. */
+export function commitBotLines(store: Pick<Store, "patchMessage">, group: GroupRecord & { hosted: { roomId: string } }, rowId: string, text: string, draft: Omit<RoomEntryDraft, "text">, untagged = false, handoff?: string, logged: RoomEntry[] = []): RoomEntry[] {
   const { roomId } = group.hosted;
   const entries = answerLines(text, draft.author, () => {
     const { store, hostName } = roomAskDeps();
     const own = group.memberIds.flatMap((id) => store.bot(id) ?? []).filter((bot) => !bot.hidden);
     return [[...own, ...teamBots(roomId)], [hostName(), ...roomPeople(roomId).map((person) => person.name)]];
-  }).map((line) => appendRoomEntry(roomId, { ...draft, ...line }));
-  for (const entry of entries) broadcastDoorEntry(roomId, entry);
+  }, untagged, handoff).map((line, at) => logged[at] ?? appendRoomEntry(roomId, { ...draft, ...line }));
   const [first, ...rest] = entries.map((entry) => entry.id);
+  // before the lines: a guest's card takes its answer in, so the line never stands alone first
   store.patchMessage(group.threadId, rowId, { roomEntryId: first, ...(rest.length ? { roomParts: rest } : {}) });
+  for (const entry of entries) broadcastDoorEntry(roomId, entry);
   return entries;
 }
 

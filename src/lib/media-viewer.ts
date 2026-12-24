@@ -30,8 +30,9 @@ export interface MediaMessage {
 }
 
 export function previewImage(path: string): PreviewImage | null {
-  const src = waitingPicture(path) ?? attachmentImageUrl(path);
-  return src ? { src, name: attachmentBasename(path) } : null;
+  const waiting = waitingPicture(path);
+  const src = waiting ?? attachmentImageUrl(path);
+  return src ? { src, name: attachmentBasename(path), ...(!waiting && { retryPicture: true }) } : null;
 }
 
 const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]+)$/i;

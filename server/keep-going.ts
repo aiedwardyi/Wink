@@ -8,9 +8,7 @@ import type { RateLimitsReport } from "./rate-limits-store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 export const KEEP_GOING_INTERVAL_MS = 30 * 60_000;
-export const KEEP_GOING_DAILY_CAP = 12;
 export const KEEP_GOING_USAGE_FRESH_MS = 2 * 60 * 60_000;
-const DAY_ZONE = "Asia/Seoul";
 const RECEIPTS_KEPT = 40;
 export const KEEP_GOING_RULES =
   `Agentic Mode is on. Don't end a turn while this task has a pending step you can do and nothing is running: start it. No question cards or "want me to" offers: decide on merit and report what you did. Ask only for logins, deletes, money, or push/merge/release rules.`;
@@ -24,7 +22,6 @@ export type KeepGoingSkip =
   | "busy"
   | "queued"
   | "waiting"
-  | "daily-cap"
   | "no-task-record"
   | "blockers"
   | "no-approved-step"
@@ -113,21 +110,6 @@ export function keepGoingPrompt(step: string): string {
   return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}"); mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.`;
 }
 
-function seoulParts(now: number): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: DAY_ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
-}
-
-const seoulDay = (now: number) => {
-  const parts = seoulParts(now);
-  return `${parts.year}-${parts.month}-${parts.day}`;
-};
-
 function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip | null {
   if (!report || report.windows.length === 0) return "usage-unknown";
   const observed = Date.parse(report.observedAt);
@@ -138,7 +120,9 @@ function usageSkip(report: RateLimitsReport | null, now: number): KeepGoingSkip 
 function moved(packet: TaskResumePacket | null, before: Receipt["before"]): boolean {
   if (!packet) return false;
   if (Array.isArray(before)) {
-    return packet.plan.length !== before.length || packet.plan.some((item, i) => item.step !== before[i]!.step || item.status !== before[i]!.status);
+    const steps = (plan: TaskResumePacket["plan"]) => plan.map(({ step, status }) => `${status}:${step}`).sort();
+    const previous = steps(before);
+    return packet.plan.length !== previous.length || steps(packet.plan).some((step, i) => step !== previous[i]);
   }
   const current = Object.fromEntries(packet.plan.map((item) => [normalizeStep(item.step), item.status]));
   return Object.keys(current).length !== Object.keys(before).length || Object.entries(current).some(([step, status]) => before[step] !== status);
@@ -364,10 +348,6 @@ export class KeepGoing {
     const packet = this.deps.packet(threadId);
     if (!packet) return { skipped: "no-task-record" };
     if (this.needsPerson(botId, entry, needFromPerson(packet))) return { skipped: "blockers" };
-    const today = seoulDay(now);
-    if (entry.receipts.filter((receipt) => seoulDay(receipt.at) === today).length >= KEEP_GOING_DAILY_CAP) {
-      return { skipped: "daily-cap" };
-    }
     const next = packet.plan.find((item) => item.status === "pending");
     if (!next) return { skipped: "no-approved-step" };
     return { step: next.step, before: structuredClone(packet.plan) };

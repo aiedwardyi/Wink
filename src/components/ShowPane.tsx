@@ -6,6 +6,7 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
+import { focusComposerIfAllowed } from "@/lib/focus-composer";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
@@ -70,6 +71,21 @@ interface ShowPaneProps {
 }
 
 /** The right slot's one pane: the chat's workers, a bot's file, the checker and the chat's media, a tab each. A phone gets it as a full-screen sheet. */
+/** Takes the repeats of an Escape still held as the message box gets the focus, where each would count as a new one. */
+function endHeldEscape() {
+  const take = (event: KeyboardEvent) => {
+    if (event.type === "keydown" && event.key === "Escape" && event.repeat) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    window.removeEventListener("keydown", take, true);
+    window.removeEventListener("keyup", take, true);
+  };
+  window.addEventListener("keydown", take, true);
+  window.addEventListener("keyup", take, true);
+}
+
 export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
@@ -263,7 +279,14 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (expanded) { event.preventDefault(); setMaximized(false); }
-      else { event.preventDefault(); closePane(); }
+      else {
+        event.preventDefault();
+        closePane();
+        if (event.target instanceof HTMLIFrameElement) {
+          endHeldEscape();
+          focusComposerIfAllowed(document, {});
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -369,7 +392,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [actionError, setActionError] = useState<string | null>(null);
   const [pageSrc, setPageSrc] = useState<string>();
   const [kit, setKit] = useState(false);
-  /** What Wink's own script in the page says with a tapped link; the page's scripts cannot know it. */
+  /** What Wink's own script in the page says with a tapped link or an Escape; the page's scripts cannot know it. */
   const word = useRef<string | null>(null);
   const [text, setText] = useState<string>();
   const actionRef = useRef(0);
@@ -440,7 +463,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     return () => { alive = false; };
   }, [item.kind, src, loads, skin]);
 
-  // Its frame cannot leave Wink, so a tapped link opens from here; a page sending one itself opens nothing. The address dies with the pane.
+  // Its frame cannot leave Wink, so a tapped link opens from here, and its Escape counts as one pressed on the frame; a page sending either itself does nothing. The address dies with the pane.
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     if (!pageSrc) return;
@@ -449,16 +472,18 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
       url.search = new URLSearchParams({ [name]: value }).toString();
       return url.href;
     };
-    const onLink = ({ source, data }: MessageEvent) => {
-      if (!data?.winkLink || !word.current || data.word !== word.current || source !== frame.current?.contentWindow || navigator.userActivation?.isActive === false) return;
-      window.open(address("wink-to", String(data.winkLink)), "_blank", "noopener,noreferrer");
+    const onPage = ({ source, data }: MessageEvent) => {
+      if (!word.current || data?.word !== word.current || source !== frame.current?.contentWindow) return;
+      // A browser counts no Escape as a tap, so only a link asks for one.
+      if (data.winkEscape) frame.current?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      else if (data.winkLink && navigator.userActivation?.isActive !== false) window.open(address("wink-to", String(data.winkLink)), "_blank", "noopener,noreferrer");
     };
     const end = () => void fetch(address("wink-end", "1"), { keepalive: true }).catch(() => {});
     const onLeave = (event: PageTransitionEvent) => { if (!event.persisted) end(); };
-    window.addEventListener("message", onLink);
+    window.addEventListener("message", onPage);
     window.addEventListener("pagehide", onLeave);
     return () => {
-      window.removeEventListener("message", onLink);
+      window.removeEventListener("message", onPage);
       window.removeEventListener("pagehide", onLeave);
       end();
     };

@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { readContextCompaction } from "../shared/context-compaction.ts";
 import { saidWords } from "../shared/github-prompt.ts";
+import { shownAnswer } from "../shared/open-question.ts";
 import { estimateContextTokens, fittingHead, isFallbackSummary, paneNoteText } from "./context-compaction.ts";
 import { newId, type RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -13,7 +14,7 @@ import { findInChat, recallInChat, replyInChat } from "./cold-thread.ts";
 import { lineAuthor, type GroupLine, type People } from "./group-lines.ts";
 import { lastMessageAt, type RecallHits, type SearchHit } from "./message-db.ts";
 import { isNotesThread } from "./notes-thread.ts";
-import { clean } from "./recall-row.ts";
+import { clean, withNouns } from "./recall-row.ts";
 import { askedOwnerLine, chainShutLine } from "./owner-search.ts";
 import { redactRoomMemory } from "./redact.ts";
 import { typedByHost } from "./replies.ts";
@@ -125,7 +126,7 @@ export async function searchOwnerChats(store: Pick<Store, "row">, threads: reado
   const q = query.trim().replace(/\s+/g, " ").slice(0, QUERY_CHARS);
   const phrase = q.toLowerCase();
   // a model asks in words, the chat said them apart: rank by how many of the words a line holds, a long ask's longest words; a two-letter Hangul word is a whole word
-  const terms = [...new Set(phrase.split(" ").filter((term) => term.length >= (/^[\x00-\x7f]*$/.test(term) ? 3 : 2)))].sort((a, b) => b.length - a.length).slice(0, TERMS);
+  const terms = withNouns([...new Set(phrase.split(" ").filter((term) => term.length >= (/^[\x00-\x7f]*$/.test(term) ? 3 : 2)))].sort((a, b) => b.length - a.length).slice(0, TERMS));
   // one clock for every chat: the worker reads them in turn
   const until = Date.now() + SCAN_MS;
   const from = readOn?.word === "more" ? readOn.from : 0;
@@ -148,6 +149,23 @@ export async function searchOwnerChats(store: Pick<Store, "row">, threads: reado
   for (const hit of reads.flatMap((read) => read.hits.map((hit) => ({ ...hit, threadId: read.threadId }))).sort((a, b) => b.score - a.score || b.at - a.at).slice(from, from + LINES)) {
     next++;
     const row = store.row(hit.threadId, hit.messageId);
+    const card = hit.cardId ? store.row(hit.threadId, hit.cardId) : undefined;
+    const question = card?.card?.subtitle && clean(card.card.subtitle);
+    if (row && card && question) {
+      const answer = row.id === card.id ? card.card!.answered : shownAnswer(row);
+      const reply = hit.replyId ? store.row(hit.threadId, hit.replyId) : undefined;
+      const lower = question.toLowerCase();
+      const heard = answer && clean(answer).toLowerCase();
+      // the searched words stand in the answer, maybe past its first ones: show that part
+      const needle = heard && (heard.includes(phrase) ? q : terms.find((term) => heard.includes(term)));
+      const answered = row.answersCard || card.card!.answeredBy === row.id;
+      blocks.push({ next, text: redactRoomMemory([
+        `- ${new Date(card.at).toISOString().slice(0, 10)}, ${speaker(card, owner)} asked: ${around(question, lower.includes(phrase) ? q : terms.find((term) => lower.includes(term)) ?? "", HIT_CHARS)}`,
+        ...(answer ? [`  ${row.id === card.id ? "Answered" : `${speaker(row, owner)} ${answered ? "answered" : "said next"}`}: ${needle ? around(clean(answer), needle, HIT_CHARS) : clip(clean(answer), REPLY_CHARS)}`] : []),
+        ...(reply?.text ? [`  ${speaker(reply, owner)} replied: ${clip(clean(reply.text), REPLY_CHARS)}`] : []),
+      ].join("\n")) });
+      continue;
+    }
     const text = row?.text && clean(saidWords(row.text));
     // the row as it stands now: one edited since the scan may have lost the words
     const lower = text ? text.toLowerCase() : "";
@@ -186,7 +204,7 @@ async function roomHits(threads: readonly string[], query: string): Promise<Sear
   const phrase = await text(query);
   if (phrase.length) return phrase.sort((a, b) => b.at - a.at).slice(0, ROOM_HITS);
   // a model asks in words, the chat said them apart: rank by how many of the words a line holds
-  const terms = [...new Set(query.toLowerCase().split(/\s+/).filter((term) => term.length >= 3))];
+  const terms = withNouns(query.toLowerCase().split(/\s+/).filter((term) => term.length >= 3));
   if (terms.length < 2) return [];
   const found = new Map<string, { hit: SearchHit; terms: number }>();
   for (const term of terms) {
@@ -229,7 +247,7 @@ export async function searchOwnerChatsFromRoom(store: Pick<Store, "row">, thread
     const row = store.row(hit.threadId, hit.messageId);
     if (!row?.text) continue;
     const text = saidWords(row.text);
-    const needle = text.toLowerCase().includes(q.toLowerCase()) ? q : (q.split(/\s+/).find((term) => text.toLowerCase().includes(term.toLowerCase())) ?? q);
+    const needle = text.toLowerCase().includes(q.toLowerCase()) ? q : (withNouns(q.split(/\s+/)).find((term) => text.toLowerCase().includes(term.toLowerCase())) ?? q);
     lines.push(`- ${new Date(row.at).toISOString().slice(0, 10)}, ${speaker(row, owner)}: ${around(text, needle, ROOM_HIT_CHARS)}`);
     if (row.role !== "user") continue;
     // by rowid, past any page of tool rows: a chat no store holds keeps its reply
@@ -356,7 +374,9 @@ export function writeRoomEcho(
 ): Omit<Message, "at"> | null {
   const rows = store.messagesFor(roomThreadId);
   const own = (message: Message) => message.role === "bot" && message.from?.botId === bot.id;
-  const answers = rows.slice(since, until).filter((message) => own(message) && said(message) && !message.queued && !message.quick && !message.comm && !message.askEnd);
+  // a short answer to another question, given while this turn ran, has its own note
+  const beside = (message: Message) => message.vote && !message.vote.full && message.turnLineId !== askId;
+  const answers = rows.slice(since, until).filter((message) => own(message) && said(message) && !beside(message) && !message.queued && !message.quick && !message.comm && !message.askEnd);
   const home = ownerHome(bot, sideThreads);
   if (!answers.length || !home) return null;
   const before = rows.slice(0, since);
