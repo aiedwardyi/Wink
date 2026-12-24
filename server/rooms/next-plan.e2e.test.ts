@@ -19,6 +19,8 @@ const until = <T>(fn: () => T | Promise<T>) => vi.waitFor(async () => {
   expect(got).toBeTruthy();
   return got;
 }, { timeout: 30_000, interval: 50 });
+/** What each person's bot wrote before its limit: it tags the other's. */
+const before = { Alpha: "Work saved so far, @Beta.", Beta: "Work saved so far, @Alpha." };
 const save = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
 type Entry = { text: string; askEnd?: string; replyToId?: string; id: string; author: { name: string } };
 
@@ -33,7 +35,7 @@ async function crew({ full = false, host = false } = {}) {
   const port = await freePortBlock([0, 1, 2, 3, 4, 5]);
   const ca = await TestCa.create();
   const resetsAt = Math.ceil(Date.now() / 60_000) * 60_000 + 7_200_000;
-  const pc = async (person: string, botName: string, host: string, at: number, peer: number) => {
+  const pc = async (person: string, botName: "Alpha" | "Beta", host: string, at: number, peer: number) => {
     const home = createFixtureHome("omb-next-plan-");
     homes.push(home);
     const { keyPem, certPem } = await ca.issue(host);
@@ -50,7 +52,7 @@ async function crew({ full = false, host = false } = {}) {
       const window = { utilization: full ? 100 : 4, resets_at: full && index ? new Date(resetsAt).toISOString() : null };
       save(join(folder, "usage.json"), { rate_limits_available: true, rate_limits: { five_hour: window, seven_day: window } });
       save(join(folder, "fixture.json"), {
-        FAKE_CLAUDE_MODE: index ? "happy" : "usage-limit-after-text", FAKE_CLAUDE_AUTH_FILE: join(folder, "status.json"), FAKE_CLAUDE_GET_USAGE: join(folder, "usage.json"),
+        FAKE_CLAUDE_MODE: index ? "happy" : "usage-limit-after-text", FAKE_CLAUDE_LIMIT_TEXT: before[botName], FAKE_CLAUDE_AUTH_FILE: join(folder, "status.json"), FAKE_CLAUDE_GET_USAGE: join(folder, "usage.json"),
         FAKE_CLAUDE_PROMPT_LOG: join(folder, "prompts"), FAKE_CLAUDE_HOLD_DIR: join(folder, "holds"),
       });
       if (index) await accounts.identify(extra.id, createHash("sha256").update(email).digest("hex"));
@@ -97,11 +99,11 @@ async function crew({ full = false, host = false } = {}) {
   const working = async () => (await a.api("GET", "bots")).groups.find((each: { id: string }) => each.id === group.id).room.working;
   const lines = async (): Promise<Entry[]> => (await room()).entries.slice(1);
   const idle = () => until(async () => !(await room()).myBots[0].working);
-  return { a, b, room, working, lines, idle, resetsAt };
+  return { a, b, group, room, working, lines, idle, resetsAt };
 }
 
 it("a member's bot goes on with the next plan, read-only as before, and the group gets one whole answer", async () => {
-  const { b, room, working, lines, idle } = await crew();
+  const { a, b, room, working, lines, idle } = await crew();
   await until(async () => (await working())?.length);
   b.open(0);
   await b.held(1);
@@ -109,27 +111,35 @@ it("a member's bot goes on with the next plan, read-only as before, and the grou
   b.open(1);
   await until(async () => (await lines()).length);
   await idle();
-  expect((await lines()).map((line) => [line.author.name, line.text, line.askEnd])).toEqual([["Beta", "Work saved so far.\n\nhello from fake claude", undefined]]);
+  expect((await lines()).map((line) => [line.author.name, line.text, line.askEnd])).toEqual([["Beta", `${before.Beta}\n\nhello from fake claude`, undefined]]);
   expect([b.prompts(0).length, b.prompts(1).length]).toEqual([1, 1]);
   expect(b.prompts(1)[0]!.text).toContain("check the page");
   const { argv } = b.prompts(1)[0]!;
   expect(argv[argv.indexOf("--disallowedTools") + 1]).toMatch(/Bash.*Edit.*Write/);
+  // the whole answer succeeded, so the bot its first part tags starts
+  await a.held(0);
 }, 90_000);
 
 it("a member's bot with every plan used up leaves its words and why, once", async () => {
-  const { b, lines, idle, resetsAt } = await crew({ full: true });
+  const { a, b, group, lines, idle, resetsAt } = await crew({ full: true });
   b.open(0);
   await until(async () => (await lines()).length);
   await idle();
-  expect((await lines()).map((line) => line.text)).toEqual([`Work saved so far.\n\n${askLimitLine("Beta", resetsAt)}`]);
+  expect((await lines()).map((line) => line.text)).toEqual([`${before.Beta}\n\n${askLimitLine("Beta", resetsAt)}`]);
   expect(b.prompts(1)).toEqual([]);
+  await a.api("POST", `groups/${group.id}/messages`, { text: "@Alpha hold:job are you there?" });
+  await a.held(0);
+  expect(a.prompts(0).map((prompt) => prompt.text.includes("are you there?"))).toEqual([true]);
 }, 90_000);
 
 it("the host's bot with every plan used up leaves its words and why for everyone, once", async () => {
-  const { a, working, lines, resetsAt } = await crew({ full: true, host: true });
+  const { a, b, group, working, lines, resetsAt } = await crew({ full: true, host: true });
   a.open(0);
   await until(async () => (await lines()).length);
   await until(async () => !(await working())?.length);
-  expect((await lines()).map((line) => line.text)).toEqual([`Work saved so far.\n\n${askLimitLine("Alpha", resetsAt)}`]);
+  expect((await lines()).map((line) => line.text)).toEqual([`${before.Alpha}\n\n${askLimitLine("Alpha", resetsAt)}`]);
   expect(a.prompts(1)).toEqual([]);
+  await a.api("POST", `groups/${group.id}/messages`, { text: "@Beta hold:job are you there?" });
+  await b.held(0);
+  expect(b.prompts(0).map((prompt) => prompt.text.includes("are you there?"))).toEqual([true]);
 }, 90_000);

@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { Reservation, RootStart } from "./comms-root.ts";
+import type { RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
 export const REPORT_WAKE_PROMPT = "A team report arrived. Tell the user in a few lines what it says. This turn can only read; act on it once they write.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
-const RETRY_MINUTES = [1, 2, 5, 10, 30];
 
-export interface WakeAdmission { webhook?: boolean; rootId: string | null; reservation: Reservation | null }
+export interface WakeAdmission { webhook?: boolean; /** For a teammate's reply, not a pane note. */ reply?: true; rootId: string | null }
 
 export interface PaneWakeDeps {
   enabled(botId: string, threadId: string): boolean;
@@ -21,9 +20,9 @@ export interface PaneWakeDeps {
   closedByBot?(botId: string, paneIds: string[]): Promise<boolean>;
   /** A burst was dropped because the bot closed all its panes. */
   skipped?(botId: string, threadId: string): void;
-  /** Starts with the admission's own root and reservation, never a re-read. */
+  /** Starts with the admission's own root, never a re-read. */
   wake(botId: string, threadId: string, admission: WakeAdmission): void | Promise<unknown>;
-  admit?(botId: string, threadId: string): WakeAdmission | null;
+  admit?(botId: string, threadId: string): WakeAdmission;
 }
 
 export const isReportNote = (message: Message) => message.kind === "note" && Boolean(message.reportIds?.length);
@@ -136,7 +135,7 @@ interface Pending {
   /** A note with no known pane joined: always wake. */
   unknownPane: boolean;
   notes: number;
-  failures: number;
+  parked?: boolean;
   account?: string;
   errorId?: string;
 }
@@ -155,13 +154,8 @@ export class PaneWakeScheduler {
   noteArrived(botId: string, threadId: string, paneId?: string): void {
     if (!this.deps.enabled(botId, threadId) || this.deps.paused?.(botId, threadId)) return;
     const key = `${botId}\0${threadId}`;
-    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0, failures: 0 };
-    // A fresh report never sits out the wait an earlier one ran into.
-    if (entry.failures) {
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = null;
-      entry.failures = 0;
-    }
+    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0 };
+    entry.parked = false;
     if (paneId) entry.panes.add(paneId);
     else entry.unknownPane = true;
     entry.notes++;
@@ -174,7 +168,7 @@ export class PaneWakeScheduler {
   beforePeer(botId: string, threadId: string, resume: () => void): boolean {
     const key = `${botId}\0${threadId}`;
     const entry = this.pending.get(key);
-    if (entry?.failures) return false;
+    if (entry?.parked) return false;
     if (!entry && !this.firing.has(key)) return false;
     // The caller already ruled out active turns. A usage hold only blocks wakes.
     if (this.deps.busy(botId, threadId)) return false;
@@ -192,7 +186,10 @@ export class PaneWakeScheduler {
 
   accountReady(account: string): void {
     for (const [key, entry] of [...this.pending]) {
-      if (entry.failures && entry.account === account) this.fire(key, entry);
+      if (entry.parked && entry.account === account) {
+        entry.parked = false;
+        this.fire(key, entry);
+      }
     }
   }
 
@@ -202,7 +199,7 @@ export class PaneWakeScheduler {
     const entry = this.attempts.get(key);
     if (!entry) return;
     this.attempts.delete(key);
-    this.requeue(key, entry, PANE_WAKE_DEBOUNCE_MS);
+    if (!this.pending.has(key)) this.pending.set(key, entry);
   }
 
   /** Reuse the first error row through all attempts at the same report. */
@@ -226,19 +223,12 @@ export class PaneWakeScheduler {
       if (moreNotes?.()) this.noteArrived(botId, threadId);
       return;
     }
-    if (!entry || stopped || this.deps.held?.(botId, threadId) || !this.needed(entry)) return;
+    if (!entry || stopped || this.deps.held?.(botId, threadId) || this.pending.has(key)) return;
+    // A handed reply becomes unread again only after the turn settles.
     entry.account = event.providerInstanceId ?? this.deps.account?.(botId);
-    entry.failures = this.pending.has(key) ? 1 : Math.min(entry.failures + 1, RETRY_MINUTES.length);
-    this.requeue(key, entry, RETRY_MINUTES[entry.failures - 1]! * 60_000);
-  }
-
-  private requeue(key: string, entry: Pending, delay: number): void {
-    // The next prompt reads the whole window, including notes that arrived during this turn.
-    const newer = this.pending.get(key);
-    if (newer?.timer) clearTimeout(newer.timer);
+    entry.parked = true;
     entry.unknownPane = true;
     this.pending.set(key, entry);
-    this.arm(key, entry, delay);
   }
 
   private needed({ botId, threadId }: Pending): boolean {
@@ -251,7 +241,7 @@ export class PaneWakeScheduler {
 
   reconcile(botId: string, answeredThread?: string): void {
     for (const [key, entry] of this.pending) {
-      if (entry.botId !== botId || !entry.failures || entry.threadId !== answeredThread && this.needed(entry)) continue;
+      if (entry.botId !== botId || !entry.parked || entry.threadId !== answeredThread && this.needed(entry)) continue;
       if (entry.timer) clearTimeout(entry.timer);
       this.pending.delete(key);
     }
@@ -270,9 +260,9 @@ export class PaneWakeScheduler {
     }
   }
 
-  private arm(key: string, entry: Pending, delay = PANE_WAKE_DEBOUNCE_MS): void {
-    if (entry.timer) return;
-    entry.timer = setTimeout(() => this.fire(key, entry), delay);
+  private arm(key: string, entry: Pending): void {
+    if (entry.parked || entry.timer) return;
+    entry.timer = setTimeout(() => this.fire(key, entry), PANE_WAKE_DEBOUNCE_MS);
     entry.timer.unref?.();
   }
 
@@ -292,7 +282,7 @@ export class PaneWakeScheduler {
     void this.dispatch(key, entry).finally(() => {
       this.firing.delete(key);
       const next = this.pending.get(key);
-      if (next && (next !== entry || next.failures)) this.arm(key, next);
+      if (next && next !== entry) this.arm(key, next);
       flight.resume?.();
     });
   }
@@ -323,8 +313,7 @@ export class PaneWakeScheduler {
 
   private async wake(entry: Pending) {
     const { botId, threadId } = entry;
-    const admission = this.deps.admit ? this.deps.admit(botId, threadId) : { rootId: null, reservation: null };
-    if (!admission) return;
+    const admission = this.deps.admit ? this.deps.admit(botId, threadId) : { rootId: null };
     const key = `${botId}\0${threadId}`;
     this.attempts.set(key, entry);
     try {

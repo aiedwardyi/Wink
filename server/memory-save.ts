@@ -1,4 +1,5 @@
-import { memoryFileRaw } from "./workspace.ts";
+import { parkWiped } from "./memory-noted.ts";
+import { memoryFileRaw, workspaceDir } from "./workspace.ts";
 
 export const MEMORY_SAVE_TOOL = "memory.save";
 
@@ -21,6 +22,7 @@ export function memorySaveSummary(before: string, after: string): string | null 
 }
 
 export function peekMemory(botId: string): void {
+  parkWiped(workspaceDir(botId));
   snapshots.set(botId, memoryFileRaw(botId));
 }
 
@@ -32,6 +34,7 @@ export function rememberMemoryWrite(botId: string): string | null {
     return null;
   }
   snapshots.set(botId, next);
+  parkWiped(workspaceDir(botId));
   return memorySaveSummary(prev, next);
 }
 

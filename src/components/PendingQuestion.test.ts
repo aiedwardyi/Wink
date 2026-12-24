@@ -77,7 +77,7 @@ describe("question folding", () => {
     expect(pill()).toBeNull();
     expect(host.querySelector("[data-term-choices]")?.textContent).toContain("Analytics");
     await act(async () => button("Fold question").click());
-    expect(pill()?.textContent).toContain("Wink asks");
+    expect(host.querySelector("[data-question-row]")?.textContent).toContain("Wink asks");
     expect(pill()?.textContent).toContain("Which design");
     expect(pill()?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector('[data-fold="closing"]')?.textContent).toContain("Analytics");
@@ -213,7 +213,7 @@ describe("question folding", () => {
     await act(async () => button("질문 접기").click());
     await settle();
     expect(pill()?.getAttribute("aria-label")).toContain("질문 펼치기");
-    expect(pill()?.textContent).toContain("Wink");
+    expect(host.querySelector("[data-question-row]")?.textContent).toContain("Wink");
     expect(button("질문 닫기")).not.toBeNull();
     expect(host.querySelector("[data-row-choices]")?.textContent).toContain("Analytics");
     await open();

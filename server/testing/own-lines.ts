@@ -2,10 +2,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
+import { plainAnswer } from "../../shared/open-question.ts";
+import { rowsFor } from "../replies.ts";
 import { groupFolderLine } from "../room-lane.ts";
 import { createOwnLines } from "../rooms/own-line.ts";
-import { RoomReplies } from "../rooms/question-replies.ts";
+import { councilQuestion, RoomReplies } from "../rooms/question-replies.ts";
 import type { Store } from "../store.ts";
+import { asksHeardBy } from "../task-asks.ts";
 
 type Queues = Map<string, Promise<void>>;
 
@@ -21,7 +24,7 @@ type Scope = { store?: Pick<Store, never>; roomReplies?: RoomReplies; groupQueue
 const known = new WeakMap<Store, { queues: CurrentQueues; now: { replies: RoomReplies }; deps: ReturnType<typeof shared> }>();
 
 const shared = (groupLines: ReturnType<typeof createOwnLines>, groupSpeakers: Map<string, { botId: string; name: string }>, turnCwdByThread: Map<string, string>) => ({
-  groupLines, groupSpeakers, turnCwdByThread, groupFolderLine, threadHasLiveTurn: () => false, replyingBots: () => [], openRoomTurns: new Set(), pushRoomStatus: () => {}, sharedLine: () => undefined, ownLineOver: () => {}, endUnstartedTurn: () => {}, hostShutdownStarted: false,
+  notesOff: new Set<string>(), councilQuestion, groupLines, groupSpeakers, turnCwdByThread, groupFolderLine, plainAnswer, rowsFor, asksHeardBy, threadHasLiveTurn: () => false, replyingBots: () => [], openRoomTurns: new Set(), pushRoomStatus: () => {}, sharedLine: () => undefined, ownLineOver: () => {}, endUnstartedTurn: () => {}, hostShutdownStarted: false,
 });
 
 const source = readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n");

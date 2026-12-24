@@ -96,6 +96,18 @@ describe("cleanup summary", () => {
     expect(value.run?.undoneAt).toBe(3);
   });
 
+  it("a page that opens later starts with the night already read, then takes the fresh one", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ run })).mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    await mount();
+    await act(async () => root.unmount());
+    host.remove();
+    await mount();
+    expect(value.run?.runId).toBe("r");
+    await act(async () => finish(Response.json({ run: { ...run, runId: "newer" } })));
+    expect(value.run?.runId).toBe("newer");
+  });
+
   it("refetches on tab reopen and a tidy append or patch", async () => {
     const fetch = vi.fn(async () => Response.json({ run })); vi.stubGlobal("fetch", fetch);
     await mount(); expect(value.run?.runId).toBe("r");

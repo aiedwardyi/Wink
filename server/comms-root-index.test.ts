@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { isVoiceLine } from "../shared/live-call.ts";
-import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, commit, reserve, ROOT_TURNS, rootForStart, type RootStart } from "./comms-root.ts";
+import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type RootStart } from "./comms-root.ts";
 import { webhookWake } from "./webhook-work.ts";
 import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
 import { createPaneOwners } from "./pane-owners.ts";
@@ -82,7 +82,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "pendingMove.botId, pendingMove.text", kind: "inherit", marker: "pendingMove.opts" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...credit" },
+    { call: "botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...replyRoot" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
@@ -126,11 +126,13 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const post = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "startGroupTurn")!.getText(source);
   expect(post.indexOf('rootForStart(threadId, { kind: "human", messageKey: message.sendId ?? message.id })')).toBeLessThan(post.indexOf("startGroupRound(groupId"));
   // the wait for the group's earlier work is in the round, after the request has its root
-  expect(nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "startGroupRound")!.getText(source)).toContain("groupLines.before(groupId)]).then(");
+  const round = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "startGroupRound")!.getText(source);
+  expect(round).toContain("const before = Promise.all([after, groupLines.before(groupId)]);");
+  expect(round).toContain("answer(group, question) : before.then(async ([ended]) => {");
   expect(post).toContain('rootForStart(threadId, { kind: "human", messageKey: message.sendId ?? message.id })');
 });
 
-it("keeps a group report turn's request through a retry, within the turn and hourly limits", () => {
+it("keeps a group report turn's request through a retry, and gives each later report its own", () => {
   const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
   const bot = store.createBot();
   const { threadId } = store.createGroup("Crew", [bot.id]);
@@ -152,22 +154,15 @@ it("keeps a group report turn's request through a retry, within the turn and hou
   const retried = attempt();
   expect(failed.rootId).toBeTruthy();
   expect(retried.rootId).toBe(failed.rootId);
-  for (let turn = 0; turn < ROOT_TURNS; turn++) {
-    const credit = reserve(retried.rootId, "ask");
-    if (!credit.ok) throw new Error(`turn ${turn + 1} was refused`);
-    commit(credit.reservation);
-  }
-  expect(reserve(attempt().rootId, "ask")).toEqual({ ok: false, reason: "exhausted" });
   retried.delivered();
   const roots = [failed.rootId];
-  for (let wake = 2; wake <= 7; wake++) {
+  for (let wake = 2; wake <= 10; wake++) {
     report();
     const next = attempt();
     roots.push(next.rootId);
     next.delivered();
   }
-  expect(new Set(roots.slice(0, 6)).size).toBe(6);
-  expect(roots[6]).toBe(roots[5]);
+  expect(new Set(roots).size).toBe(10);
 });
 
 it("classifies accepted starts using server options and the accepted message key", () => {
@@ -195,19 +190,19 @@ it("classifies accepted starts using server options and the accepted message key
   expect(run(rootForStart, "peer", { commsDepth: 1 }, 1, message)).toBeNull();
 });
 
-it("lets a credited reply wake inherit the reply's root instead of minting its own", () => {
+it("lets a reply wake inherit the reply's root instead of minting its own", () => {
   const threadId = "root-index-thread";
   const rootId = rootForStart(threadId, { kind: "human", messageKey: "original" })!;
   const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
   const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const startTurn = vi.fn(async (..._args: unknown[]) => {});
   const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", "reportWake", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [], taskByThread: () => undefined, groupByThread: () => undefined }, new Set(), webhookWake, () => false);
-  dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
-  dispatch("bot", threadId, { rootId: null, reservation: null });
-  const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);
+  dispatch("bot", threadId, { rootId, reply: true });
+  dispatch("bot", threadId, { rootId: null });
+  const [reply, note] = startTurn.mock.calls.map((call) => call[2]);
   const run = acceptedRoot();
-  expect(run(rootForStart, "detached", credited, 0, { id: "control" })).toBe(rootId);
-  expect(run(rootForStart, "detached", uncredited, 0, { id: "control" })).not.toBe(rootId);
+  expect(run(rootForStart, "detached", reply, 0, { id: "control" })).toBe(rootId);
+  expect(run(rootForStart, "detached", note, 0, { id: "control" })).not.toBe(rootId);
 });
 
 it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queued", "store.pathTail(threadId, queued.length)"]])("adopts every human at the production %s fold and keeps captured roots", (_name, expression) => {
@@ -235,7 +230,7 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
 });
 
 it("keeps the comms depth cap and wires captured roots into every busy room path", () => {
-  expect(source.text).toContain("const MAX_COMMS_DEPTH = 1;");
+  expect(source.text).toContain("const MAX_COMMS_DEPTH = 4;");
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
   const busyPath = ["rootId", "authority", "chainAsk", "turnRootId", "webhook", "post", "unshared"];
   expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath]);

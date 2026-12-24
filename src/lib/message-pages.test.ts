@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEarlierWindow, jumpWindowMessages, mergeForwardPage, useJumpWindow, useOlderMessages, useThreadMessage } from "./message-pages";
 import { tailWindowStart } from "./transcript-window";
-import type { Message } from "@/state/store";
+import { missingRow } from "@/state/row-places";
+import { initialState, reducer, visibleMessages, type Action, type Bot, type Message } from "@/state/store";
 
 const row = (i: number): Message => ({ id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i, role: "user", kind: "text", text: `row ${i};` });
 const rows = (start: number, end: number) => Array.from({ length: end - start }, (_, i) => row(start + i));
@@ -89,6 +90,36 @@ describe("useJumpWindow forward paging", () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it.each([25, 125])("continues from the same row when a live prepend overtakes a search hit (blocks of %i)", async (size) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const blocks = [0, 17, 3, 4, 1, 2, 11, 12, 13, 14, 15, 16, 5, 6, 7, 8, 9, 10, 18];
+    const saved = rows(0, blocks.length * size);
+    blocks.slice(1).forEach((block, i) => { saved[block * size]!.parentId = `m${(blocks[i]! + 1) * size - 1}`; });
+    const hit = size * 6.4;
+    const target = { ...focus, messageId: `m${hit}` };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ messages: saved.slice(hit - 99, hit + 101), hasMore: true })));
+    const dispatch = vi.fn();
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ start }: { start: number }) {
+      jump = useJumpWindow(dispatch, "a", "thread-a", saved.slice(start), saved.at(-1)!.id, undefined, 0, target);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { start: 11 * size })));
+      await act(async () => jump.open(target.messageId, target.nonce));
+      const held = jump.messages!;
+      expect(held.at(-1)?.id).toBe(`m${hit + 100}`);
+      await act(async () => root.render(createElement(Probe, { start: 0 })));
+      const commit = vi.fn();
+      await act(async () => jump.newer(commit));
+      expect(jump.forwardFailed).toBe(false);
+      expect(commit).toHaveBeenCalledExactlyOnceWith([...held, ...saved.slice(hit + 101, 11 * size), ...saved.slice(18 * size)]);
+      expect(jump.messages).toBeNull();
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("discards a forward page after leaving its view", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let release!: (response: Response) => void;
@@ -151,6 +182,88 @@ it("shares a fetched quote only until its last view unmounts", async () => {
 });
 
 describe("useOlderMessages", () => {
+  it("asks for the shown lines from the first one not loaded, and hands them on", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const page = { messages: [{ id: "m1" }], lines: [{ id: "m9" }], hasMore: true };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(page)));
+    const dispatch = vi.fn();
+    let missing: string | undefined = "m 9";
+    let load: ReturnType<typeof useOlderMessages> = () => {};
+    function Probe() {
+      load = useOlderMessages(dispatch, "thread-a", "m2", true, () => missing);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => load());
+      missing = undefined;
+      await act(async () => load());
+      const asked = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url), "http://localhost").searchParams.get("from"));
+      expect(asked).toEqual(["m 9", null]);
+      expect(dispatch).toHaveBeenCalledWith({ type: "olderMessages", threadId: "thread-a", before: "m2", ...page });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("goes on past a page that brings no shown line, one request at a time, and lands them together", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const after = [0, 17, 3, 4, 1, 2, 11, 12, 13, 14, 15, 16, 5, 6, 7, 8, 9, 10, 18];
+    const saved = rows(0, 19).map((each, i): Message => ({ ...each, parentId: i ? `m${after[after.indexOf(i) - 1]}` : null }));
+    const opened: Bot = {
+      id: "a", threadId: "thread-a", name: "a", title: "", description: "", notifications: true, color: "green", unread: false,
+      modelSelection: { instanceId: "codex", model: "default" }, messages: rows(11, 19), activeLeafId: "m18", hasMore: true,
+    };
+    let state = saved.reduce((held, message) => reducer(held, { type: "messagePatched", threadId: "thread-a", message }), { ...initialState, bots: [opened] });
+    const replies: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { replies.push(resolve); })));
+    const dispatch = vi.fn((action: Action) => { state = reducer(state, action); });
+    let load: ReturnType<typeof useOlderMessages> = () => {};
+    function Probe() {
+      const bot = state.bots[0]!;
+      load = useOlderMessages(dispatch, "thread-a", bot.messages[0]!.id, bot.hasMore, () => missingRow(bot.messages, bot.activeLeafId), bot);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    const measure = vi.fn();
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => load(measure));
+      await act(async () => replies[0]!(Response.json({ messages: saved.slice(3, 11), hasMore: true })));
+      await act(async () => load());
+      const asked = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url), "http://localhost").searchParams);
+      expect(asked.map((query) => [query.get("before"), query.get("from")])).toEqual([["m11", "m10"], ["m3", "m2"]]);
+      expect(dispatch).not.toHaveBeenCalled();
+      await act(async () => replies[1]!(Response.json({ messages: saved.slice(0, 3), hasMore: false })));
+      expect(measure).toHaveBeenCalledOnce();
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(visibleMessages(state.bots[0]!).map((message) => message.id)).toEqual(after.map((i) => `m${i}`));
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("asks for no page after the one on its way once its view is gone", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let release!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })));
+    // m0 was edited: what was saved between it and m8 is the other version, shown nowhere
+    const opened: Bot = {
+      id: "a", threadId: "thread-a", name: "a", title: "", description: "", notifications: true, color: "green", unread: false,
+      modelSelection: { instanceId: "codex", model: "default" }, messages: [{ ...row(8), parentId: "m0" }, ...rows(9, 12)], activeLeafId: "m11", hasMore: true,
+    };
+    const dispatch = vi.fn();
+    let load: ReturnType<typeof useOlderMessages> = () => {};
+    function Probe() {
+      load = useOlderMessages(dispatch, "thread-a", "m8", true, undefined, opened);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Probe)));
+    await act(async () => load());
+    await act(async () => root.unmount());
+    await act(async () => release(Response.json({ messages: rows(4, 8), hasMore: true })));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "olderMessages", threadId: "thread-a", before: "m8", messages: rows(4, 8), hasMore: true });
+  });
+
   it("keeps an inactive thread's page without measuring the visible thread", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let release!: (response: Response) => void;

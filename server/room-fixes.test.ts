@@ -7,7 +7,7 @@ import { fileRefusal } from "./group-post-files.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { ensureWorkspace } from "./workspace.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
-import { listRoomFiles, MAX_MESSAGE_FILES } from "./rooms/files.ts";
+import { listRoomFiles } from "./rooms/files.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, setMyRoomBotTurn, type JoinedEntry } from "./rooms/joined.ts";
@@ -112,11 +112,11 @@ describe("post_to_group", () => {
       expect(result).toEqual({ error: expect.stringContaining(basename(path)) });
       expect(result).toEqual({ error: expect.stringContaining(reason) });
     }
-    expect(await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files: Array(MAX_MESSAGE_FILES + 1).fill(first) }))
-      .toEqual({ error: expect.stringContaining(String(MAX_MESSAGE_FILES)) });
     expect(listRoomFiles(room.hosted.roomId, "Host").files).toEqual([]);
     expect(committed()).toEqual([]);
     expect(roomLines()).toEqual([]);
+    expect(await postFiles(deps(), bot.id, { group: "Team", text: "Notes", files: Array(51).fill(first) })).toEqual({ text: 'Posted in "Team".' });
+    expect(listRoomFiles(room.hosted.roomId, "Host").files).toHaveLength(51);
   });
 
   it("refuses webhook files even with nobody else in the room", async () => {
@@ -171,7 +171,7 @@ describe("post_to_group", () => {
     seedJoined("r-tk", "TK", bot.id, "tb-rag", ownerSeat);
     const result = await fixes().postToGroup(bot.id, { group: " tk ", text: "Answer for TK" });
     expect(result).toEqual({ text: 'Posted in "TK".' });
-    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-rag", "Answer for TK", undefined, undefined, undefined, undefined);
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-rag", "Answer for TK", undefined, undefined, undefined, undefined, undefined);
   });
 
   it.each([
@@ -191,7 +191,7 @@ describe("post_to_group", () => {
     seedJoined("r-tk", "TK", bot.id);
     await post("TK");
     expect(shareMemberLinks.mock.calls).toEqual(shared ? [["r-tk", bot.id, bot.threadId, text]] : []);
-    if (shared) expect(botSend.mock.calls[0]!.at(-2)).toBe(posted);
+    if (shared) expect(botSend.mock.calls[0]!.at(-3)).toBe(posted);
   });
 
   it("tells the bot in plain words when a joined group's host is offline and the post waits", async () => {
@@ -255,7 +255,7 @@ describe("post_to_group", () => {
       teamBots: [{ id: "tb-new", name: "RAG", color: "teal", owner: me.id }],
     });
     expect(await fixes().postToGroup(bot.id, { group: "TK", text: "Hello" })).toEqual({ text: 'Posted in "TK".' });
-    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-new", "Hello", undefined, undefined, undefined, undefined);
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-new", "Hello", undefined, undefined, undefined, undefined, undefined);
 
     setJoinedState("r-tk", {
       version: 2, roomName: "TK", instructions: "", host: "Edward", me, people: [me], bots: [], teamBots: [],
@@ -306,7 +306,7 @@ describe("post_to_group", () => {
     expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Hosted solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Team".' });
     expect(await fixes().postToGroup(bot.id, { group: local.name, text: "Local solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Solo".' });
     expect(await fixes().postToGroup(bot.id, { group: "My Other PC", text: "Owner seat solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "My Other PC".' });
-    expect(botSend).toHaveBeenCalledWith("r-seat-solo", "tb-rag", "Owner seat solo", undefined, undefined, undefined, undefined);
+    expect(botSend).toHaveBeenCalledWith("r-seat-solo", "tb-rag", "Owner seat solo", undefined, undefined, undefined, undefined, bot.threadId);
   });
 });
 

@@ -50,6 +50,8 @@ export interface Snapshot {
   memo: number | null;
   pulls: string[];
   logs: string[];
+  /** Rows read to look for hidden lines, while there is no folder and so no sync worker. */
+  lineReads: number;
   /** Requests to the sync worker to hand on another PC's updates. */
   handOns: number;
 }
@@ -69,6 +71,7 @@ let openThread: string | null = null;
 const pulls: string[] = [];
 let runningCalls = 0;
 let startAt = Infinity;
+let startOnHead: (() => boolean) | undefined;
 const events: Array<StoreChange & { importing: boolean }> = [];
 const host = () => ({
   store,
@@ -82,7 +85,7 @@ const host = () => ({
   target: (threadId: string) => !held && store.taskByThread(bot.id, threadId) ? { botId: bot.id, botSyncId: "bot" } : null,
   bots: () => held ? [] : [{ botId: bot.id, botSyncId: "bot" }],
   running: () => {
-    if (++runningCalls >= startAt) live = true;
+    if (++runningCalls >= startAt || startOnHead?.()) live = true;
     return live;
   },
   project: (message: Message) => {
@@ -91,6 +94,7 @@ const host = () => ({
   },
   imported: () => { if (!live) store.followNewestTask(bot.id); },
   maintenance: () => {},
+  onPictures: () => { logs.push("pictures left"); },
 });
 const gate = createThreadSyncV2Gate(input.dataDir, "");
 const ledger = loadThreadSyncLedger(input.dataDir);
@@ -111,13 +115,21 @@ let historyScans = 0;
 let headChecks = 0;
 let conflictScans = 0;
 let handOns = 0;
+let lineReads = 0;
 function traceQueries(): void {
   const prepare = messageDatabase().prepare.bind(messageDatabase());
   messageDatabase().prepare = (sql: string) => {
     if (sql.includes("json_extract(?, '$') AS TEXT")) headChecks++;
     if (sql.includes("GROUP BY kind, row_id")) conflictScans++;
     if (sql.includes("SELECT MAX(at)") || sql === "SELECT COUNT(*) AS n FROM sync_v2_snapshot") historyScans++;
-    return prepare(sql);
+    const statement = prepare(sql);
+    if (sql.includes("AS previous FROM messages m")) {
+      statement.get = new Proxy(statement.get.bind(statement), { apply: (read, self, params) => {
+        lineReads++;
+        return Reflect.apply(read, self, params);
+      } });
+    }
+    return statement;
   };
 }
 traceQueries();
@@ -197,13 +209,19 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         writeFileSync(join(input.dataDir, "attachments", "test.png"), "picture-bytes");
         value = store.appendMessage(threadId, { role: "bot", kind: "screen", image: "test.png", shown: true, png: "pixels", mime: "image/png" });
         break;
-      case "live": live = Boolean(args.value); startAt = Infinity; break;
+      case "live": live = Boolean(args.value); startAt = Infinity; startOnHead = undefined; break;
       case "open": openThread = threadId; break;
       case "clock": mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() }); break;
       case "still": mock.timers.enable({ apis: ["setTimeout"] }); break;
       case "start": sync?.start(); await sync?.poll(); break;
       case "tick": mock.timers.tick(args.at ?? 0); await sync?.poll(); break;
       case "race": live = false; runningCalls = 0; startAt = args.count ?? 3; break;
+      case "raceHead": {
+        live = false;
+        const heads = messageDatabase().prepare("SELECT 1 FROM sync_v2_changes WHERE thread = ? AND kind = 'head' AND json_extract(json, '$') = ? LIMIT 1 OFFSET ?");
+        startOnHead = () => Boolean(heads.get(threadId, args.id!, args.after!));
+        break;
+      }
       case "flush": value = await sync?.flush(threadId); break;
       case "settle": value = await sync?.settle(threadId); break;
       case "pull": await sync?.pull(threadId); break;
@@ -232,6 +250,26 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         break;
       case "allowCursor": messageDatabase().exec("DROP TRIGGER IF EXISTS reject_cursor"); break;
       case "note": value = sync?.notes(threadId)[0] ?? null; break;
+      case "staleNote": {
+        const engine = createSyncEngine({ folder: input.folder, dataDir: input.dataDir, deviceId: input.deviceId, staged: true });
+        const row: Message = { id: "note", kind: "note", text: "Note", role: "bot", at: 4, parentId: store.activeLeaf(threadId) };
+        // The old writer based its head on the latest packet even when the Store had gone back.
+        engine.commit({ botSyncId: "bot", threadId }, [{ kind: "row", value: row }, { kind: "head", value: row.id }]);
+        store.applySyncChanges(bot.id, threadId, [
+          { cursor: 0, kind: "row", rowId: row.id, value: row, conflict: false },
+          { cursor: 0, kind: "head", rowId: "", value: row.id, conflict: false },
+        ]);
+        break;
+      }
+      case "legacyHead":
+      case "repeatHead": {
+        const engine = createSyncEngine({ folder: input.folder, dataDir: input.dataDir, deviceId: input.deviceId, staged: true });
+        const head = { kind: "head" as const, value: store.activeLeaf(threadId) };
+        const scope = { botSyncId: "bot", threadId };
+        if (method === "legacyHead") engine.recover(scope, [{ ...head, legacy: { sourceHash: "a".repeat(64), source: "main" } }]);
+        else engine.commit(scope, Array.from({ length: args.count! }, () => head));
+        break;
+      }
       case "consumeForkByWriter": {
         const scope = { botSyncId: "bot", threadId };
         const engine = createSyncEngine({ folder: input.folder, dataDir: input.dataDir, deviceId: input.deviceId, staged: true });
@@ -306,7 +344,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         const pending = hasSync ? Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE applied = 0").get()!.n) : 0;
         const disk = db.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid").all(threadId).map((row) => JSON.parse(String(row.json)));
         value = { rows: store.messagesFor(threadId), disk, leaf: store.activeLeaf(threadId), events: events.splice(0), tasks: store.tasks(bot.id), outbox, pending, files: readdirSync(input.dataDir), hasSync, noticeChecks, historyScans, headChecks, conflictScans,
-          memo: hasSync ? Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(threadId)?.cursor ?? NaN) : null, pulls: pulls.splice(0), logs, handOns };
+          memo: hasSync ? Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(threadId)?.cursor ?? NaN) : null, pulls: pulls.splice(0), logs, handOns, lineReads };
         break;
       }
       case "close":

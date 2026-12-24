@@ -1,7 +1,8 @@
 // One renderer for team room lines, on the host and the teammate side.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Languages, MessageSquareReply } from "lucide-react";
 
+import { councilView, type LiveCouncil } from "../../shared/council";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
@@ -22,7 +23,9 @@ import { alreadyInLanguage, useRoomTranslation, useTranslationAvailable } from "
 import type { PreviewImage } from "@/lib/media-viewer";
 import { isRoomImage, isRoomPicture, sharedFileUrl } from "@/lib/chat-media";
 import type { AttachedFile } from "@/lib/composer-attachments";
-import { ownerName, roomMessage, type JoinedPerson, type RoomFile, type RoomLine } from "@/lib/team-rooms";
+import { foldedLines, ownerName, roomMessage, type JoinedPerson, type RoomFile, type RoomLine } from "@/lib/team-rooms";
+import { catalogModelLabel } from "@/lib/model-chip";
+import { useStore } from "@/state/store";
 import type { Message } from "@/state/store-types";
 
 import { AttachedImageGallery } from "./AttachmentPreview";
@@ -32,6 +35,7 @@ import { readingFor } from "@/lib/tts/reading";
 import { CopyButton, TimestampLabel } from "./ChatBubble";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
+import { CouncilCard } from "./CouncilCard";
 import { DaySeparator } from "./DaySeparator";
 import { FileAttachmentRow } from "./FileAttachmentRow";
 import { InlineAudio } from "./InlineAudio";
@@ -273,6 +277,22 @@ export function TeamRoomRow({ threadId, paneId = threadId, line, mine, named, ne
 }
 
 const RoomRow = memo(TeamRoomRow);
+
+function RoomCard({ card, live, opened, renderAnswer, onJump }: { card: NonNullable<RoomLine["card"]>; live?: LiveCouncil; opened?: string; renderAnswer: (id: string) => ReactNode; onJump: (id: string) => void }) {
+  const { state } = useStore();
+  const rows = card.answers.map(({ id, botId, vote }) => ({ id, turnLineId: card.id, from: { botId }, vote }));
+  return (
+    <CouncilCard
+      view={councilView(card.id, card.council, rows, live)}
+      live={live}
+      opened={card.answers.find((answer) => answer.id === opened)?.botId}
+      renderAnswer={renderAnswer}
+      modelName={({ engine, vote }) => vote?.model && catalogModelLabel(state.instances.find((instance) => instance.driverKind === engine), vote.model)}
+      onJump={onJump}
+    />
+  );
+}
+
 // Two pages fit in a single measured tail when the window advances.
 const ROOM_JUMP_SIZE = TRANSCRIPT_TAIL_SIZE / 2;
 
@@ -284,10 +304,10 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, heldRef, presence, jumpRef, atEndRef, working = false }: {
+export function TeamRoomTranscript({ threadId, paneId, lines: all, councils, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, heldRef, presence, jumpRef, atEndRef, working = false }: {
   threadId?: string;
   paneId?: string;
-  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
+  lines: RoomLine[]; councils?: readonly LiveCouncil[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; heldRef?: (slot: HTMLDivElement | null) => void; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
   jumpRef?: RefObject<((id: string | null) => void) | null>;
@@ -297,6 +317,8 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
   working?: boolean;
 }) {
   const preview = useChatPreview();
+  const folded = useMemo(() => foldedLines(all), [all]);
+  const lines = useMemo(() => (folded.size ? all.filter((line) => !folded.has(line.id)) : all), [all, folded]);
   const shownRows = useChatPeekRows();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -307,7 +329,7 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
   const { t } = useI18n();
   const [menu, setMenu] = useState<MessageMenuRequest | null>(null);
   const { value: shownMenu, closing: menuClosing } = usePresence(menu);
-  const byId = useMemo(() => new Map(lines.map((line) => [line.id, line])), [lines]);
+  const byId = useMemo(() => new Map(all.map((line) => [line.id, line])), [all]);
   const fileState = useRoomFilesState(base);
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -404,7 +426,8 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
       previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
     }
   }, [range.start, range.end, lastId, compactWindow, behind]);
-  const index = target ? lines.findIndex(line => line.id === target) : -1;
+  const place = target && (folded.get(target) ?? target);
+  const index = place ? lines.findIndex(line => line.id === place) : -1;
   useLayoutEffect(() => {
     if (!target || index >= 0) return;
     const stop = () => setTarget(current => current === target ? null : current);
@@ -420,7 +443,8 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
       setWindow({ ...range, ...next });
       return;
     }
-    const row = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find(el => el.dataset.mid === target);
+    const rows = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])];
+    const row = rows.find(el => el.dataset.mid === target) ?? rows.find(el => el.dataset.mid === place);
     if (!row?.parentElement || !scrollRef.current) return;
     landing.current?.();
     const unland = landInTranscript(scrollRef.current, row.parentElement, row);
@@ -429,7 +453,7 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
     previousTop.current = scrollRef.current.scrollTop;
     row.focus({ preventScroll: true });
     setTarget(null);
-  }, [target, index, range, lines.length, shownRows]);
+  }, [target, place, index, range, lines.length, shownRows]);
   useEffect(fill, [fill, lines]);
   useLayoutEffect(() => { if (startIndex > 0) fill(); }, [fill, startIndex]);
   // Layout scrolls must not disarm follow before pictures finish growing.
@@ -530,7 +554,16 @@ export function TeamRoomTranscript({ threadId, paneId, lines, mine, base, label,
             const visible = !line.files.length ? line : { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <RoomRow threadId={threadId} paneId={paneId} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            const row = <RoomRow threadId={threadId} paneId={paneId} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return line.card ? (
+              <Fragment key={line.id}>
+                {row}
+                <RoomCard card={line.card} live={councils?.find((asked) => asked.id === line.id)} opened={target ?? undefined} onJump={jump} renderAnswer={(id) => {
+                  const answer = byId.get(id);
+                  return answer && <RoomRow threadId={threadId} paneId={paneId} line={answer} mine={false} named={false} settled onReply={onReply} base={base} canTranslate={canTranslate} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+                }} />
+              </Fragment>
+            ) : row;
           })}
           {heldRef && <div ref={heldRef} className="contents" />}
           {presence}

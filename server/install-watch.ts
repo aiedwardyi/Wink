@@ -73,8 +73,8 @@ export async function windowsProcesses(): Promise<Map<number, Running>> {
   return rows;
 }
 
-/** The processes of an installer that run now. `seen` keeps when each started, so the children of one that ended still count. */
-async function installerProcesses(pid: number, seen = new Map([[pid, 0]]), alive = () => true): Promise<Running[]> {
+/** The processes of an installer that run now. `seen` keeps when each started, so the children of one that ended still count, up to when it `ended`. */
+async function installerProcesses(pid: number, seen = new Map([[pid, 0]]), alive = () => true, ended = new Map<number, number>()): Promise<Running[]> {
   // The installer leads its own process group off Windows.
   if (process.platform !== "win32") {
     const table = await run("ps", ["-axo", "pid=,pgid=,time="]);
@@ -90,7 +90,9 @@ async function installerProcesses(pid: number, seen = new Map([[pid, 0]]), alive
     if (seen.get(row.id) === row.born) return true;
     const began = seen.get(row.parent);
     const parent = rows.get(row.parent);
-    return began !== undefined && row.born >= began && (!parent || found.has(parent) || row.born < parent.born);
+    if (began === undefined || row.born < began) return false;
+    if (parent && found.has(parent)) return true;
+    return row.born <= (ended.get(row.parent) ?? Infinity) && (!parent || row.born < parent.born);
   };
   for (let size = -1; size !== found.size;) {
     size = found.size;
@@ -119,17 +121,28 @@ export async function endInstaller(child: ChildProcess, began: number, closed: P
   const pid = child.pid;
   if (!pid) return;
   const seen = new Map([[pid, began]]);
+  const ended = new Map<number, number>();
+  const alive = () => child.exitCode === null && child.signalCode === null;
   for (;;) {
+    if (!alive() && !ended.has(pid)) ended.set(pid, Date.now());
     let left: Running[];
     try {
-      left = await installerProcesses(pid, seen, () => child.exitCode === null && child.signalCode === null);
+      left = await installerProcesses(pid, seen, alive, ended);
     } catch {
       killCliTree(child);
       await closed;
       return;
     }
     if (!left.length) return;
-    for (const { id } of left) try { process.kill(id, "SIGKILL"); } catch { /* already gone */ }
+    for (const { id } of left) {
+      try {
+        process.kill(id, "SIGKILL");
+      } catch (error) {
+        // Not allowed: it still runs, and may start more. Any other error: already gone.
+        if (error instanceof Error && "code" in error && error.code === "EPERM") continue;
+      }
+      ended.set(id, Date.now());
+    }
   }
 }
 

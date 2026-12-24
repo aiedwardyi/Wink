@@ -457,13 +457,22 @@ async function halfMuse(programs: string, at: number) {
   return [...(holder ? [join(dir, `.muse-update.${holder}.exe`)] : []), lock];
 }
 
+/** Its installer copies the program straight into place, and does nothing while any file is there, also half a one. */
+async function halfAgy(at: number) {
+  const program = join(homedir(), ".local", "bin", "agy");
+  const made = await stat(program).catch(() => null);
+  if (!made || made.mtimeMs < at) return [];
+  return await probeProvider(program) === null ? [program] : [];
+}
+
 /** Removes what an unfinished first install left and only that install wrote. After one that `ended` that is done: what is there now is somebody else's. */
-export async function removeHalf(kind: string, { id, at, ended }: { id: string; at: number; ended?: boolean }) {
+export async function removeHalf(kind: string, { id, at, ended }: { id: string; at: number; ended?: boolean }, platform = process.platform) {
   if (ended) return;
   const programs = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs");
   let own: string[] = [];
   if (kind === "git") own = [join(tmpdir(), `Git-new-${id}.exe`), ...(programs ? [join(programs, `Git-new-${id}`)] : [])];
   else if (kind === "museAgent" && process.platform === "win32" && programs) own = await halfMuse(programs, at).catch(() => []);
+  else if (kind === "antigravityAgent" && platform !== "win32") own = await halfAgy(at).catch(() => []);
   for (const path of own) await rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 }
 

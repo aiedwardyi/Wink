@@ -22,6 +22,10 @@ function pc({ there = true, answer = null, platform = "win32" }: { there?: boole
 it.each<[string, Answer, boolean]>([
   ["that fails", null, true],
   ["that answers", "git version 2.56.1.windows.2", false],
+  ["from Microsoft", "git version 2.47.1.vfs.0.1", false],
+  ["that is a release candidate", "git version 2.50.0.rc0.windows.1", false],
+  ["built from source", "git version 2.47.1.432.gabcdef", false],
+  ["that prints something else", "The system cannot execute the specified program.", true],
   ["that is only slow", PROBE_TIMEOUT, false],
 ])("counts a Git %s as what it is, for the install and for a bot's hint", async (_name, answer, broken) => {
   const { git, installs, install } = pc({ answer });

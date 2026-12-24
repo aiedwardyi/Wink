@@ -93,7 +93,7 @@ type Press = {
   menu: boolean;
   menuDismissed: boolean;
   dirty: boolean;
-  styled: HTMLElement;
+  restoreStyle: () => void;
   marked: [HTMLElement, TouchDropMark] | null;
   marker: HTMLElement | null;
   // in scroll content coordinates, dropped when the list's DOM changes
@@ -191,7 +191,7 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
         for (const key of [...Object.keys(LIFTED_STYLE), "translate"]) done.lifted.style.removeProperty(key);
         done.lifted.removeAttribute("data-touch-lifted");
       }
-      for (const key of LIST_STYLE) done.styled.style.removeProperty(key);
+      done.restoreStyle();
       return done;
     };
     // one hit test and style write per frame, however many touchmoves arrive
@@ -244,6 +244,18 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       if (done?.menu) latest.current.holdMenu?.close();
       if (done?.lifted) latest.current.cancel();
     };
+    const onMoreTouches = (event: TouchEvent) => {
+      if (event.touches.length > 1) cancel();
+    };
+    const onVisibility = () => {
+      if (doc.hidden) cancel();
+    };
+    // the browser took the touch, not the person: a menu that already opened stays, as after a release
+    const onTouchCancel = () => {
+      if (!press?.menu || press.lifted) return cancel();
+      release();
+      clearTouchTail = guardMenuTouch(list.ownerDocument, true);
+    };
     const onStart = (e: TouchEvent) => {
       cancel();
       const touch = e.touches[0];
@@ -251,6 +263,7 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       if (e.touches.length !== 1 || !touch || !pressed || !list.contains(pressed)) return;
       if (latest.current.skip && e.target instanceof Element && e.target.closest(latest.current.skip)) return;
       const styled = latest.current.selectPressed ? pressed : list;
+      const previous = LIST_STYLE.map((key) => ({ key, value: styled.style.getPropertyValue(key), priority: styled.style.getPropertyPriority(key) }));
       for (const key of LIST_STYLE) styled.style.setProperty(key, "none");
       press = {
         pressed,
@@ -265,7 +278,9 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
         menu: false,
         menuDismissed: false,
         dirty: false,
-        styled,
+        restoreStyle: () => {
+          for (const { key, value, priority } of previous) styled.style.setProperty(key, value, priority);
+        },
         marked: null,
         marker: null,
         targets: null,
@@ -278,11 +293,11 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
       if (node && node !== list) {
         node.addEventListener("touchmove", onMove, { passive: false });
         node.addEventListener("touchend", onEnd);
-        node.addEventListener("touchcancel", cancel);
+        node.addEventListener("touchcancel", onTouchCancel);
         press.unbind = () => {
           node.removeEventListener("touchmove", onMove);
           node.removeEventListener("touchend", onEnd);
-          node.removeEventListener("touchcancel", cancel);
+          node.removeEventListener("touchcancel", onTouchCancel);
         };
       }
     };
@@ -331,7 +346,8 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: done.x, clientY: done.y }),
       );
     };
-    const onMenu = (e: Event) => {
+    // the browser's own answers to a long press, also on the menu that opened under the finger: its drag takes the touch away, its text selection opens a toolbar over the menu
+    const refuse = (e: Event) => {
       if (!press) return;
       e.preventDefault();
       e.stopPropagation();
@@ -350,15 +366,23 @@ export function useTouchDrag(selector: string, targets: string, handlers: TouchD
     list.addEventListener("touchstart", onStart, { passive: true });
     list.addEventListener("touchmove", onMove, { passive: false });
     list.addEventListener("touchend", onEnd);
-    list.addEventListener("touchcancel", cancel);
-    list.addEventListener("contextmenu", onMenu, true);
+    list.addEventListener("touchcancel", onTouchCancel);
+    const doc = list.ownerDocument;
+    // Menu dismissal can consume the second touch at document capture.
+    doc.defaultView?.addEventListener("touchstart", onMoreTouches, { capture: true, passive: true });
+    doc.defaultView?.addEventListener("blur", cancel);
+    doc.addEventListener("visibilitychange", onVisibility);
+    for (const name of ["contextmenu", "dragstart", "selectstart"]) doc.addEventListener(name, refuse, true);
     list.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       list.removeEventListener("touchstart", onStart);
       list.removeEventListener("touchmove", onMove);
       list.removeEventListener("touchend", onEnd);
-      list.removeEventListener("touchcancel", cancel);
-      list.removeEventListener("contextmenu", onMenu, true);
+      list.removeEventListener("touchcancel", onTouchCancel);
+      doc.defaultView?.removeEventListener("touchstart", onMoreTouches, true);
+      doc.defaultView?.removeEventListener("blur", cancel);
+      doc.removeEventListener("visibilitychange", onVisibility);
+      for (const name of ["contextmenu", "dragstart", "selectstart"]) doc.removeEventListener(name, refuse, true);
       list.removeEventListener("scroll", onScroll);
       cancel();
       clearTouchTail?.();

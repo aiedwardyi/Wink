@@ -264,7 +264,7 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource("dracula")).toBe("dark");
     expect(skinThemeSource("cobalt")).toBe("dark");
     expect(skinThemeSource("neon-grid")).toBe("dark");
-    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
+    for (const id of ["samurai-ink", "night-rain", "warp", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
     expect(skinThemeSource("gruvbox")).toBe("dark");
     expect(skinThemeSource("precision")).toBe("dark");
     expect(skinThemeSource("community")).toBe("dark");
@@ -441,5 +441,17 @@ describe("skin overlay chrome", () => {
     writeFileSync(join(dir, "skin-preference.json"), JSON.stringify({ skin: "moss" }), "utf8");
     expect(readPersistedSkin(dir)).toBe("merlot");
     expect(skinChrome("moss")).toEqual(SKIN_CHROME.merlot);
+  });
+
+  it("opens a stored Circuit on Astra Dark, from the preference file or the localStorage log", () => {
+    const dir = scratch();
+    const level = join(dir, "Local Storage", "leveldb");
+    mkdirSync(level, { recursive: true });
+    writeFileSync(join(level, "000003.log"), Buffer.from("omb-skin\u0000\u0001circuit\u0000"));
+    expect(readPersistedSkin(dir)).toBe("astra-dark");
+    writeFileSync(join(dir, "skin-preference.json"), JSON.stringify({ skin: "circuit" }), "utf8");
+    expect(readPersistedSkin(dir)).toBe("astra-dark");
+    expect(skinChrome("circuit")).toEqual(SKIN_CHROME["astra-dark"]);
+    expect(skinThemeSource("circuit")).toBe("dark");
   });
 });

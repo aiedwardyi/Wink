@@ -243,6 +243,14 @@ async function setup(options: FixtureOptions = {}) {
     'async function handle(m) {',
     '  try {',
     '    const { id, action, args } = m;',
+    '    if (action === "ownerSeat") {',
+    `      const { ownerRoomCode, joinRoom } = await import(${mod("./rooms/invites.ts")});`,
+    '      const device = "owner-pc-0123456789";',
+    '      const code = ownerRoomCode(args.roomId, device);',
+    '      const joined = joinRoom(code.id, code.secret, [], { device });',
+    '      if (!joined.ok) throw new Error(joined.error);',
+    '      return process.send({ id, result: joined.person });',
+    '    }',
     '    if (action === "addPerson") {',
     '      const person = rooms.db.addPerson(args.roomId, args.name, []);',
     '      if (args.works) rooms.db.setPersonWorks(args.roomId, person.id, true);',
@@ -352,6 +360,7 @@ async function setup(options: FixtureOptions = {}) {
   const currentGroup = async () => groupSchema.parse(z.object({ groups: z.array(z.looseObject({ id: z.string() })) }).parse(await api("bots?messages=0")).groups.find((g) => g.id === group.id));
   const messages = async (threadId: string) => z.object({ messages: z.array(messageSchema) }).parse(await api(`threads/${threadId}/messages`)).messages;
   const addPerson = (name: string, works = true) => rpc<{ id: string; name: string }>("addPerson", { roomId: group.hosted.roomId, name, works });
+  const ownerSeat = () => rpc<{ id: string }>("ownerSeat", { roomId: group.hosted.roomId });
   const teammateSend = (personId: string, text: string) => rpc<{ entry: { id: string; seq: number }; ask: { id: string; state: string } | null }>("hostedSend", { groupId: group.id, personId, text });
   const entries = async () => z.array(entrySchema).parse(await rpc("entries", { roomId: group.hosted.roomId }));
   const askById = async (askId: string) => askSchema.parse(await rpc("ask", { askId }));
@@ -364,7 +373,7 @@ async function setup(options: FixtureOptions = {}) {
 
   return {
     home, dir, claude, codex, profiles, codexSlot, geminiPrompts, plan, now, reset, bot, group,
-    api, currentBot, currentGroup, messages, addPerson, teammateSend, entries, askById, waitAskSettled, turns,
+    api, currentBot, currentGroup, messages, addPerson, ownerSeat, teammateSend, entries, askById, waitAskSettled, turns,
   };
 }
 
@@ -540,10 +549,10 @@ it("explains the used-up plan with the earliest sign-in reset time when no sign-
   expect(echoes).toEqual([]);
 }, 60_000);
 
-it("stops a room ask mid-scan before switching Main or sending to the next sign-in", async () => {
+it.each(["owner", "teammate"])("stops only the owner's room ask before sending to the next sign-in: %s", async (who) => {
   const h = await setup({ gate: true });
-  const mina = await h.addPerson("Mina", true);
-  const sent = await h.teammateSend(mina.id, "@Scout cancel during scan");
+  const sender = who === "owner" ? await h.ownerSeat() : await h.addPerson("Mina", true);
+  const sent = await h.teammateSend(sender.id, "@Scout cancel during scan");
   assert(sent.ask);
 
   await until(async () => {
@@ -552,13 +561,15 @@ it("stops a room ask mid-scan before switching Main or sending to the next sign-
   });
   expect(existsSync(join(h.codex, "ready"))).toBe(true);
   expect((await h.askById(sent.ask.id)).state).toBe("running");
+  expect((await h.currentBot()).modelSelection.instanceId).toBe("deskCodex");
 
   await h.api(`groups/${h.group.id}/interrupt`, "POST", { threadId: h.group.threadId });
   writeFileSync(join(h.codex, "release"), "");
 
-  expect((await h.waitAskSettled(sent.ask.id)).state).toBe("cancelled");
+  const own = who === "owner";
+  expect((await h.waitAskSettled(sent.ask.id)).state).toBe(own ? "cancelled" : "done");
   await until(async () => expect((await h.currentGroup()).working).toBeFalsy());
-  expect(h.turns()).toHaveLength(0);
+  expect(h.turns()).toHaveLength(own ? 0 : 1);
   expect(promptEntries(h.claude)).toHaveLength(1);
   const waitsRaw = read(join(h.dir, "limit-waits.json"));
   expect(waitsRaw ? JSON.parse(waitsRaw).rows : []).toEqual([]);

@@ -143,8 +143,11 @@ describe("the host's files in a room with people and bots", () => {
     expect(readFileSync(join(roomFilesRoot(), group.hosted.roomId, lastEntry().files![1]!.id))).toEqual(exe);
   });
 
-  it("refuses the whole send over too many files", async () => {
-    expect((await send(Array.from({ length: 51 }, () => image(put("x.png", PNG))).join("\n"), "send-many-0123456789")).body).toMatchObject({ code: "ROOM_FILE", error: "at most 50 files per message" });
+  it("sends all 51 pictures in one message", async () => {
+    const names = Array.from({ length: 51 }, (_, at) => `${at}.png`);
+    expect((await send(names.map((name) => image(put(name, PNG))).join("\n"), "send-many-0123456789")).status).toBe(202);
+    expect(lastEntry().files?.map((each) => each.name)).toEqual(names);
+    expect(lastEntry().files).toHaveLength(51);
   });
 
   it("reuses a retried send's files", async () => {

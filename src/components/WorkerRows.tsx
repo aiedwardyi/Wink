@@ -21,9 +21,9 @@ import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type Gr
 import { listedRuns, listedSessionId, workerAnchors, type PaneLabel, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { activeWorker, finishedWorker, type WorkerActivity } from "@/lib/worker-state";
 import { openWorkerCount } from "@/lib/worker-status";
-import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
+import { BotAvatar, InitialsAvatar, PersonFace, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
-import { DEMO_CHIP } from "@/lib/chip-style";
+import { DEMO_CHIP, SOFT_CHIP } from "@/lib/chip-style";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
@@ -672,6 +672,7 @@ interface PeopleActions {
   canRemovePerson?: (person: PeopleRosterPerson) => (() => void) | undefined;
   canRemoveBot?: (bot: PeopleRosterBot) => AskedRemove | undefined;
   canShareBot?: (bot: PeopleRosterBot) => ShareSwitch | undefined;
+  isShared?: (bot: PeopleRosterBot) => boolean;
   /** Set only while the person still has "Can make bots work" from 1.0.351: takes it away. */
   endWorks?: (personId: string) => (() => void) | undefined;
   onLetBackIn?: (person: PeopleRosterPerson) => void;
@@ -821,33 +822,51 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     const sameName = (botNameCounts.get(bot.name) ?? 0) > 1;
     const menuLabel = t("show.moreActionsNamed", { name: sameName && bot.modelText ? `${bot.name} (${bot.modelText})` : bot.name });
     const menuOpen = menu?.key === botKey;
+    const word = bot.unreachablePc !== undefined ? "unreachable" : bot.status === "waiting" || bot.status === "queued" ? bot.status : undefined;
+    const working = !word && bot.status === "working" ? t(JOB_LABEL.working) : undefined;
+    const shared = actions?.isShared?.(bot);
+    const letters = [...bot.name];
+    const identity = (
+      <span className={cn("flex min-w-0 items-center gap-1.5", word ? "w-0 min-w-full" : "flex-1")}>
+        <span className="truncate font-medium text-ink">{bot.name}</span>
+        {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
+        {/* Only the model: a bot's own title can be a line from its private instructions. */}
+        {bot.modelText && bot.modelDriverKind && (
+          <span data-bot-model-line title={bot.modelText} className="flex h-4.5 min-w-3.5 shrink-[9999] flex-wrap gap-x-1 overflow-y-clip text-[12px] leading-4.5 text-ink-secondary">
+            <span className="flex h-4.5 shrink-0 items-center"><ProviderBrandMark driverKind={bot.modelDriverKind} size={14} className="shrink-0" /></span>
+            <span className="whitespace-nowrap">{bot.modelText}</span>
+          </span>
+        )}
+      </span>
+    );
     return (
       <Fragment key={botKey}>
         <li
           data-member="bot"
           data-room-bot={bot.id}
+          className="@container"
           {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(botKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
         >
           <div className={cn("group/row flex min-h-[36px] items-center gap-2 py-1 pl-9 pr-3 text-[13px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
-            <span className="pointer-events-none flex shrink-0">
-              <RoomBotAvatar bot={bot.avatar} state="happy" size={22} />
+            <span role={working && "img"} aria-label={working} title={working} className={cn("flex shrink-0 *:pointer-events-none", word && "min-h-7 items-center self-start")}>
+              <RoomBotAvatar bot={bot.avatar} state="happy" size={22} orbitRing={working ? "still" : false} />
             </span>
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="truncate font-medium text-ink">{bot.name}</span>
-              {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
-              {/* Only the model: a bot's own title can be a line from its private instructions. */}
-              {bot.modelText && bot.modelDriverKind && (
-                <span data-bot-model-line className="flex min-w-0 shrink items-center gap-1 text-[12px] text-ink-secondary">
-                  <ProviderBrandMark driverKind={bot.modelDriverKind} size={14} className="shrink-0" />
-                  <span className="truncate">{bot.modelText}</span>
+            {word ? (
+              // the status goes below the name when it would leave less than eight letters of it
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                <span className="flex min-h-7 min-w-0 grow basis-min flex-col justify-center">
+                  {identity}
+                  <span aria-hidden className="invisible flex h-0 gap-1.5 whitespace-pre font-medium">
+                    <span data-least={letters.length > 8 ? `${letters.slice(0, 8).join("")}…` : bot.name} className="before:content-[attr(data-least)]" />
+                    {bot.isLead && <span data-least={t("room.lead")} className={cn(DEMO_CHIP, "before:content-[attr(data-least)]")} />}
+                    {bot.modelText && bot.modelDriverKind && <span className="w-3.5" />}
+                  </span>
                 </span>
-              )}
-            </span>
-            <span className={cn("flex shrink-0 items-center", !phone && !items.length && "mr-8")}>
-              {bot.unreachablePc !== undefined
-                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
-                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
-                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
+                <span className="max-w-[calc(100cqw-78px)] shrink-0"><WorkerStatus state={JOB_MARK[word]} label={t(JOB_LABEL[word], { name: bot.unreachablePc ?? "" })} /></span>
+              </span>
+            ) : identity}
+            <span className={cn("flex shrink-0 items-center", word && "min-h-7 self-start", word && !shared && "-ml-2", !items.length && "mr-8")}>
+              {shared && <span data-bot-shared title={t("teamRoom.sharedEveryone")} className={SOFT_CHIP}>{t("teamRoom.shared")}</span>}
               {items.length > 0 && (
                 <button
                   type="button"
@@ -886,15 +905,13 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
             const divider = index > 0 ? "border-t border-hairline/40" : undefined;
             const removePerson = actions?.canRemovePerson?.(person);
             const items = personItems(person, actions?.endWorks?.(person.id), removePerson);
-            const online = person.here ? <WorkerStatus state="done" label={t("team.online")} /> : undefined;
-            const status = online && !phone && !items.length ? <span className="mr-8 shrink-0">{online}</span> : online;
             const personKey = `person:${person.id}`;
             const menuLabel = t("show.moreActionsNamed", { name: person.name });
             const menuOpen = menu?.key === personKey;
             return (
               <Fragment key={personKey}>
                 {person.kind === "you" && actions?.editableSelf ? (
-                  <RoomOwnName compact name={actions.selfName ?? person.name} fallback={actions.selfFallback} right={status} imageUrl={person.photo} />
+                  <RoomOwnName compact name={actions.selfName ?? person.name} fallback={actions.selfFallback} online={person.here} imageUrl={person.photo} />
                 ) : (
                   <li
                     data-member="person"
@@ -902,15 +919,12 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
                     {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(personKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
                   >
                     <div className={cn("group/row flex min-h-[36px] items-center gap-2.5 px-3 py-1 text-[13.5px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
-                      <span className="pointer-events-none flex shrink-0">
-                        <InitialsAvatar initials={profileInitials({ name: person.name })} imageUrl={person.photo} size={24} tone="bg-control" />
-                      </span>
+                      <PersonFace name={person.name} imageUrl={person.photo} online={person.here} />
                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                         <span className="min-w-0 truncate font-medium text-ink">{person.name}</span>
                         {person.role && <span className="shrink-0 text-[12px] text-ink-secondary">{person.role}</span>}
                       </span>
                       <span className="flex shrink-0 items-center">
-                        {status}
                         {items.length > 0 && (
                           <button
                             type="button"
@@ -1023,6 +1037,7 @@ function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, o
           return isLocal ? manage.removeLocalBot(bot) : manage.removeRemoteBot(bot);
         },
         canShareBot: manage.shareableBot,
+        isShared: manage.isShared,
         endWorks: manage.endWorks,
         onLetBackIn: group.hosted ? (person) => void manage.letBack(person.id) : undefined,
         footer: (
@@ -1064,6 +1079,7 @@ function JoinedPeopleManageBody({ room, roster, workers, focusWorker, onMention,
           person.kind === "person" && manage.askRemovePerson ? () => manage.askRemovePerson?.({ id: person.id, name: person.name }) : undefined,
         canRemoveBot: (bot) => manage.removableBot(bot),
         canShareBot: manage.shareableBot,
+        isShared: manage.isShared,
         endWorks: manage.endWorks,
         footer: hasFooter ? (
           <>

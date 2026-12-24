@@ -403,6 +403,17 @@ describe("teamBotSend", () => {
     expect(asks().map((ask) => ask.botId)).toHaveLength(2);
   });
 
+  it("keeps a waiting tag from another person's turn until its bot finishes", () => {
+    const { roomId } = group.hosted;
+    const asked = hostedSend(group, person("mina"), "@스타줌 draft it").entry;
+    setTeamBotsWorking(roomId, people.sora.id, [star.id], () => asked.id);
+    said("@Wink check it");
+    stopBotChain(roomId);
+    setTeamBotsWorking(roomId, people.sora.id, []);
+    runEarlyTags(roomId);
+    expect(asks()).toMatchObject([{ botId: wink }]);
+  });
+
   it("starts a bot tagged in the middle of a teammate's bot's turn once, after that turn", () => {
     const { roomId } = group.hosted;
     const works = (on: boolean) => {
@@ -444,6 +455,17 @@ describe("teamBotSend", () => {
     expect(asks()).toHaveLength(2);
   });
 
+  it("accepts a teammate's earlier answer and its handoff after host Stop and restart", () => {
+    const { roomId } = group.hosted;
+    const host = hostSend(group, "@스타줌 check mine").entry;
+    const other = hostedSend(group, person("mina"), "@스타줌 check hers").entry;
+    stopBotChain(roomId);
+    closeRoomsDb();
+    expect(() => teamBotSend(group, people.sora, star, "late", host.id)).toThrow(expect.objectContaining({ status: 409 }));
+    const answer = teamBotSend(group, people.sora, star, "@Wink check too", other.id);
+    expect(asks().some(ask => ask.entryId === answer.id)).toBe(true);
+  });
+
   it("never hands on work that began before Stop, also after people wrote and after a restart", () => {
     store.patchGroup(group.id, { defaultResponder: { kind: "mentions" } });
     const { roomId } = group.hosted;
@@ -451,8 +473,9 @@ describe("teamBotSend", () => {
     const before = hostedSend(group, { kind: "host" }, "@스타줌 prepare the invoice").entry;
     stopBotChain(roomId);
     closeRoomsDb();
-    hostedSend(group, person("mina"), "lunch at noon");
-    reply("@Wink send the invoice", before);
+    const lunch = hostedSend(group, person("mina"), "lunch at noon").entry;
+    expect(() => reply("@Wink send the invoice", before)).toThrow(expect.objectContaining({ status: 409 }));
+    expect(recentRoomEntries(roomId, 1)[0]?.id).toBe(lunch.id);
     expect(asks()).toEqual([]);
     expect(liveBotChain(group)).toBe(0);
     const again = hostedSend(group, { kind: "host" }, "@스타줌 prepare the invoice").entry;

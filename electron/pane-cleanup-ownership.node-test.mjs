@@ -11,7 +11,8 @@ import { createPaneCleanup } from "./pane-cleanup.mjs";
 
 const DAY_MS = 86_400_000;
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true }).trim();
-const scratchRoot = process.env.ORBIT_SCRATCH || os.tmpdir();
+// Cleanup works with long paths, and TEMP can be a short alias such as C:\Users\RUNNER~1.
+const scratchRoot = fs.realpathSync.native(process.env.ORBIT_SCRATCH || os.tmpdir());
 
 function fixture(t, extra = {}) {
   const home = fs.mkdtempSync(path.join(scratchRoot, "pane-348-"));

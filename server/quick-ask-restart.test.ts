@@ -55,7 +55,7 @@ async function boot() {
     sendSequencer: new SendSequencer(), startTurn: vi.fn(async () => ({})), noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
     ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: (id: string) => Boolean(store.bot(id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
-    routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
+    routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, closeOpenApprovals: noop,
     turnStartClaims: new Map(), dispatchedAt: () => undefined,
     bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
     quick: { ask, accountReady: () => true, usage: { start: vi.fn(), settle: vi.fn() } },
@@ -87,12 +87,45 @@ async function boot() {
     await claimLogIdle();
     shut();
   }
-  return { store, send, drain, row, ask, inputs, dispatched, steer, end, recoverQuickAsks };
+  return { store, queue, send, drain, row, ask, inputs, dispatched, steer, end, recoverQuickAsks };
 }
 
 type Life = Awaited<ReturnType<typeof boot>>;
 const settle = (life: Life, threadId: string, text: string, state: "handoff" | "answer") =>
   vi.waitFor(() => (state === "handoff" ? expect(life.row(threadId, text)?.quick?.state).toBe("handoff") : expect(life.store.activePath(threadId).findLast((m) => m.quick?.state === "answer")).toBeTruthy()));
+
+it("keeps a dropped line whose app closed between saving it to wait and marking its row", async () => {
+  const before = await boot();
+  const bot = before.store.createBot({ name: "restart-dropped" }, { seedMessages: false });
+  const row = before.store.appendMessage(bot.threadId, { role: "user", kind: "text", text: STATEMENT, sendId: "send-restart-dropped-01", steered: true });
+  before.queue.queueSteeredMessage(bot.id, bot.threadId, STATEMENT, { sendId: row.sendId, rowId: row.id });
+  await before.end();
+
+  const after = await boot();
+  after.drain();
+  expect(after.dispatched).toEqual([expect.objectContaining({ prompt: STATEMENT, id: row.id })]);
+  expect(after.store.messagesFor(bot.threadId).filter((message) => message.text === STATEMENT)).toHaveLength(1);
+  await after.end();
+
+  const again = await boot();
+  again.drain();
+  expect(again.dispatched).toEqual([]);
+});
+
+it("queues a question cut off by a restart for the AI it was sent to, not to one picked since", async () => {
+  const before = await boot();
+  const bot = before.store.createBot({ name: "restart-pick" }, { seedMessages: false });
+  before.store.setActivity(bot.id, "working", bot.threadId);
+  before.ask.mockImplementationOnce(() => new Promise<QuickResult>(() => {}));
+  expect((await before.send(bot.id, { text: QUESTION })).data.quick).toBe(true);
+  before.store.patchBot(bot.id, { modelSelection: { instanceId: "codex", model: "gpt" } });
+  const { id, at } = before.row(bot.threadId, QUESTION)!;
+  await before.end();
+
+  const after = await boot();
+  await after.recoverQuickAsks(after.store, Promise.resolve([{ id, at, threadId: bot.threadId }]));
+  expect(after.queue.waitingSends()[bot.threadId]).toEqual([expect.objectContaining({ text: QUESTION, turnModel: selection })]);
+});
 
 const CASES = [
   ["a statement and a question the helper handed off, taken by the bot in its chat", "direct"],

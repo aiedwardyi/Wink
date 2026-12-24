@@ -19,7 +19,7 @@ import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
@@ -181,6 +181,8 @@ export interface Message {
   helperId?: string;
   workerActivity?: import("../shared/helper-job.ts").HelperActivity;
   roomWorker?: { botId: string; ask?: string; delivered?: true };
+  /** A question a bot asked while it answered this line of a group another PC keeps. */
+  joinedAsk?: string;
   workerPermission?: "open" | "closed";
   /** Page projection only, never persisted on a live request. */
   workerPermissionSettled?: true;
@@ -230,7 +232,7 @@ export interface Message {
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;
     /** Sleep's morning line: the run it archived and how many lines */
-    tidy?: { runId: string; count?: number; undoneAt?: number };
+    tidy?: { runId: string; count?: number; undoneAt?: number; rest?: { goAheads: number; choices: number; notes: number; back: number; beforeBytes: number; afterBytes: number } };
   };
   /** Files a task-state call recorded; the record stays on this PC, the row syncs. */
   recorded?: Array<{ ref: string; label: string }>;
@@ -254,6 +256,10 @@ export interface Message {
   replyTurnId?: string;
   roomReplyId?: string;
   verdict?: import("./rooms/verdict.ts").Verdict;
+  /** A question several bots answer in one card. */
+  council?: import("../shared/council.ts").Council;
+  /** A bot's answer to such a question: what it votes for. */
+  vote?: import("../shared/council.ts").CouncilVote;
   /** A later answer overlapped enough to hide this row in the chat. */
   restated?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */
@@ -483,6 +489,10 @@ export interface TaskRecord {
   /** Prompt sizes the engine last reported, for the session named by its
    * cursor. Says nothing once `resumeCursors` no longer holds that cursor. */
   nativePrompt?: NativePrompt;
+  /** By engine account, the session it shortened without getting the chat back. */
+  shortened?: Record<string, string>;
+  /** By engine account, what came back that its session was told in front of a message. */
+  told?: Record<string, { cursor: ResumeSeed["cursor"]; marks: string[] }>;
 }
 
 export interface TaskUsage {
@@ -839,6 +849,29 @@ export function normalizeGroupDefaultResponder(
 const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
   (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || /(?:DONE|FAIL|BLOCKED) /.test(row.text ?? "")));
 
+// rows come and go, so a kept place counts only while its row is there
+function rowPlace(rows: readonly Message[], id: string): number | undefined {
+  const index = rowPlaces.get(rows);
+  const at = index?.places.get(id);
+  if (at !== undefined && rows[at]?.id === id) return at;
+  if (!index || index.length !== rows.length || at !== undefined) {
+    // One moved block needs just its last row. Only repeated jumps pay for an index.
+    const found = rows.findLastIndex((row) => row.id === id);
+    if (found < 0) return undefined;
+    rowPlaces.set(rows, { places: new Map([[id, found]]), length: rows.length, first: 0, last: rows.length - 1 });
+    return found;
+  }
+  while (index.first <= index.last) {
+    const first = index.first++;
+    const last = index.last--;
+    index.places.set(rows[last]!.id, last);
+    index.places.set(rows[first]!.id, first);
+    if (rows[last]!.id === id) return last;
+    if (rows[first]!.id === id) return first;
+  }
+  return undefined;
+}
+
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
  * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
 function walkPath(messages: readonly Message[], leafId: string | null): Message[] {
@@ -846,7 +879,7 @@ function walkPath(messages: readonly Message[], leafId: string | null): Message[
   const events: Message[] = [];
   let byId: Map<string, Message> | undefined;
   let at = messages.length;
-  for (let id = leafId; id; ) {
+  for (let id = leafId; id && path.length < messages.length; ) {
     let row: Message | undefined;
     if (!byId) {
       let index = at - 1;
@@ -1617,14 +1650,36 @@ export class Store {
     return path;
   }
 
+  /** Up to `count` lines from `from` up. Most are saved right before the line below them, so each is looked for close to that one first, the first close to `near`. */
+  linesUp(threadId: string, from: string | null | undefined, count: number, near: number): Message[] {
+    const rows = this.messagesFor(threadId);
+    const lines: Message[] = [];
+    const passed = new Set<string>();
+    for (let id = from, at: number | undefined = near; id && lines.length < count && !passed.has(id); id = rows[at]!.parentId) {
+      passed.add(id);
+      let away = 0;
+      while (away <= 64 && rows[at - away]?.id !== id && rows[at + away]?.id !== id) away++;
+      at = away > 64 ? rowPlace(rows, id) : rows[at - away]?.id === id ? at - away : at + away;
+      if (at === undefined) break;
+      lines.push(rows[at]!);
+    }
+    return lines.reverse();
+  }
+
   /** Which of `ids` lie on the active path; a thread not loaded walks its stored path, never reading every row. `head`, from findHead when the find began, is the head a load then would have held. */
   onActivePath(threadId: string, ids: readonly string[], head?: string | null): Set<string> {
     if (!this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
       return mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
     }
-    const path = new Set(this.activePath(threadId).map((m) => m.id));
-    return new Set(ids.filter((id) => path.has(id)));
+    const asked = new Set(ids);
+    return new Set(this.activePath(threadId).flatMap((m) => (asked.has(m.id) ? [m.id] : [])));
+  }
+
+  /** The head onActivePath walks a chat not loaded from, for a walk off this thread. */
+  pathHead(threadId: string, head?: string | null): string | null {
+    this.readOnDisk(threadId, head);
+    return this.diskHead(threadId) ?? null;
   }
 
   /** The rows around `messageId` read from disk for a chat not loaded, which a jump once loaded; null when it is loaded or no stored row has that id. */
@@ -2280,6 +2335,42 @@ export class Store {
     return task.nativePrompt;
   }
 
+  markShortened(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return;
+    task.shortened = { ...task.shortened, [instanceId]: cursor };
+    this.saveBotsSoon();
+  }
+
+  clearShortened(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const marks = this.taskByThread(botId, threadId)?.shortened;
+    if (!marks || marks[instanceId] !== cursor) return;
+    delete marks[instanceId];
+    this.saveBotsSoon();
+  }
+
+  /** What a resumed session holds: its system text and the marks it was told since. Undefined when unknown. */
+  toldSession(botId: string, threadId: string, instanceId: string, cursor: ResumeSeed["cursor"]): { system: string; told: string[] } | undefined {
+    const system = cursor === undefined ? undefined : this.sessionSystem(instanceId, cursor);
+    const told = this.taskByThread(botId, threadId)?.told?.[instanceId];
+    return system === undefined ? undefined : { system, told: told && told.cursor === cursor ? told.marks : [] };
+  }
+
+  clearTold(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const told = this.taskByThread(botId, threadId)?.told;
+    if (told?.[instanceId]?.cursor !== cursor) return;
+    delete told[instanceId];
+    this.saveBotsSoon();
+  }
+
+  markTold(botId: string, threadId: string, instanceId: string, cursor: ResumeSeed["cursor"], marks: readonly string[]) {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return;
+    const before = task.told?.[instanceId];
+    task.told = { ...task.told, [instanceId]: { cursor, marks: [...new Set([...(before && before.cursor === cursor ? before.marks : []), ...marks])] } };
+    this.saveBotsSoon();
+  }
+
   /** Repoint saved bot selections and task continuity from a retired model id. */
   renameModel(instanceIds: string[], from: string, to: string, options: { resetSession?: boolean } = {}) {
     // trashed records move too, so a restore never brings back a retired id
@@ -2730,10 +2821,7 @@ export class Store {
     rebuildMailIndex(record, messages);
     if (followed) bot.threadId = threadId;
     if (bot.threadId === threadId) bot.resumeCursors = {};
-    if (followed && empty) {
-      bot.tasks = bot.tasks!.filter((candidate) => candidate.threadId !== current);
-      this.deleteThreadRecord(current);
-    }
+    if (followed && empty) this.dropEmptyTask(bot, current);
     this.saveBots();
     for (const message of messages) {
       const prior = before.get(message.id);
@@ -2796,6 +2884,7 @@ export class Store {
     const questions = new Map<string, { message: Message }>();
     let metadata: Pick<TaskRecord, "title" | "createdAt"> | undefined;
     let leaf: string | null | undefined;
+    let moved = false;
     for (const change of changes) {
       if (change.kind === "metadata") {
         // SAFETY: The sync engine validates metadata before adding a change page.
@@ -2806,6 +2895,7 @@ export class Store {
         const stored = mdb.readMessage(threadId, copy.id);
         const message = syncedRow(copy, stored);
         if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
+        if (stored && (stored.parentId ?? null) !== (message.parentId ?? null)) moved = true;
         const question = questions.get(message.id);
         if (question) {
           question.message = message;
@@ -2821,7 +2911,20 @@ export class Store {
         if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
       }
     }
-    return { events, metadata, leaf };
+    const last = events.findLast((event) => event.type === "thread");
+    const page = events.filter((event) => event.type !== "thread" || event === last);
+    if (!moved) return { events: page, metadata, leaf };
+    // New rows first and the end last: in between, a window would drop lines that are on their way.
+    const patched = new Map(page.flatMap((event) => event.type === "message.patch" ? [[event.message.id, event] as const] : []));
+    // a row's parent goes before it
+    const parents = new Map(page.flatMap((event) => "message" in event ? [[event.message.id, event.message.parentId] as const] : []));
+    const down = new Set<StoreChange>();
+    for (const id of patched.keys()) {
+      const line = new Set<string>();
+      for (let at: string | null | undefined = id; at && !line.has(at) && !(patched.has(at) && down.has(patched.get(at)!)); at = parents.get(at)) line.add(at);
+      for (const row of [...line].reverse()) if (patched.has(row)) down.add(patched.get(row)!);
+    }
+    return { events: [...page.filter((event) => event.type === "message"), ...down, ...last ? [last] : []], metadata, leaf };
   }
 
   applySyncChanges(botId: string, threadId: string, changes: SyncChange[], pathChanged?: boolean): void {
@@ -2908,6 +3011,17 @@ export class Store {
     if (leaf !== undefined) cached.activeLeafId = leaf;
   }
 
+  private dropEmptyTask(bot: BotRecord, threadId: string) {
+    const dropped = mdb.withMessageTransaction((db) => {
+      if (db.prepare("SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1").get(threadId)) return false;
+      this.deleteSyncedRows(threadId);
+      return true;
+    });
+    if (!dropped) return;
+    bot.tasks = bot.tasks!.filter((candidate) => candidate.threadId !== threadId);
+    this.forgetThreadRecord(threadId);
+  }
+
   /** Show an idle bot's task with the newest message; `skip` threads never win.
    * An empty task it leaves is dropped, like a followed import. */
   followNewestTask(botId: string, skip: ReadonlySet<string> = new Set()): boolean {
@@ -2925,8 +3039,7 @@ export class Store {
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
     if (!skip.has(current) && mdb.lastMessageAt(current) === null && !this.oldFileWaits(current)) {
-      bot.tasks = bot.tasks.filter((candidate) => candidate.threadId !== current);
-      this.deleteThreadRecord(current);
+      this.dropEmptyTask(bot, current);
     }
     this.saveBots();
     this.emit({ type: "bot", botId, switched: true });

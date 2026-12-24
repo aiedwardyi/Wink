@@ -57,7 +57,7 @@ beforeEach(() => {
 const owedRounds = (resumed: Array<{ botId: string; lineId: string; over?: Promise<void>; ok?: boolean }>, deps: Parameters<typeof load>[1] = {}) => {
   const startGroupRound = vi.fn();
   const groupTaskResumes = new Map(resumed.map((turn) => [turn.botId, { groupId: group.id, spoken: new Set([turn.botId]), ...turn }]));
-  const start = load("startOwedGroupRounds", { store, openRoomLines, owedRoomResponders, roomRepliers, groupResponders, groupTaskResumes, groupTurnOperations: new Map(), startGroupRound, ...deps });
+  const start = load("startOwedGroupRounds", { store, openRoomLines, owedRoomResponders, roomRepliers, groupResponders, groupTaskResumes, groupTurnOperations: new Map(), startGroupRound, openCouncil: () => undefined, ...deps });
   return { startGroupRound, start, asked: () => startGroupRound.mock.calls.map((call) => [call[3], call[2].map((bot: BotRecord) => bot.id)]) };
 };
 
@@ -76,7 +76,7 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
     noteTalked: vi.fn(),
     mentionedBots,
     roomResponders,
-    groupResponders, taggedQuestion,
+    groupResponders, taggedQuestion, councilQuestion: () => false,
     resumePaneWakes: vi.fn(),
     taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i1" }),
@@ -119,6 +119,33 @@ it("dispatches named questions once each and hands off only their committed answ
   }
 });
 
+it("gives a line a member's turn never read to that member alone, and none while the app quits", () => {
+  const startGroupRound = vi.fn();
+  const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "also the tests", steered: true });
+  const start = (quitting: boolean) => load("startUnreadLine", {
+    store, startGroupRound, rootForStart: () => "root", hostShutdownStarted: quitting, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+  })(group.id, group.threadId, ray.id, line);
+  start(true);
+  expect(startGroupRound).not.toHaveBeenCalled();
+  expect(line.steered).toBe(true);
+  start(false);
+  expect(startGroupRound.mock.calls).toEqual([[group.id, group.threadId, [ray], line.id, "root", new Set()]]);
+  expect(store.row(group.threadId, line.id)?.steered).toBeUndefined();
+});
+
+it("starts no waiting line while the app quits", () => {
+  const drainSteeredMessages = vi.fn();
+  const quiet = { deliver() {}, wake() {}, settled() {}, drain() {} };
+  const drain = (quitting: boolean) => load("drainQueuedSends", {
+    hostShutdownStarted: quitting, ownerPosts: quiet, roomReplies: quiet, drainPeerUserReplies: () => {}, startTurn: vi.fn(), botHasActiveTurn: () => false,
+    terminalBridgeAccess: null, taskResumes: quiet, store, drainSteeredMessages, roomLanes: { free: () => true }, myRoomBotTurns: quiet,
+  })();
+  drain(true);
+  expect(drainSteeredMessages).not.toHaveBeenCalled();
+  drain(false);
+  expect(drainSteeredMessages).toHaveBeenCalledOnce();
+});
+
 it("leaves bot-authored lines with the ordinary responder", async () => {
   const { start, ran } = groupTurn();
   expect(await ran(() => start(group.id, `@${kai.name} @${ray.name} Which way?`, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false))).toEqual([kai.id, ray.id]);
@@ -151,7 +178,7 @@ describe("one answer per member for the same group message", () => {
       laneKey: (id: string) => id, roomLanes: { free: () => true, claim: () => true, releaser: () => vi.fn() },
       newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
       drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(),
-      paneWake: { settled: vi.fn() }, summaryBuild: { onSettled: vi.fn() },
+      paneWake: { settled: vi.fn() }, summaryBuild: { onSettled: vi.fn() }, restBack: { onSettled: vi.fn() },
       takeStartingHold: () => () => {}, turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(),
       runClaimedGroupMemberTurn: async (_id: string, threadId: string, botId: string, depth: number, spoken: Set<string>,
         _card: unknown, _error: unknown, _cancelled: unknown, _release: unknown, instructionId: string) => {
@@ -384,6 +411,7 @@ describe("a host's line to a person in a shared group", () => {
     const start = load("startGroupTurn", {
     roomLanes: { free: () => true },
       store,
+      councilQuestion: () => false,
       hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
       peopleOnlyRoom: () => false,
       roomSetupPending: () => false,
@@ -693,7 +721,7 @@ describe("a room turn cut off mid-line", () => {
     reply(kai, "Kai's plan");
     reply(ray, "Ray's half");
     run();
-    expect(startGroupRound.mock.calls).toEqual([[group.id, group.threadId, [expect.objectContaining({ id: zed.id })], line.id, null, new Set([kai.id, ray.id]), expect.any(Promise)]]);
+    expect(startGroupRound.mock.calls).toEqual([[group.id, group.threadId, [expect.objectContaining({ id: zed.id })], line.id, null, new Set([kai.id, ray.id]), expect.any(Promise), undefined]]);
   });
 
   it("drops an owed member that an earlier recovered one brought in", async () => {
@@ -770,7 +798,7 @@ describe("a room turn cut off mid-line", () => {
     store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
     const groupTaskResumes = new Map();
     const operation = { cancelled: false };
-    let ran = true;
+    let ran = true, answered = true;
     const taskResumes = load("taskResumes", {
       TaskResumeScheduler, groupTaskResumes, store, roomLanes: { free: () => true },
       botHasActiveTurn: () => false, hasQueuedSendBefore: () => false, resumePaneWakes: () => {}, rootForStart: () => null,
@@ -779,7 +807,7 @@ describe("a room turn cut off mid-line", () => {
     const resume = async () => {
       let release!: () => void;
       const over = new Promise<void>((resolve) => { release = resolve; });
-      groupTaskResumes.set(`${ray.id}\0${group.threadId}`, { groupId: group.id, botId: ray.id, operation, prompt: "resume", ready: true, release, over, spoken: new Set(), lineId: line.id });
+      groupTaskResumes.set(`${ray.id}\0${group.threadId}`, { groupId: group.id, botId: ray.id, operation, prompt: "resume", ready: true, release, over, answered, spoken: new Set(), lineId: line.id });
       const { start, startGroupRound } = owedRounds([], { groupTaskResumes });
       start(group.id, group.threadId, line.id);
       let started: boolean | undefined;
@@ -792,7 +820,9 @@ describe("a room turn cut off mid-line", () => {
     expect(await resume()).toBe(true);
     operation.cancelled = true;
     expect(await resume()).toBe(false);
-    [operation.cancelled, ran] = [false, false];
+    [operation.cancelled, answered] = [false, false];
+    expect(await resume()).toBe(false);
+    [answered, ran] = [true, false];
     expect(await resume()).toBe(false);
   });
 

@@ -292,7 +292,7 @@ describe("Drive mirror", () => {
     let sync: GoogleSync | undefined;
     const open = "threads-v2/bot/z-open/writer-home";
     const other = "threads-v2 (1)/aaa/a-other/writer-home";
-    const chatStore = { botByThread: () => ({}), groupByThread: () => null, messagesFor: () => [{ id: "m1" }], oldFileWaits: () => false };
+    const chatStore = { botByThread: () => ({}), groupByThread: () => null, loaded: () => true, messagesFor: () => [{ id: "m1" }], oldFileWaits: () => false };
     const downloaded = () => drive.downloads.map((id) => decodeDrivePath(drive.records.get(id)!.file.name)!);
 
     async function boot(clock: { now: number }, opened: () => string | null, pull: (threadId: string) => void, pc = pcs[1]) {

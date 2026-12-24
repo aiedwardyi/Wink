@@ -7,6 +7,7 @@ import { DATA_DIR } from "./config.ts";
 import * as context from "./context-compaction.ts";
 import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { orderPrompt } from "./main-order.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
@@ -75,11 +76,12 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
     expect(ready.compaction).toBeUndefined();
     const prepared = landed ? { ...ready, compaction: store.activePath(threadId).find((row) => row.id === summary.id)!.compaction } : ready;
     const turn = prepare({
+      orderPrompt,
       ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
       supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text, userMessage, activeMessages, skipTranscript, prepared,
-      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt,
+      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt, ownChat: false, chatLost: false, shortened: undefined,
       currentTurnEpoch: () => 1, epoch: 1, ownsSend: () => true, claimMark: 0, foldPeerQueuedSends: () => [],
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),

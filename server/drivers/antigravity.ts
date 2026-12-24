@@ -51,7 +51,7 @@ import type {
 } from "../contracts.ts";
 type ModelOption = ModelCatalog["options"][number];
 import { checkCliVersion } from "./cli-version.ts";
-import { newEventId, newId } from "../contracts.ts";
+import { NeedsTurn, newEventId, newId } from "../contracts.ts";
 import { safeToolErrorCode } from "../forum-use.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
@@ -68,6 +68,7 @@ import { unrestated } from "../turn-reply.ts";
 import { voiceTurn } from "../voice-answer.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiFreeTierQuota, geminiKeyRuns, geminiModelsMatch, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
+import { createKeptText } from "./kept-text.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
 const DRIVER_KIND = "antigravityAgent";
@@ -720,10 +721,13 @@ export interface AntigravityTurnArgvInput {
   keyMode?: boolean;
 }
 
-function planArgs(keyMode?: boolean, guestText?: boolean): string[] {
+const NO_FILES = ["read_file(*)"];
+const NO_TOOLS = ["read_file", "write_file", "command", "read_url", "execute_url", "mcp"].map((action) => `${action}(*)`);
+
+function planArgs(keyMode?: boolean, deny?: string[]): string[] {
   return ["--mode", "plan", "--settings", JSON.stringify({
     allowNonWorkspaceAccess: false,
-    ...(guestText && { permissions: { deny: ["read_file(*)"] } }),
+    ...(deny && { permissions: { deny } }),
     ...(keyMode && GEMINI_KEY_SETTINGS),
   })];
 }
@@ -744,7 +748,7 @@ export function buildAntigravityTurnArgv(input: AntigravityTurnArgvInput): strin
   // plan reads outside the workspace only with Non-Workspace Access, which the owner may have turned on for themselves
   // and reads the workspace, the host's project, unasked: someone else's words read no file at all
   const keySettings = input.keyMode ? GEMINI_KEY_SETTINGS : undefined;
-  if (input.readOnly) args.push(...planArgs(input.keyMode, input.guestText));
+  if (input.readOnly) args.push(...planArgs(input.keyMode, input.guestText ? NO_FILES : undefined));
   else if (input.fullAuto) args.push("--dangerously-skip-permissions");
   else {
     args.push("--mode", "accept-edits");
@@ -995,6 +999,20 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const incarnation = input.incarnation ?? newId();
     const warmKey = (threadId: string) => ({ engine: DRIVER_KIND, instanceId, threadId });
     const captured = (threadId: string) => ({ generation: warmPool.generation(warmKey(threadId)), incarnation, identity: "" });
+    const keptText = createKeptText<{ child: ReturnType<typeof spawnCli> }>(DRIVER_KIND, instanceId, incarnation);
+    const textLaunch = () => {
+      if (input.account) assertSafeAntigravityHome(input.account.home);
+      const helperEnv = env();
+      const home = antigravityHelperHome(helperEnv);
+      Object.assign(helperEnv, { HOME: home, USERPROFILE: home });
+      const dir = mkdtempSync(join(tmpdir(), "omb-agy-summary-"));
+      return { helperEnv, dir, runFailed: hold.watch(helperEnv, basename(dir)) };
+    };
+    const spawnText = (model: string, access: string[], cwd: string, childEnv: NodeJS.ProcessEnv) => spawnCli(
+      config.cli,
+      ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model, ...access],
+      { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"] },
+    );
     const standbys = new WeakMap<Lease, Standby>();
     const standbyOf = new Map<string, Standby>();
     const refusedStandby = new Map<string, { conversation: string; turn: SendTurnInput; cwd: string; childEnv: NodeJS.ProcessEnv; epoch: number }>();
@@ -1183,7 +1201,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // pastes / injected continuity. Continuity stays in system/text.
       const resumeCursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
       let promptDir = promptDirs.get(turnId);
-      const system = promptDir ? undefined : systemHeld.prompt(resumeCursor, turn.system);
+      const system = promptDir ? undefined : systemHeld.prompt(resumeCursor, turn.system, turn.savedNotes);
       let prompt = composeAntigravityPrompt(system, turn.text);
       if (Buffer.byteLength(prompt) > AGY_INLINE_BYTES) {
         try {
@@ -1234,6 +1252,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         void sendTurn({
           ...turn,
           text: turn.resumeFallback!.text,
+          system: turn.resumeFallback!.freshSystem?.() ?? turn.system,
           resumeCursor: undefined,
           resumeFallback: undefined,
         }, turnId).catch((error) => {
@@ -1960,7 +1979,21 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           return () => listeners.delete(listener);
         },
       },
+      keepText: ({ quick }) => {
+        if (disposed || keyringSignOut.pending || (input.account && !antigravityFileStore(input.account.home).has())) return;
+        const model = quick.model ?? selectAntigravityTextModel(models.options);
+        keptText.keep(model, () => {
+          const { helperEnv, dir, runFailed } = textLaunch();
+          const child = spawnText(model, planArgs(keyMode, NO_TOOLS), dir, helperEnv);
+          child.once("close", () => {
+            void runFailed();
+            try { removeWorkspaceDir(dir); } catch {}
+          });
+          return { child };
+        });
+      },
       generateText: async (prompt, opts) => {
+        const quick = opts?.quick;
         const stopped = opts?.signal ?? new AbortController().signal;
         stopped.throwIfAborted();
         const pendingSignOut = keyringSignOut.pending;
@@ -1973,25 +2006,21 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         let runFailed = async () => {};
         let cwd: string | null = null;
         try {
-          if (input.account) assertSafeAntigravityHome(input.account.home);
-          const helperEnv = env();
-          const home = antigravityHelperHome(helperEnv);
-          Object.assign(helperEnv, { HOME: home, USERPROFILE: home });
-          const dir = cwd = mkdtempSync(join(tmpdir(), "omb-agy-summary-"));
-          runFailed = hold.watch(helperEnv, basename(dir));
+          const launch = textLaunch();
+          const { helperEnv, dir } = launch;
+          cwd = dir;
+          runFailed = launch.runFailed;
           const overflow = Buffer.byteLength(prompt) > AGY_INLINE_BYTES;
+          if (quick && overflow) throw new NeedsTurn("agy would have to read this prompt from a file");
           const inline = overflow ? writePromptOverflow(dir, undefined, prompt) : prompt;
           const access = overflow
             ? ["--add-dir", dir, ...planArgs(keyMode)]
-            : keyMode ? ["--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] : [];
+            : quick ? planArgs(keyMode, NO_TOOLS) : keyMode ? ["--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] : [];
           let denied = false;
           // stdin like a turn: a summary prompt on argv blows the Windows command line
           const run = (model: string) => new Promise<string>((resolve, reject) => {
-            const child = spawnCli(
-              config.cli,
-              ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model, ...access],
-              { cwd: dir, env: helperEnv, stdio: ["pipe", "pipe", "pipe"] },
-            );
+            const kept = quick && !overflow ? keptText.take(model) : undefined;
+            const child = kept?.helper.child ?? spawnText(model, access, dir, helperEnv);
             let result: { status?: unknown; response?: unknown; error?: unknown; usage?: { input_tokens?: number; cache_read_tokens?: number; output_tokens?: number } } | null = null;
             let failure: Error | null = null;
             const stop = (error: Error) => {
@@ -2013,7 +2042,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 try {
                   const o = JSON.parse(line);
                   if (o.event === "result") result = o.result ?? {};
+                  if (quick && o.event === "step_update" && o.step_update?.step_type === "tool") stop(new NeedsTurn("agy wanted a tool"));
                 } catch {}
+              }
+              if (quick && result) {
+                settle(null);
+                if (kept) kept.release();
+                else killCliTree(child);
               }
             });
             let stderr = "";
@@ -2023,7 +2058,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             child.on("error", (error) => {
               failure ??= error;
             });
-            child.on("close", (code) => {
+            const settle = (code: number | null) => {
               clearTimeout(timer);
               stopped.removeEventListener("abort", abort);
               const response = typeof result?.response === "string" ? result.response.trim() : "";
@@ -2039,11 +2074,16 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 if (usage) opts?.onUsage?.({ input: (usage.input_tokens || 0) + (usage.cache_read_tokens || 0), output: usage.output_tokens || 0 });
                 resolve(response);
               }
+            };
+            child.on("close", (code) => {
+              kept?.release();
+              settle(code);
             });
             child.stdin.end(antigravityStreamUserLine(inline));
           });
           // a caller that names its model gets that model or an error, never a stand-in
           if (opts?.model) return await run(opts.model);
+          if (quick) return await run(quick.model ?? selectAntigravityTextModel(models.options));
           await new Promise<void>((resolve) => {
             if (stopped.aborted) return resolve();
             const onAbort = () => resolve();

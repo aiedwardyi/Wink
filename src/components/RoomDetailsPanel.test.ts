@@ -49,7 +49,7 @@ const section = (id: string) => host.querySelector<HTMLElement>(`[data-room-deta
 const peopleRoot = () => host.querySelector<HTMLElement>("[data-people-list]")!;
 const button = (label: string) => [...document.querySelectorAll("button")].find((each) => each.textContent === label || each.getAttribute("aria-label") === label)!;
 const order = () => [...host.querySelectorAll("[data-room-details-section]")].map((each) => each.getAttribute("data-room-details-section"));
-const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] [data-member-more]")];
 const clickBotRemove = async (name: string) => {
   await act(async () => button(`More actions for ${name}`).click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
@@ -1112,7 +1112,7 @@ describe("every bot Remove in People tab", () => {
       await openPeople({ joinedId: "j1" });
     }],
   ];
-  const removes = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+  const removes = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] [data-member-more]")];
   const changes = () => [...calls.filter((call) => call.method !== "GET"), ...mock.dispatched.filter((action) => action.type === "patchGroup" || action.type === "removeGroupBot")];
   const ways: Array<[string, () => Promise<void>]> = [
     ["Cancel", () => act(async () => button("Cancel").click())],
@@ -1152,7 +1152,7 @@ describe("every bot Remove in People tab", () => {
     mock.state.bots = [bot("b2", "Wink")];
     await openPeople({ group: { ...hostRoom(), memberIds: ["b2"] } }, () => json({ code: "old-code" }), locale);
     const look = async (row: string, name: string) => {
-      await act(async () => host.querySelector<HTMLButtonElement>(`${row} button`)!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>(`${row} [data-member-more]`)!.click());
       await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
       const dialog = document.querySelector('[role="dialog"]')!.parentElement!;
       const html = dialog.outerHTML.replaceAll(name, "NAME").replace(/id="[^"]*"/g, "").replace(/aria-(labelledby|describedby)="[^"]*"/g, "");

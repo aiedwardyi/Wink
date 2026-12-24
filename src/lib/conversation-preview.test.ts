@@ -44,6 +44,12 @@ describe("conversationPreview after first-turn ignore", () => {
     expect(transcriptIdleAfterOnboarding([{ ...quiz, card: { ...quizCard, dismissed: true } }])).toBe(true);
   });
 
+  it("puts a mark between a vote's choice and its reason", () => {
+    const vote: Message = { id: "v", role: "bot", kind: "text", at: 3, text: "**Train**\n\nIt is calmer.", vote: { pick: "train", decision: "Train", reason: "It is calmer." } };
+    expect(conversationPreview(bot([vote]))).toBe("Train · It is calmer.");
+    expect(conversationPreview(bot([{ ...vote, vote: undefined }]))).toBe("Train\n\nIt is calmer.");
+  });
+
   it("does not keep the unanswered question after the quiz is ignored", () => {
     const dismissed: Message = { ...quiz, card: { ...quizCard, dismissed: true } };
     expect(conversationPreview(bot([dismissed]))).toBe("");

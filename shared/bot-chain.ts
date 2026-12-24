@@ -1,12 +1,12 @@
 // A live bot handoff: the room's newest line is a bot's @ to another bot that is working on it.
 // Host and joined PCs read it from their own copy of the log for the strip and pings.
-import { legacyAskEnd, type AskEnd } from "./ask-end.ts";
+import type { AskEnd } from "./ask-end.ts";
 import { botLineResponders, roomResponders, roomTextParts, typedText, type RoomReplyTo } from "./room-routing.ts";
 
 /** The strip's count reads this far back. */
 export const CHAIN_LINES = 100;
 
-/** The room's one line once its bots have gone on for long enough without a person. Readers show it in their own language. */
+/** Older versions wrote this line once bots had gone on for 24 turns; nothing writes it now. Readers show it in their own language. */
 export const BOTS_PAUSED_LINE = "Bots stopped messaging each other for now. Send any message to let them carry on.";
 
 type Line = { author: { kind: string; id: string }; text: string; typed?: string; files?: readonly unknown[]; askEnd?: AskEnd };
@@ -15,11 +15,11 @@ type Bot = { id: string; name: string };
 export const handoffTargets = <T extends Bot>(line: Line, bots: readonly T[], people: readonly string[]): T[] =>
   line.author.kind === "bot" && !line.files?.length && !line.askEnd ? botLineResponders(line.typed ?? line.text, bots, people, line.author.id) : [];
 
-/** A bot's answer as the lines the room takes. When it takes several, the last names the bots the whole answer tags in `typed`, and an empty `typed` says more follows: one tag starts a bot once, and a cut makes none. */
-export function answerLines(text: string, author: { kind: string; id: string }, roster: () => [bots: readonly Bot[], people: readonly string[]]): { text: string; typed?: string }[] {
+/** A bot's answer as the lines the room takes. When it takes several, the last names the bots the whole answer tags in `typed`, and an empty `typed` says more follows: one tag starts a bot once, and a cut makes none. An `untagged` answer names none: it failed or was stopped. */
+export function answerLines(text: string, author: { kind: string; id: string }, roster: () => [bots: readonly Bot[], people: readonly string[]], untagged = false, handoff = text): { text: string; typed?: string }[] {
   const parts = roomTextParts(text);
-  if (parts.length < 2) return parts.map((part) => ({ text: part }));
-  const typed = `@${handoffTargets({ author, text }, ...roster()).map((bot) => bot.name).join(" @")}`;
+  if (parts.length < 2 && !untagged && handoff === text) return parts.map((part) => ({ text: part }));
+  const typed = `@${untagged ? "" : handoffTargets({ author, text: handoff }, ...roster()).map((bot) => bot.name).join(" @")}`;
   return parts.map((part, at) => ({ text: part, typed: at < parts.length - 1 ? "" : typed }));
 }
 
@@ -34,33 +34,6 @@ export function answerParts<L extends Line>(line: L, before: () => readonly L[])
 export function lineWakes<T extends Bot & { hidden?: boolean; owner?: string }>(line: Line, quote: RoomReplyTo | null, bots: readonly T[], people: readonly string[]): T[] {
   if (line.author.kind !== "bot") return roomResponders(typedText(line.typed ?? line.text), bots, { kind: "mentions" }, quote, undefined, people);
   return handoffTargets(line, bots, people);
-}
-
-/** Only bot lines this close before the newest count as one run, unless they are on one request: a routine's daily tag never adds up. */
-export const BOT_RUN_MS = 60 * 60_000;
-
-type TurnLine = { at: number; author: { kind: string; id: string; name?: string }; text: string; replyToId?: string; turnRootId?: string; askEnd?: AskEnd };
-
-/** Bot turns in these lines since a person last wrote: within the hour before the newest by the lines' own times, or on the newest line's request (`own`) however long that takes. What one bot says in a row is one turn, but each tag it posts from another chat, tied to no line here, is its own. A line that only ends a request is no turn. */
-export function botTurns<L extends TurnLine>(all: readonly L[], own?: (line: L) => boolean): number {
-  return Math.max(turnsSince(all.filter(counts), (all.at(-1)?.at ?? 0) - BOT_RUN_MS), own ? requestTurns(all, own) : 0);
-}
-
-/** Bot turns on the newest line's request since a person last wrote, however long that takes. */
-export function requestTurns<L extends TurnLine>(all: readonly L[], own: (line: L) => boolean): number {
-  return turnsSince(all.filter((line) => counts(line) && (line.author.kind !== "bot" || line === all.at(-1) || own(line))), 0);
-}
-
-const counts = (line: TurnLine) => line.author.kind !== "bot" || !(line.askEnd ?? legacyAskEnd(line.text, line.author.name ?? ""));
-
-function turnsSince(lines: readonly TurnLine[], since: number): number {
-  let turns = 0;
-  for (let at = lines.length - 1; at >= 0 && lines[at]!.author.kind === "bot" && lines[at]!.at >= since; at--) {
-    const line = lines[at]!;
-    const prior = lines[at - 1];
-    if (!prior || prior.at < since || line.author.id !== prior.author.id || (line.text.includes("@") && !line.replyToId && !line.turnRootId)) turns++;
-  }
-  return turns;
 }
 
 /** Whether a later line of the turn that posted this tag has it again, as its answer does: that one starts the bot. */

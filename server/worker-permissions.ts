@@ -1,6 +1,6 @@
 import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { messageDatabase, missingIndexes, onMessageChange, rowCursor, rowsVersion, rowToMessage, storedHead, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
+import { messageDatabase, missingIndexes, onMessageChange, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
@@ -138,9 +138,11 @@ function newestAt<T extends { position: number }>(read: (cursor: number) => T[])
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. Each stretch without an event yields nothing, so a walk can pause there. */
 function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void): Generator<Message | undefined, void> {
   const db = messageDatabase();
+  const unfilled = db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId);
   const step = db.prepare(
-    "SELECT s.position, m.json, p.rowid AS parent FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id " +
-    "LEFT JOIN messages p ON p.thread_id = s.thread_id AND p.id = json_extract(m.json, '$.parentId') " +
+    (unfilled ? `SELECT s.position, m.json, ${stepParent("m.json")} AS parentId, p.rowid AS parent FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id ` +
+      "LEFT JOIN messages p ON p.thread_id = s.thread_id AND p.id = json_extract(m.json, '$.parentId') "
+      : "SELECT position, json, parent AS parentId, parent_position AS parent FROM worker_step_rows s ") +
     `WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT ${HISTORY_PAGE}`,
   );
   const report = db.prepare(
@@ -148,8 +150,8 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     "coalesce(json_extract(json, '$.roomWorker.botId'), json_extract(json, '$.from.botId')) AS owner, at FROM messages INDEXED BY messages_worker_reports " +
     `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT ${HISTORY_PAGE}`,
   );
-  // SAFETY: Step positions are rowids. A missing parent joins to NULL.
-  const stepAt = newestAt(cursor => step.all(threadId, cursor) as Array<{ position: number; json: string; parent: number | null }>);
+  // SAFETY: Step positions are rowids. A missing parent's is NULL, and stepParent names it.
+  const stepAt = newestAt(cursor => step.all(threadId, cursor) as Array<{ position: number; json: string | null; parentId: string | null; parent: number | null }>);
   // SAFETY: The report index selects stored notes with a session ID.
   const reportAt = newestAt(cursor => report.all(threadId, cursor, 0) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>);
   const held = keptOf(threadId, true);
@@ -173,14 +175,14 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
       from = row.position - 1;
     }
     if (event) {
-      const message = rowToMessage({ json: event.json });
-      if (message.role === "bot" && !message.verify && !message.roomEcho &&
+      const message = event.json ? rowToMessage({ json: event.json }) : undefined;
+      if (message?.role === "bot" && !message.verify && !message.roomEcho &&
         (reportTime(message) !== undefined || message.kind === "launch" || message.workerPermission)) stretch.event = message;
-      stretch.next = message.parentId === undefined ? end - 1 : message.parentId ? event.parent ?? undefined : undefined;
-      if (message.parentId && stretch.next === undefined) stretch.missing = message.parentId;
+      stretch.next = event.parentId === null ? end - 1 : event.parent ?? undefined;
+      if (event.parentId && stretch.next === undefined) stretch.missing = event.parentId;
     }
     // Charge JSON and container overhead, counting replacements conservatively until eviction.
-    if (held) held.chars += 128 + (event?.json.length ?? 0);
+    if (held) held.chars += 128 + (event?.json?.length ?? 0);
     // Each new leaf would add one of its own, and a missing parent can still arrive.
     if (cursor !== top && !stretch.missing) held?.stretches.set(cursor, stretch);
     return stretch;
@@ -225,11 +227,11 @@ export function paneLaunch(threadId: string, leaf: string | null, sessionId: str
   }
 }
 
-/** A queued report can arrive after the pane has already accepted a follow-up. */
-export function supersededReport(threadId: string, leaf: string | null, sessionId: string, sentAt: number) {
+/** A queued report can arrive after the pane has already accepted a follow-up. `own`: its row, when it was taken in before. */
+export function supersededReport(threadId: string, leaf: string | null, sessionId: string, sentAt: number, own?: string) {
   if (!leaf) return false;
   for (const message of workerHistory(threadId, leaf, "queued", sessionId)) {
-    if (!message || message.from) continue;
+    if (!message || message.from || message.id === own) continue;
     if (message.kind === "launch") {
       const launch = parseWorkerLaunch(message);
       if (launch.sessionId === sessionId && launch.resumedAt !== undefined && launch.resumedAt > sentAt) return true;

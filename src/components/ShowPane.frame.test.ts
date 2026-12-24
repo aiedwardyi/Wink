@@ -28,7 +28,9 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
         const root = createRoot(document.querySelector("#root"));
         window.closePane = () => root.unmount();
         const asked = new URLSearchParams(location.search);
-        root.render(<ShowPane item={{ threadId: "t1", path: asked.get("page"), kind: "page", src: asked.get("src") ?? undefined }} hidden={false} />);
+        window.escapes = 0;
+        window.addEventListener("keydown", ({ key }) => { if (key === "Escape") window.escapes++; });
+        root.render(<><textarea data-orbit-composer /><ShowPane item={{ threadId: "t1", path: asked.get("page"), kind: "page", src: asked.get("src") ?? undefined }} hidden={false} /></>);
       ` },
       bundle: true, write: false, jsx: "automatic", format: "esm", loader: { ".css": "empty", ".svg": "text" }, 
       plugins: [{ name: "url", setup: (build) => {
@@ -42,7 +44,7 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
 
   /** The pane showing `index.html` of `files`, beside another site that notes who comes. */
   async function pane(files: (site: string) => Record<string, string>, where = "pane") {
-    const holder = where === "phone tab" ? "phone-1" : undefined;
+    const holder = where.startsWith("phone") ? "phone-1" : undefined;
     const attached = `/api/rooms/r1/files/${"A".repeat(24)}/page`;
     const visits: string[] = [];
     const site = `http://localhost:${await serve((req, res) => { if (req.url !== "/favicon.ico") visits.push(req.url!); res.end("other site"); })}`;
@@ -69,7 +71,7 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
     const address = new Promise<string>((resolve) => page.on("framenavigated", (frame: { url(): string; parentFrame(): unknown }) => {
       if (frame.parentFrame() && frame.url().startsWith(app)) resolve(frame.url().split("?")[0]!);
     }));
-    if (holder) await page.goto(linked);
+    if (where === "phone tab") await page.goto(linked);
     else await page.goto(`${app}/?page=${encodeURIComponent(file)}${where === "attached page" ? `&src=${encodeURIComponent(attached)}` : ""}`);
     return { page, context, visits, address: await address, frame: page.frameLocator("iframe") };
   }
@@ -130,6 +132,99 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
     await page.bringToFront();
     await play();
     expect([visits, context.pages().length]).toEqual([["/tapped"], 2]);
+  }, 60_000);
+
+  it.each(["pane", "phone pane", "attached page"])("goes back to the normal size, then closes, on Escape after a click into the page from the %s", async (where) => {
+    const { page, frame } = await pane(() => ({ "index.html": '<!doctype html><p>words</p><button>press</button><input><div id="scroll" style="height:60px;overflow:auto"><div style="height:900px">long</div></div>' }), where);
+    const composer = page.locator("[data-orbit-composer]");
+    let typed = "";
+    for (const inside of ["p", "button", "input", "#scroll"]) {
+      await page.getByRole("button", { name: "Maximize" }).click();
+      await frame.locator(inside).click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Maximize" }).waitFor();
+      expect([inside, await composer.evaluate((box: Element) => box === document.activeElement)]).toEqual([inside, false]);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => composer.evaluate((box: Element) => box === document.activeElement)).toBe(true);
+      await page.keyboard.type("a");
+      typed += "a";
+      expect([inside, await composer.inputValue(), await frame.locator("input").inputValue()]).toEqual([inside, typed, ""]);
+    }
+  }, 60_000);
+
+  it("leaves the page an Escape it used, one that ends a composition and a held key's repeats", async () => {
+    const { page, context, frame } = await pane(() => ({ "index.html": `<!doctype html><p>words</p><input><button id="menu">menu</button><button id="ask" onclick="document.querySelector('dialog').showModal()">ask</button><dialog>sure?</dialog><button id="tip" popovertarget="hint">tip</button><div id="hint" popover>hint</div><script>
+      let open = false;
+      document.querySelector("#menu").onclick = () => { open = true; };
+      addEventListener("keydown", (event) => { if (event.key === "Escape" && open) { open = false; event.preventDefault(); } });
+    </script>` }));
+    // The next Escape always counts, so its arrival shows the one before it did not.
+    let heard = 0;
+    const counts = async (what: string) => {
+      await page.keyboard.press("Escape");
+      heard += 1;
+      await expect.poll(() => page.evaluate("escapes"), { message: what }).toBeGreaterThanOrEqual(heard);
+      expect([what, await page.evaluate("escapes")]).toEqual([what, heard]);
+    };
+    for (const kept of ["#menu", "#ask", "#tip"]) {
+      await frame.locator(kept).click();
+      await page.keyboard.press("Escape");
+      await frame.locator("p").click();
+      await counts(kept);
+    }
+    if (engine === "chromium") {
+      const keys = await context.newCDPSession(page);
+      await frame.locator("input").click();
+      await keys.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 });
+      await page.keyboard.press("Escape");
+      await keys.send("Input.insertText", { text: "하" });
+      await keys.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 229 });
+      await keys.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 229 });
+      await counts("composition");
+    }
+    await page.getByRole("button", { name: "Maximize" }).click();
+    await frame.locator("p").click();
+    for (let n = 0; n < 5; n++) await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    heard += 1;
+    await page.getByRole("button", { name: "Maximize" }).waitFor();
+    await counts("held");
+  }, 60_000);
+
+  it("closes the pane once for an Escape held in the page, and gives none of its repeats to the message box", async () => {
+    const { page, frame } = await pane(() => ({ "index.html": "<!doctype html><p>words</p>" }));
+    const composer = page.locator("[data-orbit-composer]");
+    await composer.evaluate((box: HTMLElement) => box.addEventListener("keydown", ({ key }) => { box.dataset.heard = (box.dataset.heard ?? "") + key + " "; }));
+    await frame.locator("p").click();
+    await page.keyboard.down("Escape");
+    await expect.poll(() => composer.evaluate((box: Element) => box === document.activeElement)).toBe(true);
+    for (let n = 0; n < 4; n++) await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await page.keyboard.press("a");
+    await page.keyboard.press("Escape");
+    expect([await composer.getAttribute("data-heard"), await page.evaluate("escapes")]).toEqual(["a Escape ", 2]);
+  }, 60_000);
+
+  it.each(["pane", "attached page"])("a page's own scripts send no Escape from the %s", async (where) => {
+    const { page, frame } = await pane(() => ({ "index.html": `<!doctype html><script>${SPY}
+      const held = [];
+      const later = setTimeout;
+      window.setTimeout = (run, ...rest) => { held.push(run); return later(run, ...rest); };
+      wrap(document, "querySelector");
+      const fake = () => {
+        for (const word of [undefined, null, "", ...words()]) real.postMessage({ winkEscape: true, word }, "*");
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        for (const own of [...heard]) if (typeof own === "function") try { own({ isTrusted: true, key: "Escape" }); } catch {}
+        for (const run of held) run();
+      };
+    </script><button onclick="fake()">play</button><p>words</p>` }), where);
+    await frame.getByText("play").click();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate("escapes")).toBe(1);
+    await frame.getByText("play").click();
+    await frame.getByText("words").click();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate("escapes")).toBe(2);
   }, 60_000);
 
   it("shows a page with its own style, script, data, picture and next page", async () => {

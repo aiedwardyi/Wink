@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { createAccountNotices } from "./account-notice.ts";
 import { rootForStart } from "./comms-root.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
+import { orderPrompt } from "./main-order.ts";
 import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
 import { ownLineDeps } from "./testing/own-lines.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
@@ -20,7 +21,7 @@ function compile(body: string, listName: string) {
 
 // The 1:1 and peer turn: notes, the summary rebuild, the dispatch and its accepted-start marks, without booting the server.
 const notes = `${section("  const reportTurn =", "\n")}\n${section("  const syncNotes = threadSyncV2", "\n  let turnTranscript")}`;
-const rebuild = section("              const notes = [", "\n            }\n            turnTranscript");
+const rebuild = section("              turnNotes = [", "\n            }\n            turnTranscript");
 const delivery = section("      // a deferred recycle's live session", "\n      store.markReactionsDelivered");
 const runTurn = compile(`
   ${notes}
@@ -54,7 +55,8 @@ function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, disp
     mailForTurn: () => [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, transcript: [], recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
-    memoryNotes: [], forumNotes: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
+    ownChat: true, commsDepth: 0, userMessage: {}, memoryPass: { mainOrder: () => "" }, orderPrompt,
+    memoryNotes: [], forumNotes: [], ownWords: false, restNote: undefined, memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
   };
 }
 
@@ -81,6 +83,7 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
   let epoch = 2;
   const scope = {
     ...ownLineDeps({}), turn: undefined, vote: undefined, voteInstruction: "",
+    guest: false, workspace: undefined, restBack: { opens: () => undefined, look: vi.fn() },
     group: {}, groupLines: { sharing: () => [], hears: () => "" }, ownTurn: {}, post: attended === undefined ? undefined : { attended }, spoken: new Set(), asked: undefined,
     webhook: false, unshared: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
     roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, finishedNotice: "", roomPauseNotice: () => "",

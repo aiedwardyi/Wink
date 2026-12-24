@@ -339,7 +339,7 @@ it.each([
   await render({ ...page, working: [], queued: [bot.id] });
   expect(circles()).toEqual(["live:nova queued"]);
   expect(count()).toBeUndefined();
-  await render({ ...page, needs: new Set([bot.id]), questions: new Map([[bot.id, { id: "q", at: now, card: { title: "Piano or guitar?" } }]]) });
+  await render({ ...page, needs: new Set([bot.id]), questions: [{ id: "q", botId: bot.id, at: now, card: { title: "Piano or guitar?" } }] });
   expect(circles()).toEqual(["live:nova ask"]);
   expect(count()).toBe(needsYou);
   await render({ ...page, working: [], lines: [...page.lines, answer("reply")] });
@@ -439,7 +439,7 @@ it.each([
 });
 
 it("glows on the step that waits for the reader and turns nothing", async () => {
-  await show(steps(3, 1, ["nova"], { working: [], needs: new Set(["nova"]), questions: new Map([["nova", { id: "q", at: now, card: { title: "Piano or guitar?" } }]]) }));
+  await show(steps(3, 1, ["nova"], { working: [], needs: new Set(["nova"]), questions: [{ id: "q", botId: "nova", at: now, card: { title: "Piano or guitar?" } }] }));
   expect(circles()).toEqual(["pile done", "step 2 ask", "step 3 todo"]);
   expect(count()).toBe("Needs you");
   expect(document.querySelector("[data-target=q]")?.className).toContain("needs-you-glow");

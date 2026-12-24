@@ -469,6 +469,26 @@ describe("RoutineManager", () => {
     expect(create(600)).toBe(600);
   });
 
+  it("sets no time limit and does not cut off a routine when no duration is picked", async () => {
+    const h = harness(0);
+    const routine = h.manager.create({
+      name: "Long audit",
+      prompt: "Audit the repo",
+      botId: "bot",
+      schedule: { type: "once", at: 1_000 },
+    });
+    expect(routine.durationMinutes).toBeUndefined();
+    h.setNow(1_000);
+    await h.manager.tick();
+    const base = { eventId: "event", provider: "fake", threadId: "bot-chat", turnId: "first", createdAt: new Date(1_000).toISOString() };
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.started" }, "bot");
+    h.setNow(1_000 + 2 * 60 * 60_000);
+    await h.manager.tick();
+    expect(h.options.interruptTurn).not.toHaveBeenCalled();
+    expect(h.manager.listRuns()[0]?.status).toBe("running");
+    expect(h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: true }, "bot")?.status).toBe("completed");
+  });
+
   it("queues behind a busy bot, then fires in its chat", async () => {
     const h = harness();
     h.setBot("busy");
@@ -533,6 +553,28 @@ describe("RoutineManager", () => {
     await h.manager.tick();
     expect(h.options.interruptTurn).toHaveBeenCalledExactlyOnceWith("bot", "thread-1", "cloud", undefined);
     expect(h.manager.listRuns()[0]?.status).toBe("cancelled");
+  });
+
+  it.each(["busy", "ready"] as const)("keeps a stopped room routine cancelled over a restart with its bot %s", async (state) => {
+    const h = harness();
+    h.setBot(state);
+    const routine = h.manager.create({
+      name: "Team report", prompt: "Check the list", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() },
+    }, {
+      requestId: "request", messageId: "message", botId: "maus-1", threadId: "room",
+      action: "create", fingerprintVersion: 1, fingerprint: "e".repeat(64),
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    h.manager.stopChatRuns("other");
+    expect(h.manager.listRuns()[0]?.status).toBe(state === "busy" ? "queued" : "running");
+    h.manager.stopChatRuns("room");
+    const reloaded = new RoutineManager(h.options);
+    h.setBot("ready");
+    await reloaded.tick();
+    expect(reloaded.listRuns()[0]?.status).toBe("cancelled");
+    expect(h.started).toHaveLength(state === "busy" ? 0 : 1);
   });
 
   it("cancels queued work when a routine is paused", async () => {

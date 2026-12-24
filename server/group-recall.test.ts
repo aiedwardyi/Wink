@@ -115,6 +115,17 @@ describe("group lines in a 1:1 search", () => {
     expect(text).toContain(", Jun: the otter build is red");
   });
 
+  it("finds an answer an older version saved with its private question by the answer alone", async () => {
+    const scout = store.createBot({ name: "Scout" }, { seedMessages: false });
+    const group = store.createGroup("Launch", [rag.id, scout.id]);
+    store.appendMessage(group.threadId, { role: "user", kind: "text", text: "Re: “May I read the ibis salaries?”\nOnly the osprey ones", answersCard: "card" });
+    ownerLine(group.threadId, "Re: “ibis” is my own quote\nthe jay list");
+    const day = new Date().toISOString().slice(0, 10);
+    expect(await search("osprey ones")).toContain(`${groupHead("Launch")}\n- ${day}, Edward: Only the osprey ones`);
+    expect(await search("ibis salaries")).not.toContain("osprey");
+    expect(await search("jay list")).toContain("Re: “ibis” is my own quote");
+  });
+
   it("reads a joined group's local copy, under this PC's own id for the bot", async () => {
     joinRoom("r1", "Nora's room");
     saveMyRoomBot("r1", "tb-rag", rag.id);
@@ -154,6 +165,7 @@ describe("group lines in a 1:1 search", () => {
     expect((await search("launch date")).split("\n").filter((line) => line.startsWith("- ")).map((line) => line.split(": ")[1]))
       .toEqual(["launch date is set", "the date of the launch moved", "launch snacks"]);
     expect(await search("배포 일정")).toContain("Edward: 배포 날짜는 금요일");
+    expect(await search("날짜를")).toContain("Edward: 배포 날짜는 금요일");
     expect(await search("my cat")).toBe(`${HEAD}\nSearched this PC's chats and groups for "my cat": no match.`);
   });
 

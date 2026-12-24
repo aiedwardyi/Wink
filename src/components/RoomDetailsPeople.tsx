@@ -281,10 +281,12 @@ export function useHostPeopleManage(group: Group) {
       ? () => void endCanWork(hostRoomBase(group.hosted!.roomId), personId).catch(() => setProblem("errors.request"))
       : undefined;
 
+  const isShared = (bot: { id: string }) => roomSharedBots(group).includes(bot.id);
+
   // mine: the group's own bots, and one I brought from another of my PCs
   const shareableBot = (bot: { id: string; name: string; owner: string }) =>
     group.hosted && (group.memberIds.includes(bot.id) || roomHostSeats(group)?.includes(bot.owner))
-      ? share.shareSwitch(bot, roomSharedBots(group).includes(bot.id))
+      ? share.shareSwitch(bot, isShared(bot))
       : undefined;
 
   const dialogs = (
@@ -310,6 +312,7 @@ export function useHostPeopleManage(group: Group) {
   return {
     problem,
     codeChanged,
+    isShared,
     shareableBot,
     endWorks,
     letBack,
@@ -357,13 +360,16 @@ export function useJoinedPeopleManage(room: JoinedView) {
       ? () => void endCanWork(joinedRoomBase(room.roomId), personId).catch(() => setProblem("errors.request"))
       : undefined;
 
+  const isShared = (bot: { id: string }) =>
+    Boolean([...(room.state?.bots ?? []), ...(room.state?.teamBots ?? [])].find((each) => each.id === bot.id)?.shared);
+
   // an older host names no workers and can't share a bot; this PC still decides about its own
   const shareableBot = (bot: { id: string; name: string }) => {
     if (room.status !== "joined" || !room.state || (owner && !room.state.workers)) return undefined;
     const hosted = room.state.bots?.find((each) => each.id === bot.id);
     const team = room.state.teamBots?.find((each) => each.id === bot.id);
     return myBots.some((own) => own.id === bot.id) || (owner && (hosted || (team && room.state.hostSeats?.includes(team.owner))))
-      ? share.shareSwitch(bot, Boolean((hosted ?? team)?.shared))
+      ? share.shareSwitch(bot, isShared(bot))
       : undefined;
   };
 
@@ -397,6 +403,7 @@ export function useJoinedPeopleManage(room: JoinedView) {
     owner,
     problem,
     codeChanged,
+    isShared,
     shareableBot,
     endWorks,
     askRemovePerson: owner ? (person: { id: string; name: string }) => setRemoving(person) : undefined,

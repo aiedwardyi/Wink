@@ -90,7 +90,7 @@ function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[
     const path = String(url);
     calls.push(path);
     if (path === "/api/bots?messages=200") return Response.json({ ...snapshot, computerControl: {} });
-    const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?$`));
+    const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?(?:&from=\\w+)?$`));
     if (page) {
       const stop = thread.findIndex((message) => message.id === page[2]);
       const start = Math.max(0, stop - Number(page[1]) * Number(page[3] ?? 1));
@@ -976,7 +976,7 @@ describe("paged transcripts", () => {
       if (path === "/api/bots?messages=200") {
         return Response.json({ bots: [bot(threads["thread-a"]!.slice(-200), true), b], groups: [], computerControl: {} });
       }
-      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)$/);
+      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)(?:&from=\w+)?$/);
       if (page) {
         const all = threads[page[1]!]!;
         const stop = all.findIndex((message) => message.id === page[3]);
@@ -1499,7 +1499,7 @@ describe("paged transcripts", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const path = String(url);
       if (path === "/api/bots?messages=200") return Response.json({ bots: [a, b], groups: [], computerControl: {} });
-      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)$/);
+      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)(?:&from=\w+)?$/);
       if (page) {
         const all = threads[page[1]!]!;
         const stop = all.findIndex((message) => message.id === page[3]);

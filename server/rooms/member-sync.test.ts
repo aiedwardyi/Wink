@@ -246,7 +246,7 @@ it.each([
     profile.bindSyncId(localMap, local.id, synced!.entityId);
     const fixes = createRoomFixes({
       dataDir: DATA_DIR, store: other, localBotId, pane: vi.fn(), git: vi.fn(), gh: vi.fn(),
-      botSend: (...args) => client.postBot(...args),
+      botSend: (roomId, id, text, syncId, unshared, share, asOwner) => client.postBot(roomId, id, text, syncId, unshared, share, asOwner),
     });
     writeRoomEntry(store, { ...group, hosted: { roomId } }, { author: { kind: "host", id: "host", name: hostName() }, text: "Hello" });
     await expect.poll(() => room().entries.at(-1)?.text).toBe("Hello");
@@ -312,7 +312,7 @@ it("sends existing bot sync ids to a connected owner when chat sync turns on", a
     profile.bindSyncId(ctx.localMap, local.id, syncId);
     const fixes = createRoomFixes({
       dataDir: DATA_DIR, store: other, localBotId: ctx.localBotId, pane: vi.fn(), git: vi.fn(), gh: vi.fn(),
-      botSend: (...args) => ctx.client.postBot(...args),
+      botSend: (roomId, id, text, syncId, unshared, share, asOwner) => ctx.client.postBot(roomId, id, text, syncId, unshared, share, asOwner),
     });
 
     await expect.poll(() => ctx.client.room(ctx.roomId)?.state?.botSyncIds).toBeDefined();

@@ -123,7 +123,10 @@
     "scripts/knip-seam-exceptions.mjs"
   ],
   "ignore": [
-    "server/testing/memory-sync-1.0.345.ts"
+    "server/testing/memory-lookup-1.0.351.ts",
+    "server/testing/memory-pass-1.0.351.ts",
+    "server/testing/memory-sync-1.0.345.ts",
+    "server/testing/workspace-1.0.351.ts"
   ],
   "ignoreFiles": [
     "**/*.d.mts"

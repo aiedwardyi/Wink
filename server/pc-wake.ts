@@ -1,3 +1,5 @@
+import os from "node:os";
+
 // Server start counts as the first wake.
 const wakes = [Date.now()];
 const LATE_MS = 60_000;
@@ -33,6 +35,18 @@ export function awakeInterval(from: number, to: number, intervalMs: number): boo
   if (resumedAt !== undefined && resumedAt > from && resumedAt <= to) return false;
   if (to - from <= intervalMs + LATE_MS) return true;
   return lastTick !== undefined && lastTick <= to && to - lastTick <= LATE_MS;
+}
+
+let addresses = "";
+/** This PC's addresses, which change with its Wi-Fi, cable or VPN; an open connection does not survive that. */
+export function networkAddresses(): string {
+  try {
+    addresses = Object.values(os.networkInterfaces()).flat()
+      .flatMap((entry) => (entry && !entry.internal && !entry.address.startsWith("fe80:") ? [entry.address] : [])).sort().join();
+  } catch {
+    // the read can fail while a network changes; the last known addresses stand
+  }
+  return addresses;
 }
 
 export function soonAfterWake(at: number, windowMs: number): boolean {

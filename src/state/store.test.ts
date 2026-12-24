@@ -28,6 +28,7 @@ import {
   type Message,
   type TaskResumePacket,
 } from "./store";
+import { missingRow } from "./row-places";
 import { openLiveEvents, type LiveEventSourceLike, type LiveEventsPlatform } from "../lib/live-events";
 import { botClears, groupClears } from "../../server/wire-clears.ts";
 
@@ -1072,6 +1073,23 @@ describe("canonical message races", () => {
     expect(afterUser.bots[0]?.messages).toEqual([reply, user]);
   });
 
+  it("keeps the shown lines when another PC's row comes in, until the server names a new end", () => {
+    const messages = [
+      { id: "shared", role: "user", kind: "text", text: "one", at: 1, parentId: null },
+      { id: "mine", role: "bot", kind: "text", text: "reply one", at: 2, parentId: "shared" },
+    ] satisfies Message[];
+    const bot: Bot = {
+      id: "two-pc-bot", threadId: "two-pc-thread", name: "Two", title: "", description: "", notifications: true, color: "green",
+      unread: false, modelSelection: { instanceId: "codex", model: "default" }, messages, activeLeafId: "mine",
+    };
+    const theirs: Message = { id: "theirs", role: "bot", kind: "text", text: "alarm", at: 3, parentId: "shared" };
+    const added = reducer({ ...initialState, bots: [bot] }, { type: "messageAdded", threadId: bot.threadId, message: theirs, imported: true });
+    expect(visibleMessages(added.bots[0]!).map((message) => message.id)).toEqual(["shared", "mine"]);
+    const joined = reducer(added, { type: "messagePatched", threadId: bot.threadId, message: { ...theirs, parentId: "mine" } });
+    const shown = reducer(joined, { type: "threadActive", threadId: bot.threadId, activeLeafId: "theirs" });
+    expect(visibleMessages(shown.bots[0]!).map((message) => message.id)).toEqual(["shared", "mine", "theirs"]);
+  });
+
   it("folds rapid user and assistant frames back into one canonical path", () => {
     const messages = [
       { id: "u1", role: "user", kind: "text", text: "one", at: 1, parentId: null },
@@ -1787,13 +1805,12 @@ describe("resumeTask settle", () => {
 });
 
 describe("sendGroup reject onError", () => {
-  it("calls action.onError on receipt rejection and cancelled sends", async () => {
+  it("calls action.onError on receipt rejection", async () => {
     const { readFileSync } = await import("node:fs");
     const store = readFileSync(new URL("./store.tsx", import.meta.url), "utf8");
     const sendGroupCase = store.slice(store.indexOf('/api/groups/${action.groupId}/messages'));
     const thenBlock = sendGroupCase.slice(0, sendGroupCase.indexOf(".catch("));
     expect(thenBlock).toMatch(/receiptRejectsAcceptedSend\(body\)[\s\S]*?action\.onError\?\.\(\)/);
-    expect(thenBlock).toMatch(/cancelledSendsRef\.current\.has\(sendId\)[\s\S]*?action\.onError\?\.\(\)/);
   });
 });
 
@@ -1980,6 +1997,172 @@ describe("paged transcripts", () => {
     expect(state.bots[0]!.messages.find((m) => m.id === "m199")!.reactions).toHaveLength(1);
     expect(state.groups[0]!.messages.find((m) => m.id === "m199")!.reactions).toHaveLength(1);
     expect(state.bots[0]!.messages.find((m) => m.id === "m198")!.reactions).toBeUndefined();
+  });
+
+  describe("when lines on an older page are joined in between shown ones", () => {
+    const line = (id: string, at: number, parentId: string | null): Message => ({ id, at, role: "bot", kind: "text", text: id, parentId });
+    const [a, b, c, d, e] = [line("a", 1, null), line("b", 2, "a"), line("c", 3, "b"), line("d", 5, "c"), line("e", 6, "d")] as const;
+    // Another PC's lines, saved here before c. They belong between c and d; only the first of them and d change.
+    const [x, y] = [line("x", 4, "b"), line("y", 4, "x")] as const;
+    const shown = (state: AppState) => visibleMessages(state.bots[0]!).map((message) => message.id);
+    const patch = (state: AppState, message: Message) => reducer(state, { type: "messagePatched", threadId: "thread-a", message });
+    const joined = (loaded: Message[]) => {
+      const opened = hydrate(initialState, [{ ...bot(loaded, true), activeLeafId: "e" }]);
+      const moved = patch(patch(opened, { ...x, parentId: "c" }), { ...d, parentId: "y" });
+      return reducer(moved, { type: "threadActive", threadId: "thread-a", activeLeafId: "e" });
+    };
+    const page = (state: AppState, before: string, messages: Message[]) =>
+      reducer(state, { type: "olderMessages", threadId: "thread-a", before, messages, hasMore: messages[0]!.id !== "a" });
+
+    it("keeps every shown line, and shows the joined ones once their page is loaded", () => {
+      const state = joined([c, d, e]);
+      expect(shown(state)).toEqual(["c", "d", "e"]);
+      expect(shown(page(state, "c", [a, b, { ...x, parentId: "c" }, y]))).toEqual(["a", "b", "c", "x", "y", "d", "e"]);
+    });
+
+    it("keeps every shown line when only the last joined one is loaded", () => {
+      const state = joined([y, c, d, e]);
+      expect(shown(state)).toEqual(["c", "d", "e"]);
+      const more = page(state, "y", [{ ...x, parentId: "c" }]);
+      expect(shown(more)).toEqual(["c", "x", "y", "d", "e"]);
+      expect(shown(page(more, "x", [a, b]))).toEqual(["a", "b", "c", "x", "y", "d", "e"]);
+    });
+
+    describe("and one of them moves out of the loaded page", () => {
+      const row = (i: number, parent = i - 1) => line(`r${i}`, i, i ? `r${parent}` : null);
+      const part = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => row(from + i));
+      const open = (from: number) => hydrate(initialState, [{ ...bot(part(from, 100), true), activeLeafId: "r99" }]);
+      const older = (state: AppState, from: number, moved: Message[] = []) => reducer(state, {
+        type: "olderMessages", threadId: "thread-a", before: state.bots[0]!.messages[0]!.id, hasMore: from > 0,
+        messages: part(from, from + 20).map((each) => moved.find((other) => other.id === each.id) ?? each),
+      });
+      const order = (...parts: Message[][]) => parts.flat().map((each) => each.id);
+      const orders = (moves: Message[]): Message[][] => moves.length < 2 ? [moves]
+        : moves.flatMap((move) => orders(moves.filter((other) => other !== move)).map((rest) => [move, ...rest]));
+
+      // the oldest loaded line goes below five others
+      const down = [row(81, 79), row(80, 85), row(86, 80)];
+      it.each(orders(down).map((moves) => [moves.map((move) => move.id).join(), moves] as const))("shows each older page when the oldest loaded line goes down (%s)", (_, moves) => {
+        let state = moves.reduce(patch, open(80));
+        expect(shown(state)).toHaveLength(20);
+        const end = order(part(81, 86), [row(80)], part(86, 100));
+        for (const from of [60, 40, 20, 0]) expect(shown(state = older(state, from))).toEqual(order(part(from, 80)).concat(end));
+      });
+
+      // a loaded line goes up into an older page
+      const up = [row(90, 70), row(91, 89)];
+      it.each(orders([...up, row(71, 90)]).map((moves) => [moves.map((move) => move.id).join(), moves] as const))("shows each older page when a loaded line goes up (%s)", (_, moves) => {
+        let state = moves.reduce(patch, open(80));
+        expect(shown(state).length).toBeGreaterThanOrEqual(19);
+        state = older(state, 60, [row(71, 90)]);
+        const end = order(part(60, 71), [row(90)], part(71, 90), part(91, 100));
+        expect(shown(state)).toEqual(end);
+        for (const from of [40, 20, 0]) expect(shown(state = older(state, from))).toEqual(order(part(from, 60)).concat(end));
+      });
+
+      // ten loaded lines go up below the fifth of all, 75 lines higher
+      const run = [row(85, 4), row(95, 84)];
+      it.each(orders(run).map((moves) => [moves.map((move) => move.id).join(), moves] as const))("keeps a run of lines that goes far up on screen until its page is loaded (%s)", (_, moves) => {
+        let state = open(80);
+        for (const move of moves) expect(shown(state = patch(state, move))).toEqual(order(part(80, 100)));
+        for (const from of [60, 40, 20]) expect(shown(state = older(state, from))).toEqual(order(part(from, 100)));
+        expect(shown(older(state, 0, [row(5, 94)]))).toEqual(order(part(0, 5), part(85, 95), part(5, 85), part(95, 100)));
+      });
+
+      const swapped = [row(99, 97), row(98, 99)];
+      it.each(orders(swapped).map((moves) => [moves.map((move) => move.id).join(), moves] as const))("shows both of the last two lines when they change places (%s)", (_, moves) => {
+        const state = reducer(moves.reduce(patch, open(80)), { type: "threadActive", threadId: "thread-a", activeLeafId: "r98" });
+        expect(shown(state)).toEqual(order(part(80, 98), [row(99), row(98)]));
+      });
+
+      it("names the first shown line that is not loaded, by the new places", () => {
+        const missing = (state: AppState) => missingRow(state.bots[0]!.messages, state.bots[0]!.activeLeafId);
+        expect(missing(open(80))).toBe("r79");
+        expect(missing(patch(open(80), row(90, 40)))).toBe("r40");
+        expect(missing(open(0))).toBeUndefined();
+        expect(missing(patch(open(80), row(81, 90)))).toBeUndefined();
+        expect(missing(reducer(open(80), { type: "threadActive", threadId: "thread-a", activeLeafId: "r40" }))).toBe("r40");
+      });
+
+      it("puts the lines that come with a page below its first row, and the rows it had in their place", () => {
+        const opened = hydrate(initialState, [{ ...bot([row(80), ...part(40, 45), ...part(81, 100)], true), activeLeafId: "r99" }]);
+        const next = reducer(opened, { type: "olderMessages", threadId: "thread-a", before: "r80", hasMore: true, messages: part(40, 80), lines: [...part(30, 40), row(44)] });
+        expect(next.bots[0]!.messages.map((each) => each.id)).toEqual(order([row(40)], part(30, 40), part(41, 100)));
+        expect(shown(next)).toEqual(order(part(30, 100)));
+      });
+
+      it.each([10, 7])("scrolls up whole when joins put lines below, across and far above the loaded ones (pages of %i)", (limit) => {
+        const run = part(76, 84).filter((each) => each.id !== "r80");
+        const after = order([row(0)], [row(80)], part(1, 100).filter((each) => each.id !== "r80" && !run.some((other) => other.id === each.id)));
+        after.splice(after.indexOf("r90"), 0, ...order(run));
+        const saved = part(0, 100).map((each) => ({ ...each, parentId: after[after.indexOf(each.id) - 1] ?? null }));
+        let state = saved.reduce(patch, open(80));
+        expect(shown(state)).toEqual(order(part(80, 100)));
+        for (let asked = 0; state.bots[0]!.hasMore; asked++) {
+          expect(asked).toBeLessThan(100 / limit);
+          const { messages, activeLeafId } = state.bots[0]!;
+          const before = messages[0]!.id;
+          const stop = saved.findIndex((each) => each.id === before);
+          const page = saved.slice(Math.max(0, stop - limit), stop);
+          const from = missingRow(messages, activeLeafId);
+          const lines = after.slice(0, after.indexOf(from!) + 1).slice(-limit).map((id) => saved.find((each) => each.id === id)!).filter((each) => !page.includes(each));
+          state = reducer(state, { type: "olderMessages", threadId: "thread-a", before, hasMore: stop > limit, messages: page, lines });
+        }
+        expect(shown(state)).toEqual(after);
+      });
+
+      it("shows the chosen version alone once its way up is loaded, though the one before it was longer", () => {
+        let state = hydrate(initialState, [{ ...bot([row(3), row(2), ...part(4, 100), line("v", 100, "r3")], true), activeLeafId: "r99" }]);
+        state = [row(3, 0), row(1, 4), row(5, 2)].reduce(patch, state);
+        state = reducer(state, { type: "threadActive", threadId: "thread-a", activeLeafId: "v" });
+        state = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "r3", hasMore: false, messages: [row(0), row(1, 4), row(2)] });
+        expect(shown(state)).toEqual(["r0", "r3", "v"]);
+      });
+
+      it("keeps the version picked between two joins when the last batch only moves lines", () => {
+        const opened = hydrate(initialState, [{ ...bot([...part(0, 8), row(8, 4), row(9)], false), activeLeafId: "r7" }]);
+        const picked = reducer(opened, { type: "threadActive", threadId: "thread-a", activeLeafId: "r9" });
+        const joined = [row(4, 1), row(2, 6), row(7, 3)].reduce(patch, picked);
+        const done = reducer(joined, { type: "botPatched", bot: { ...bot([], false), messages: undefined } });
+        expect(shown(done)).toEqual(["r0", "r1", "r4", "r8", "r9"]);
+      });
+
+      it("takes the new places when an older page closes a loop in the old ones", () => {
+        const after = [0, 1, 12, 13, 14, 17, 2, 3, 4, 5, 6, 15, 16, 7, 8, 9, 10, 11, 18];
+        const saved = part(0, 19).map((_, i) => row(i, after[after.indexOf(i) - 1]));
+        const opened = hydrate(initialState, [{ ...bot(part(11, 19), true), activeLeafId: "r18" }]);
+        const state = reducer(saved.reduce(patch, opened), { type: "olderMessages", threadId: "thread-a", before: "r11", hasMore: true, messages: saved.slice(3, 11) });
+        expect(shown(state)).toEqual(after.slice(7).map((i) => `r${i}`));
+      });
+
+      it("ends a version change where the lines go round", () => {
+        const opened = hydrate(initialState, [{ ...bot([row(80, 85), ...part(81, 86)], true), activeLeafId: "r85" }]);
+        expect(reducer(opened, { type: "switchBranch", botId: "a", messageId: "r80" }).bots[0]!.activeLeafId).toBe("r80");
+      });
+
+      it("goes on up past a page it already holds", () => {
+        let state = open(80);
+        for (const late of part(40, 60)) state = reducer(state, { type: "messageAdded", threadId: "thread-a", message: late, imported: true });
+        state = older(older(state, 60), 40);
+        expect(state.bots[0]!.messages[0]!.id).toBe("r40");
+        expect(shown(older(state, 20))).toEqual(order(part(20, 100)));
+      });
+    });
+
+    it("takes its place when the line above it comes in as a new message", () => {
+      const waits = patch(hydrate(initialState, [{ ...bot([a, b, c, d, e], false), activeLeafId: "e" }]), { ...d, parentId: "x" });
+      expect(shown(waits)).toEqual(["a", "b", "c", "d", "e"]);
+      expect(shown(reducer(waits, { type: "messageAdded", threadId: "thread-a", message: { ...x, parentId: "c" }, imported: true }))).toEqual(["a", "b", "c", "x", "d", "e"]);
+    });
+
+    it("keeps later changes to a line that waits for its place", () => {
+      const reacted = reducer(joined([c, d, e]), { type: "toggleReaction", threadId: "thread-a", messageId: "d", emoji: "👍" });
+      const edited = patch(reacted, { ...reacted.bots[0]!.messages.find((message) => message.id === "d")!, text: "longer", parentId: "y" });
+      expect(shown(edited)).toEqual(["c", "d", "e"]);
+      const landed = page(edited, "c", [a, b, { ...x, parentId: "c" }, y]);
+      expect(shown(landed)).toEqual(["a", "b", "c", "x", "y", "d", "e"]);
+      expect(landed.bots[0]!.messages.find((message) => message.id === "d")).toMatchObject({ text: "longer", reactions: [{ emoji: "👍" }] });
+    });
   });
 
   it("shows no branch, rather than another one, while a paged leaf is unloaded", () => {

@@ -13,6 +13,8 @@ export interface OwedEcho {
   thread: string;
   since?: string;
   ask?: string;
+  /** its last row, for one saved answer; a turn's note takes all its bot says until it is over */
+  until?: string;
 }
 
 export function createOwedEchoes(deps: { store: Pick<Store, "bot" | "group" | "messagesFor" | "appendTogether" | "onChange" | "botsFile" | "groupsFile">; sideThreads: () => ReadonlySet<string>; owner: () => string }) {
@@ -30,7 +32,7 @@ export function createOwedEchoes(deps: { store: Pick<Store, "bot" | "group" | "m
       const database = makeTable(messageDatabase(), "owed_echoes", "id INTEGER PRIMARY KEY, bot TEXT NOT NULL, room TEXT NOT NULL, thread TEXT NOT NULL, since TEXT, ask TEXT, until TEXT");
       // one still owed from an earlier turn ends where this turn begins
       database.prepare("UPDATE owed_echoes SET until = ? WHERE bot = ? AND thread = ? AND until IS NULL AND id NOT IN (SELECT value FROM json_each(?))").run(turn.since ?? null, turn.bot, turn.thread, JSON.stringify([...running]));
-      turn.id = Number(database.prepare("INSERT INTO owed_echoes (bot, room, thread, since, ask) VALUES (?, ?, ?, ?, ?)").run(turn.bot, turn.room, turn.thread, turn.since ?? null, turn.ask ?? null).lastInsertRowid);
+      turn.id = Number(database.prepare("INSERT INTO owed_echoes (bot, room, thread, since, ask, until) VALUES (?, ?, ?, ?, ?, ?)").run(turn.bot, turn.room, turn.thread, turn.since ?? null, turn.ask ?? null, turn.until ?? null).lastInsertRowid);
     } catch (error) {
       console.warn("[rooms] a turn's note could not be kept", error);
     }

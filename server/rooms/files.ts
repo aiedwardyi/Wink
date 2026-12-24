@@ -23,8 +23,7 @@ import { holdRoomFiles, roomFilesBusy, roomFilesFolder, roomFilesRoot } from "./
 export const IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const DOCUMENT_MAX_BYTES = 1024 ** 3;
 export const ROOM_DISK_BYTES = 100 * 1024 ** 3;
-export const MAX_MESSAGE_FILES = 50;
-const UPLOADS = MAX_MESSAGE_FILES * 4;
+const UPLOADS = 200;
 const UPLOAD_WINDOW_MS = 10 * 60_000;
 const UNSENT_MS = 24 * 60 * 60_000;
 const HEAD_BYTES = 16;
@@ -104,9 +103,8 @@ export function keepLinkedRoomFiles(roomId: string, ids: readonly string[]): voi
   });
 }
 
-/** The files a sender attaches: theirs, in this room, at most MAX_MESSAGE_FILES. */
+/** The files a sender attaches: theirs, in this room. */
 export function ownRoomFiles(roomId: string, owner: string, ids: readonly string[]): RoomFile[] {
-  if (ids.length > MAX_MESSAGE_FILES) throw new RoomError(400, `at most ${MAX_MESSAGE_FILES} files per message`);
   return ids.map((id) => {
     const row = FILE_ID.test(id)
       ? withDb((db) => db.prepare(`SELECT ${FILE_COLUMNS} FROM room_files WHERE room_id = ? AND id = ? AND owner = ?`).get(roomId, id, owner)) as FileRow | undefined

@@ -35,7 +35,7 @@ describe("startup timing", () => {
     const version = vi.spyOn(procs, "cliVersion").mockImplementation((_cli, _options, callback) => callback("1.0.0"));
     const serving = vi.fn();
     const loaded = (runInNewContext(`(async () => { ${load} })()`, {
-      startupTiming: createStartupTiming({ write: () => {} }), registry, instanceConfigs: () => configs, cfg: {}, accounts: { snapshot: [] },
+      startupTiming: createStartupTiming({ write: () => {} }), registry, instanceConfigs: () => configs, cfg: {}, accounts: { snapshot: [] }, osMachineId: Promise.resolve("fixture"),
     }) as Promise<void>).then(serving);
     try {
       await new Promise(setImmediate);
@@ -416,6 +416,7 @@ describe("startup timing", () => {
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
       async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
       startupTiming, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      notesOff: new Set(),
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},

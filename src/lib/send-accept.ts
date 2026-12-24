@@ -70,10 +70,15 @@ export function withAcceptedMessages(
 // A typing reply has a turn id but no saved row id yet. Keep the saved tail too, in case it stops.
 export function sendAnchor(messages: Message[], stream: TurnStreamState, threadId: string, after?: boolean) {
   const tail = messages.at(-1)?.id;
-  // another PC's answer held on screen by a turn here is not what this line follows
+  if (after) return tail ?? null;
+  const turns = (stream.beside?.[threadId] ?? [])
+    .filter((line) => !line.row || !messages.some((row) => row.id === line.row))
+    .sort((a, b) => a.at - b.at)
+    .map((line) => line.turnId);
   const held = stream.reveal?.[threadId]?.peerAt !== undefined && stream.signal[threadId] !== undefined;
-  const turn = held ? undefined : stream.replyTurnId?.[threadId];
-  return !after && turn && buffersForTurn(stream, threadId, tail).streaming ? `stream:${turn}:${tail ?? ""}` : tail ?? null;
+  const turn = stream.replyTurnId?.[threadId];
+  if (!held && turn && buffersForTurn(stream, threadId, tail).streaming) turns.push(turn);
+  return turns.length ? `stream:${turns.join(",")}:${tail ?? ""}` : tail ?? null;
 }
 
 export function streamAnchor(id: Message["sentAfterId"]) {
@@ -88,27 +93,35 @@ export function carriesReply(message: Message) {
 
 export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liveTurn?: string) {
   const messages = inSendOrder(rows, queued);
-  const pending = new Map<string, Message>();
-  const before = new Map<Message, Message>();
+  const pending = new Map<string, { send: Message; index: number }[]>();
+  const before = new Map<Message, Message[]>();
   const moved = new Set<Message>();
   for (const row of messages) {
     const anchor = streamAnchor(row.sentAfterId);
     if (anchor && isOrderedSend(row) && !queued?.has(row.id)) {
-      if (!pending.has(anchor.turn)) pending.set(anchor.turn, row);
+      // Several sends can see the same unfinished lines. Each line belongs above the first send that saw it.
+      const seen = new Map<string, number>();
+      anchor.turn.split(",").forEach((turn, index) => {
+        const count = (seen.get(turn) ?? 0) + 1;
+        seen.set(turn, count);
+        const waiting = pending.get(turn) ?? [];
+        if (waiting.length < count) waiting.push({ send: row, index });
+        pending.set(turn, waiting);
+      });
     } else if (row.replyTurnId) {
-      const send = pending.get(row.replyTurnId);
-      if (!send) continue;
-      pending.delete(row.replyTurnId);
-      before.set(send, row);
+      const place = pending.get(row.replyTurnId)?.shift();
+      if (!place) continue;
+      const replies = before.get(place.send) ?? [];
+      replies[place.index] = row;
+      before.set(place.send, replies);
       moved.add(row);
     }
   }
-  const streamBefore = liveTurn ? pending.get(liveTurn) : undefined;
+  const streamBefore = liveTurn ? pending.get(liveTurn)?.[0]?.send : undefined;
   if (!moved.size) return { messages, streamBefore };
   const ordered: Message[] = [];
   for (const row of messages) {
-    const reply = before.get(row);
-    if (reply) ordered.push(reply);
+    before.get(row)?.forEach((reply) => ordered.push(reply));
     if (!moved.has(row)) ordered.push(row);
   }
   return { messages: ordered, streamBefore };

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createBotRoutes } from "./bot-routes.ts";
 import { CommsCallers } from "./comms-caller.ts";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
@@ -228,15 +229,34 @@ function response() {
   return { res, body: () => JSON.parse(body) };
 }
 
-function routes(askBotAndWait = vi.fn(), resolveCommsCaller?: Parameters<typeof createInternalRoutes>[0]["resolveCommsCaller"]) {
-  return createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: 1,
-    MAX_WORKSPACE_BOTS: 100, checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
+function routes(askBotAndWait = vi.fn(), resolveCommsCaller?: Parameters<typeof createInternalRoutes>[0]["resolveCommsCaller"], maxDepth = 1) {
+  return createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: maxDepth, MAX_WORKSPACE_BOTS: 100,
+    checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
     checkedGroupResponder: () => ({ kind: "everyone" }),
     createdBotSelection: (chief: BotRecord["modelSelection"]) => ({ ok: true, selection: { ...chief } }),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
     delegationWatch: new Map(), askBotAndWait, resolveCommsCaller,
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
 }
+
+it.each(["askBot", "delegateBot", "createBot", "createChannel"] as const)("allows a second hop through %s under the multi-hop cap, stops at depth 4, and blocks limited peer turns", async (method) => {
+  from = store.patchBot(from.id, { chiefOfStaff: true })!;
+  const askBotAndWait = vi.fn().mockResolvedValue({ replied: true, text: "done" });
+  const run = async (depth: number, limited = false) => {
+    turnRegistry.start(`peer-${depth}-${limited}`, { botId: from.id, threadId: from.threadId, owner: "peer", depth, limited, rootId: rootForStart(from.threadId, { kind: "human", messageKey: `k-${depth}` }) });
+    const req = new EventEmitter() as IncomingMessage;
+    const output = response();
+    const pending = routes(askBotAndWait, undefined, 4)[method](req, output.res);
+    req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, toBotId: target.id, message: "work", depth, name: `Peer ${depth}`, role: "Reviewer", instructions: "Review work", memberIds: [target.id] }));
+    req.emit("end");
+    await pending;
+    turnRegistry.settle(`peer-${depth}-${limited}`);
+    return output.body();
+  };
+  expect((await run(1)).error).toBeUndefined();
+  expect((await run(4)).error).toBe("message chains are limited to 4 hops");
+  expect((await run(1, true)).error).toContain("unavailable in peer turns");
+});
 
 it.each(["askBot", "delegateBot", "createBot", "createChannel"] as const)("refuses a second hop through %s", async (method) => {
   from = store.patchBot(from.id, { chiefOfStaff: true })!;
@@ -269,6 +289,79 @@ it.each(["createBot", "createChannel"] as const)("keeps %s available at depth 0"
   await pending;
   expect(output.body().id).toBeTruthy();
   expect(output.body().error).toBeUndefined();
+});
+
+it("lets a non-Chief bot create a specialist bot in its section", async () => {
+  from = store.patchBot(from.id, { chiefOfStaff: false, section: "Ops" })!;
+  start("user-turn");
+  const callers = new CommsCallers();
+  const req = new EventEmitter() as IncomingMessage;
+  req.headers = { authorization: `Bearer ${callers.token(from.id, from.threadId)}` };
+  const output = response();
+  const pending = routes(vi.fn(), (header) => callers.resolve(header)).createBot(req, output.res);
+  req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, name: "Ops Helper", role: "Helper", instructions: "Help with ops." }));
+  req.emit("end");
+  await pending;
+  expect(output.body()).toMatchObject({ name: "Ops Helper", section: "Ops" });
+  expect(output.body().error).toBeUndefined();
+});
+
+it("lets a bot create another bot with user-length name, role, and instructions", async () => {
+  from = store.patchBot(from.id, { chiefOfStaff: true })!;
+  start("user-turn");
+  const callers = new CommsCallers();
+  const call = async (fields: Record<string, string>) => {
+    const req = new EventEmitter() as IncomingMessage;
+    req.headers = { authorization: `Bearer ${callers.token(from.id, from.threadId)}` };
+    const output = response();
+    const pending = routes(vi.fn(), (header) => callers.resolve(header)).createBot(req, output.res);
+    req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, ...fields }));
+    req.emit("end");
+    await pending;
+    return output.body();
+  };
+  const name = "N".repeat(100);
+  const role = "R".repeat(200);
+  const instructions = "I".repeat(4_000);
+  const created = await call({ name, role, instructions });
+  expect(created.error).toBeUndefined();
+  expect(store.bot(created.id)).toMatchObject({ name, title: role, description: instructions });
+  const tooLong = await call({ name: "Too Long", role: "Helper", instructions: "I".repeat(4_001) });
+  expect(tooLong.error).toContain("4000");
+});
+
+it("creates bots past 100 through both the user route and the internal bot route", async () => {
+  from = store.patchBot(from.id, { chiefOfStaff: true })!;
+  while (store.bots.length < 100) store.createBot({ name: `Seed ${store.bots.length}` }, { seedMessages: false });
+  const botRoutes = createBotRoutes({
+    store,
+    MAX_WORKSPACE_BOTS: 100,
+    defaultSelection: async () => ({ instanceId: "claude", model: "claude-sonnet-5", mode: "automatic" }),
+    wireBot: (bot: BotRecord) => ({ id: bot.id, name: bot.name }),
+    clientMessage: (message: Message) => message,
+    broadcast: () => {},
+  } as unknown as Parameters<typeof createBotRoutes>[0]);
+  const userReq = new EventEmitter() as IncomingMessage;
+  const userOut = response();
+  const userPending = botRoutes.create(userReq, userOut.res);
+  userReq.emit("data", JSON.stringify({ name: "Bot 101" }));
+  userReq.emit("end");
+  await userPending;
+  expect(userOut.body().error).toBeUndefined();
+  expect(userOut.body().bot?.name).toBe("Bot 101");
+
+  start("user-turn");
+  const callers = new CommsCallers();
+  const botReq = new EventEmitter() as IncomingMessage;
+  botReq.headers = { authorization: `Bearer ${callers.token(from.id, from.threadId)}` };
+  const botOut = response();
+  const botPending = routes(vi.fn(), (header) => callers.resolve(header)).createBot(botReq, botOut.res);
+  botReq.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId: from.threadId, name: "Bot 102", role: "Helper", instructions: "Help." }));
+  botReq.emit("end");
+  await botPending;
+  expect(botOut.body().error).toBeUndefined();
+  expect(botOut.body().name).toBe("Bot 102");
+  expect(store.bots).toHaveLength(102);
 });
 
 it.each(["createBot", "createChannel"] as const)("refuses %s with an unknown caller token", async (method) => {

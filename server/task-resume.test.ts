@@ -92,15 +92,17 @@ function botChatRoute(name: string, deps: Record<string, unknown>) {
 function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
+  const settledTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
   const deps = { roomReplies: new Map(), roomTurnLines: new Map(), store: { groupByThread: () => undefined }, myRoomBotTurns: { interrupted() {} }, roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} }, voiceRequests: new VoiceRequests(() => {}) };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
+    settledTurnIdByThread,
     started: (threadId: string, botId: string, epoch: number) => pendingInterruptThreads.started?.(threadId, botId, epoch),
     mark: load("markThreadInterrupted", deps),
     bind: load("bindInterruptedTurn", deps),
-    stale: load("staleTurnEvent", { interruptedTurnIds, liveTurnIdByThread, settledTurnIdByThread: new Map(), disownedTurnIds: new Set() }),
+    stale: load("staleTurnEvent", { interruptedTurnIds, liveTurnIdByThread, settledTurnIdByThread, disownedTurnIds: new Set() }),
   };
 }
 
@@ -136,6 +138,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     groups: [],
     patchBot: (_id: string, patch: Partial<BotRecord>) => Object.assign(bot, patch),
     messagesFor: () => messages,
+    findLast: (_threadId: string, matches: (message: Message) => boolean) => messages.findLast(matches),
     activePath: () => messages,
     appendMessage: (_threadId: string, message: Omit<Message, "id" | "at">) => {
       const appended = { ...message, id: `m${messages.length}`, at: 0 };
@@ -183,7 +186,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     takeStartingHold: () => () => {},
     queueMicrotask,
     continueQueuedDrainIfIdle,
-    summaryBuild: { onSettled: vi.fn() },
+    summaryBuild: { onSettled: vi.fn() }, restBack: { onSettled: vi.fn() },
     drainQueuedSends: () => drainQueuedSends(),
     paneWake,
     botHasActiveTurn,
@@ -253,12 +256,14 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     return routineRun;
   };
   const latestStop = new WeakMap();
+  let stopBody = {};
   const stopDeps = {
+    dispatchKey: () => "current",
     store, taskResumes, botHasActiveTurn, cancelPeerUserReplies, cancelQueuedSends, cancelQuickAsks,
     latestStop, beginStop: load("beginStop", { latestStop }, botChatParsed), dispatchedAt: () => undefined,
     turnStartClaims: claims,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
-    readBody: async () => ({}),
+    readBody: async () => stopBody,
     routines: {
       activeRunForBot: () => options.routine && routineRun.status === "running" ? routineRun : null,
       cancelRun: cancelRoutine,
@@ -303,7 +308,8 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   const original = options.preparing ? startTurn(bot.id, "original") : Promise.resolve();
   const groupStopDeps = {
     store, taskResumes,
-    readBody: async () => ({}),
+    readBody: async () => stopBody,
+    groupDispatchKey: () => "current",
     roomStops: new Map(),
     cancelGroupTurnOperations: () => operations.forEach((operation) => { operation.cancelled = true; }),
     cancelQueuedRoomParticipations: noop,
@@ -311,16 +317,17 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     closeOpenApprovals: noop,
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   };
+  const routes = { stopGroup: groupRoute("stopGroup", groupStopDeps) };
   const stopGroup = route('/^\\/api\\/groups\\/([\\w-]+)\\/interrupt$/', {
     ...groupStopDeps,
-    groupRoutes: { interrupt: groupRoute("interrupt", groupStopDeps) },
+    groupRoutes: { interrupt: groupRoute("interrupt", { ...groupStopDeps, routes }) },
   });
   return {
     bot, starts, frames, messages, interrupts, routineRun,
     resume: () => invoke("/api/bots/bot-1/tasks/thread-1/resume"),
-    stop: () => stop("/api/bots/bot-1/interrupt"),
+    stop: (body = {}) => { stopBody = body; return stop("/api/bots/bot-1/interrupt"); },
     cancelRun: () => cancelRun("/api/routine-runs/run-1/cancel"),
-    stopGroup: () => stopGroup("/api/groups/group-1/interrupt"),
+    stopGroup: (body = {}) => { stopBody = body; return stopGroup("/api/groups/group-1/interrupt"); },
     deleteBot: () => deleteBotFully(bot),
     finishPriorRoom: async () => { finishPriorRoom(); await flush(); },
     sendToRoom: (text: string) => {
@@ -465,7 +472,7 @@ describe("task resume during cancelled preparation", () => {
     const queued = queueSteeredMessage(f.bot.id, f.bot.threadId, "from phone", { sendId: "send_1234567890123456" });
     const frames: unknown[] = [];
     const cancel = botChatRoute("deleteQueued", {
-      store: { bot: () => f.bot }, cancelSteeredMessage, broadcast: (frame: unknown) => frames.push(frame),
+      store: { bot: () => f.bot, messagesFor: () => f.messages }, cancelSteeredMessage, broadcast: (frame: unknown) => frames.push(frame),
       json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     });
     const send = { threadId: f.bot.threadId, queueId: queued.id, sendId: "send_1234567890123456", text: "from phone" };
@@ -497,6 +504,21 @@ describe("task resume during cancelled preparation", () => {
     expect(f.starts).toEqual(["resume"]);
     await f.settle();
     expect(f.starts).toEqual(["resume", "later send"]);
+  });
+
+  it("stops preparation before the window knows the turn key", async () => {
+    const f = rig({ preparing: true });
+    await f.stop({ threadId: f.bot.threadId, dispatchKey: null });
+    await f.finishPreparation();
+    expect(f.starts).toEqual([]);
+  });
+
+  it("ignores a Stop for an earlier turn in the same chat", async () => {
+    const f = rig({ preparing: true });
+    const result = await f.stop({ threadId: f.bot.threadId, dispatchKey: "previous" });
+    expect(result.body).toMatchObject({ stopped: false, returned: [] });
+    await f.finishPreparation();
+    expect(f.starts).toContain("original");
   });
 
   it("keeps the held resume's reply and completion after preparation bails", async () => {
@@ -537,6 +559,32 @@ describe("held room task resume", () => {
     expect(f.starts).toEqual(["earlier room send", "resume"]);
   });
 
+  it("stops a room before the window knows the turn key", async () => {
+    const f = rig({ room: true, live: true });
+    expect((await f.resume()).body.pending).toBe(true);
+    await f.stopGroup({ threadId: f.bot.threadId, dispatchKey: null });
+    await f.settle();
+    expect(f.starts).toEqual([]);
+  });
+
+  it.each(["current", "earlier"])("uses the send before the window knows its room key (%s)", async id => {
+    const f = rig({ room: true, live: true });
+    expect((await f.resume()).body.pending).toBe(true);
+    const sendId = "group-send-0000001";
+    f.messages.push({ id, role: "user", kind: "text", text: "next", at: 1, sendId });
+    await f.stopGroup({ threadId: f.bot.threadId, dispatchKey: "previous", sendId });
+    await f.settle();
+    expect(f.starts).toEqual(id === "current" ? [] : ["resume"]);
+  });
+
+  it("leaves a later room operation alone on a delayed Stop", async () => {
+    const f = rig({ room: true, live: true });
+    expect((await f.resume()).body.pending).toBe(true);
+    expect((await f.stopGroup({ threadId: f.bot.threadId, dispatchKey: "previous" })).body.stopped).toBe(false);
+    await f.settle();
+    expect(f.starts).toEqual(["resume"]);
+  });
+
   it("room Stop clears a held resume and releases its queue reservation", async () => {
     const f = rig({ room: true, live: true });
     expect((await f.resume()).body.pending).toBe(true);
@@ -558,12 +606,7 @@ describe("held room task resume", () => {
 });
 
 describe("interrupt ownership", () => {
-  it("keeps a newer room turn live when the stopped dispatch returns its id late", () => {
-    const threadId = "room-1";
-    const f = interruptRig();
-    f.started(threadId, "bot-1", 0);
-    f.mark(threadId, "bot-1", 0);
-    f.liveTurnIdByThread.set(threadId, "new-turn");
+  function roomTurnStarted(f: ReturnType<typeof interruptRig>, threadId: string, turnId: string, replaced = false) {
     const room = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
     let binding!: ts.ArrowFunction;
     function visit(node: ts.Node) {
@@ -571,10 +614,28 @@ describe("interrupt ownership", () => {
       node.forEachChild(visit);
     }
     visit(room);
-    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, workers = { delivered: () => false }, deliverWake = undefined; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "roomContext", `${javascript}\nreturn bind;`)(
-      f.bind, threadId, { id: "bot-1" }, 0, () => 1, () => true, f.liveTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
-    )({ turnId: "stopped-turn" });
+    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, workers = { delivered: () => false }, deliverWake = undefined, member = undefined, restNote = undefined, ownWords = false; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "settledTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "roomContext", `${javascript}\nreturn bind;`)(
+      f.bind, threadId, { id: "bot-1" }, 0, () => (replaced ? 1 : 0), () => replaced, f.liveTurnIdByThread, f.settledTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
+    )({ turnId });
+  }
+
+  it("keeps a room turn that was over before its start returned from making the next turn stale", () => {
+    const f = interruptRig();
+    f.settledTurnIdByThread.set("room-1", "quick-turn");
+    roomTurnStarted(f, "room-1", "quick-turn");
+    expect(f.stale("room-1", "next-turn")).toBe(false);
+    roomTurnStarted(f, "room-1", "next-turn");
+    expect(f.liveTurnIdByThread.get("room-1")).toBe("next-turn");
+  });
+
+  it("keeps a newer room turn live when the stopped dispatch returns its id late", () => {
+    const threadId = "room-1";
+    const f = interruptRig();
+    f.started(threadId, "bot-1", 0);
+    f.mark(threadId, "bot-1", 0);
+    f.liveTurnIdByThread.set(threadId, "new-turn");
+    roomTurnStarted(f, threadId, "stopped-turn", true);
     expect(f.liveTurnIdByThread.get(threadId)).toBe("new-turn");
     expect(f.stale(threadId, "new-turn")).toBe(false);
     expect(f.interruptedTurnIds.has("stopped-turn")).toBe(true);
@@ -659,6 +720,7 @@ describe("routine cancel", () => {
     let isCancelled: (() => boolean) | undefined;
     const startChatTurn = routineOption("startChatTurn", {
       rootForStart,
+      beginGroupTurnOperation: () => ({ cancelled: false }), finishGroupTurnOperation: () => {},
       routineSourceOwner: () => ({ bot: { id: "bot-1" }, group: { id: "group-1" }, threadId: "room-1" }),
       groupBotWorking: () => false, groupLines: { free: () => true }, clearUnattended: () => {},
       busyRejection: (message: string) => new Error(message),

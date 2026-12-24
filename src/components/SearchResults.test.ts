@@ -125,6 +125,35 @@ describe("SearchResults", () => {
     }
   });
 
+  it("ends the request of the words before when typing goes on", async () => {
+    const asked: Array<{ path: string; signal?: AbortSignal | null }> = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots?messages=200") return Response.json({ bots: [], groups: [] });
+      if (path.startsWith("/api/search")) {
+        asked.push({ path, signal: init?.signal });
+        return new Promise<Response>(() => {});
+      }
+      return Response.json({ error: "not in this test" }, { status: 404 });
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const type = (query: string) => act(async () => root.render(createElement(StoreProvider, null, createElement(SearchResults, { query, onLanded: () => {} }))));
+    try {
+      await type("need");
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      expect(asked[0]!.signal?.aborted).toBe(false);
+      await type("needle");
+      expect(asked[0]!.signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(asked).toHaveLength(2));
+      expect(asked[1]!.signal?.aborted).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("drops hits inside a hidden bot-to-bot channel and keeps the rest", async () => {
     const mirrored = { id: "m1", role: "bot", kind: "text", at: 1, text: "hi", from: { botId: "wink", name: "Wink", color: "blue" } };
     const sent = { id: "m2", role: "user", kind: "text", at: 2, text: "hello" };

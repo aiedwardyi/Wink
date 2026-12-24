@@ -5,6 +5,7 @@
 // identity generations and lifetimes.
 import os from "node:os";
 
+import { networkAddresses } from "../pc-wake.ts";
 import { canServeTurn, type WarmSession } from "./acp/warm-eligibility.ts";
 
 export type { WarmSession };
@@ -31,8 +32,9 @@ export interface Lease {
 }
 export type WarmMatch = { engine?: string; instanceId?: string; threadId?: string; incarnation?: string };
 
-/** `kept`: a host that just served a turn. The caps hold it; the free-RAM floor for new warms does not. */
-type Kind = "speculative" | "handshake" | "kept";
+/** `kept`: a host that just served a turn. The caps hold it; the free-RAM floor for new warms does not.
+ * `text`: a helper waiting for one short question. It takes no chat's slot. */
+type Kind = "speculative" | "handshake" | "kept" | "text";
 type Entry = {
   lease: Lease;
   kind: Kind;
@@ -42,6 +44,8 @@ type Entry = {
   child?: WarmChild;
   generation: number;
   idleSince: number;
+  /** The PC's addresses when it went idle; after a change its open connections are dead. */
+  network?: string;
   since: number;
   pendingMs: number;
   /** Prepares sharing a pending lease; each releases once. */
@@ -64,6 +68,7 @@ export interface WarmPoolOptions {
   treeRss?: (child: WarmChild) => number | undefined;
   /** True while any live turn or turn-start claim runs, on any engine. */
   liveTurns?: () => boolean;
+  network?: () => string;
 }
 
 const GiB = 1024 ** 3;
@@ -114,6 +119,7 @@ export class WarmPool {
   private readonly cpus: () => number;
   private readonly treeRss: (child: WarmChild) => number | undefined;
   private liveTurns: () => boolean;
+  private readonly network: () => string;
 
   constructor(options: WarmPoolOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -123,6 +129,7 @@ export class WarmPool {
     this.cpus = options.cpus ?? (() => os.cpus().length);
     this.treeRss = options.treeRss ?? ((child) => child.rssProbe?.());
     this.liveTurns = options.liveTurns ?? (() => false);
+    this.network = options.network ?? networkAddresses;
   }
 
   setLiveTurns(probe: () => boolean) { this.liveTurns = probe; }
@@ -163,7 +170,8 @@ export class WarmPool {
     }
     if (existing) this.drop(existing, "replaced");
     const among = [...this.entries].filter((entry) => entry !== existing && !(entry.served && keyOf(entry.lease.key) === keyOf(key)));
-    if (kind === "speculative" && this.freemem() < this.floor()) return "denied";
+    if ((kind === "speculative" || kind === "text") && this.freemem() < this.floor()) return "denied";
+    if (kind === "text") return this.smaller() || this.paused ? "denied" : this.add(key, fingerprint, captured, kind, opts.pendingMs ?? PENDING_TTL_MS);
     if (kind !== "handshake" && !this.admits(key.engine, among) && !(opts.evict && this.evict(key, among))) return "denied";
     return this.add(key, fingerprint, captured, kind, opts.pendingMs ?? PENDING_TTL_MS);
   }
@@ -204,6 +212,7 @@ export class WarmPool {
     if (session) entry.child!.session = session;
     entry.state = "idle";
     entry.idleSince = this.now();
+    entry.network = this.network();
     entry.holders = 1;
     entry.cursor = undefined;
     return true;
@@ -334,6 +343,7 @@ export class WarmPool {
         if (entry.state === "pending") {
           entry.state = "idle";
           entry.idleSince = this.now();
+          entry.network = this.network();
         }
         this.recheck(entry);
       },
@@ -379,7 +389,7 @@ export class WarmPool {
   private reusable(entry: Entry, fingerprint: string, captured: Captured) {
     return entry.state !== "closing" && !entry.stale && entry.lease.fingerprint === fingerprint
       && sameCaptured(entry.lease.captured, captured) && entry.generation === this.generation(entry.lease.key)
-      && (!entry.child || entry.child.alive());
+      && (!entry.child || entry.child.alive()) && (entry.state !== "idle" || entry.network === this.network());
   }
 
   private held(key: WarmKey) {
@@ -396,7 +406,7 @@ export class WarmPool {
     if (this.paused || this.final) return false;
     this.reap();
     // an orphan still closing frees its slot now: its owner can never use it
-    const held = among.filter((entry) => entry.state !== "taken" && !entry.freed && !this.orphaned(entry.lease.key));
+    const held = among.filter((entry) => entry.state !== "taken" && entry.kind !== "text" && !entry.freed && !this.orphaned(entry.lease.key));
     if (this.smaller()) return held.length < 1 && !this.liveTurns() && !among.some((entry) => entry.state === "taken");
     return held.length < TOTAL_CAP && held.filter((entry) => entry.lease.key.engine === engine).length < ENGINE_CAP;
   }
@@ -426,7 +436,7 @@ export class WarmPool {
     return true;
   }
 
-  private orphaned(key: WarmKey) { return this.owners.get(key.engine)?.(key) === false; }
+  private orphaned(key: WarmKey) { return !key.threadId.startsWith("text:") && this.owners.get(key.engine)?.(key) === false; }
 
   private reap() {
     for (const entry of [...this.entries]) if ((entry.state === "pending" || entry.state === "idle") && this.orphaned(entry.lease.key)) this.drop(entry, "orphaned");

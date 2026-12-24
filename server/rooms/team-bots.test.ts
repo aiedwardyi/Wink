@@ -176,10 +176,10 @@ describe("teammates' own bots", () => {
     expect((await call(room("bot-look"), "POST", peter.key, { id: bot.id, portrait: PORTRAIT })).status).toBe(200);
   });
 
-  it("caps each person at five bots", async () => {
+  it("lets each person bring more than five bots into a room", async () => {
     const peter = await join("Peter");
-    for (let n = 1; n <= 5; n++) expect((await call(room("bots"), "POST", peter.key, { name: `Bot ${n}` })).status).toBe(200);
-    expect((await call(room("bots"), "POST", peter.key, { name: "Bot 6" })).body.error).toBe("too many bots");
+    for (let n = 1; n <= 7; n++) expect((await call(room("bots"), "POST", peter.key, { name: `Bot ${n}` })).status).toBe(200);
+    expect((await call(room("snapshot?with=bots"), "GET", peter.key)).body.state.teamBots).toHaveLength(7);
   });
 
   it("leaves a people-only room people-only", async () => {

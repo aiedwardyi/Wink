@@ -97,16 +97,55 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[]): string {
+export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[], keepBold = true): string {
   const line = text.normalize("NFC");
   let words = "", start = 0;
   if (line.includes("@")) tags(line.replace(nonTyped, block => " ".repeat(block.length)), members, [], [], false, (at, length) => {
     // cutting a bold tag would leave its marks behind
-    if (/[*_]/.test(line[at - 1] ?? "")) return;
+    if (keepBold && /[*_]/.test(line[at - 1] ?? "")) return;
     words += line.slice(start, at);
     start = at + length;
   });
   return (words + line.slice(start)).trim().replace(/\s+/g, " ");
+}
+
+/** The id of the bot, the person or everyone whose name a line opens with: it speaks to them. Of two names `picked` settles which it is; where that is not sure, or two share one, the line stays with `own`. */
+export function lineOpensTo(text: string, names: readonly { id: string; name: string; hidden?: boolean }[], own: string, picked: readonly { id: string; sure: boolean }[]): string | undefined {
+  const line = text.normalize("NFC").trimStart();
+  const opening = (among: typeof names) => {
+    let end = 0;
+    tags(line, among, [], [], false, (at, length) => { if (/^[*_]*$/.test(line.slice(0, at))) end = at + length; });
+    const { bots: [first], everyone } = tags(line.slice(0, end), among, [], []);
+    return { id: first?.id ?? (everyone ? EVERYONE_MENTION.id : undefined), rest: line.slice(end) };
+  };
+  const mine = names.filter(({ id }) => id === own);
+  const longest = opening([...mine, ...names]).id;
+  for (const pick of picked) {
+    const one = [...names, EVERYONE_MENTION].filter(({ id }) => id === pick.id);
+    const { id, rest } = opening(one);
+    if (id !== pick.id) continue;
+    if (pick.sure || id === longest || !tags(rest, one, [], []).bots.length) return id;
+    if (mine.length && opening(mine).id === own) return own;
+  }
+  return longest;
+}
+
+const handoffs = new WeakMap<Set<string>, Set<string>>();
+const ACK = /^(?:thanks|thankyou|thx|alldone|done|okay|ok|gotit|감사합니다|완료|확인했습니다)+$/;
+
+export function freshReplyTags<T extends { id: string; name: string }>(chain: Set<string>, author: string, text: string, targets: T[], worked: boolean): T[] {
+  if (!targets.length) return [];
+  const body = roomWords(fold(text), targets, false);
+  const words = body.replace(/[^\p{L}\p{N}]/gu, "");
+  if (!worked && !/[?？؟]/.test(body) && ACK.test(words)) return [];
+  let seen = handoffs.get(chain);
+  if (!seen) handoffs.set(chain, seen = new Set());
+  return targets.filter(({ id }) => {
+    const key = JSON.stringify([author, id, words]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** A tag starts the line or follows a space, with any bold marks between. */

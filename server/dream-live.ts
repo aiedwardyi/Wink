@@ -1,5 +1,5 @@
 // Dreaming: the idle pass for every bot. Dry is the default: the pass writes what it would move or close to plan.json and changes
-// nothing else. Only a bot D/dream-live.json sets to "live" moves lines; no file, a file that does not parse or no entry is dry.
+// nothing else. Every bot moves lines but one D/dream-live.json sets to "dry", and none while that file does not parse.
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -8,18 +8,17 @@ import { DREAMED_FILE } from "./dream-archive.ts";
 import { closedAskLine, leftOf, refPrs, withClosed, type MergedPr } from "./ask-prs.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { cleanerSkip, runIdOf, sha8 } from "./memory-clean.ts";
-import type { Move } from "./memory-sleep.ts";
+import type { Move, RestCounts } from "./memory-sleep.ts";
+import { dreamsLive } from "./note-rest.ts";
 import { redactRoomMemory } from "./redact.ts";
 import { isOpenAsk, trimClosed, type TaskAsk } from "./task-asks.ts";
 import { DROPPED_KEEP_MS } from "./task-dropped.ts";
 import { normalize, serializeBounded, type TaskResumePacket } from "./task-state.ts";
 
 const DAY = 24 * 60 * 60_000;
-const DREAM_FILE = "dream-live.json";
 const RUN_KEEP_MS = 14 * DAY;
 const RUNS_DIR = join("dream-live", "runs");
 
-const modeFileSchema = z.object({ bots: z.record(z.string(), z.unknown()) });
 const prSchema = z.object({ repo: z.string().optional(), number: z.number().int(), mergedAt: z.number() });
 const noteItemSchema = z.object({ op: z.literal("move"), target: z.string(), text: z.string().nullable(), by: z.string().nullable(), why: z.enum(["duplicate", "replaced", "expired"]), history: z.string() });
 const askItemSchema = z.object({
@@ -36,6 +35,10 @@ const askItemSchema = z.object({
 const NOTES_STATES = ["checked", "unchanged", "off-here", "no-model", "stopped", "conflict", "error"] as const;
 // why a "no-model" pass checked nothing: the first judge that could not run or answer
 const notesReasonSchema = z.object({ judge: z.enum(["claude", "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
+const restSchema = z.object({
+  goAheads: z.number(), choices: z.number(), notes: z.number(), back: z.number(), beforeBytes: z.number(), afterBytes: z.number(),
+  items: z.array(z.object({ text: z.string().nullable(), back: z.boolean() })),
+});
 const planSchema = z.object({
   runId: z.string(),
   botId: z.string(),
@@ -43,6 +46,7 @@ const planSchema = z.object({
   mode: z.literal("dry"),
   notes: z.object({ state: z.enum(NOTES_STATES), items: z.array(noteItemSchema), reason: notesReasonSchema.optional() }),
   asks: z.object({ threads: z.number(), skipped: z.number(), unchecked: z.number(), items: z.array(askItemSchema) }),
+  rest: restSchema.optional(),
   runUntil: z.number(),
   dropUntil: z.number(),
 });
@@ -124,7 +128,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
     return plan?.botId === botId ? [plan] : [];
   }).sort((left, right) => right.at - left.at);
 
-  const live = (botId: string) => readJson(join(deps.dataDir, DREAM_FILE), modeFileSchema)?.bots[botId] === "live";
+  const live = (botId: string) => dreamsLive(botId, deps.dataDir);
 
   async function asks(botId: string, signal: AbortSignal): Promise<DreamAsks | null> {
     await deps.cite(botId);
@@ -194,14 +198,14 @@ export function createDreamLive(deps: DreamLiveDeps) {
     }
   }
 
-  function plan(botId: string, at: number, notes: DryNotes, asked: DreamAsks): DreamPlan {
+  function plan(botId: string, at: number, notes: DryNotes, asked: DreamAsks, rest?: RestCounts): DreamPlan {
     const runId = runIdOf(deps.pc(), botId, at);
     const archive = DREAMED_FILE;
     // MEMORY.md has not changed since the last checked plan, so its moves still stand; a pass that skipped notes in between saved none
     const items: NoteItem[] = notes.state === "unchanged"
       ? (plans(botId).find((each) => each.notes.state === "checked" || each.notes.state === "unchanged")?.notes.items ?? []).map((item) => ({ ...item, history: archive }))
       : notes.moves.map((move) => ({ op: "move", target: `note:${sha8(move.text)}`, text: copy(move.text), by: copy(move.by), why: move.why, history: archive }));
-    const saved: DreamPlan = { runId, botId, at, mode: "dry", notes: { state: notes.state, items, ...(notes.reason ? { reason: notes.reason } : {}) }, asks: asked, runUntil: at + RUN_KEEP_MS, dropUntil: at + DROPPED_KEEP_MS };
+    const saved: DreamPlan = { runId, botId, at, mode: "dry", notes: { state: notes.state, items, ...(notes.reason ? { reason: notes.reason } : {}) }, asks: asked, ...(rest ? { rest } : {}), runUntil: at + RUN_KEEP_MS, dropUntil: at + DROPPED_KEEP_MS };
     const dir = join(botDir(botId), runId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileAtomic(join(dir, "plan.json"), `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });
@@ -217,7 +221,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
     latest(botId: string) {
       const newest = live(botId) ? undefined : plans(botId)[0];
       if (!newest) return null;
-      return { runId: newest.runId, at: newest.at, files: [], beforeBytes: 0, afterBytes: 0, merged: 0, replaced: 0, moved: 0, undoneAt: null, undoable: false, dream: { mode: newest.mode, notes: newest.notes, asks: newest.asks, runUntil: newest.runUntil, dropUntil: newest.dropUntil } };
+      return { runId: newest.runId, at: newest.at, files: [], beforeBytes: 0, afterBytes: 0, merged: 0, replaced: 0, moved: 0, undoneAt: null, undoable: false, dream: { mode: newest.mode, notes: newest.notes, asks: newest.asks, rest: newest.rest, runUntil: newest.runUntil, dropUntil: newest.dropUntil } };
     },
     /** Close lines a live pass owes this thread and has not told yet, read from its run manifests. */
     owed(botId: string, threadId: string): { runId: string; target: string; line: string }[] {

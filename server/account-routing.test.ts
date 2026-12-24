@@ -14,6 +14,7 @@ import { BotAccounts } from "./bot-accounts.ts";
 import { claudeAuthStatus } from "./drivers/claude.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import * as auth from "./drivers/antigravity-auth.ts";
+import type { NoteLimits } from "./memory-pass.ts";
 import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { recordEvents } from "./testing/events.ts";
 import { chooseHandoff, recoverAccount, signedOutLogin, subscriptionLogin } from "./limit-handoff.ts";
@@ -103,7 +104,7 @@ async function fixture(empty = false, of = "claude") {
   };
   const useDefault = (id: string) => request("POST", `/api/accounts/${id}/default`);
   const resolve = () => controller.bots?.resolve(bot) ?? bot.modelSelection;
-  const notes = () => controller.bots!.notes(store.bot(bot.id)!);
+  const notes = (usage?: NoteLimits) => controller.bots!.notes(store.bot(bot.id)!, usage);
   let startup: Promise<unknown> | undefined;
   const routes = createBotRoutes({ cfg: {}, store, registry, accountBots: controller.bots, wireBot: (record: BotRecord) => record,
     checkedModelSelection: (raw: unknown) => {
@@ -649,7 +650,7 @@ describe("engine default account routing", () => {
     const routes = createBotChatRoutes({ store: f.store, registry: f.registry,
       instanceForBot: (bot: BotRecord, threadId?: string) => f.controller.bots?.instance(bot, threadId) ?? null,
       answerRequest: respond, requestBehavior: () => "allow", resolveAndSendRoutine: () => false,
-      routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: () => {} },
+      routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: () => {} },
       turnStartClaims: new Map(), dispatchedAt: () => undefined,
       bumpTurnEpoch: () => 1, markThreadInterrupted: () => {}, flushInterruptedTask: () => null,
       closeOpenApprovals: () => {}, releaseInterruptedBot: () => {}, broadcast: () => {},
@@ -1297,6 +1298,15 @@ describe("account-aware notes", () => {
     const f = await fixture();
     expect((await f.useDefault(f.added[2].id)).status).toBe(200);
     await expect(f.notes()?.("notes", new AbortController().signal)).resolves.toBe(f.added[2].id);
+  });
+
+  it("asks no Claude default whose window is spent", async () => {
+    const f = await fixture();
+    const { id } = f.added[2];
+    expect((await f.useDefault(id)).status).toBe(200);
+    const spent = (resetsAt: number) => ({ limits: new Map([[id, { windows: [{ id: "seven_day", usedPercent: 100, resetsAt }], observedAt: new Date().toISOString() }]]), save: () => {} });
+    expect(f.notes(spent(Date.now() + 60_000))).toBeNull();
+    expect(f.notes(spent(Date.now() - 1))).not.toBeNull();
   });
 
   it("uses a Codex bot's own authenticated account even with Claude Main ready", async () => {

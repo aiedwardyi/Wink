@@ -12,11 +12,13 @@ import { SWEEP_BUDGET, createPaneCleanup, createPaneCleanupWorker, readCleanupPi
 import { createTerminalHost } from "./terminal-host.mjs";
 
 const DAY_MS = 86_400_000;
+// Cleanup works with long paths, and TEMP can be a short alias such as C:\Users\RUNNER~1.
+const scratchRoot = fs.realpathSync.native(process.env.ORBIT_SCRATCH || os.tmpdir());
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true }).trim();
 
 function fixture(t, short = false) {
-  let home = fs.mkdtempSync(path.join(process.env.ORBIT_SCRATCH || os.tmpdir(), "pane-cleanup-"));
-  assert.equal(path.dirname(home), process.env.ORBIT_SCRATCH || os.tmpdir());
+  let home = fs.mkdtempSync(path.join(scratchRoot, "pane-cleanup-"));
+  assert.equal(path.dirname(home), scratchRoot);
   assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   if (short) {
     const script = "$ProgressPreference = 'SilentlyContinue'; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:PANE_CLEANUP_TEST_HOME).ShortPath";

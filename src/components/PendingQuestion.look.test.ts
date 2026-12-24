@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,10 +18,10 @@ const asked = (options: string[], details?: string[]): Message => ({
   card: { title: "Question", subtitle: "Which design should we review first?", options, ...(details && { details }), askUser: true, staysOpen: true },
 });
 const screen = (phone: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: phone && query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
-async function render(message: Message) {
+async function render(message: Message, count = 1) {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root!.render(createElement(PendingQuestionPanel, { message, askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+  await act(async () => root!.render(createElement(PendingQuestionPanel, { message, askerName: "Wink", count, onPick, onDismiss: vi.fn() })));
 }
 const choices = () => [...host!.querySelectorAll<HTMLButtonElement>("[data-term-choices] > button")];
 
@@ -34,6 +35,35 @@ afterEach(async () => {
 });
 
 describe("question card look", () => {
+  it("keeps the arrows and the count on the line of the name, open and folded", async () => {
+    await render({ ...asked(["A", "B"]), id: "one-line" }, 2);
+    const heading = (scope: string) => {
+      const line = [...host!.querySelectorAll(`${scope} *`)].find((el) => !el.childElementCount && el.textContent === "Wink asks")!.parentElement!;
+      return [line.textContent, line.querySelectorAll('[aria-label="Previous question"], [aria-label="Next question"]').length];
+    };
+    const open = heading('[role="region"]');
+    await act(async () => host!.querySelector<HTMLButtonElement>('button[aria-label="Fold question"]')!.click());
+    expect({ open, folded: heading("[data-question-row]") }).toEqual({ open: ["2/2Wink asks", 2], folded: ["2/2Wink asks", 2] });
+  });
+
+  it("opens from a tap on the row's name as from one on its question", async () => {
+    await render({ ...asked(["A", "B"]), id: "tapped-name" }, 2);
+    await act(async () => host!.querySelector<HTMLButtonElement>('button[aria-label="Fold question"]')!.click());
+    const name = [...host!.querySelectorAll<HTMLElement>("[data-question-row] *")].find((el) => !el.childElementCount && el.textContent === "Wink asks")!;
+    await act(async () => name.click());
+    expect(host!.querySelector('[role="region"]')).not.toBeNull();
+  });
+
+  // the cards that share this look: a color of their own would stay the same in every theme
+  it.each([
+    "components/PendingQuestion.tsx", "components/OwnerAsk.tsx", "components/ReplyQuote.tsx", "components/RoutineRunCard.tsx", "components/Composer.tsx",
+    "components/StorageHeadsUp.tsx", "components/UpdateBanner.tsx", "components/AiUpdates.tsx", "lib/button-style.ts", "lib/chip-style.ts",
+  ])("%s takes its colors from the theme in use", (path) => {
+    const source = readFileSync(`src/${path}`, "utf8");
+    const palette = "white|black|slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
+    expect(source.match(new RegExp(`\\b(?:bg|text|border|ring|outline|fill|stroke|from|via|to)-(?:${palette})\\b|#[\\da-f]{3,8}\\b|\\b(?:rgb|hsl|oklch|oklab)a?\\(`, "gi")) ?? []).toEqual([]);
+  });
+
   it("keeps a desktop card's pills, showing the bot's pick as a Recommended chip inside its pill", async () => {
     screen(false);
     await render(asked(["A", "Neither (my pick)"], ["Detail a phone shows", "Another"]));
@@ -41,7 +71,7 @@ describe("question card look", () => {
     expect(choices().map((choice) => choice.textContent)).toEqual(["A", "NeitherRecommended"]);
     expect(choices().every((choice) => choice.classList.contains(CARD_BUTTON) && !choice.classList.contains("w-full"))).toBe(true);
     const chip = choices()[1].lastElementChild!;
-    expect(chip.className).toContain("bg-success/15");
+    expect(chip.className).toContain("bg-card");
     expect(chip.className).toContain("text-success");
     await act(async () => choices()[1].click());
     expect(onPick).toHaveBeenCalledWith("Neither (my pick)");
@@ -87,6 +117,29 @@ describe("question card look", () => {
     // the fade takes only the last line shown
     expect(phone.fade).toContain("black_calc(100%_-_1lh)");
     expect(phone.fade).not.toContain("black_60%");
+  });
+
+  it("keeps the name and a scrollable choice when the keyboard leaves less than a row", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("innerHeight", 390);
+    screen(true);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.matches('[role="region"]') ? 180 : this.matches("[data-term-choices]") ? 96 : 24;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 390, 32));
+    const tray = document.body.appendChild(document.createElement("div"));
+    tray.setAttribute("data-composer-tray", "");
+    host = tray.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(PendingQuestionPanel, { message: asked(["A", "B", "C"]), askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+    const card = host.querySelector<HTMLElement>('[role="region"]')!;
+    const rows = card.querySelector<HTMLElement>("[data-choice-rows]")!;
+    expect(card.hasAttribute("data-tight")).toBe(true);
+    expect(parseFloat(card.style.maxHeight)).toBeGreaterThanOrEqual(24 + 22);
+    expect(rows.style.overflowY).toBe("auto");
+    tray.remove();
   });
 
   it("keeps five lines of a phone card's question when the composer runs out of room, and scrolls the rows under them", async () => {

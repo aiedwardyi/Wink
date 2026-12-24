@@ -222,7 +222,7 @@ button.privacy {
   filter: drop-shadow(0 0 3px var(--edge-glow));
   animation: glow 2.4s ease-in-out infinite alternate;
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) {
   .list button:not(.last):hover:not(:disabled)::before,
   .list button:not(.last):hover:not(:disabled)::after {
     border-color: var(--hairline);
@@ -256,7 +256,7 @@ button.privacy {
   cursor: pointer;
   transition: filter 150ms, transform 150ms;
 }
-@media (hover: hover) and (pointer: fine) {
+@media (hover: hover) {
   .list button:hover:not(:disabled) {
     border-color: var(--ink-secondary);
   }

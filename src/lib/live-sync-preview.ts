@@ -20,6 +20,20 @@ export interface PeerPreviewDelta {
   replace?: boolean;
   /** When this PC first had text of this answer, by its own clock. */
   at?: number;
+  ended?: boolean;
+  row?: string;
+  passed?: boolean;
+}
+
+/** Typed to its end but still on screen; `row` is its saved row, which takes its place where it shows. */
+export interface PeerPreviewEnd {
+  source: string;
+  threadId: string;
+  turnId?: string;
+  itemId?: string;
+  row?: string;
+  /** Nothing of it is saved yet. */
+  passed?: boolean;
 }
 
 export interface PeerPreviewClear {
@@ -44,6 +58,13 @@ export interface PeerPreview {
   anchorId: string | null;
   /** Latest known active leaf on the same branch as `anchorId`. */
   branchLeafId: string | null;
+  ended?: boolean;
+  /** Its saved row, once that landed. */
+  row?: string;
+  /** A row of its own beside this PC's turn, until it leaves. */
+  beside?: boolean;
+  /** It stopped unsaved or a row landed after it, so it is no longer the live row's text, which the glasses read. */
+  passed?: boolean;
 }
 
 export interface PeerPreviewRow {
@@ -77,8 +98,8 @@ export function peerPreviewsForThread(state: PeerPreviewState, threadId: string)
   const bucket = state.byThread[threadId];
   if (!bucket) return [];
   return Object.entries(bucket)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([, preview]) => preview);
+    .map(([, preview]) => preview)
+    .sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
 }
 
 function withThreadBucket(
@@ -108,13 +129,7 @@ export function applyPeerPreviewDelta(
 
   if (!existing) {
     if (delta.offset > 0 && !delta.replace) return state;
-    const nextBucket: Record<string, PeerPreview> = {};
-    if (currentBucket) {
-      for (const [entryKey, entry] of Object.entries(currentBucket)) {
-        // Keep one active item per peer source on a thread so a new item replaces the old one.
-        if (entry.source !== delta.source) nextBucket[entryKey] = entry;
-      }
-    }
+    const nextBucket = { ...currentBucket };
     nextBucket[key] = {
       source: delta.source,
       threadId: delta.threadId,
@@ -125,6 +140,10 @@ export function applyPeerPreviewDelta(
       at: delta.at ?? Infinity,
       anchorId,
       branchLeafId: anchorId,
+      ended: delta.ended,
+      row: delta.row,
+      passed: delta.passed,
+      beside: delta.ended || Object.values(nextBucket).some((entry) => entry.beside),
     };
     return withThreadBucket(state, delta.threadId, nextBucket);
   }
@@ -147,7 +166,7 @@ export function applyPeerPreviewDelta(
 
   const nextAnchor = existing.anchorId ?? anchorId;
   const nextBranch = existing.branchLeafId ?? anchorId;
-  if (nextText === existing.text && nextOffset === existing.nextOffset && nextAnchor === existing.anchorId && nextBranch === existing.branchLeafId) {
+  if (nextText === existing.text && nextOffset === existing.nextOffset && nextAnchor === existing.anchorId && nextBranch === existing.branchLeafId && !existing.ended) {
     return state;
   }
   return withThreadBucket(state, delta.threadId, {
@@ -158,8 +177,26 @@ export function applyPeerPreviewDelta(
       nextOffset,
       anchorId: nextAnchor,
       branchLeafId: nextBranch,
+      ended: delta.ended,
+      passed: delta.replace ? delta.passed : existing.passed,
     },
   });
+}
+
+function patchPeerPreviews(state: PeerPreviewState, threadId: string, patch: (entry: PeerPreview) => PeerPreview): PeerPreviewState {
+  const bucket = state.byThread[threadId] ?? {};
+  const next = Object.fromEntries(Object.entries(bucket).map(([key, entry]) => [key, patch(entry)]));
+  return Object.keys(bucket).some((key) => next[key] !== bucket[key]) ? withThreadBucket(state, threadId, next) : state;
+}
+
+export function endPeerPreview(state: PeerPreviewState, { source, threadId, turnId, itemId, row, passed }: PeerPreviewEnd): PeerPreviewState {
+  return patchPeerPreviews(state, threadId, (entry) => entry.source === source && (turnId ?? entry.turnId) === entry.turnId && (itemId ?? entry.itemId) === entry.itemId
+    ? { ...entry, ended: true, row: row ?? entry.row, passed: passed ?? entry.passed, beside: passed ?? entry.beside } : entry);
+}
+
+/** A turn runs here: the lines typed meanwhile are rows of their own. */
+export function besidePeerPreviews(state: PeerPreviewState, threadId: string): PeerPreviewState {
+  return patchPeerPreviews(state, threadId, (entry) => entry.beside ? entry : { ...entry, beside: true });
 }
 
 export function clearPeerPreview(state: PeerPreviewState, clear: PeerPreviewClear): PeerPreviewState {
@@ -203,12 +240,14 @@ export function reconcilePeerPreviewRow(
   threadId: string,
   row: PeerPreviewRow,
   previousTailId: string | null = null,
+  imported = true,
+  waitForThread = false,
 ): PeerPreviewState {
   const bucket = state.byThread[threadId];
   if (!bucket) return state;
 
   const reset = streamResetFor(row);
-  const afterTurn = streamAnchor(row.sentAfterId)?.turn;
+  const afterTurns = streamAnchor(row.sentAfterId)?.turn.split(",");
   // tool rows, helpers' notes, launches: a bot row with no answer text never ends the typing
   const carries = (row.role === "bot" && row.kind !== "text")
     || row.quick?.state === "answer"
@@ -219,9 +258,16 @@ export function reconcilePeerPreviewRow(
   const nextBucket: Record<string, PeerPreview> = {};
   for (const [key, entry] of Object.entries(bucket)) {
     const sameSource = !row.origin || entry.source === row.origin;
-    const followsPreview = afterTurn === entry.turnId || (reset === "stream" && row.replyTurnId && row.replyTurnId !== entry.turnId);
+    const followsPreview = afterTurns?.includes(entry.turnId) || (reset === "stream" && row.replyTurnId && row.replyTurnId !== entry.turnId);
     if (!followsPreview && (reset === "stream" || clearsOnUser) && sameSource) {
-      changed = true;
+      if (!entry.beside && (imported || !clearsOnUser)) {
+        // An imported reply stays off the selected path until its thread frame arrives.
+        if (waitForThread && !clearsOnUser) nextBucket[key] = { ...entry, ended: true, row: row.id };
+        changed = true;
+      } else {
+        nextBucket[key] = entry.passed ? entry : { ...entry, beside: true, passed: true };
+        changed ||= !entry.passed;
+      }
       continue;
     }
     if (followsPreview || (carries && sameSource)) {
@@ -253,6 +299,10 @@ export function reconcilePeerPreviewThreadFrame(
   let changed = false;
   const nextBucket: Record<string, PeerPreview> = {};
   for (const [key, entry] of Object.entries(bucket)) {
+    if (entry.row && !entry.beside) {
+      changed = true;
+      continue;
+    }
     if (frame.activeLeafId === null) {
       if (entry.anchorId !== null) {
         changed = true;

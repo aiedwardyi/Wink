@@ -570,7 +570,7 @@ describe("terminal proxy", () => {
     expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
   });
 
-  it("publishes the same card rules the launch gate enforces", async () => {
+  it("publishes the same card rules the launch check reports as a note while opening the pane", async () => {
     let card = "";
     const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -578,7 +578,7 @@ describe("terminal proxy", () => {
       if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
       if (path.endsWith("/spawn-usage")) {
         const { fromBotId, command } = JSON.parse(String(init?.body));
-        return Response.json({ hold: await gate.hold(fromBotId, command) });
+        return Response.json(await gate.check(fromBotId, command));
       }
       return Response.json({ sessionId: "p1", generation: 1 });
     });
@@ -592,8 +592,13 @@ describe("terminal proxy", () => {
       const command = `codex "${instruction.replace("<path>.md", "C:/cards/TASK.md")}"`;
       return (await callTool("terminal_spawn", fetchImpl, config, { label: "worker", command })).content[0].text;
     };
-    expect(await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.")).toContain("Opened pane");
-    expect(await launch("Fix the header.")).toContain("Fill ## Already built");
+    const plain = await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.");
+    expect(plain).toContain("Opened pane");
+    expect(plain).not.toContain("Fill ## Already built");
+    const missing = await launch("Fix the header.");
+    expect(missing).toContain("Opened pane");
+    expect(missing).toContain("Fill ## Already built");
+    expect(missing).toContain("Fill ## Undo first");
 
     const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
     const lines = rules.split("\n");
@@ -611,24 +616,36 @@ describe("terminal proxy", () => {
     const priorHeading = lines[0].match(/\bfill (## .+?) with /i)?.[1];
     const undoHeading = lines[1].match(/\bfill (## .+?) with /i)?.[1];
     const prior = `${priorHeading}\n${built}`;
-    expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
+    const reviewMissingPrior = await launch("Read-only review of the fix.", "", "TASK", instruction);
+    expect(reviewMissingPrior).toContain("Opened pane");
+    expect(reviewMissingPrior).toContain("Fill ## Already built");
     for (const opening of openings) {
-      expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
+      const byTitle = await launch("Review the bug.", prior, `TASK | ${opening}`);
+      expect(byTitle).toContain("Opened pane");
+      expect(byTitle).not.toContain("Fill ## Undo first");
       for (const noun of exemptions) {
         for (const suffix of ["", "s"]) {
           const purpose = `${opening} ${noun}${suffix} of the fix.`;
-          expect(await launch(purpose, prior), purpose).toContain("Opened pane");
+          const out = await launch(purpose, prior);
+          expect(out, purpose).toContain("Opened pane");
+          expect(out, purpose).not.toContain("Fill ## Undo first");
         }
       }
     }
     for (const word of words) {
-      expect(await launch(`Check what ${word} means.`, prior), word).toContain("Fill ## Undo first");
+      const out = await launch(`Check what ${word} means.`, prior);
+      expect(out, word).toContain("Opened pane");
+      expect(out, word).toContain("Fill ## Undo first");
     }
-    expect(await launch("Prevent regressions.", prior)).toContain("Opened pane");
-    expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
+    expect(await launch("Prevent regressions.", prior)).not.toContain("Fill ## Undo first");
+    const badTitle = await launch("Read-only. Review the fix.", prior, "Read-only | TASK");
+    expect(badTitle).toContain("Opened pane");
+    expect(badTitle).toContain("Fill ## Undo first");
     for (const form of undo) {
       const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
-      expect(await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`), form).toContain("Opened pane");
+      const out = await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`);
+      expect(out, form).toContain("Opened pane");
+      expect(out, form).not.toContain("Fill ## Undo first");
     }
   });
 

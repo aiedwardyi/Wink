@@ -116,7 +116,10 @@ export interface SyncChange {
 export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
 
 /** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
-export interface SyncUnseen { ends: string[]; bare: boolean }
+export interface SyncUnseen { ends: Array<{ end: string; fork?: string }>; bare: boolean }
+
+/** An end taken off the screen, and where it left the line that showed at the last look. */
+export interface SyncHiddenEnd { end: string; fresh: boolean; fork?: string }
 
 export interface SyncSplit {
   first: Message;
@@ -137,9 +140,22 @@ export interface SyncMergeRow {
   origin?: string;
 }
 
+/** What the look for lines off the path found: `lines` come back with `merge`, ends of tool steps only (`tools`) and ends that share no row with the path (`apart`) stay. */
+export interface SyncLeftLines {
+  merge?: SyncMerge;
+  lines: number;
+  tools: number;
+  typed: number;
+  apart: number;
+}
+
 export interface SyncMerge {
   rows: SyncMergeRow[];
   tip: string;
+  /** The other ends the path to `tip` holds. */
+  ends: string[];
+  /** Without a join: the ends that stay beside it, as people typed on both PCs. */
+  typed?: string[];
 }
 
 export interface SyncNotices {
@@ -161,13 +177,14 @@ export type SyncRequest =
   | { method: "onPath"; args: [string, string[]] }
   | { method: "notices"; args: [SyncScope, number, number] }
   | { method: "split"; args: [SyncScope, string, string, string | null] }
-  | { method: "unseen"; args: [SyncScope, string | null, Array<{ end: string; fresh: boolean }>] }
+  | { method: "unseen"; args: [SyncScope, string | null, SyncHiddenEnd[], (string | null)?] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
+  | { method: "leftLines"; args: [SyncScope, string | null, string[]] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncNotices | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncUnseen | SyncMerge | SyncLeftLines | SyncNotices | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -281,13 +298,18 @@ export class ThreadSyncV2 {
   }
 
   /** Which of the ends taken off the screen still hide a line written on this PC. */
-  unseen(scope: SyncScope, leaf: string | null, ends: Array<{ end: string; fresh: boolean }>): Promise<SyncUnseen> {
-    return this.request({ method: "unseen", args: [scope, leaf, ends] });
+  unseen(scope: SyncScope, leaf: string | null, ends: SyncHiddenEnd[], checked?: string | null): Promise<SyncUnseen> {
+    return this.request({ method: "unseen", args: [scope, leaf, ends, checked] });
   }
 
   /** Time-ordered merge for concurrent multi-PC bot/routine branches under `main` and `others`. */
   merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined> {
     return this.request({ method: "merge", args: [scope, main, others, own] });
+  }
+
+  /** The lines plain appends left off the path to `leaf`, and the join that brings them back. */
+  leftLines(scope: SyncScope, leaf: string | null, answered: string[]): Promise<SyncLeftLines> {
+    return this.request({ method: "leftLines", args: [scope, leaf, answered] });
   }
 
   legacyThreads(botSyncId: string): Promise<string[]> {

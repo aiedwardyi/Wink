@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
 import { useStreamSelect, type Message } from "@/state/store";
+import { sameTyped, typedText } from "./peer-typed";
 import { liveReply, sameLiveReply, sameThreadTurn, threadTurn, type ThreadTurn } from "./turn-stage";
 
 export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadTurn {
@@ -11,6 +12,14 @@ export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadT
 export function useLiveReply(row: Message | null, threadId: string): Message | null {
   const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), sameLiveReply);
   return useMemo(() => (row && reply ? { ...row, text: reply.text, streamWhole: reply.whole } : null), [row, reply]);
+}
+
+export const useTypedLines = (threadId: string) => useStreamSelect((stream) => stream.beside?.[threadId], sameTyped);
+
+/** Reads its own text, so a typed piece draws this row alone. */
+export function useTypedRow(row: Message, threadId: string): Message {
+  const text = useStreamSelect((stream) => row.peerTyped === "typing" ? typedText(stream.beside?.[threadId], row.id) : undefined);
+  return useMemo(() => (text === undefined ? row : { ...row, text }), [row, text]);
 }
 
 /** Replies running side by side: one row per stream that has text, each row's id naming its stream. */

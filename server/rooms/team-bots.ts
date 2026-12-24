@@ -20,8 +20,6 @@ export interface TeamBot {
   model?: RoomModel;
 }
 
-const TEAM_BOTS_PER_PERSON = 5;
-
 const ready = new WeakSet<DatabaseSync>();
 
 function db(): DatabaseSync {
@@ -97,7 +95,6 @@ export const teamBot = (roomId: string, id: string): TeamBot | null => teamBots(
 /** `taken` is every other name in the room. */
 export function addTeamBot(roomId: string, owner: string, name: unknown, color: unknown, taken: readonly string[], mascotStyle?: unknown): TeamBot {
   const bots = teamBots(roomId);
-  if (bots.filter((bot) => bot.owner === owner).length >= TEAM_BOTS_PER_PERSON) throw new RoomError(409, "too many bots");
   const checked = checkedRoomName(name, [...taken, ...bots.map((bot) => bot.name)]);
   if (!checked.ok) throw new RoomError(409, checked.error);
   const style = botAvatarChoiceSchema.safeParse(mascotStyle).data;

@@ -18,6 +18,9 @@ export interface ThreadState {
 /** Launch and permission rows in branch order, shared by plans on the same path. */
 export const workerEventsByPath = new WeakMap<readonly Message[], readonly Message[]>();
 
+/** A join often moves a block from one end of a chat to the other. Index from both ends only as far as needed. */
+export const rowPlaces = new WeakMap<readonly Message[], { places: Map<string, number>; length: number; first: number; last: number }>();
+
 // Room views show every row. Only the slots on the merged path change order.
 export function orderRoomRows(messages: Message[], leaf: string | null): void {
   const byId = new Map(messages.map((row) => [row.id, row]));
@@ -116,6 +119,7 @@ export class ThreadCache {
   /** Undoes a push whose write failed. */
   pop(threadId: string): void {
     const entry = this.entries.get(threadId);
+    if (entry) rowPlaces.delete(entry.state.messages);
     const message = entry && this.rows(entry).pop();
     if (message) entry.chars -= rowChars(message);
   }
@@ -123,6 +127,7 @@ export class ThreadCache {
   put(threadId: string, index: number, message: Message): void {
     const entry = this.entries.get(threadId);
     if (!entry) return;
+    if (entry.state.messages[index]!.id !== message.id) rowPlaces.delete(entry.state.messages);
     entry.chars += rowChars(message) - rowChars(entry.state.messages[index]!);
     this.rows(entry)[index] = message;
     this.trim();
@@ -132,6 +137,7 @@ export class ThreadCache {
     const entry = this.entries.get(threadId);
     if (!entry) return;
     const rows = this.rows(entry);
+    rowPlaces.delete(rows);
     rows.length = 0;
     for (const message of messages) rows.push(message);
     entry.chars = messages.reduce((sum, message) => sum + rowChars(message), 0);

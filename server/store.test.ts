@@ -18,7 +18,7 @@ import { composeUserTurnPrompt } from "./replies.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import { closeJoinedDb, roomTaskThreads, setMyRoomBotTurn } from "./rooms/joined.ts";
 import { asksNudge } from "./task-asks.ts";
-import { agentRoster, Store, titleFromMessage, type BotRecord, type StoreChange } from "./store.ts";
+import { agentRoster, Store, titleFromMessage, type BotRecord, type Message, type StoreChange } from "./store.ts";
 import { shutdownStampsForClose } from "./task-recovery-flush.ts";
 import { viewTaskState } from "./task-view.ts";
 import { nextWinkAvatar } from "../shared/bot-avatar.ts";
@@ -224,6 +224,16 @@ describe("Store", () => {
     expect(source).toMatch(/kind: "message\.patch",[^;]*imported: change\.imported \}/);
     expect(source).toContain("return workerRows(threadId, project,");
     expect(source).toContain("return flagShownImage(redactBotAuthored(message));");
+  });
+
+  it("keeps one shortened session per engine account", () => {
+    const store = new Store(selection);
+    const { id, threadId } = store.createBot();
+    store.markShortened(id, threadId, "claude", "s1");
+    store.markShortened(id, threadId, "second", "s1");
+    store.clearShortened(id, threadId, "claude", "s0");
+    store.clearShortened(id, threadId, "second", "s1");
+    expect(store.taskByThread(id, threadId)?.shortened).toEqual({ claude: "s1" });
   });
 
   it("createBot starts an empty chat: no starter quiz, no fake chat bubble", () => {
@@ -756,6 +766,18 @@ describe("Store", () => {
     expect(reloaded.sessionSystem("claude", "session-2")).toBeUndefined();
     expect(reloaded.sessionSystem("codex", "session-1")).toBeUndefined();
     expect(readFileSync(join(DATA_DIR, "bots.json"), "utf8")).not.toContain("a dog named Mochi");
+  });
+
+  it("forgets returned notes only for the session that shortened", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.setResumeCursor(bot.id, "claude", "session-1", bot.threadId);
+    store.recordSessionSystem("claude", "session-1", "original");
+    store.markTold(bot.id, bot.threadId, "claude", "session-1", ["tea"]);
+    store.clearTold(bot.id, bot.threadId, "claude", "session-2");
+    expect(store.toldSession(bot.id, bot.threadId, "claude", "session-1")?.told).toEqual(["tea"]);
+    store.clearTold(bot.id, bot.threadId, "claude", "session-1");
+    expect(store.toldSession(bot.id, bot.threadId, "claude", "session-1")).toEqual({ system: "original", told: [] });
   });
 
   it("drops a session's system text with its cursor", () => {
@@ -1676,6 +1698,33 @@ describe("Store", () => {
     expect(store.activePath(bot.threadId).map((m) => m.id)).toEqual(messages.map((m) => m.id));
   });
 
+  it("finds a moved line near the end without indexing the entire chat", () => {
+    let reads = 0;
+    const rows = Array.from({ length: 40_000 }, (_, i): Message => ({
+      get id() { reads++; return `r${i}`; }, parentId: `r${i - 1}`, role: "user", kind: "text", text: "", at: i,
+    }));
+    const store = new Store(selection);
+    vi.spyOn(store, "messagesFor").mockReturnValue(rows);
+    expect(store.linesUp("t", "r39781", 200, rows.length)[0]?.id).toBe("r39582");
+    expect(reads).toBeLessThan(rows.length);
+  });
+
+  it("walks up between two far places without reading the chat again for each line", () => {
+    const order = Array.from({ length: 50 }, (_, i) => [i, i + 4950]).flat();
+    let reads = 0;
+    const rows = Array.from({ length: 5000 }, (_, i): Message => {
+      const above = order[order.indexOf(i) - 1];
+      return { get id() { reads++; return `r${i}`; }, parentId: above === undefined ? null : `r${above}`, role: "user", kind: "text", text: "", at: i };
+    });
+    const store = new Store(selection);
+    vi.spyOn(store, "messagesFor").mockReturnValue(rows);
+    const up = () => store.linesUp("t", "r4999", 100, rows.length).map((row) => row.id);
+    expect(up()).toEqual(order.map((i) => `r${i}`));
+    expect(reads).toBeLessThan(20 * rows.length);
+    rows.unshift({ ...rows[0]!, id: "new" });
+    expect(up()).toEqual(order.map((i) => `r${i}`));
+  });
+
   it("keeps the durable path after an append write fails", async () => {
     const { closeMessageDb } = await import("./message-db.ts");
     const store = new Store(selection);
@@ -1887,7 +1936,7 @@ describe("Store", () => {
     const prepared = await prepareModelContext({ messages: store.activePath(bot.threadId), contextWindow: 200_000, taskRecordText: "Prepare the release" });
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") return;
-    expect(prepared.transcript).toEqual([
+    expect(prepared.transcript.map(({ role, text }) => ({ role, text }))).toEqual([
       { role: "user", text: "Prepare the release" },
       { role: "assistant", text: "[Question card] Use staging or production for the release? [choices: Staging | Production]" },
       { role: "user", text: "Staging" },

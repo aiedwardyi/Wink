@@ -23,6 +23,8 @@
   <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe"><b>Download for Windows</b></a> (10 / 11, x64)
   <br>
   <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink.dmg"><b>Download for Mac</b></a> (Apple silicon, or <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-intel.dmg">Intel</a>)
+  <br>
+  <a href="https://github.com/aiedwardyi/Wink/releases/latest">Release notes, checksums and source</a> · The CI badge tracks <code>review-base</code>.
 </p>
 
 <p align="center">
@@ -88,7 +90,7 @@ Check on any bot, send it work, open its terminal, and get a push when it needs 
 **9. 50+ themes**<br>
 Animated scenes that move while your bot works, classics like Tokyo Night, or a chat that reads like a CLI. All run on your PC for 0 tokens. `Alt+Shift+T` cycles them.
 
-<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Circuit, Neon Grid, Lagoon, Snow, Tokyo Night, Claude and TUI.">
+<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Neon Grid, Glass Waves, Snow, Astra Dark, Tokyo Night, Claude and TUI.">
 
 ## How it works
 
@@ -119,15 +121,15 @@ One run on one Windows PC per row. Method, date, machine and source for each are
 
 ## Quickstart
 
-1. Download **[Wink-setup.exe](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)** and run it (Windows 10 / 11, x64).
+1. Download Wink for **[Windows 10 / 11 (x64)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)**, **[Mac (Apple silicon)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink.dmg)** or **[Mac (Intel)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-intel.dmg)**. On Windows, [check the installer](#troubleshooting) before running it.
 2. In **Connect an AI**, install Claude or Codex in one click and sign in with your account. Wink finds the [engines](#engines) on this PC.
 3. Create a bot, give it a job, and message it like anyone else.
 
-Workers also need [Git for Windows](https://gitforwindows.org). Installing Claude or Codex from Wink adds it if it's missing (click **Yes** if Windows asks). If it's still missing, the bot offers to install it.
+On Windows, workers also need [Git for Windows](https://gitforwindows.org). Installing Claude or Codex from Wink adds it if it's missing (click **Yes** if Windows asks). If it's still missing, the bot offers to install it.
 
-The installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
+The Windows installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
 
-On a work PC, IT policy may block it. Use a personal PC.
+On a work computer, follow your organization's software policy.
 
 ## Engines
 
@@ -160,7 +162,7 @@ Claude's installer may say `.local\bin` is not in your PATH. Wink works without 
 - Usage stats are anonymous and never include chats, files or names. On by default; **Settings > General** turns them off. GlitchTip error reports are off by default.
 - Listens on this PC only, behind a per-launch token.
 - Engine logins stay in each CLI's own store.
-- New bots start in **Auto**: every tool request is approved, destructive ones included, also in a turn nobody started (a schedule or a wake); there Auto skips only control of this PC's own screen and, in a webhook run, deletes outside the project folder. On this PC's own screen, destructive or secret-reading actions still ask. A turn that a team report starts can only read.
+- New bots start in **Auto**: every tool request is approved, destructive ones included, also in a turn nobody started (a schedule or a wake). There Auto skips only control of this PC's own screen and, in a webhook run, requests it can't read in full and deletes it detects outside the project folder. On this PC's own screen, destructive or secret-reading actions still ask. A turn started by a team report from outside your own PCs can only read.
 - Workers run with their CLI's permission prompts off: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, `muse --yolo`, `grok --always-approve`, `agy --dangerously-skip-permissions`.
 
 <details>
@@ -245,8 +247,10 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
+To build from the same source as your installer, use its release tag. This example uses `v1.0.354`.
+
 ```powershell
-git clone https://github.com/aiedwardyi/Wink.git
+git clone --branch v1.0.354 --single-branch https://github.com/aiedwardyi/Wink.git
 cd Wink
 pnpm install --frozen-lockfile
 pnpm dev:desktop    # the desktop app
@@ -257,7 +261,17 @@ pnpm package:win    # installer in release/
 ## Troubleshooting
 
 <details>
-<summary>Download warning, missing engines, worker reports, phone link, updates</summary>
+<summary>Installer checksum, download warning, missing engines, worker reports, phone link, updates</summary>
+
+**Check the Windows installer**
+
+Download the Windows `.sha256` file from the [release](https://github.com/aiedwardyi/Wink/releases/latest) that matches your installer. In PowerShell, run this command from your download folder using the filename you saved.
+
+```powershell
+Get-FileHash .\Wink-setup.exe -Algorithm SHA256
+```
+
+Compare **Hash** with the SHA-256 in the `.sha256` file. If they differ, don't run the installer.
 
 **Edge blocks the download**
 Click **...** on the download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.

@@ -22,7 +22,7 @@ it.each([true, false])("scopes the selected Gemini key to agy with account routi
     expect(JSON.stringify([line, worker.line, worker.session])).not.toContain(apiKey);
     const output = execFileSync(win ? "powershell.exe" : "/bin/sh", win
       ? ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$ProgressPreference = 'SilentlyContinue'; " + line + "; if ($env:GEMINI_API_KEY) { throw 'key left in shell' }", "utf16le").toString("base64")]
-      : ["-c", line + '; test -z "$GEMINI_API_KEY"'], { env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, PATHEXT: process.env.PATHEXT, ...worker.environment }, encoding: "utf8", windowsHide: true });
+      : ["-c", line + '; test -z "$GEMINI_API_KEY"'], { env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, PATHEXT: process.env.PATHEXT, PSModuleAnalysisCachePath: process.env.PSModuleAnalysisCachePath, ...worker.environment }, encoding: "utf8", windowsHide: true });
     const [args, key, other] = JSON.parse(output);
     expect(key).toBe(chatAuth === "key" ? apiKey : null);
     expect(other).toBeNull();

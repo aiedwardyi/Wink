@@ -44,7 +44,7 @@ beforeEach(async () => {
   let task = 0;
   tasks.mockImplementation(() => ({ threadId: "task-" + task++ }));
   reads.length = 0;
-  routes = Object.fromEntries<JsonValue>([["user", self], [repo, { private: false }], [repo + "/pulls", [pull()]]]);
+  routes = Object.fromEntries<JsonValue>([["user", self], [repo, { private: false }], [repo + "/pulls", [pull()]], [repo + "/actions/runs", { workflow_runs: [] }]]);
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     const path = url.pathname.slice(1);
@@ -135,6 +135,23 @@ it("shares conditional pages across watches, skips old PRs and catches up once a
   expect(reads).toContain("304 " + repo + "/pulls");
   expect(m.listRoutines()[0].githubError).toBeUndefined();
   await poll(manager());
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+it("remembers an event while the source can still return it", async () => {
+  const m = manager();
+  const routine = watch(m);
+  await poll(m);
+  finish(m);
+  const file = join(dir, "home-github.json");
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  for (let i = 8; i < 2008; i++) saved.deliveries[routine.id].push(`org/app/${i}/open`);
+  writeFileSync(file, JSON.stringify(saved));
+  const next = manager();
+  routes[repo + "/pulls"] = [pull(7), pull(2008)];
+  await poll(next);
+  finish(next);
+  await poll(next);
   expect(starts).toHaveBeenCalledTimes(2);
 });
 
@@ -281,6 +298,107 @@ it("rejects a workflow triggered by this account even when someone else authored
   expect(starts).not.toHaveBeenCalled();
 });
 
+/** One commit's checks as GitHub lists them now. */
+const checked = (list: { [key: string]: JsonValue }[], runs: { [key: string]: JsonValue }[] = [], statuses: { [key: string]: JsonValue }[] = []) => {
+  const base = repo + "/commits/" + sha;
+  routes[base] = { author: other, committer: other };
+  routes[base + "/check-runs"] = { check_runs: list };
+  routes[base + "/status"] = { statuses };
+  routes[repo + "/actions/runs"] = { workflow_runs: runs.map((run) => ({ actor: other, triggering_actor: other, ...run })) };
+};
+const over = (at: number, conclusion: string, slug = "github-actions") => ({ status: "completed", completed_at: when(at), conclusion, app: { slug } });
+const outcomes = () => startedWith().map((prompt) => /"conclusions":(\[[^\]]*\])/.exec(prompt)?.[1]);
+
+it("waits for a commit's workflows while only a check from outside or a first job is listed", async () => {
+  const m = manager();
+  watch(m, "checks");
+  for (const [list, status] of [[[over(2000, "success", "cla")], "queued"], [[over(2000, "success", "cla"), over(3000, "success")], "in_progress"]] as const) {
+    checked([...list], [{ status }]);
+    await poll(m);
+    expect(starts).not.toHaveBeenCalled();
+  }
+  checked([over(-60_000, "success", "cla"), over(-50_000, "success"), over(-2000, "failure")], [{ status: "completed" }]);
+  await poll(m);
+  expect(outcomes()).toEqual(['["success","success","failure"]']);
+});
+
+it("starts again with the whole outcome when a check of the commit ends later or runs again, and once for each outcome", async () => {
+  let m = manager();
+  watch(m, "checks");
+  const quick = over(20_000, "success", "some-ci");
+  checked([quick]);
+  await poll(m);
+  finish(m);
+  checked([quick, { status: "in_progress", app: { slug: "some-ci" } }]);
+  await poll(m);
+  checked([quick, over(-30_000, "failure", "some-ci")]);
+  for (let look = 0; look < 12; look++) { await poll(m); finish(m); }
+  expect(outcomes()).toEqual(['["success"]', '["success","failure"]']);
+  m = manager();
+  // someone presses "Re-run" on the failed one
+  checked([quick, { status: "in_progress", app: { slug: "github-actions" } }], [{ status: "in_progress" }]);
+  for (let look = 0; look < 12; look++) await poll(m);
+  checked([quick, over(30_000, "success")], [{ status: "completed" }]);
+  await poll(m);
+  finish(m);
+  expect(outcomes().slice(2)).toEqual(['["success","success"]']);
+  for (let look = 0; look < 12; look++) await poll(m);
+  m = manager();
+  for (let look = 0; look < 12; look++) await poll(m);
+  expect(starts).toHaveBeenCalledTimes(3);
+});
+
+it("tells a busy bot the last outcome of a commit once", async () => {
+  const m = manager();
+  watch(m, "checks");
+  checked([over(20_000, "success", "some-ci")]);
+  await poll(m);
+  checked([over(-30_000, "failure", "some-ci")]);
+  for (let look = 0; look < 12; look++) await poll(m);
+  checked([over(-30_000, "cancelled", "some-ci")]);
+  for (let look = 0; look < 12; look++) await poll(m);
+  finish(m);
+  await poll(m);
+  expect(outcomes()).toEqual(['["success"]', '["cancelled"]']);
+});
+
+it("does not start again for a status this PC's own account set", async () => {
+  const m = manager();
+  watch(m, "checks");
+  routes.user = { ...self, avatar_url: "https://pictures.example/current" };
+  const quick = over(20_000, "success", "some-ci");
+  checked([quick]);
+  await poll(m);
+  for (let look = 0; look < 30; look++) {
+    checked([quick], [], [{ state: "success", updated_at: when(0), avatar_url: "https://pictures.example/current" }]);
+    await poll(m);
+    finish(m);
+  }
+  expect(starts).toHaveBeenCalledOnce();
+});
+
+it("asks a commit that started the bot again only every tenth look, and not at all for one an earlier version started on", async () => {
+  const m = manager();
+  watch(m, "checks");
+  checked([over(20_000, "success", "some-ci")]);
+  await poll(m);
+  finish(m);
+  const asked = () => reads.filter((path) => path.startsWith(repo + "/commits/") || path.startsWith(repo + "/actions/")).length;
+  const first = asked();
+  for (let look = 0; look < 9; look++) await poll(m);
+  expect(asked()).toBe(first);
+  await poll(m);
+  expect(asked()).toBe(first * 2);
+  expect(reads.slice(-first * 2).filter((path) => path.startsWith("304 "))).toHaveLength(first);
+  expect(starts).toHaveBeenCalledOnce();
+  // 1.0.352 kept one receipt per commit, without the outcome
+  const saved = join(dir, "home-github.json");
+  writeFileSync(saved, readFileSync(saved, "utf8").replaceAll(new RegExp("(checks/" + sha + ")/\\d+", "g"), "$1"));
+  const later = manager();
+  for (let look = 0; look < 12; look++) await poll(later);
+  expect(starts).toHaveBeenCalledOnce();
+});
+
 it("catches both heads checked during sleep and ignores a push by this account", async () => {
   const m = manager();
   watch(m, "checks");
@@ -316,7 +434,7 @@ it("starts when a teammate's fork fails its checks, also after this account put 
   routes[base + "/check-runs"] = { check_runs: [{ status: "completed", completed_at: when(3000), conclusion: "failure" }] };
   routes[base + "/status"] = { statuses: [] };
   await poll(m);
-  expect(m.listRuns().map((run) => run.deliveryId)).toEqual(["org/app/7/checks/" + sha]);
+  expect(m.listRuns().map((run) => run.deliveryId)).toEqual([expect.stringContaining("org/app/7/checks/" + sha)]);
 });
 
 it("starts when checks finish on this account's own pull request after someone else pushed to it, not after its own push", async () => {
@@ -332,7 +450,7 @@ it("starts when checks finish on this account's own pull request after someone e
   }
   await poll(m);
   await poll(m);
-  expect(m.listRuns().map((run) => run.deliveryId)).toEqual(["org/app/7/checks/" + sha]);
+  expect(m.listRuns().map((run) => run.deliveryId)).toEqual([expect.stringContaining("org/app/7/checks/" + sha)]);
 });
 
 /** Two awake PCs of one person: the bot has its own id on each, one sync id, and each writes its record into the synced folder. */
@@ -350,7 +468,7 @@ function pcs(skewB = 0) {
         return true;
       },
     }), skew);
-    return { m, watch: () => watch(m, "opened", "org/app", botId) };
+    return { m, watch: (event: "opened" | "checks" = "opened") => watch(m, event, "org/app", botId) };
   };
   return { a: pc("pc-a"), b: pc("pc-b", skewB), folder };
 }
@@ -359,6 +477,22 @@ async function both(...list: { m: RoutineManager }[]) {
   now += 60_000;
   for (const { m } of list) await settle(m);
 }
+
+it("withdraws a queued start when the other PC owns the watch", async () => {
+  let taken = false;
+  const m = manager("desk", { elsewhere: () => [taken] });
+  watch(m);
+  busy = true;
+  await poll(m);
+  await poll(m);
+  expect(m.listRuns()[0]?.status).toBe("queued");
+  taken = true;
+  await poll(m);
+  busy = false;
+  await m.tick();
+  expect(starts).not.toHaveBeenCalled();
+  expect(m.listRuns()[0]?.status).toBe("cancelled");
+});
 
 it("starts one run over two awake PCs when both hold the same routine", async () => {
   const { a, b } = pcs();
@@ -582,23 +716,21 @@ it("keeps activity for the next start while the one before it waits or runs, als
   expect(startedWith()[1]).not.toContain("note 1.");
 });
 
-it("starts five times an hour when two bots answer each other, and the sixth takes everything along", async () => {
+it.each([[10, 6], [60, 1]])("starts for each of %i comments in an hour that come after the run before is over", async (count, apart) => {
   const m = manager();
   watch(m, "comment");
   const said: JsonValue[] = [];
-  const begun = now;
-  const at: number[] = [];
-  for (let minute = 1; minute <= 130; minute++) {
-    said.push({ ...comment(minute), body: "answer " + minute + ".", created_at: when(30_000) });
+  for (let n = 1; n <= count; n++) {
+    said.push({ ...comment(n), body: "answer " + n + ".", created_at: when(30_000) });
     routes[comments] = [...said];
     routes[repo + "/pulls"] = [touched({ updated_at: when(30_000) })];
-    const before = starts.mock.calls.length;
     await poll(m);
-    if (starts.mock.calls.length > before) at.push((now - begun) / 60_000);
+    expect(starts).toHaveBeenCalledTimes(n);
     finish(m);
+    if (apart > 1) await poll(m, (apart - 1) * 60_000);
   }
-  expect(at).toEqual([1, 2, 3, 4, 5, 61, 62, 63, 64, 65, 121, 122, 123, 124, 125]);
-  for (let minute = 6; minute <= 61; minute++) expect(startedWith()[5]).toContain("answer " + minute + ".");
+  expect(starts).toHaveBeenCalledTimes(count);
+  expect(startedWith().map((data) => data.match(/answer \d+\./g))).toEqual(said.map((_, index) => ["answer " + (index + 1) + "."]));
 });
 
 it("starts nothing for what came before a pull request was closed, and still for what is written after", async () => {
@@ -670,6 +802,20 @@ it("keeps GitHub routines out of the file an older Wink reads, and starts nothin
   expect(starts).toHaveBeenCalledOnce();
 });
 
+it("starts once for each outcome of a commit over two PCs", async () => {
+  const { a, b } = pcs();
+  a.watch("checks");
+  now += 5_000;
+  b.watch("checks");
+  await both(a, b);
+  const quick = over(20_000, "success", "some-ci");
+  checked([quick]);
+  for (let look = 0; look < 3; look++) { await both(a, b); finish(a.m); finish(b.m); }
+  checked([quick, over(0, "failure", "some-ci")]);
+  for (let look = 0; look < 24; look++) { await both(a, b); finish(a.m); finish(b.m); }
+  expect(outcomes()).toEqual(['["success"]', '["success","failure"]']);
+});
+
 it("takes over once the other PC's record is gone, without pausing itself", async () => {
   const { a, b, folder } = pcs();
   a.watch();
@@ -727,6 +873,35 @@ it("counts a pull request opened by this PC's own account once, and none from be
   await poll(manager());
   expect(m.listRuns().map((run) => run.deliveryId)).toEqual(["org/app/7/open"]);
   expect(starts).toHaveBeenCalledOnce();
+});
+
+it.each([0, 26, -26])("does not start again for the pull requests its own runs open, with this PC's clock %i hours off", async (hours) => {
+  const m = manager("home", {}, hours * 3_600_000);
+  watch(m);
+  const mine = { user: self, author_association: "OWNER" };
+  const open: JsonValue[] = [pull(1)];
+  const opened = (...prs: JsonValue[]) => { open.unshift(...prs); routes[repo + "/pulls"] = [...open]; };
+  opened();
+  let made = 1;
+  for (let look = 0; look < 6; look++) {
+    const before = starts.mock.calls.length;
+    await poll(m);
+    if (starts.mock.calls.length === before) continue;
+    now += 20_000;
+    opened({ ...pull(++made, -10_000), ...mine });
+    finish(m);
+  }
+  const started = () => m.listRuns().map((run) => run.deliveryId).sort();
+  expect(started()).toEqual(["org/app/1/open"]);
+  // a person's: one from this account while no run works, one from a teammate while a run works
+  opened({ ...pull(20), ...mine });
+  await poll(m);
+  now += 20_000;
+  opened(pull(21, -10_000), { ...pull(22, -5000), ...mine });
+  await poll(m);
+  finish(m);
+  await poll(manager("home", {}, hours * 3_600_000));
+  expect(started()).toEqual(["org/app/1/open", "org/app/20/open", "org/app/21/open"]);
 });
 
 it.each([26, -26])("goes by GitHub's clock when this PC's is %i hours off", async (hours) => {

@@ -24,6 +24,7 @@ describe("quiet turns", () => {
   let wordlessReply: ReturnType<typeof createWordlessReplies>;
   let chat: string[];
   const interruptedTurnIds = new Set<string>();
+  const disownedTurnIds = new Set<string>();
   const settledTurnIdByThread = new Map<string, string>();
 
   beforeEach(() => {
@@ -34,6 +35,7 @@ describe("quiet turns", () => {
     wordlessReply = createWordlessReplies((id) => store.messagesFor(id));
     chat = [];
     interruptedTurnIds.clear();
+    disownedTurnIds.clear();
     settledTurnIdByThread.clear();
   });
   afterEach(() => {
@@ -44,7 +46,7 @@ describe("quiet turns", () => {
     vi.advanceTimersByTime(1);
     const scope = {
       event: { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId, ...patch } as RuntimeEvent,
-      interruptedTurnIds, settledTurnIdByThread, liveTurnIdByThread: new Map(), disownedTurnIds: new Set(), quietTurnText, wordlessReply,
+      interruptedTurnIds, settledTurnIdByThread, liveTurnIdByThread: new Map(), disownedTurnIds, quietTurnText, wordlessReply,
     };
     if (!shownByIndex(scope)) return;
     const { event } = scope;
@@ -77,6 +79,15 @@ describe("quiet turns", () => {
     publish({ type: "turn.started" }, "t2");
     publish({ type: "runtime.error", message: "live failure" }, "t2");
     expect(chat).toEqual(["error: live failure"]);
+  });
+
+  it("keeps the result of a background command that lands while the next message starts, and drops it after Stop", () => {
+    disownedTurnIds.add("t1").add("t2");
+    publish({ type: "turn.started" });
+    publish({ type: "item.completed", itemType: "assistant_text", text: "The tests passed." });
+    interruptedTurnIds.add("t2");
+    publish({ type: "item.completed", itemType: "assistant_text", text: "Too late." }, "t2");
+    expect(chat).toEqual(["The tests passed."]);
   });
 
   it("hides text a woken turn writes after no_reply_needed", () => {

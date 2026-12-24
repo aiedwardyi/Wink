@@ -291,14 +291,15 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   const [open, setOpen] = useState(false);
   // a conflict needs its buttons, so it opens the file and leaves it open
   const expanded = open || conflict !== null;
-  const [wide, setWide] = useState(false);
+  // undefined until the map is laid out
+  const [wide, setWide] = useState<boolean>();
   // where the file opens is settled when it opens, so typing never jumps between the map and the fold
   const [inMap, setInMap] = useState(false);
   const [editing, setEditing] = useState(false);
   // so is the empty layout, or the first key typed into an empty file mounts the map over the editor
   const [editEmpty, setEditEmpty] = useState(false);
   const openFile = (next: boolean) => {
-    if (next && !expanded) setInMap(wide);
+    if (next && !expanded) setInMap(wide === true);
     setOpen(next);
   };
   useEffect(() => {
@@ -551,7 +552,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
       {/* a phone's lazy map would suspend after its rows had shown, so there it still waits for the read */}
       {(editing ? editEmpty : empty) && !(expanded && inMap) ? <MemoryEmpty /> : up && (mapReady || !loading || loadFailed) && (
         <LazyView>
-          <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} onUndoLesson={undoLesson} />
+          <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} onUndoLesson={undoLesson} sleep={run?.rest && { sleptAt: run.at, rest: run.rest, undone: run.undoneAt !== null, onUndo: run.undoable ? undo : undefined }} />
         </LazyView>
       )}
       <MemoryGroup>
@@ -563,7 +564,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
         />
       </MemoryGroup>
       <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onEdit={startFile} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
-        {run && <MemoryCleanRow run={run} onUndo={undo} nonce={target && "cleanup" in target.target ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
+        {run && (!run.rest || run.moved > 0) && <MemoryCleanRow run={run} onUndo={undo} nonce={!run.rest && target && "cleanup" in target.target && !loading && (empty || wide !== undefined) ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
         <Fold open={inFold}>
           <div className="px-4 pb-4 pt-3">
             {loading && <div className="text-[13px] text-ink-secondary">{t("bot.memoryLoading")}</div>}

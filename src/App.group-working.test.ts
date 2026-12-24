@@ -220,7 +220,7 @@ const activityTab = async ()=>{
   const tab=$('[data-pane-activity] > [role=tab]')
   if(tab&&!$('[data-activity-list]'))await click(tab)
 }
-const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot] [data-worker-state]')].map(el=>el.textContent)
+const labels = ()=>[...document.querySelectorAll('[data-people-list] [data-member=bot]')].map(row=>row.querySelector('[data-worker-state]')?.textContent??row.querySelector<HTMLElement>('[role=img][title]')?.title??'')
 const peopleTab = ()=>click($('[data-pane-people] > [role=tab]'))
 const trace=(tag:string, data:unknown)=>console.log("PROOF "+tag+" "+JSON.stringify(data))
 const motion=(phone=false)=>{
@@ -344,7 +344,7 @@ it('dismiss from composer while People covers Workers',async()=>{
  expect(rows()[0][1]).toBe('waiting')
  await peopleTab()
  await click(button('Dismiss question'))
- expect(labels()).toEqual(['Idle'])
+ expect(labels()).toEqual([''])
  await activityTab()
  expect(rows()).toEqual([])
  await hot(true)
@@ -377,7 +377,7 @@ it('joined reconnect plus current and stale receipts',async()=>{
  sample('lost')
  await link('live')
  sample('link')
- expect.soft(labels()[0],'premature Idle').not.toBe('Idle')
+ expect.soft(labels()[0],'premature idle').not.toBe('')
  await activityTab()
  expect.soft(rows()[0]?.[1],'unconfirmed').toBe('unreachable')
  await peopleTab()
@@ -621,7 +621,7 @@ it("updates People on an append and an approval change without scanning unrelate
   expect(labels()).toEqual(["Needs someone"])
   expect(checks.mock.calls.filter(([m]) => /^m\d+$/.test(m.id ?? "")).length).toBe(0)
   await sendFrame({ kind: "message.patch", threadId: group.threadId, message: { ...approval, card: { ...approval.card, answered: "Allow" } } })
-  expect(labels()).toEqual(["Idle"])
+  expect(labels()).toEqual([""])
   await sendFrame({ kind: "message.patch", threadId: group.threadId, message: approval })
   expect(labels()).toEqual(["Needs someone"])
 })
@@ -797,10 +797,10 @@ it("keeps a lone teammate unreachable while reconnecting until presence arrives"
   await peopleTab()
   await status({ online: [me.id] })
   await joinedFrame(id)
-  expect(labels()).toEqual(["Idle", "Can't reach Peer's PC"])
+  expect(labels()).toEqual(["", "Can't reach Peer's PC"])
   await status({ online: [me.id, other.id] })
   await joinedFrame(id)
-  expect(labels()).toEqual(["Idle", "Idle"])
+  expect(labels()).toEqual(["", ""])
 })
 it('joined lost teammate bot keeps its last update while others keep talking',async()=>{
  motion()
@@ -827,7 +827,7 @@ const atRow=(name:string)=>{
 }
 /** The strip, the @ list and Members, read from the screen at the same moment. */
 const threePlaces=()=>({strip:offlineStrip(),at:atRow('Remote'),members:labels().at(-1)})
-const offWords={en:{strip:"Remote is offline. It answers when Peer's PC is back.",word:'Offline',agent:'Agent',members:"Can't reach Peer's PC",idle:'Idle'},ko:{strip:'Remote 봇은 오프라인이에요. Peer 님 PC가 연결되면 답해요.',word:'오프라인',agent:'봇',members:'Peer 님 PC 연결 안 됨',idle:'대기 중'}}
+const offWords={en:{strip:"Remote is offline. It answers when Peer's PC is back.",word:'Offline',agent:'Agent',members:"Can't reach Peer's PC"},ko:{strip:'Remote 봇은 오프라인이에요. Peer 님 PC가 연결되면 답해요.',word:'오프라인',agent:'봇',members:'Peer 님 PC 연결 안 됨'}}
 async function sharedRoom(side:'bots'|'people'|'joined',locale:'en'|'ko'='en'){
  motion()
  const text='@Remote please check the cover'
@@ -860,8 +860,8 @@ async function sharedRoom(side:'bots'|'people'|'joined',locale:'en'|'ko'='en'){
  }
 }
 describe.each(['bots','people','joined'] as const)('a teammate bot whose PC is off, %s view',side=>{
- const {strip,word,agent,members,idle}=offWords.en
- const on={strip:[],at:{word:agent,dimmed:false},members:idle}
+ const {strip,word,agent,members}=offWords.en
+ const on={strip:[],at:{word:agent,dimmed:false},members:''}
  const openAll=async()=>{
   if(!$('[data-side-panel]'))await click($('main [data-show-pane-button]'))
   await act(async()=>{await vi.dynamicImportSettled()})

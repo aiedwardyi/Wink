@@ -276,7 +276,7 @@ describe("queued send through the message POST", () => {
     const ask: Message = { id: "ask", role: "user", kind: "text", text: "fix the header too", at: 1, quick: { state: "asked" } };
     h.messages.push({ id: "order", role: "user", kind: "text", text: "swap the logo", at: 0, steered: true }, ask);
     const adapter = { capabilities: { queueing: true }, steer: h.steer, interruptTurn: h.interruptTurn };
-    await h.deliver(h.bot, h.bot.threadId, ask.text, { adapter, after: false, ask });
+    await h.deliver(h.bot, h.bot.threadId, ask.text, { instance: { adapter }, after: false, ask });
     expect(h.steer.mock.calls[0]![1]).toBe(`${QUEUE_PRESSURE_NOTE}\n\nfix the header too`);
   });
 
@@ -286,7 +286,7 @@ describe("queued send through the message POST", () => {
     const selected = h.hold("second");
     h.hold("third");
     const receipt = await h.post(selected);
-    expect(h.steer).toHaveBeenCalledWith("thread", "second", expect.any(Function), { fromUser: true, peerTurn: false });
+    expect(h.steer).toHaveBeenCalledWith("thread", "second", expect.any(Function), { fromUser: true, peerTurn: false, typed: true, approval: "ask" });
     expect(receipt.body).toMatchObject({ steered: true, message: { sendId: selected.sendId, text: "second" } });
     h.bot.busy = false;
     h.drain();
@@ -388,6 +388,205 @@ describe("queued send through the message POST", () => {
     h.drain();
     expect(h.drainRun).toHaveBeenCalledTimes(1);
     expect(h.messages).toMatchObject([{ text: "failure", sendId: selected.sendId }]);
+  });
+});
+
+describe("a line sent as the turn ends", () => {
+  type Consumed = (taken: boolean) => void;
+  function ending(extra: Record<string, unknown> = {}, consumable = true, account?: () => { id: string; generation: number }) {
+    const finish = deferred<boolean>();
+    const steer = vi.fn((..._args: unknown[]) => finish.promise);
+    const adapter = { capabilities: { queueing: true, ...(consumable ? { steerConsumed: true } : {}) }, steer, interruptTurn: vi.fn(async () => {}) };
+    const h = harness(steer as never, true, { instanceForBot: () => ({ adapter, instanceId: account?.().id, account: account?.() }), requeueDroppedCall, callLinesSinceLastUserTurn: () => [], ...extra });
+    Object.assign(h.store, {
+      addReactionsDelivered: vi.fn(),
+      patchMessage: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(h.messages.find((row) => row.id === id)!, patch),
+    });
+    const consumed = (taken: boolean) => (steer.mock.calls[0]![2] as Consumed)(taken);
+    const steering = () => vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    return { ...h, steer, finish, consumed, steering };
+  }
+  const line = { text: "one more thing", sendId: "send-turn-end-000001" };
+
+  it("keeps a promoted send on the account that dropped it before acknowledgement", async () => {
+    const first = { id: "red", generation: 7 };
+    const h = ending({}, true, () => first);
+    const sent = h.post(h.hold("private"));
+    await h.steering();
+    h.consumed(false);
+    h.finish.resolve(true);
+    await sent;
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun.mock.calls[0]?.at(-1)).toEqual(first);
+  });
+
+  it.each([true, false])("keeps the original account when Main changes before a drop, late: %s", async (late) => {
+    const first = { id: "red", generation: 7 };
+    let main = first;
+    const h = ending({}, true, () => main);
+    const sent = h.post(line);
+    await h.steering();
+    main = { id: "blue", generation: 1 };
+    if (!late) h.consumed(false);
+    h.finish.resolve(true);
+    await sent;
+    if (late) h.consumed(false);
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun.mock.calls[0]?.at(-1)).toEqual(first);
+    expect(JSON.stringify(h.messages)).not.toContain('"red"');
+  });
+
+  it("stands once, before its answer, when the bot took it and finished first", async () => {
+    const h = ending();
+    const status = (sent: ReturnType<typeof h.post>) => sent.then((reply) => reply.status, (error) => error.status);
+    const sent = status(h.post(line));
+    await h.steering();
+    h.consumed(true);
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "done, both" });
+    h.bot.busy = false;
+    h.finish.resolve(true);
+    const first = await sent;
+    const again = await status(h.post(line));
+    h.drain();
+    expect({ first, again, toTheBot: h.steer.mock.calls.length + h.startTurn.mock.calls.length + h.drainRun.mock.calls.length, chat: h.messages.map((row) => row.text) })
+      .toEqual({ first: 202, again: 202, toTheBot: 1, chat: [line.text, "done, both"] });
+    expect(h.messages[0]).toMatchObject({ role: "user", sendId: line.sendId, steered: true });
+  });
+
+  it("goes out once as the next turn when the bot finished without it", async () => {
+    const h = ending();
+    const sent = h.post(line);
+    await h.steering();
+    h.consumed(false);
+    h.bot.busy = false;
+    h.finish.resolve(true);
+    expect((await sent).status).toBe(202);
+    await h.post(line);
+    expect(h.startTurn).toHaveBeenCalledOnce();
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.messages.map((row) => row.text)).toEqual([line.text]);
+    expect(h.messages[0]!.steered).toBeUndefined();
+  });
+
+  it("waits once in the queue when the bot dropped it and works on", async () => {
+    const h = ending();
+    const sent = h.post(line);
+    await h.steering();
+    h.consumed(false);
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ queued: true });
+    await h.post(line);
+    h.bot.busy = false;
+    h.drain();
+    h.drain();
+    expect(h.drainRun).toHaveBeenCalledOnce();
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.messages.map((row) => row.text)).toEqual([line.text]);
+  });
+
+  it.each([true, false])("keeps its row when the bot tells only after the turn is over, taken: %s", async (taken) => {
+    const h = ending({ promptWithReply: (text: string, quoted?: Message) => (quoted ? `re ${quoted.text}: ${text}` : text) });
+    h.messages.push({ id: "quoted", role: "bot", kind: "text", text: "earlier", at: 0 });
+    const sent = h.post({ ...line, replyToId: "quoted" });
+    await h.steering();
+    h.bot.busy = false;
+    h.finish.resolve(true);
+    const { status, body } = await sent;
+    expect(status).toBe(202);
+    h.consumed(taken);
+    h.drain();
+    await h.post({ ...line, replyToId: "quoted" });
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.messages.filter((row) => row.role === "user").map((row) => row.id)).toEqual([body.message.id]);
+    if (taken) expect(h.drainRun).not.toHaveBeenCalled();
+    else expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, `re earlier: ${line.text}`, expect.objectContaining({ id: body.message.id }), [body.message.id]);
+  });
+
+  it("stays unsent when a Stop comes before the bot drops it", async () => {
+    const latestStop = new WeakMap();
+    const h = ending({ latestStop });
+    const sent = h.post(line);
+    await h.steering();
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ steered: true });
+    latestStop.set(h.bot, {});
+    h.consumed(false);
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun).not.toHaveBeenCalled();
+    expect(h.messages.map((row) => row.text)).toEqual([line.text]);
+  });
+
+  it("goes nowhere when Stop comes while the turn's end is still being saved", async () => {
+    const latestStop = new WeakMap();
+    const h = ending({ latestStop });
+    const sent = h.post(line);
+    await h.steering();
+    latestStop.set(h.bot, {});
+    h.consumed(false);
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ cancelled: true });
+    h.bot.busy = false;
+    h.drain();
+    expect(h.startTurn.mock.calls.length + h.drainRun.mock.calls.length).toBe(0);
+    expect(h.messages).toEqual([]);
+  });
+
+  it.each([true, false])("goes out once when Wink restarts at that moment and the line is sent again, taken: %s", async (taken) => {
+    const before = ending();
+    void before.post(line);
+    await before.steering();
+    if (taken) before.consumed(true);
+    const after = ending();
+    after.messages.push(...before.messages);
+    after.bot.busy = false;
+    expect((await after.post(line)).status).toBe(202);
+    await after.post(line);
+    expect(after.steer).not.toHaveBeenCalled();
+    expect(after.startTurn).toHaveBeenCalledTimes(taken ? 0 : 1);
+    expect(after.messages.map((row) => row.text)).toEqual([line.text]);
+  });
+
+  it("stands once for an engine that only says it took the line", async () => {
+    const h = ending({}, false);
+    const sent = h.post(line);
+    await h.steering();
+    h.bot.busy = false;
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ steered: true });
+    await h.post(line);
+    h.drain();
+    expect(h.steer).toHaveBeenCalledOnce();
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(h.messages.map((row) => row.text)).toEqual([line.text]);
+  });
+
+  it("keeps the row of a line the bot took before a Stop or a task switch", async () => {
+    for (const leave of ["stop", "switch"]) {
+      const latestStop = new WeakMap();
+      const h = ending({ latestStop });
+      const sent = h.post(line);
+      await h.steering();
+      h.consumed(true);
+      if (leave === "stop") latestStop.set(h.bot, {});
+      else h.bot.threadId = "other";
+      h.finish.resolve(true);
+      expect((await sent).body).toMatchObject({ steered: true, threadId: "thread" });
+      expect(h.messages).toHaveLength(1);
+    }
+  });
+
+  it("keeps a line the bot took in the task the bot left just before", async () => {
+    const h = ending();
+    const sent = h.post(line);
+    await h.steering();
+    h.bot.threadId = "other";
+    h.consumed(true);
+    h.finish.resolve(true);
+    expect((await sent).body).toMatchObject({ steered: true, threadId: "thread" });
+    expect(h.messages.map((row) => row.text)).toEqual([line.text]);
   });
 });
 
@@ -768,10 +967,21 @@ describe("a line typed while the bot works", () => {
     expect(h.steer).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Wink's own screen", { sendId: "send-screen-00001" }, false, true],
+    ["an outside tool", {}, false, false],
+    ["a recognised bot", { sendId: "send-bot-0000001" }, true, false],
+  ])("lets only the person's own line move a running command (%s)", async (_who, body, bot, typed) => {
+    const h = working("thread", undefined, { deps: { dispatchedAt: () => 1, botCaller: () => bot } });
+    h.bot.autoApprove = true;
+    await h.post({ text: "swap the logo too", ...body });
+    expect(h.steer.mock.calls.map((call: unknown[]) => call[3])).toEqual([{ fromUser: true, peerTurn: false, typed, approval: "auto" }]);
+  });
+
   it("steers into a turn a pane note started in this chat", async () => {
     const h = working("thread");
     expect((await h.post({ text: "tldr pls ?" })).body).toMatchObject({ steered: true });
-    expect(h.steer).toHaveBeenCalledWith("thread", "[answer]\n\ntldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false });
+    expect(h.steer).toHaveBeenCalledWith("thread", "[answer]\n\ntldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false, typed: false, approval: "ask" });
     expect(h.startQuick).not.toHaveBeenCalled();
   });
 
@@ -1095,14 +1305,14 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
     expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "Yes", expect.objectContaining({ id: body.message.id, answersCard: "card" }), [body.message.id]);
   });
 
-  it.each([["read", ["accept", "read:0", "work", "done"]], ["unread", ["accept", "done"]]] as const)("keeps one row in the chat and sends nothing again (%s)", async (how, steps) => {
+  it.each([["read", ["accept", "read:0", "work", "done"], 0], ["unread", ["accept", "done"], 1]] as const)("keeps one row in the chat and sends it again only when it was not read (%s)", async (_how, steps, again) => {
     const { h, reactions, ended } = await working([...steps]);
     expect((await h.post({ text: "use the left one" })).body).toMatchObject({ steered: true });
     await ended();
-    expect(h.messages).toMatchObject([{ role: "user", text: "use the left one", steered: true }]);
+    expect(h.messages).toMatchObject([{ role: "user", text: "use the left one", steered: again ? undefined : true }]);
     expect(h.startTurn).not.toHaveBeenCalled();
-    expect(h.drainRun).not.toHaveBeenCalled();
-    expect(reactions).toHaveBeenCalledTimes(how === "read" ? 1 : 0);
+    expect(h.drainRun).toHaveBeenCalledTimes(again);
+    expect(reactions).toHaveBeenCalledTimes(1 - again);
   });
 
   it.each([["read", ["accept", "read:0", "work", "done"], 0], ["unread", ["accept", "done"], 1]] as const)("sends a call's order again only when it was not read (%s)", async (_how, steps, again) => {

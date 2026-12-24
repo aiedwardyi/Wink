@@ -78,6 +78,10 @@ export interface AskUserDeps<B extends Sender> {
   appendMessage(threadId: string, message: Omit<Message, "id" | "at">): Message;
   activePath: Store["activePath"];
   patchMessage: Store["patchMessage"];
+  /** The line of a joined group the bot's turn answers. */
+  joinedAsk?(threadId: string): string | undefined;
+  /** An answer to that card is on its way to a bot. */
+  answering?(threadId: string, cardId: string): boolean;
   cancelHeld(botId: string, threadId: string, question: string, forumOnly?: boolean): boolean;
   /** The thread the alert opens, read when the bot asks: a routine run is over by release. */
   alertThread(bot: B, threadId: string): string;
@@ -120,6 +124,10 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
         settled = state.state;
         continue;
       }
+      if (deps.answering?.(request.fromThreadId, message.id)) {
+        settled = "answered";
+        continue;
+      }
       // a card closed with no message to file loses its answer at the next restart
       const source = chatAnswer(path, message, request.answer ?? "");
       if ("error" in source) return { status: 400, body: { error: source.error } };
@@ -148,6 +156,8 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
   };
   // rooms attribute the question to the member who asked, like show_image
   if (owner.group) message.from = { botId: from.id, name: from.name, color: from.color };
+  const joinedAsk = deps.joinedAsk?.(request.fromThreadId);
+  if (joinedAsk) message.joinedAsk = joinedAsk;
   const threadId = request.fromThreadId;
   const target = deps.alertThread(from, threadId);
   // a Forum-held card asked again posts once
@@ -272,7 +282,7 @@ function closedNote(messages: readonly Message[], end: number, text: string, bot
     if (!isAskUserCard(message)) continue;
     const card = message.card!;
     // a tapped choice can arrive before its answered patch
-    if (card.answered || card.dismissed || card.options.includes(text.trim())) return [];
+    if (card.answered || card.dismissed || card.options?.includes(text.trim())) return [];
     if ((botId && message.from?.botId !== botId) || card.staysOpen) return [];
     return [`[Your question card ("${replyExcerpt(card.subtitle, CLOSED_QUESTION_CHARS)}") closed unanswered when they typed their latest message. It is gone from their screen; if you still need it, ask again.]`];
   }
@@ -318,7 +328,7 @@ export function watchSkippedQuestions(
     if (change.type === "message" && !change.imported && isAskUserCard(change.message)) {
       const path = store.activePath(change.threadId);
       const card = skippedQuestion(path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path, change.message)?.card;
-      if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options, now()));
+      if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options ?? [], now()));
     } else if (change.type === "message" && !change.imported && isSentByPerson(change.message)) {
       // a typed answer leaves no patch; only a thread with a filed question pays for the walk
       update(change.threadId, (book) => {

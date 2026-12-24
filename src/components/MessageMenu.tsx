@@ -547,7 +547,7 @@ export function MessageMenu({
       onKeyDown={(e) => menuKeyDown(ref, e)}
       className={cn(MENU_CLASS, touch ? "w-[304px]" : "w-[248px]")}
     >
-      {!user && onReact && (
+      {!user && onReact && !message.placeholder && (
         <>
           {expanded ? (
             <div className="grid grid-cols-6 justify-items-center gap-0.5 px-2">

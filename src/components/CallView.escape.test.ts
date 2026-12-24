@@ -44,6 +44,7 @@ vi.mock("./UsageSection", () => ({ UsageSection: () => null }));
 
 import { I18nProvider } from "@/lib/i18n";
 import { currentCall, endCall, startCall } from "@/lib/call";
+import { speaker } from "@/lib/tts";
 import { CallOverlay } from "./CallView";
 import { GroupCallOverlay } from "./GroupCallView";
 import { SettingsModal } from "./SettingsModal";
@@ -104,6 +105,21 @@ describe.each([["bot"], ["group"]] as const)("%s call Escape", (overlay) => {
     await escape();
     expect(currentCall()).toBeNull();
   });
+});
+
+it.each(["bot", "group"] as const)("%s call reads a question without an options field", async (overlay) => {
+  const target = overlay === "bot" ? bot : group;
+  const card = { title: "Question", subtitle: "Which region?", requestId: "r1", options: [] };
+  Reflect.deleteProperty(card, "options");
+  target.messages.push({ id: "q1", role: "bot", kind: "options", at: 1, card });
+  const speak = vi.spyOn(speaker, "speak").mockResolvedValue(undefined);
+  try {
+    await mount(overlay, false);
+    expect(speak.mock.calls.map(([line]) => line)).toEqual([overlay === "bot" ? "Ada asks: Which region?" : "A group member asks: Which region?"]);
+  } finally {
+    speak.mockRestore();
+    target.messages.pop();
+  }
 });
 
 it.each([

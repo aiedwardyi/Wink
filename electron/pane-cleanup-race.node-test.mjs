@@ -9,11 +9,13 @@ import { removeTempDir } from "../server/testing/cleanup.ts";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 
 const DAY_MS = 86_400_000;
+// Cleanup works with long paths, and TEMP can be a short alias such as C:\Users\RUNNER~1.
+const scratchRoot = fs.realpathSync.native(os.tmpdir());
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function fixture(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-cleanup-race-"));
-  assert.equal(path.dirname(home), os.tmpdir());
+  const home = fs.mkdtempSync(path.join(scratchRoot, "pane-cleanup-race-"));
+  assert.equal(path.dirname(home), scratchRoot);
   assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   const tempRoot = path.join(home, "temp");
   const worktreeRoot = path.join(home, "worktrees");

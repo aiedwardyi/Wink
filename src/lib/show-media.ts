@@ -39,8 +39,8 @@ const VIDEO = /\.(mp4|m4v|mov|webm|mkv|avi)$/i;
 export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFile {
   const key = mediaKey(threadId, ref);
   const { kind, name, size } = ref;
-  if (kind === "a" || kind === "u") return { key, name, at, src: key, image: true };
-  if (kind === "s") return { key, name, at, src: key, image: true, retryPicture: true };
+  if (kind === "u") return { key, name, at, src: key, image: true };
+  if (kind === "a" || kind === "s") return { key, name, at, src: key, image: true, retryPicture: true };
   // a room file opens as the room's own Media list opens it
   if (kind === "r") return { key, name, at, ...roomFile(threadId, key, { name, type: ref.type ?? "", bytes: size }) };
   const video = VIDEO.test(ref.ref) || undefined;

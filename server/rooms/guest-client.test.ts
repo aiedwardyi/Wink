@@ -37,6 +37,7 @@ let https: GuestClientDeps["https"];
 let seen: Array<{ method: string; url: string; headers: IncomingMessage["headers"]; body: string }> = [];
 let route: (req: IncomingMessage, res: ServerResponse, body: string) => void;
 let client: GuestClient | null = null;
+const guests: GuestClient[] = [];
 
 beforeAll(async () => {
   const ca = await TestCa.create();
@@ -61,7 +62,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  client?.stop();
+  for (const each of guests.splice(0)) each.stop();
   client = null;
   seen = [];
   server.closeAllConnections();
@@ -86,7 +87,11 @@ function quietDoor(req: IncomingMessage, res: ServerResponse) {
   reply(res, 404, { error: "not found" });
 }
 
-const guest = (deps: Partial<GuestClientDeps> = {}) => (client = new GuestClient({ bases: () => [BASE], joiner: () => ({ name: "Mina Park", device: PC }), https, ...deps }));
+const guest = (deps: Partial<GuestClientDeps> = {}) => {
+  client = new GuestClient({ bases: () => [BASE], joiner: () => ({ name: "Mina Park", device: PC }), https, ...deps });
+  guests.push(client);
+  return client;
+};
 
 const until = async (test: () => boolean, ms = 3_000) => {
   const end = Date.now() + ms;
@@ -392,6 +397,33 @@ describe("room codes", () => {
       return guest().room("r1")?.lessons;
     };
     expect([shown(CODE), shown(CODE.replace("inv1", "seat_room"))]).toEqual([undefined, lessons]);
+  });
+
+  it("applies a forwarded owner Stop here even if its stream drops", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY, CODE.replace("inv1", "seat_room"));
+    setJoinedState("r1", { ...STATE, me: { ...STATE.me, host: true } });
+    const onStop = vi.fn();
+    const c = guest({ onStop });
+    vi.spyOn(c, "start").mockImplementation(() => {});
+    const stop = () => joinedRoute("POST", "/api/joined/rooms/r1/stop", c, async () => ({ seq: 7 }));
+    route = (_req, res) => reply(res, 409, { error: "the room changed" });
+    expect((await stop())?.status).toBe(409);
+    expect(onStop).not.toHaveBeenCalled();
+    route = (req, res) => reply(res, req.url === "/room/v1/rooms/r1/stop" ? 200 : 404, { ok: true, seq: 9 });
+    expect((await stop())?.status).toBe(200);
+    expect(onStop).toHaveBeenCalledExactlyOnceWith("r1", 9, undefined, undefined);
+  });
+
+  it.each([404, 409, 503])("stops this PC's bot at the owner's line when the host cannot stop the room (%i)", async (status) => {
+    saveJoined("r1", HOST, STATE.me, KEY, CODE.replace("inv1", "seat_room"));
+    setJoinedState("r1", { ...STATE, me: { ...STATE.me, host: true } });
+    const c = guest();
+    vi.spyOn(c, "start").mockImplementation(() => {});
+    const stopMine = vi.fn(async () => {});
+    route = (_req, res) => status === 503 ? res.destroy() : reply(res, status, {});
+    const result = await joinedRoute("POST", "/api/joined/rooms/r1/stop", c, async () => ({ seq: 7 }), undefined, undefined, stopMine);
+    expect(result?.status).toBe(status);
+    expect(stopMine).toHaveBeenCalledExactlyOnceWith("r1", 7);
   });
 
   it("hands the owner's Stop to this PC's own room turns", async () => {
@@ -881,7 +913,7 @@ describe("sync", () => {
     await until(() => seen.some((row) => row.url.includes("/stream")));
     expect(seen.some((row) => row.url === "/room/v1/join")).toBe(false);
     expect(seen.filter((row) => row.url.includes("/snapshot"))).toHaveLength(cached ? 0 : 1);
-    for (const row of seen) expect(row.headers).toMatchObject({ authorization: `Bearer ${KEY}`, "x-wink-device": PC, "x-orbit-room-files": "1", "x-orbit-room-media": "1" });
+    for (const row of seen) expect(row.headers).toMatchObject({ authorization: `Bearer ${KEY}`, "x-wink-device": PC, "x-orbit-room-files": "1", "x-orbit-room-media": "1", "x-orbit-room-many-files": "1" });
   });
 
   it("keeps the live stream when started after joining", async () => {
@@ -901,6 +933,35 @@ describe("sync", () => {
     await c.join(CODE);
     await until(() => seen.filter((row) => row.url.includes("/stream")).length >= 2);
     expect(seen.filter((row) => row.url.includes("/snapshot"))).toHaveLength(1);
+  });
+
+  it("keeps a question's card, shows who still thinks only while the host is there, and lets a card go", async () => {
+    const streams: ServerResponse[] = [];
+    let up = true;
+    route = (req, res) => {
+      if (!req.url?.includes("/stream")) return quietDoor(req, res);
+      if (!up) return res.destroy();
+      quietDoor(req, res);
+      streams.push(res);
+    };
+    const c = guest({ timing: { retryMs: 20 } });
+    await c.join(CODE);
+    await until(() => streams.length === 1);
+    const says = (frame: unknown) => streams.at(-1)!.write(`data: ${JSON.stringify(frame)}\n\n`);
+    const card = { id: "e1", council: { seats: [{ botId: "b1", name: "Atlas" }, { botId: "b2", name: "Juno" }] }, answers: [{ id: "e2", botId: "b1", vote: { pick: "train", decision: "Train", reason: "Faster." } }] };
+    const view = () => ({ card: c.room("r1")!.entries.find((entry) => entry.id === "e1")?.card, live: c.room("r1")!.councils });
+    says({ kind: "entry", entry: { seq: 1, id: "e1", at: 1, author: { kind: "host", id: "host", name: "Edward" }, text: "@everyone train or bus?" } });
+    says({ kind: "councils", lines: [{ ...card, live: { seats: { b2: "asked" } } }] });
+    await until(() => Boolean(view().live));
+    expect(view()).toEqual({ card, live: [{ id: "e1", seats: { b2: "asked" } }] });
+    up = false;
+    streams.at(-1)!.destroy();
+    await until(() => !view().live);
+    expect(view()).toEqual({ card, live: undefined });
+    up = true;
+    await until(() => streams.length === 2);
+    says({ kind: "councils", lines: [{ id: "e1", council: { seats: [] }, answers: [] }] });
+    await until(() => !view().card);
   });
 
   it("waits for a line's files until the host says they landed, or can't be reached again", async () => {
@@ -1442,7 +1503,7 @@ describe("bot lines", () => {
       if (req.url?.includes("/stream")) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(frame({ kind: "entry", entry: line(2, "@Pete new") }) + frame({ kind: "entry", entry: line(2, "@Pete new") }));
-        res.write(frame({ kind: "entry", entry: { seq: 3, id: "e3", at: 3, author: { kind: "person", ...STATE.me }, text: "@Pete hi" } }) + frame({ kind: "stop" }) + frame({ kind: "stopped", seq: 2, until: 3 }));
+        res.write(frame({ kind: "entry", entry: { seq: 3, id: "e3", at: 3, author: { kind: "person", ...STATE.me }, text: "@Pete hi" } }) + frame({ kind: "stop" }) + frame({ kind: "stopped", seq: 2, until: 3, by: "p2" }));
         return;
       }
       reply(res, 404, { error: "not found" });
@@ -1456,7 +1517,7 @@ describe("bot lines", () => {
     saveMyRoomBot("r1", "tb-pete", "local");
     await c.botSend("r1", "tb-pete", "@Wink yours");
     expect(onLine.mock.calls.map(([roomId, entry]) => [roomId, entry.id])).toEqual([["r1", "e2"], ["r1", "e3"], ["r1", "e4"]]);
-    expect(onStop.mock.calls).toEqual([["r1", undefined, undefined], ["r1", 2, 3]]);
+    expect(onStop.mock.calls).toEqual([["r1", undefined, undefined, undefined], ["r1", 2, 3, "p2"]]);
   });
 
   it("backs off and unrefs live-stream bot answer retries, resets on success, and clears on stop", async () => {

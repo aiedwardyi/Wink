@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { RoomCouncil } from "../../shared/council.ts";
 import type { GroupPlan } from "../../shared/group-steps.ts";
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
@@ -95,15 +96,16 @@ export type DoorFrame =
   | { kind: "entry"; entry: DoorEntry; coming?: true }
   | { kind: "state"; state: DoorState }
   /** A part of the owner's waiting questions as JSON text, only on the owner's own PCs. */
-  | { kind: "ownerAsks"; part: string; offset: number; more: boolean }
+  | { kind: "ownerAsks" | "questions"; part: string; offset: number; more: boolean }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
   /** `coming` is every line whose linked files are still on their way. */
   | { kind: "links"; reset?: true; lines: LineLinks[]; coming?: string[] }
+  | { kind: "councils"; reset?: true; lines: RoomCouncil[] }
   | { kind: "deleted"; ids: string[]; count?: number }
   | { kind: "reset" }
-  | { kind: "stop"; seq: number }
+  | { kind: "stop"; seq: number; by?: string }
   /** The room's last Stop, for a PC that may have missed it. */
-  | { kind: "stopped"; seq: number; until?: number }
+  | { kind: "stopped"; seq: number; until?: number; by?: string }
   | { kind: "ended" };
 
 export interface DoorStream {
@@ -202,6 +204,11 @@ export function compatibleDoorEntry(entry: DoorEntry, largeFiles: boolean, media
   return { ...entry, files, text: [entry.text, ...omitted.map((file) => file.name)].filter(Boolean).join("\n").slice(0, 20_000) };
 }
 
+export function guestEntry(res: ServerResponse, entry: DoorEntry, largeFiles = true, media = true): DoorEntry {
+  const line = compatibleDoorEntry(entry, largeFiles, media);
+  return line.files && line.files.length > 50 && res.req?.headers["x-orbit-room-many-files"] !== "1" ? { ...line, files: line.files.slice(0, 50) } : line;
+}
+
 /** Remembers which sockets a person used, so Remove can cut keep-alive ones too. */
 export function trackDoorSocket(roomId: string, personId: string, socket: Duplex): void {
   const key = personKey(roomId, personId);
@@ -224,7 +231,7 @@ function write(stream: DoorStream, chunk: string): void {
 }
 
 function frameText(stream: DoorStream, frame: DoorFrame): string {
-  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined, requestIds: stream.bots ? frame.entry.requestIds : undefined }, stream.largeFiles !== false, stream.media !== false), coming: frame.coming } : frame;
+  const sent = frame.kind === "entry" ? { kind: "entry", entry: guestEntry(stream.res, { ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined, requestIds: stream.bots ? frame.entry.requestIds : undefined }, stream.largeFiles !== false, stream.media !== false), coming: frame.coming } : frame;
   return `data: ${JSON.stringify(sent)}\n\n`;
 }
 
@@ -295,12 +302,16 @@ export function broadcastDoorEntry(roomId: string, entry: RoomEntry): void {
   for (const stream of roomStreams(roomId)) deliver(stream, frame);
 }
 
-export function broadcastDoorStop(roomId: string, seq: number): void {
-  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "stop", seq });
+export function broadcastDoorStop(roomId: string, seq: number, by?: string): void {
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "stop", seq, by });
 }
 
 export function broadcastDoorReactions(roomId: string, lines: LineReactions[]): void {
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "reactions", lines });
+}
+
+export function broadcastDoorCouncils(roomId: string, lines: RoomCouncil[]): void {
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "councils", lines });
 }
 
 export function broadcastDoorLinks(roomId: string, lines: LineLinks[]): void {
@@ -318,16 +329,16 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
 const OWNER_ASKS_PART = 96 * 1024;
 
 /** `asks` is the whole list as JSON text; its questions can be any length. */
-export function ownerAskFrames(asks: string): DoorFrame[] {
+export function ownerAskFrames(asks: string, kind: "ownerAsks" | "questions" = "ownerAsks"): DoorFrame[] {
   const frames: DoorFrame[] = [];
   for (let offset = 0; offset < asks.length; offset += OWNER_ASKS_PART) {
-    frames.push({ kind: "ownerAsks", part: asks.slice(offset, offset + OWNER_ASKS_PART), offset, more: offset + OWNER_ASKS_PART < asks.length });
+    frames.push({ kind, part: asks.slice(offset, offset + OWNER_ASKS_PART), offset, more: offset + OWNER_ASKS_PART < asks.length });
   }
   return frames;
 }
 
-export function sendOwnerAsks(roomId: string, isOwner: (personId: string) => boolean, asks: string): void {
-  const frames = ownerAskFrames(asks);
+export function sendOwnerAsks(roomId: string, isOwner: (personId: string) => boolean, asks: string, kind?: "questions"): void {
+  const frames = ownerAskFrames(asks, kind);
   for (const stream of roomStreams(roomId)) if (isOwner(stream.personId)) for (const frame of frames) deliver(stream, frame);
 }
 

@@ -310,10 +310,12 @@ describe("why an ask ended", () => {
   const whys = () => recentRoomEntries(group.hosted.roomId, 50).filter((entry) => entry.author.kind === "bot").map((entry) => [entry.text, entry.askEnd, entry.askWhy]);
 
   it("names the host who pressed Stop on a queued ask and on a running one, and keeps today's words for older PCs", async () => {
-    const queued = ask(mina);
-    const running = ask(jun);
+    const queued = ask("host");
+    const running = ask("host");
+    const other = ask(mina);
     expect(startAsk(running.id)).toBe(true);
     const stopping = stopRoomAsks(group.hosted.roomId);
+    expect(askById(other.id)?.state).toBe("queued");
     expect(stopping).toEqual([running.id]);
     const done = finishEnd(running.id);
     endSession();

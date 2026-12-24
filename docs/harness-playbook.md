@@ -279,6 +279,5 @@ its progress file and "continue from the uncommitted changes already here".
 ## Panes
 
 - Keep worker branches even after a squash.
-- Keep at most a few live panes; terminal_spawn lists the hard caps.
 - Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. For remote Claude, set terminal_spawn `host` from ~/.orbit/remote-hosts.json and `cwd` there.
 - On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.

@@ -7,8 +7,8 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { BOT_RUN_MS, botTurns } from "../../shared/bot-chain.ts";
 import { offersChoice } from "../../shared/chat-options.ts";
+import type { RoomCouncil } from "../../shared/council.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
@@ -19,7 +19,6 @@ import { questionText } from "./alerts.ts";
 import { committedRoomText } from "./db.ts";
 import { isOwnerRoomCode } from "./seat-key.ts";
 import { createTranslationTables, translationStore } from "./translation-store.ts";
-import { requestOf } from "./turn-root.ts";
 
 export interface JoinedEntry {
   seq: number;
@@ -45,6 +44,8 @@ export interface JoinedEntry {
   reactions?: JoinedMark[];
   /** The room's copies of files the line links, by the href as written; an older host sends none. */
   links?: Record<string, JoinedFile>;
+  /** What several bots answered to this line; an older host sends none. */
+  card?: RoomCouncil;
 }
 
 export interface JoinedMark {
@@ -362,6 +363,7 @@ export function saveJoined(roomId: string, relayHost: string, me: { id: string; 
     database.prepare("DELETE FROM translations WHERE room_id = ?").run(roomId);
     database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
     dropLinks(database, roomId);
+    dropCouncils(database, roomId);
     database.prepare("DELETE FROM left_rooms WHERE room_id = ?").run(roomId);
     // The host keeps a returning person's bots, so this PC keeps its record of them.
     const before = database.prepare("SELECT person_id FROM joined WHERE room_id = ?").get(roomId) as { person_id: string } | undefined;
@@ -555,17 +557,19 @@ function dropGap(database: DatabaseSync, roomId: string): void {
 /** The newest `limit` entries below `before`, oldest first, each with its reactions and linked files. */
 export function joinedEntries(roomId: string, limit: number, before = Number.MAX_SAFE_INTEGER): JoinedEntry[] {
   const rows = db().prepare(`
-    SELECT entries.body, reactions.marks, entry_links.links FROM entries
+    SELECT entries.body, reactions.marks, entry_links.links, entry_councils.card FROM entries
     LEFT JOIN reactions ON reactions.room_id = entries.room_id AND reactions.entry_id = json_extract(entries.body, '$.id')
     LEFT JOIN ${hasTable(db(), "entry_links") ? "entry_links" : "(SELECT NULL AS room_id, NULL AS entry_id, NULL AS links) AS entry_links"} ON entry_links.room_id = entries.room_id AND entry_links.entry_id = json_extract(entries.body, '$.id')
+    LEFT JOIN ${hasTable(db(), "entry_councils") ? "entry_councils" : "(SELECT NULL AS room_id, NULL AS entry_id, NULL AS card) AS entry_councils"} ON entry_councils.room_id = entries.room_id AND entry_councils.entry_id = json_extract(entries.body, '$.id')
     WHERE entries.room_id = ? AND entries.seq < ? ORDER BY entries.seq DESC LIMIT ?
-  `).all(roomId, before, limit) as Array<{ body: string; marks: string | null; links: string | null }>;
+  `).all(roomId, before, limit) as Array<{ body: string; marks: string | null; links: string | null; card: string | null }>;
   return rows.reverse().map((row) => {
     const entry = botLine(JSON.parse(row.body) as JoinedEntry);
     return {
       ...entry,
       ...(row.marks ? { reactions: JSON.parse(row.marks) as JoinedMark[] } : {}),
       ...(row.links ? { links: JSON.parse(row.links) as Record<string, JoinedFile> } : {}),
+      ...(row.card ? { card: JSON.parse(row.card) as RoomCouncil } : {}),
     };
   });
 }
@@ -586,6 +590,25 @@ export function setJoinedLinks(roomId: string, lines: ReadonlyArray<{ id: string
     for (const line of lines) {
       if (Object.keys(line.links).length) put.run(roomId, line.id, JSON.stringify(line.links));
       else drop.run(roomId, line.id);
+    }
+  });
+}
+
+function dropCouncils(database: DatabaseSync, roomId: string): void {
+  if (hasTable(database, "entry_councils")) database.prepare("DELETE FROM entry_councils WHERE room_id = ?").run(roomId);
+}
+
+/** A `reset` set replaces every card; otherwise only the lines listed. Who still thinks is never saved. */
+export function setJoinedCouncils(roomId: string, lines: readonly RoomCouncil[], reset = false): void {
+  if (!hasTable(db(), "entry_councils") && !lines.length) return;
+  transaction((database) => {
+    makeTable(database, "entry_councils", "room_id TEXT NOT NULL, entry_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY (room_id, entry_id)");
+    if (reset) dropCouncils(database, roomId);
+    const put = database.prepare("INSERT OR REPLACE INTO entry_councils (room_id, entry_id, card) VALUES (?, ?, ?)");
+    const drop = database.prepare("DELETE FROM entry_councils WHERE room_id = ? AND entry_id = ?");
+    for (const { live: _, ...card } of lines) {
+      if (card.council.seats.length) put.run(roomId, card.id, JSON.stringify(card));
+      else drop.run(roomId, card.id);
     }
   });
 }
@@ -656,14 +679,6 @@ export function joinedSpoken(roomId: string, after: number): number | undefined 
   const row = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq > ? AND json_extract(body, '$.author.kind') != 'bot' ORDER BY seq LIMIT 1")
     .get(roomId, after) as { seq: number } | undefined;
   return row?.seq;
-}
-
-/** Bot turns since a person last wrote, counted at this line: within the hour before it, or on its own request however long that takes. */
-export function joinedBotTurns(roomId: string, entry: JoinedEntry): number {
-  const { from, has } = requestOf(entry, (id) => joinedEntry(roomId, id));
-  const before = db().prepare("SELECT seq FROM entries WHERE room_id = ? AND seq <= ? AND (json_extract(body, '$.author.kind') != 'bot' OR (json_extract(body, '$.at') < ? AND seq < ?)) ORDER BY seq DESC LIMIT 1").get(roomId, entry.seq, entry.at - BOT_RUN_MS, from ?? entry.seq) as { seq: number } | undefined;
-  const rows = db().prepare("SELECT body FROM entries WHERE room_id = ? AND seq > ? AND seq <= ? ORDER BY seq").all(roomId, before?.seq ?? 0, entry.seq) as Array<{ body: string }>;
-  return botTurns(rows.map((row) => JSON.parse(row.body) as JoinedEntry), has);
 }
 
 export function joinedBotReplies(roomId: string, botId: string, after: number): JoinedEntry[] {
@@ -821,6 +836,7 @@ export function removeJoined(roomId: string): boolean {
       database.prepare("DELETE FROM deleted_counts WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM reactions WHERE room_id = ?").run(roomId);
       dropLinks(database, roomId);
+      dropCouncils(database, roomId);
       dropGap(database, roomId);
       database.prepare("DELETE FROM my_room_bots WHERE room_id = ?").run(roomId);
       database.prepare("DELETE FROM people_works WHERE room_id = ?").run(roomId);
@@ -987,6 +1003,25 @@ export function myYeses(): Array<{ roomId: string; id: string; entryId: string }
 
 export function dropMyYes(roomId: string, id: string, entryId: string): void {
   if (hasTable(db(), "owner_asks")) db().prepare("DELETE FROM owner_asks WHERE room_id = ? AND id = ? AND entry_id = ? AND said != ''").run(roomId, id, entryId);
+}
+
+export function stopJoinedRoom(roomId: string, seq: number, by: string): void {
+  makeTable(db(), "joined_person_stops", "room_id TEXT NOT NULL REFERENCES joined(room_id) ON DELETE CASCADE, person_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (room_id, person_id)")
+    .prepare("INSERT INTO joined_person_stops VALUES (?, ?, ?) ON CONFLICT(room_id, person_id) DO UPDATE SET seq = MAX(seq, excluded.seq)").run(roomId, by, seq);
+}
+
+export function joinedStops(roomId: string): Map<string, number> {
+  const stops = new Map<string, number>();
+  if (hasTable(db(), "joined_stops")) {
+    const old = db().prepare("SELECT seq FROM joined_stops WHERE room_id = ?").get(roomId);
+    if (old) stops.set("host", Number(old.seq));
+  }
+  if (hasTable(db(), "joined_person_stops")) {
+    for (const row of db().prepare("SELECT person_id, seq FROM joined_person_stops WHERE room_id = ?").all(roomId)) {
+      stops.set(String(row.person_id), Number(row.seq));
+    }
+  }
+  return stops;
 }
 
 /** A request one of my bots has not ended, so the next start knows of it. */

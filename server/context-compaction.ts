@@ -4,7 +4,7 @@ import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, rowsFor, summaryLabel, transcriptText, typedByHost, undelivered } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -111,6 +111,8 @@ export type PreparedModelContext =
   | {
       status: "ready";
       transcript: ReplayMessage[];
+      /** the rows from before the transcript was cut to its budget */
+      untrimmed?: ReplayMessage[];
       budgetTokens: number;
       estimatedTokens: number;
       compacted: boolean;
@@ -754,8 +756,9 @@ export function cardQuestion(card: OptionCardData): string {
 function cardText(card: OptionCardData): string | null {
   // A routine confirmation never reaches the bot; Wink's own quiz only does once answered.
   if (card.routineRequest || (!card.requestId && !card.askUser && !card.answered)) return null;
-  const choices = card.options.slice(0, CARD_CHOICES).map((choice) => replyExcerpt(choice, CARD_CHOICE_CHARS));
-  const more = card.options.length - choices.length;
+  const options = card.options ?? [];
+  const choices = options.slice(0, CARD_CHOICES).map((choice) => replyExcerpt(choice, CARD_CHOICE_CHARS));
+  const more = options.length - choices.length;
   const closed = card.answered === "unavailable" || (card.dismissed && !card.answered);
   const answer = card.requestId && !closed ? cardAnswer(card) : null;
   return [
@@ -793,8 +796,8 @@ export function replayUnits(
   previous?: ContextCompactionV1,
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
 ): ReplayUnit[] {
-  const quotable = (row: Message) => row.kind !== "note" || !excludeIds.has(row.id);
-  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(quotable).map((message) => [message.id, message]) : []);
+  const included = (row: Message) => !excludeIds.has(row.id) && !row.call?.notice;
+  const messagesById = new Map(startIndex === undefined ? referenceMessages.filter(included).map((message) => [message.id, message]) : []);
   // A lazy stand-in for the full map: get() finds rows on demand, values() yields only speakers (all reactorName reads).
   if (startIndex !== undefined) {
     const get = messagesById.get.bind(messagesById);
@@ -804,7 +807,7 @@ export function replayUnits(
       if (!lookedUp.has(id)) {
         lookedUp.add(id);
         const target = referenceMessages.findLast((message) => message.id === id);
-        if (target && quotable(target)) messagesById.set(id, target);
+        if (target && included(target)) messagesById.set(id, target);
       }
       return get(id);
     };
@@ -834,29 +837,32 @@ export function replayUnits(
   const rows = messages.slice(from);
   const duplicates = duplicateReplies(rows, excludeIds);
   const ownerPosts = new Set(rows.flatMap((row) => row.roomEcho?.post ?? []));
+  let lastLine: string | undefined;
   const units = rows.flatMap((message, index): ReplayUnit[] => {
     const pathIndex = from + index;
     if (pathIndex < offset && !pending.has(message.id)) return [];
-    if (excludeIds.has(message.id) || duplicates.has(message.id)) return [];
+    if (!included(message) || undelivered(message) || duplicates.has(message.id)) return [];
     const mail = mailReplayText(message, pending.get(message.id) ?? 0, through.get(message.id));
     if (mail !== undefined) return mail ? [{ id: message.id, pathIndex, role: "user", text: mail, label: "", mailUpto: through.get(message.id) ?? message.comm?.read?.upto ?? message.text?.length ?? 0 }] : [];
-    // a queued handoff's drained line carries the same words
-    if (message.quick?.state === "handoff" && message.queueId) return [];
-    // the app's own call notice: the bot never said it and never got the send
-    if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
-      const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text) } : message;
-      const body = transcriptText(row, messagesById, userName, includeSpeakers);
-      const label = summaryLabel(message);
-      const text = label ? label + body : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
+      if (message.role === "user") lastLine = message.id;
+      const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text) }
+        // several questions can be open at once
+        : message.vote && message.turnLineId !== lastLine ? { ...message, replyToId: message.turnLineId } : message;
+      const { text, withoutQuote } = transcriptText(row, messagesById, userName, includeSpeakers);
+      const label = summaryLabel(message) || (message.role === "bot" && message.stopped ? STOPPED_PREFIX : message.role === "bot" && message.quick ? "[your fast reply] " : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ` : "");
+      const verdict = message.council?.verdict;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
+      const render = (body: string) => redactSecretsInText((includeSpeakers ? `${speaker}: ` : "") + label + body + (verdict ? inertMentions(`\n[What most bots answered to this: ${verdict.decision}. ${verdict.reason}]`) : ""));
       const unit: ReplayUnit = {
         id: message.id,
         pathIndex,
         role: message.role === "user" ? "user" : "assistant",
-        text: redactSecretsInText(includeSpeakers ? `${speaker}: ${text}` : text),
+        text: render(text),
         label: message.role === "user" ? (includeSpeakers ? "User " : "User: ") : includeSpeakers ? "" : "Assistant: ",
       };
+      if (row.replyToId) unit.replyToId = row.replyToId;
+      if (withoutQuote) unit.withoutQuote = render(withoutQuote);
       if (message.role === "user") unit.turn = true;
       if (ownerPosts.has(message.id)) unit.ownerPost = message.id;
       if (message.role === "bot" && message.engine) {
@@ -905,7 +911,7 @@ export function replayUnits(
   if (!includeSpeakers) return units;
   // in a group only the host's own lines may name a file with @
   const host = new Set(messages.flatMap((message) => (message.kind === "text" && typedByHost(message) ? [message.id] : [])));
-  return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text) }));
+  return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text), withoutQuote: unit.withoutQuote && inertMentions(unit.withoutQuote) }));
 }
 
 /** Folded chip label: verb when present, else one bounded single line so raw commands never bloat replay. */
@@ -946,8 +952,11 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
   return folded;
 }
 
-function replayMessage({ role, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
+function replayMessage({ id, replyToId, withoutQuote, atomic, role, text, engine, speaker, day, ownerPost }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
+  if (!atomic) message.id = id;
+  if (replyToId) message.replyToId = replyToId;
+  if (withoutQuote) message.withoutQuote = withoutQuote;
   if (engine) message.engine = engine;
   if (speaker) message.speaker = speaker;
   if (day) message.day = day;
@@ -966,7 +975,7 @@ function withDays(units: ReplayUnit[], roomMessages?: Message[]): ReplayUnit[] {
     const line = unitDay(unit, roomMessages);
     if (!line || line === day) return unit;
     day = line;
-    return { ...unit, text: line + unit.text, day: line };
+    return { ...unit, text: line + unit.text, withoutQuote: unit.withoutQuote && line + unit.withoutQuote, day: line };
   });
 }
 
@@ -1069,6 +1078,11 @@ export function repairTarget(messages: Message[]): RepairTarget | null {
 }
 
 /** Folded units the previous summary left out, through the new boundary. */
+/** What a summary may read. A group's bots share theirs, so no bot's question to the owner goes in. */
+function summaryRows(input: { messages: Message[]; referenceMessages?: Message[]; includeSpeakers?: boolean }, rows = input.messages): Message[] {
+  return input.includeSpeakers ? rowsFor(undefined, rows, input.referenceMessages ?? input.messages) : rows;
+}
+
 function spanUnits(input: {
   messages: Message[];
   excludeIds?: ReadonlySet<string>;
@@ -1078,10 +1092,10 @@ function spanUnits(input: {
 }, previous: ApplicableCompaction | null, endIndex: number, throughMail?: ContextCompactionV1["deferredMail"]): ReplayUnit[] {
   return foldToolRuns(
     replayUnits(
-      input.messages,
+      summaryRows(input),
       input.excludeIds ?? new Set(),
       input.userName ?? "User",
-      input.referenceMessages ?? input.messages,
+      summaryRows(input, input.referenceMessages),
       input.includeSpeakers ?? false,
       previous ? previous.coveredIndex + 1 : 0,
       previous?.value,
@@ -1452,7 +1466,7 @@ export function planCompaction(input: {
   // With no saved summary to enrich, a switch replays these rows directly.
   // Defer value extraction until dispatch knows whether late input forces cuts.
   if (input.ownerHandoff && !previous && currentTokens <= budgetTokens) return fits;
-  const typedLines = typedValueLines(input.messages, input.excludeIds);
+  const typedLines = typedValueLines(summaryRows(input), input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
     const projection = replayWithTypedValues(currentTranscript, currentTokens, previous, typedLines);
@@ -1491,7 +1505,7 @@ export function planCompaction(input: {
     needed: true,
     previous,
     previousSummary: withoutGoals(withoutTypedValues(storedSummary)),
-    old,
+    old: input.includeSpeakers ? spanUnits(input, previous, coveredThroughIndex) : old,
     tail,
     coveredThrough: input.messages[coveredThroughIndex]!,
     budgetTokens,
@@ -1738,6 +1752,7 @@ export async function prepareModelContext(input: {
     return {
       status: "ready",
       transcript: newestWithin(plan.transcript, grace.budgetTokens, Boolean(plan.previous)),
+      untrimmed: plan.transcript,
       budgetTokens: grace.budgetTokens,
       estimatedTokens: plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens,
       compacted: Boolean(plan.previous),
@@ -1777,6 +1792,7 @@ export async function prepareModelContext(input: {
     return {
       status: "ready",
       transcript,
+      untrimmed: raw,
       budgetTokens,
       estimatedTokens: estimateContextTokens(transcript),
       compacted: true,
@@ -1959,7 +1975,7 @@ export async function repairModelContext(input: {
   });
   if (segment.status === "too-large") return segment;
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const typedLines = typedValueLines(input.messages.slice(0, target.coveredIndex + 1), excludeIds);
+  const typedLines = typedValueLines(summaryRows(input).slice(0, target.coveredIndex + 1), excludeIds);
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(segment.summary, typedLines, summaryBudget + valuesRoomFor(typedLines, budgetTokens)),

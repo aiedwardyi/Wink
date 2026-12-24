@@ -36,14 +36,16 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
     setHits(null);
     setError(null);
     let alive = true;
+    const request = new AbortController();
     const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=40`)
+      api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
         .then((r: { hits: SearchHit[] }) => alive && (setHits(r.hits), setError(null)))
         .catch((e: unknown) => alive && setError(serverWords(e)));
     }, DEBOUNCE_MS);
     return () => {
       alive = false;
       clearTimeout(timer);
+      request.abort();
     };
   }, [q]);
 
