@@ -90,7 +90,7 @@ Check on any bot, send it work, open its terminal, and get a push when it needs 
 **9. 50+ themes**<br>
 Animated scenes that move while your bot works, classics like Tokyo Night, or a chat that reads like a CLI. All run on your PC for 0 tokens. `Alt+Shift+T` cycles them.
 
-<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Circuit, Neon Grid, Lagoon, Snow, Tokyo Night, Claude and TUI.">
+<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Neon Grid, Glass Waves, Snow, Astra Dark, Tokyo Night, Claude and TUI.">
 
 ## How it works
 
@@ -247,10 +247,10 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
-To build from the same source as your installer, use its release tag. This example uses `v1.0.352`.
+To build from the same source as your installer, use its release tag. This example uses `v1.0.354`.
 
 ```powershell
-git clone --branch v1.0.352 --single-branch https://github.com/aiedwardyi/Wink.git
+git clone --branch v1.0.354 --single-branch https://github.com/aiedwardyi/Wink.git
 cd Wink
 pnpm install --frozen-lockfile
 pnpm dev:desktop    # the desktop app

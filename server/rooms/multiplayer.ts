@@ -9,10 +9,10 @@ import type { BotRecord, Message, Store } from "../store.ts";
 import { askById, askRequests, roomAskDeps, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { botShares, hostBotAccess } from "./bot-sharing.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
-import { botRoomText, roomBotReplies, roomEntry, roomPeople, roomsDatabase } from "./db.ts";
-import { commitBotLines, writeRoomEntry } from "./mirror.ts";
+import { botRoomText, roomBotReplies, roomEntry, roomPeople, roomsDatabase, type RoomEntry } from "./db.ts";
+import { commitBotLines, holdsRoomLine, writeRoomEntry } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
-import { alertHostMention } from "./send.ts";
+import { alertHostMention, chainStopped } from "./send.ts";
 import { teamBot, teamBots } from "./team-bots.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 
@@ -92,17 +92,25 @@ export function askAnswer(askId: string): string | undefined {
   return (replies.find((reply) => !reply.files?.length) ?? (ask.state === "done" ? replies.at(-1) : undefined))?.id;
 }
 
-/** What a settled turn says to the room, its first row, and the last one, which its entry links to. */
-export function turnAnswer(store: Pick<Store, "messagesFor">, threadId: string, botId: string, since: number) {
-  const rows = store.messagesFor(threadId).slice(since).filter((message) => shown(message, botId));
-  return { text: botRoomText(rows.map((row) => row.text).join("\n\n")), first: rows[0], row: rows.at(-1) };
+const isAnswer = (row: Message) => !row.stopped && row.replySource !== "commentary" && row.replySource !== "summary";
+
+export function handoffText(rows: Message[]): string | undefined {
+  const answers = rows.filter(isAnswer);
+  if (answers.length !== rows.length) return botRoomText(answers.map(row => row.text).join("\n\n"));
 }
 
-/** A settled turn's shown words as one bot entry, or several of the same turn when they are too long for one. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. Quitting `cut` it: its words stay, and its request stays open for the next start to end. */
-export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string, readOnly = false, fail?: { why: AskWhy; line?: string }, unshared = false, cut = false): boolean {
+/** What a settled turn says to the room, the words of it that are the bot's answer, its first row, and the last one, which its entry links to. */
+export function turnAnswer(store: Pick<Store, "messagesFor">, threadId: string, botId: string, since: number) {
+  const rows = store.messagesFor(threadId).slice(since).filter((message) => shown(message, botId));
+  const handoff = handoffText(rows);
+  return { handoff, text: botRoomText(rows.map((row) => row.text).join("\n\n")), said: rows.flatMap((row) => row.replySource && isAnswer(row) ? row.text : []).join("\n"), first: rows[0], row: rows.at(-1) };
+}
+
+/** A settled turn's shown words as one bot entry, or several of the same turn when they are too long for one. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. Quitting `cut` it: its words stay, and its request stays open for the next start to end. The tags of an `untagged` one start no bot. */
+export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string, readOnly = false, fail?: { why: AskWhy; line?: string }, unshared = false, cut = false, untagged = false): boolean {
   if (threadId !== group.threadId) return false;
   const turn = store.messagesFor(threadId).slice(since);
-  const { text, first, row } = turnAnswer(store, threadId, bot.id, since);
+  const { text, first, row, handoff } = turnAnswer(store, threadId, bot.id, since);
   const pictured = turn.some((message) => message.kind === "screen" && message.from?.botId === bot.id && message.roomEntryId);
   const ask = askId ? askById(askId) : null;
   if (askId && ask?.state !== "running") return false;
@@ -119,13 +127,21 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
     requestIds: readOnly || cut ? [] : ask ? askRequests(ask) : turnRootId && follows ? [follows] : undefined,
     ...(end ? { askEnd: end } : {}),
     unshared,
-  });
+  }, untagged, handoff);
   if (ask && !cut) settleAsk(ask.id, true);
   // it waited for its owner: other lines may stand between the question and this answer
   const question = ask?.allowed ? store.messagesFor(threadId).find((message) => message.roomEntryId === ask.entryId) : undefined;
   if (question) store.patchMessage(threadId, first!.id, { replyToId: question.id });
   alertHostMention(group, { ...entry!, text: said });
   return true;
+}
+
+/** A short answer under its own question, whatever else its bot says meanwhile. Its tags start no bot. */
+export function publishShortAnswer(store: Pick<Store, "patchMessage">, group: HostedGroup, row: Message, rootId: string, logged?: RoomEntry[]): void {
+  const text = botRoomText(row.text ?? "");
+  if (!text || row.roomEntryId || !row.from) return;
+  const [entry] = commitBotLines(store, group, row.id, text, { author: { kind: "bot", id: row.from.botId, name: row.from.name }, turnRootId: rootId, requestIds: [] }, true, undefined, logged);
+  alertHostMention(group, { ...entry!, text });
 }
 
 /** One end line for a turn on the host's own line that left the room nothing, as settleAsk writes for a teammate's. A chained hop's empty turn is silence too: its wordless reply was dropped. */
@@ -155,6 +171,30 @@ export const runHostJobs = (roomId: string, entryId: string, botId: string) => u
 export const cutHostJobs = (roomId: string, entryId: string, botId: string) => upTo("UPDATE host_line_jobs SET running = 2", roomId, entryId, botId);
 export const dropHostJobs = (roomId: string, entryId: string, botId: string) => upTo("DELETE FROM host_line_jobs", roomId, entryId, botId);
 
+/** A short answer takes no earlier line along, so it ends only its own question's job. */
+export const dropHostJob = (roomId: string, entryId: string, botId: string) => {
+  if (hasTable(roomsDatabase(), "host_line_jobs")) roomsDatabase().prepare("DELETE FROM host_line_jobs WHERE room_id = ? AND bot_id = ? AND entry_id = ?").run(roomId, botId, entryId);
+};
+
+/** Boot, before the owed notes and the open jobs are read: a short answer the stop left without its room line gets it, and its bot is not asked again. */
+export function linkShortAnswers(store: Store): void {
+  if (!hasTable(roomsDatabase(), "host_line_jobs")) return;
+  const jobs = roomsDatabase().prepare("SELECT room_id, bot_id, entry_id FROM host_line_jobs WHERE running = 0 ORDER BY seq, rowid").all() as Array<{ room_id: string; bot_id: string; entry_id: string }>;
+  for (const { room_id: roomId, bot_id: botId, entry_id: entryId } of jobs) {
+    const group = store.groups.find((candidate) => candidate.hosted?.roomId === roomId) as HostedGroup | undefined;
+    const rows = group ? store.messagesFor(group.threadId) : [];
+    const line = rows.find((row) => row.roomEntryId === entryId && row.council);
+    const answer = line && rows.find((row) => row.vote && !row.vote.full && row.turnLineId === line.id && row.from?.botId === botId);
+    const rootId = answer && hostedTurnRoot(roomId, entryId);
+    if (!rootId) continue;
+    // the room log is written first: its lines can be there already
+    const logged = roomBotReplies(roomId, botId, roomEntry(roomId, entryId)!.seq).sort((a, b) => a.seq - b.seq)
+      .filter((entry) => entry.turnRootId === rootId && !entry.askEnd && !rows.some((row) => holdsRoomLine(row, entry.id)));
+    publishShortAnswer(store, group!, answer, rootId, logged);
+    dropHostJob(roomId, entryId, botId);
+  }
+}
+
 /** Boot: the group is told once of each of the host's own lines whose turn the restart cut. Returns the ones that only waited, oldest first. */
 export function endInterruptedHostJobs(store: Store): Array<{ group: HostedGroup; line: Message; bots: BotRecord[] }> {
   const waiting: Array<{ group: HostedGroup; line: Message; bots: BotRecord[] }> = [];
@@ -165,7 +205,7 @@ export function endInterruptedHostJobs(store: Store): Array<{ group: HostedGroup
     const bot = store.bot(botId);
     const entry = roomEntry(roomId, entryId);
     const line = group && store.messagesFor(group.threadId).find((row) => row.roomEntryId === entryId);
-    if (group && bot && entry && line && group.memberIds.includes(botId) && (running === 2 || !hostedBotAnswered(roomId, entryId, botId))) {
+    if (group && bot && entry && line && !chainStopped(roomId, entry) && group.memberIds.includes(botId) && (running === 2 || !hostedBotAnswered(roomId, entryId, botId))) {
       if (!diesAtRestart(running > 0, entry.at)) {
         const round = waiting.find((each) => each.line === line);
         if (round) round.bots.push(bot);
@@ -174,7 +214,7 @@ export function endInterruptedHostJobs(store: Store): Array<{ group: HostedGroup
       }
       publishSilentEnd(store, group, group.threadId, bot, store.messagesFor(group.threadId).length, entryId, "failed", { line: restartLine(roomAskDeps().hostName()) });
     }
-    roomsDatabase().prepare("DELETE FROM host_line_jobs WHERE room_id = ? AND bot_id = ? AND entry_id = ?").run(roomId, botId, entryId);
+    dropHostJob(roomId, entryId, botId);
   }
   return waiting;
 }

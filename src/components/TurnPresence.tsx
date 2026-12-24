@@ -3,14 +3,14 @@
 // strip instead, and fades out there when the turn ends.
 import { cloneElement, Component, isValidElement, useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { isTerminalSkin, useSkin, usesModelGlyph, type SkinId } from "@/lib/skins";
+import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { termElapsed } from "@/lib/terminal-skin";
 import { onStep, type StepClock } from "@/lib/turn-origin";
 import { SwitchModelAction } from "@/lib/no-reply-switch";
 import { shownModelSelection } from "@/state/store-transforms";
 import type { Bot, InstanceInfo, Message, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
-import { OrbitMark } from "./OrbitRing";
+import { OrbitMark, OrbitRingFrame } from "./OrbitRing";
 import { ProviderBrandMark } from "./ProviderIcons";
 
 /** One bad markdown node must not white-screen the app — the bubble
@@ -124,8 +124,7 @@ export function TurnPresence({
   since?: StepClock;
   onSwitch?: () => void;
 }) {
-  const skin = useSkin();
-  const terminal = isTerminalSkin(skin);
+  const terminal = isTerminalSkin(useSkin());
   const [wasVisible, setWasVisible] = useState(visible);
   const [fading, setFading] = useState(false);
   if (visible !== wasVisible) {
@@ -143,7 +142,7 @@ export function TurnPresence({
   return (
     <div className="turn-presence flex flex-col items-start">
       <div data-turn-mascot className={cn("flex max-w-full items-center gap-2", terminal ? "text-[14px]" : "text-[13px]", visible ? "turn-mascot-in" : "turn-mascot-out")}>
-        {terminal ? <TermGlyph skin={skin} driverKind={driverKind} ring={visible} /> : ringFace(avatar, visible)}
+        {terminal ? <TermGlyph driverKind={driverKind} ring={visible} /> : ringFace(avatar, visible)}
         {visible ? <WorkingLabel label={label} instant={instant} quiet={quiet} wrap={wrap} /> : null}
         {visible && onSwitch ? <SwitchModelAction onClick={onSwitch} /> : null}
         {visible && since ? <Elapsed since={since} /> : null}
@@ -169,8 +168,7 @@ export function useDockFade(live: boolean): boolean {
 /** The mascot docked in a live reply's action strip. It fades out in place
  * when the turn ends, so the reply's own actions take the strip unmoved. */
 export function DockedPresence({ avatar, driverKind, label, live, since, quiet, wrap, onSwitch, className }: Omit<ReplyDock, "slot"> & { className?: string }) {
-  const skin = useSkin();
-  const terminal = isTerminalSkin(skin);
+  const terminal = isTerminalSkin(useSkin());
   if (!useDockFade(live)) return null;
   return (
     <div
@@ -178,7 +176,7 @@ export function DockedPresence({ avatar, driverKind, label, live, since, quiet, 
       aria-hidden={!live}
       className={cn("turn-mascot-docked pointer-events-none flex w-max max-w-[min(20rem,calc(100vw-4rem))] items-center gap-1.5", terminal ? "text-[14px]" : "text-[13px]", live ? "turn-mascot-in" : "turn-mascot-out", className)}
     >
-      {terminal ? <TermGlyph skin={skin} driverKind={driverKind} ring={live} /> : ringFace(avatar, live)}
+      {terminal ? <TermGlyph driverKind={driverKind} ring={live} /> : ringFace(avatar, live)}
       {live ? <WorkingLabel label={label} quiet={quiet} wrap={wrap} /> : null}
       {live && onSwitch ? <SwitchModelAction onClick={onSwitch} /> : null}
       {live && since ? <Elapsed since={since} /> : null}
@@ -194,23 +192,24 @@ function ringFace(avatar: ReactNode, on: boolean): ReactNode {
   return <OrbitMark>{avatar}</OrbitMark>;
 }
 
-function TermGlyph({ skin, driverKind, ring }: { skin: SkinId; driverKind?: string; ring: boolean }) {
-  const provider = usesModelGlyph(skin) ? driverKind : undefined;
-  // Reserve the original glyph's advance so the ring and label stay put on a model switch.
+function TermGlyph({ driverKind, ring }: { driverKind?: string; ring: boolean }) {
+  if (!driverKind) {
+    const glyph = <span aria-hidden="true" className="term-blink text-[15px] leading-none text-accent">✽</span>;
+    return ring ? <OrbitMark>{glyph}</OrbitMark> : glyph;
+  }
   const mark = (
-    <span
-      aria-hidden="true"
-      className={cn("term-blink text-[15px] leading-none text-accent", provider && "relative grid place-items-center before:invisible before:content-['✽']")}
-    >
-      {provider ? (
-        <span className="absolute size-[15px]">
-          <ProviderBrandMark driverKind={provider} size={15} />
-        </span>
-      ) : "✽"}
+    <span aria-hidden="true" className="term-blink size-[15px] text-accent">
+      <ProviderBrandMark driverKind={driverKind} size={15} />
     </span>
   );
-  if (!ring) return mark;
-  return <OrbitMark>{mark}</OrbitMark>;
+  // Reserve the glyph's advance for the label, but size the ring from the icon.
+  return (
+    <span aria-hidden="true" className="relative shrink-0 text-[15px] leading-none before:invisible before:content-['✽']">
+      <span className="absolute top-0 right-1.5 flex">
+        {ring ? <OrbitRingFrame hole style={{ inset: -10 }}>{mark}</OrbitRingFrame> : mark}
+      </span>
+    </span>
+  );
 }
 
 const ELAPSED_FROM_MS = 3000;

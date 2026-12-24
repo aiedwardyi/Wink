@@ -263,7 +263,7 @@ const SENTENCE_END = /(?<=[.!?？。！][*_)"'”’\]]*)\s+|\n\s*\n/;
 const optionCount = (text: string) => text.match(OPTION)?.length ?? 0;
 
 /** A question's asking sentences, without the statements before them such as a restated earlier pick. */
-function asking(context = ""): string {
+export function asking(context = ""): string {
   const units = context.split(SENTENCE_END).filter((unit) => unit.trim());
   const kept: string[] = [];
   for (let i = units.length - 1, lean = false; i >= 0; i -= 1) {

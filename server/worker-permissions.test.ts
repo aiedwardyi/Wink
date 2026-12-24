@@ -30,14 +30,14 @@ const close: Message = {
 };
 const read = (id: string) => workerPermissions(id, storedHead(id) ?? null);
 
-/** Steps the history walk takes during `run`: each step is one page of worker_steps. */
+/** Steps the history walk takes during `run`: each step is one page of worker steps. */
 function walked<T>(run: () => T) {
   const db = messageDatabase();
   const prepare = db.prepare.bind(db);
   let steps = 0;
   const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
     const statement = prepare(sql);
-    if (!sql.includes("CROSS JOIN messages")) return statement;
+    if (!sql.includes(" AS parentId, ")) return statement;
     const all = statement.all.bind(statement);
     return Object.assign(statement, { all: (...args: Parameters<typeof all>) => { steps++; return all(...args); } });
   });
@@ -579,7 +579,7 @@ it("reads a long linear thread by key and skips its ordinary rows and progress n
     const queries = new Set(prepared.mock.calls.map(([sql]) => sql));
     for (const sql of queries) {
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
-      expect(plan.map((step) => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|m|s)\b|TEMP B-TREE/);
+      expect(plan.map((step) => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|worker_step_rows|m|s)\b|TEMP B-TREE/);
     }
   } finally {
     prepared.mockRestore();
@@ -672,7 +672,7 @@ it("reads the worker history again only when a worker event could have changed i
     const prepared = vi.spyOn(messageDatabase(), "prepare");
     try {
       const settled = workerPage([ask], id, leaf)[0]?.workerPermissionSettled;
-      walks += prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages")).length;
+      walks += prepared.mock.calls.filter(([sql]) => sql.includes(" AS parentId, ")).length;
       return settled;
     } finally {
       prepared.mockRestore();
@@ -724,7 +724,7 @@ it("reads thousands of hidden worker notes once while Show earlier loads page af
       before = page!.messages[0]!.id;
       appendMessage(id, { id: `live${press}`, role: "bot", kind: "text", at: 7000 + press, parentId: storedHead(id)!, text: "still replying" });
     }
-    expect(prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages"))).toHaveLength(1);
+    expect(prepared.mock.calls.filter(([sql]) => sql.includes(" AS parentId, "))).toHaveLength(1);
   } finally {
     prepared.mockRestore();
   }

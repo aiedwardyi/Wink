@@ -9,12 +9,13 @@ import * as paneWakes from "./pane-wake.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import { endsNoteWindow, hasLocalUndeliveredPaneNote, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
-import { roomWorkerDelivery, roomWorkerWake } from "./room-worker.ts";
+import { createPaneOwners, paneStopped } from "./pane-owners.ts";
+import { roomWorkerDelivery, roomWorkerWake, stopRoomWorkers } from "./room-worker.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 
-const PANE_ONLY: WakeAdmission = { rootId: null, reservation: null };
+const PANE_ONLY: WakeAdmission = { rootId: null };
 
-function harness(overrides: { enabled?: boolean; busy?: boolean; hasNotes?: boolean; paused?: boolean } = {}, admit?: (botId: string, threadId: string) => WakeAdmission | null) {
+function harness(overrides: { enabled?: boolean; busy?: boolean; hasNotes?: boolean; paused?: boolean } = {}, admit?: (botId: string, threadId: string) => WakeAdmission) {
   const state = { enabled: true, busy: false, hasNotes: true, paused: false, held: false, ...overrides };
   const closed = new Set<string>();
   const wake = vi.fn();
@@ -55,63 +56,45 @@ describe("PaneWakeScheduler", () => {
     if (failure === "failure before acceptance") scheduler.completed("bot", "chat", { ok: false, promptAccepted: false });
     if (failure === "dispatch error") startTurn.mock.calls[0]![2].onDispatchError("offline");
     scheduler.settled();
-    await vi.advanceTimersByTimeAsync(59_999);
+    expect(vi.getTimerCount()).toBe(0);
     expect(startTurn).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1);
+    scheduler.accountReady("main");
     expect(startTurn).toHaveBeenCalledTimes(2);
   });
 
-  it("uses one timer and one error row across 1, 2, 5, 10 and repeated 30 minute waits", async () => {
-    const { scheduler, wake } = harness();
-    scheduler.noteArrived("bot", "chat", "pane");
+  it("keeps a rejected mail wake parked while its read mark is being restored", async () => {
+    const { scheduler, state, wake } = harness();
+    scheduler.noteArrived("bot", "chat");
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    state.hasNotes = false;
+    scheduler.completed("bot", "chat", { ok: false });
+    state.hasNotes = true;
+    scheduler.settled();
+    expect(vi.getTimerCount()).toBe(0);
+    scheduler.accountReady("main");
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("parks unchanged failures and keeps one error row until a fresh report", async () => {
+    const { scheduler, wake } = harness();
     const append = vi.fn(() => ({ id: "first" }));
-    for (const [index, minutes] of [1, 2, 5, 10, 30, 30].entries()) {
+    scheduler.noteArrived("bot", "chat");
+    for (let index = 0; index < 3; index++) {
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      expect(wake).toHaveBeenCalledTimes(index + 1);
       scheduler.errorRow("bot", "chat", previous => previous ? { id: previous } : append());
       scheduler.completed("bot", "chat", { ok: false });
       scheduler.settled();
       expect(scheduler.beforePeer("bot", "chat", vi.fn())).toBe(false);
-      expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
-      expect(wake).toHaveBeenCalledTimes(index + 1);
-      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(0);
+      scheduler.noteArrived("bot", "chat", "pane");
     }
     expect(append).toHaveBeenCalledOnce();
-    expect(wake).toHaveBeenCalledTimes(7);
-    scheduler.completed("bot", "chat", { ok: true });
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("tries a fresh report at once during a long wait, still with one error row", async () => {
-    const { scheduler, wake } = harness();
-    const append = vi.fn(() => ({ id: "first" }));
-    const fail = () => {
-      scheduler.errorRow("bot", "chat", previous => previous ? { id: previous } : append());
-      scheduler.completed("bot", "chat", { ok: false });
-    };
-    scheduler.noteArrived("bot", "chat");
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    for (const minutes of [1, 2, 5, 10]) {
-      fail();
-      await vi.advanceTimersByTimeAsync(minutes * 60_000);
-    }
-    fail();
-    expect(wake).toHaveBeenCalledTimes(5);
-    scheduler.noteArrived("bot", "chat", "pane");
-    expect(vi.getTimerCount()).toBe(1);
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(wake).toHaveBeenCalledTimes(6);
-    // one that lands during a failing try starts the waits over too
-    fail();
-    await vi.advanceTimersByTimeAsync(60_000);
-    fail();
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(wake).toHaveBeenCalledTimes(8);
     scheduler.noteArrived("bot", "chat", "late");
-    fail();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(wake).toHaveBeenCalledTimes(9);
-    expect(append).toHaveBeenCalledOnce();
+    scheduler.completed("bot", "chat", { ok: false });
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledTimes(5);
   });
 
   it("keeps a waiting report when an older message arrives from another PC", () => {
@@ -163,20 +146,32 @@ describe("PaneWakeScheduler", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("keeps the retry delay when a busy turn wins the start", async () => {
+  it("defers a busy start until the bot is free", async () => {
     const { scheduler, wake } = harness();
     scheduler.noteArrived("bot", "chat");
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    scheduler.completed("bot", "chat", { ok: false });
-    await vi.advanceTimersByTimeAsync(60_000);
     scheduler.defer("bot", "chat");
+    expect(vi.getTimerCount()).toBe(0);
+    scheduler.settled();
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(wake).toHaveBeenCalledTimes(3);
-    scheduler.completed("bot", "chat", { ok: false });
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(wake).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(wake).toHaveBeenCalledTimes(4);
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires helper reports and peer handoffs on the executing room PC", async () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const first = source.indexOf("onStopThread: (threadId) =>", source.indexOf("new MyRoomBotTurns("));
+    const handler = source.slice(first, source.indexOf("  interrupt:", first));
+    const stopHandoffs = vi.fn();
+    const stopRoomWorkers = vi.fn();
+    const heldSpawns = { stop: vi.fn() };
+    const store = { bot: () => undefined };
+    const stop = new Function("scope", `with (scope) { return ({ ${handler} }).onStopThread; }`)({
+      store, stopHandoffs, stopRoomWorkers, heldSpawns, closeOpenApprovals: vi.fn(),
+    });
+    stop("joined");
+    expect(stopHandoffs).toHaveBeenCalledExactlyOnceWith("joined");
+    expect(stopRoomWorkers).toHaveBeenCalledExactlyOnceWith(store, "joined");
+    expect(heldSpawns.stop).toHaveBeenCalledExactlyOnceWith("joined");
   });
 
   it("retries a rejected joined group wake on its room task", async () => {
@@ -193,7 +188,9 @@ describe("PaneWakeScheduler", () => {
       void joined(bot, thread, "", "", vi.fn(), false, true, undefined, true).catch(() => {});
     });
     scheduler.noteArrived("bot", "joined");
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS + 60_000);
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(startTurn).toHaveBeenCalledOnce();
+    scheduler.accountReady("main");
     expect(startTurn).toHaveBeenCalledTimes(2);
     expect(startTurn).toHaveBeenLastCalledWith("bot", "wake", expect.objectContaining({ threadId: "joined", groupReply: true, guest: true, paneNoteWake: true }));
   });
@@ -208,7 +205,7 @@ describe("PaneWakeScheduler", () => {
     before.wake.mockRejectedValueOnce(new Error("offline"));
     before.scheduler.noteArrived(bot.id, bot.threadId);
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
     vi.clearAllTimers();
     const after = harness();
     const chats = paneWakeChats(new Store(selection));
@@ -278,6 +275,26 @@ describe("PaneWakeScheduler", () => {
     expect(wake).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps stopped helper reports visible without waking the group on restart", async () => {
+    const selection = () => ({ instanceId: "fixture", model: "m" });
+    const store = new Store(selection);
+    const { id } = store.createBot();
+    const { threadId } = store.createGroup("Group", [id, store.createBot().id]);
+    const report = (text: string) => store.appendMessage(threadId, { role: "bot", kind: "note", text, roomWorker: { botId: id } });
+    const panes = createPaneOwners({ caller: () => ({ botId: id, threadId }), resolve: () => ({ instanceId: "fixture", driverKind: "claude" }), room: slot => slot });
+    panes.claim({ mode: "pane", botId: id, paneId: "original", caller: "owner", opening: true });
+    const row = report("DONE");
+    const wake = roomWorkerWake(store, id, threadId)!;
+    stopRoomWorkers(store, threadId);
+    expect(await wake.ready()).toBe(false);
+    const next = new Store(selection);
+    panes.claim({ mode: "pane", botId: id, paneId: "restored", recoveredFrom: "original" });
+    expect(paneStopped(id, "restored")).toBe(true);
+    expect(paneStopped(id, "other")).toBe(false);
+    expect(next.row(threadId, row.id)?.text).toBe("DONE");
+    expect(roomWorkerWake(next, id, threadId)).toBeUndefined();
+  });
+
   it("keeps a group report unread until the prompt lands", async () => {
     const store = new Store(() => ({ instanceId: "fixture", model: "m" }));
     const { id } = store.createBot();
@@ -289,7 +306,7 @@ describe("PaneWakeScheduler", () => {
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
     scheduler.completed(id, threadId, { ok: false }, false, workers().delivered);
     expect(roomWorkerWake(store, id, threadId)).toBeDefined();
-    await vi.advanceTimersByTimeAsync(60_000);
+    scheduler.accountReady("main");
     expect(wake).toHaveBeenCalledTimes(2);
     scheduler.completed(id, threadId, { ok: false, promptAccepted: true }, false, workers().delivered);
     expect(roomWorkerWake(store, id, threadId)).toBeUndefined();
@@ -324,8 +341,8 @@ describe("PaneWakeScheduler", () => {
     }
   });
 
-  it.each(["paused", "disabled", "delivered", "held", "closed", "denied"])("releases a queued peer when a wake is %s", async reason => {
-    const { state, scheduler, closed, wake } = harness({}, () => reason === "denied" ? null : PANE_ONLY);
+  it.each(["paused", "disabled", "delivered", "held", "closed"])("releases a queued peer when a wake is %s", async reason => {
+    const { state, scheduler, closed, wake } = harness({}, () => PANE_ONLY);
     scheduler.noteArrived("bot", "thread", "pane");
     state.enabled = reason !== "disabled";
     state.hasNotes = reason !== "delivered";
@@ -602,15 +619,9 @@ describe("PaneWakeScheduler", () => {
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it("wakes with the admission admit selected after a refused one", async () => {
-    const admission: WakeAdmission = { rootId: "root-a", reservation: { id: "credit-1", rootId: "root-a", kind: "wake" } };
-    const admit = vi.fn<(botId: string, threadId: string) => WakeAdmission | null>(() => null);
-    const { wake, scheduler } = harness({}, admit);
-    scheduler.noteArrived("teacher", "t1");
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(admit).toHaveBeenCalledOnce();
-    expect(wake).not.toHaveBeenCalled();
-    admit.mockReturnValueOnce(admission);
+  it("wakes with the admission admit selected", async () => {
+    const admission: WakeAdmission = { rootId: "root-a", reply: true };
+    const { wake, scheduler } = harness({}, () => admission);
     scheduler.noteArrived("teacher", "t1");
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
     expect(wake).toHaveBeenCalledExactlyOnceWith("teacher", "t1", admission);

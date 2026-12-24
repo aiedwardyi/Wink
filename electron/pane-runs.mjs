@@ -11,12 +11,17 @@ const CLOSED_MS = 30 * 24 * 60 * 60_000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export function blockedQuestion(text) {
+  const blocked = /^\s*BLOCKED\b\s*([\s\S]*)/.exec(text ?? "");
+  return blocked ? blocked[1].trim().slice(0, 2000) || "your last report" : null;
+}
+
 function readRuns(file) {
   try {
     const runs = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(runs) ? runs : [];
-  } catch {
-    return [];
+    return Array.isArray(runs) && runs.every((run) => run?.id && run.botId) ? runs : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? [] : null;
   }
 }
 
@@ -24,23 +29,33 @@ function readRuns(file) {
 const reopening = (run) => run?.state === "closed" || run?.state === "reported" || run?.state === "ended"
   ? { ...run, state: "running", session: run.session && { ...run.session, lifecycle: "running" } } : run;
 
+function readPaneRuns(file, closedFile) {
+  const live = readRuns(file);
+  const closed = readRuns(closedFile);
+  if (!live || !closed) return null;
+  const shelf = new Map(closed.map((run) => [run.id, run]));
+  // A run in both files closed just before a crash, so its closed copy counts.
+  const found = [...live.filter((run) => !shelf.has(run.id)), ...shelf.values()];
+  const openedAgain = new Set(found.map((run) => run?.session?.recoveredFrom));
+  // `kept` marks a pane the last quit left in the worker host, whatever its state. A report does not end the command, so a crash can leave a reported pane running there too.
+  const runs = new Map(found.filter((run) => (run?.state === "running" || run?.state === "reported" || run?.kept || run?.closing || run?.notice || (run?.state === "closed" && Date.now() - run.closedAt < CLOSED_MS && !openedAgain.has(run.id))) && !run.recovery?.replacement).map((run) => [run.id, run]));
+  return { runs, shelf };
+}
+
 /** Each bot's spawned panes, written on every change so a crash still leaves the record. */
 export function createPaneRuns(file) {
   // Closed runs wait in a file of their own, so the saves a live pane makes all day stay small.
   const closedFile = path.join(path.dirname(file), `closed-${path.basename(file)}`);
-  const shelf = new Map(readRuns(closedFile).map((run) => [run?.id, run]));
-  // A run in both files closed just before a crash, so its closed copy counts.
-  const found = [...readRuns(file).filter((run) => !shelf.has(run?.id)), ...shelf.values()];
-  const openedAgain = new Set(found.map((run) => run?.session?.recoveredFrom));
-  // `kept` marks a pane the last quit left in the worker host, whatever its state. A report does not end the command, so a crash can leave a reported pane running there too.
-  const runs = new Map(found.filter((run) => (run?.state === "running" || run?.state === "reported" || run?.kept || (run?.state === "closed" && Date.now() - run.closedAt < CLOSED_MS && !openedAgain.has(run.id))) && !run.recovery?.replacement).map((run) => [run.id, run]));
+  let runs = new Map();
+  let readable = false;
+  let apart = false;
   const isClosed = (id) => runs.get(id)?.state === "closed";
   const closedRuns = () => [...runs.values()].filter((run) => run.state === "closed");
-  // An opening the last quit cut off left no pane behind, so the conversation can be opened again.
-  for (const run of closedRuns()) delete run.recovery;
-  const prior = new Set([...runs.keys()].filter((id) => !isClosed(id)));
+  const prior = new Set();
   const waiting = new Set();
+  let fenced = false;
   const put = (target, rows) => {
+    if (fenced || !readable) return false;
     const temporary = `${target}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -52,14 +67,15 @@ export function createPaneRuns(file) {
       return false;
     }
   };
-  // Closed runs an older version left in the first file stay there until the second one holds them.
-  let apart = closedRuns().length === shelf.size && closedRuns().every((run) => shelf.has(run.id));
-  const save = () => put(file, [...runs.values()].filter((run) => !apart || run.state !== "closed"));
+  let saved = false;
+  const save = () => saved = put(file, [...runs.values()].filter((run) => !apart || run.state !== "closed"));
   const saveClosed = () => put(closedFile, closedRuns()) && (apart = true);
   const saveOne = (run) => run.state === "closed" ? saveClosed() : save();
   const mark = (id, state, doneReported = false, done = false) => {
     const run = runs.get(id);
-    if (!run || prior.has(id) || isClosed(id) || (run.state === state && !!run.doneReported === doneReported && !!run.done === done)) return;
+    if (!run || isClosed(id)) return readable && !fenced;
+    if (prior.has(id)) return false;
+    if (run.state === state && !!run.doneReported === doneReported && !!run.done === done) return saved;
     if (doneReported) run.doneReported = true;
     else delete run.doneReported;
     if (done) run.done = true;
@@ -67,11 +83,32 @@ export function createPaneRuns(file) {
     run.state = state;
     if (run.session) run.session.lifecycle = state;
     if (run.helperSession) run.helperSession.lifecycle = state;
-    save();
+    return save();
   };
-  if (!apart) saveClosed();
-  save();
+  const load = () => {
+    if (fenced) return false;
+    if (readable) return true;
+    const saved = readPaneRuns(file, closedFile);
+    if (!saved) return false;
+    runs = saved.runs;
+    readable = true;
+    for (const run of runs.values()) {
+      // An opening the last quit cut off left no pane behind, so the conversation can be opened again.
+      if (isClosed(run.id)) delete run.recovery;
+      else prior.add(run.id);
+    }
+    // Closed runs an older version left in the first file stay there until the second one holds them.
+    apart = closedRuns().length === saved.shelf.size && closedRuns().every((run) => saved.shelf.has(run.id));
+    if (!apart) saveClosed();
+    save();
+    return true;
+  };
+  load();
   return {
+    load,
+    get readable() { return readable; },
+    get fenced() { return fenced; },
+    fence() { fenced = true; },
     claim(id) {
       const run = runs.get(id);
       if (!(prior.has(id) || isClosed(id)) || resumeSessionReason(isClosed(id) ? reopening(run) : run)) return false;
@@ -90,6 +127,7 @@ export function createPaneRuns(file) {
       return false;
     },
     started({ id, botId, teacher, label, cwd, baseHead, spawnedAt, session, worker }) {
+      if (!load()) throw new Error("Could not save the worker pane");
       const run = { id, botId, teacher, label: label ?? null, cwd, spawnedAt, state: "running", ...(session ? { session: { ...session } } : {}) };
       if (baseHead) run.baseHead = baseHead;
       // What a kept pane's session is rebuilt from; each value keeps its identity between calls.
@@ -99,14 +137,21 @@ export function createPaneRuns(file) {
       if (stored?.session && session?.launchGeneration === stored.session.launchGeneration) run.session = { ...stored.session, lifecycle: "running" };
       if (stored?.helperSession && !session && stored.state !== "ended") run.helperSession = { ...stored.helperSession, lifecycle: "running" };
       // A send after a BLOCKED report is the answer, so it clears the question.
-      if (stored && !stored.blocked && Object.keys(run).every((key) => stored[key] === run[key])) return;
+      if (stored && !stored.blocked && !stored.nudges?.limit && Object.keys(run).every((key) => stored[key] === run[key])) return;
       const original = runs.get(session?.recoveredFrom);
       if (!stored && original?.blocked) run.blocked = original.blocked;
+      if (!stored && original?.personTyped) run.personTyped = true;
       runs.set(id, run);
       const reopens = original?.recovery && isClosed(original.id) && original.recovery.replacement !== id;
       if (original?.recovery && (prior.has(original.id) || isClosed(original.id))) original.recovery.replacement = id;
       // The new pane's record first: until it is saved, the closed one is the only way back.
-      if (save() && reopens) saveClosed();
+      if (!save()) {
+        if (stored) runs.set(id, stored);
+        else runs.delete(id);
+        if (original?.recovery?.replacement === id) delete original.recovery.replacement;
+        throw new Error("Could not save the worker pane");
+      }
+      if (reopens) saveClosed();
     },
     // The registry owns helper recovery. Bind its hook before the command is
     // written to the PTY, without making a resumable session.
@@ -184,6 +229,12 @@ export function createPaneRuns(file) {
       outbox.shift();
       save();
     },
+    nudged(id, changes) {
+      const run = runs.get(id);
+      if (!run || prior.has(id) || isClosed(id)) return;
+      run.nudges = { ...run.nudges, ...changes };
+      save();
+    },
     reported: (id, doneReported, done) => mark(id, "reported", doneReported, done),
     /** Someone wrote to the pane after its DONE; `person` marks it theirs for good. */
     written(id, person) {
@@ -219,9 +270,10 @@ export function createPaneRuns(file) {
     resumed: (id) => mark(id, "running"),
     blocked(id, question) {
       const run = runs.get(id);
-      if (!run || prior.has(id) || run.blocked === question) return;
+      if (!run || isClosed(id)) return false;
+      if (run.blocked === question && saved) return true;
       run.blocked = question;
-      save();
+      return save();
     },
     ended: (id) => mark(id, "ended"),
     respawned(id, local, root, generation) {
@@ -240,10 +292,15 @@ export function createPaneRuns(file) {
       return save() || !session?.hookTarget;
     },
     closed(id) {
+      if (!load()) return false;
       const run = runs.get(id);
       if (!run) return true;
       runs.delete(id);
-      if (saveOne(run)) return true;
+      if (saveOne(run)) {
+        waiting.delete(id);
+        prior.delete(id);
+        return true;
+      }
       runs.set(id, run);
       return false;
     },
@@ -256,19 +313,36 @@ export function createPaneRuns(file) {
     },
     /** Every record a previous run left, whether its pane still runs in a worker host or not. */
     left: () => [...prior].map((id) => runs.get(id)).filter(Boolean),
+    live: (id) => runs.has(id) && !prior.has(id) && !waiting.has(id) && !isClosed(id),
     /** A kept pane is live again: its record follows the pane from here on. */
-    adopted(id) {
+    adopted(id, generation) {
       const run = runs.get(id);
       if (!run || !(prior.delete(id) || waiting.delete(id))) return;
+      if (generation) run.generation = generation;
       delete run.kept;
       save();
     },
     /** A worker host this start cannot reach may still run the pane: nothing resumes or drops it meanwhile. */
     held(id) {
-      if (prior.delete(id)) waiting.add(id);
+      prior.delete(id);
+      if (runs.has(id)) waiting.add(id);
+    },
+    detached: (ids) => ids.filter(id => waiting.has(id)).map(id => runs.get(id)).filter(Boolean),
+    requestClose(id) {
+      if (!load()) return false;
+      const run = runs.get(id);
+      if (!run) return false;
+      run.closing = true;
+      if (save()) return true;
+      delete run.closing;
+      return false;
     },
     /** One bot's records a worker host this start cannot reach may still run. */
     heldBy: (botId) => [...waiting].map((id) => runs.get(id)).filter((run) => run?.botId === botId),
+    launched(botId, operation) {
+      if (!load()) throw new Error("Could not read the worker panes");
+      return [...runs.values()].find(run => run.botId === botId && run.operation === operation);
+    },
     has: (id) => runs.has(id),
     session: (id) => runs.get(id)?.session,
     /** That host is gone after all, so the pane takes the restart path. */
@@ -280,9 +354,22 @@ export function createPaneRuns(file) {
       const bots = new Map();
       for (const id of prior) {
         const run = runs.get(id);
-        if (run?.state === "running" && !excluded.has(id)) bots.set(run.botId, [...(bots.get(run.botId) ?? []), run]);
+        if (run?.state === "running" && !run.closing && !excluded.has(id)) bots.set(run.botId, [...(bots.get(run.botId) ?? []), run]);
       }
       return bots;
+    },
+    receipt(run, text) {
+      if (run.notice?.text === text) return run.notice.messageId;
+      const previous = run.notice;
+      run.notice = { text, messageId: randomUUID() };
+      if (save()) return run.notice.messageId;
+      run.notice = previous;
+      return null;
+    },
+    delivered(run) {
+      if (prior.has(run.id)) return this.closed(run.id);
+      delete run.notice;
+      save();
     },
     forget(botId, excluded = new Set()) {
       for (const id of prior) {
@@ -293,11 +380,11 @@ export function createPaneRuns(file) {
       save();
     },
     /** Counts a launch whose note never landed; returns how many records that dropped. */
-    missed(botId, excluded = new Set()) {
+    missed(botId, excluded = new Set(), only) {
       let dropped = 0;
       for (const id of prior) {
         const run = runs.get(id);
-        if (run?.botId !== botId || excluded.has(id)) continue;
+        if (run?.botId !== botId || excluded.has(id) || (only && id !== only)) continue;
         run.missed = (run.missed ?? 0) + 1;
         if (run.missed < MISSES) continue;
         runs.delete(id);
@@ -315,28 +402,32 @@ export function restartNoteText(panes) {
   return `RESTARTED: Wink restarted, so these panes you spawned closed mid-run:\n${lines.join("\n")}\nEdits in their folders are still there. Spawn a FRESH worker to continue, or tell the user.`;
 }
 
-/** One note per bot, through the pane mailbox so it wakes the bot once. `kept` adds each bot's lines about panes the worker host held on to. */
+// The mailbox resolves chat and authority from the pane, even when several panes share a bot.
 export async function notifyRestartedPanes({ runs, mailbox, notePane, retryMs = RETRY_MS, tries = TRIES, warn = () => {}, noteText = restartNoteText, kept = new Map() }) {
-  const bots = runs.restarted();
-  for (const botId of kept.keys()) if (!bots.has(botId)) bots.set(botId, []);
-  if (!bots.size) return;
+  const notices = [...kept.values()];
+  for (const panes of runs.restarted().values()) {
+    for (const pane of panes) notices.push({ pane, text: noteText([pane]) });
+  }
+  if (!notices.length) return;
   const mail = await Promise.resolve().then(mailbox).catch(() => null);
-  await Promise.all([...bots].map(async ([botId, panes]) => {
-    const held = kept.get(botId);
-    const first = panes[0] ?? held.pane;
-    const scope = { pane: first.id, bot: botId, teacher: first.teacher ?? botId };
+  await Promise.all(notices.map(async ({ pane, text, delivered }) => {
+    const { botId, id } = pane;
+    const scope = { pane: id, bot: botId, teacher: pane.teacher ?? botId };
+    const messageId = runs.receipt(pane, text);
+    if (!messageId) return warn(`could not save restart notice for ${botId}`);
     let reason = "no mailbox";
     for (let attempt = 1; mail && attempt <= tries; attempt++) {
       try {
-        await notePane(mail, scope, [held?.text, panes.length ? noteText(panes) : ""].filter(Boolean).join("\n"));
-        held?.delivered?.();
-        return panes.length ? runs.forget(botId) : undefined;
+        await notePane(mail, scope, text, undefined, { messageId });
+        delivered?.();
+        if (runs.has(id)) runs.delivered(pane);
+        return;
       } catch (error) {
         reason = error?.message ?? error;
         if (attempt < tries) await sleep(retryMs);
       }
     }
-    const dropped = runs.missed(botId);
+    const dropped = runs.missed(botId, undefined, id);
     warn(`restart note for ${botId} not delivered: ${reason}`);
     if (dropped) warn(`restart note for ${botId} dropped ${dropped} pane(s) after ${MISSES} launches`);
   }));

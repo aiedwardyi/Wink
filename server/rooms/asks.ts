@@ -6,16 +6,18 @@ import { DatabaseSync } from "node:sqlite";
 
 import { askEndLine, cantWorkLine, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
 import { lineWakes } from "../../shared/bot-chain.ts";
+import { shownAnswer } from "../../shared/open-question.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import type { OwnerAsk } from "../owner-search.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, readAnswersWith, recentRoomEntries, roomEntriesById, roomEntry, roomPeople, RoomError, runningRequests, type RoomEntry, type RoomGrant, type RoomPerson } from "./db.ts";
 import { questionText } from "./alerts.ts";
 import { botShared, hostBotAccess } from "./bot-sharing.ts";
 import { chainWorks } from "./member-access.ts";
+import { chainHalted } from "./turn-root.ts";
 import { teamBots } from "./team-bots.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
@@ -86,6 +88,11 @@ const riding = new Map<string, string[]>();
 
 export function configureRoomAsks(next: RoomAskDeps | null): void {
   deps = next;
+  readAnswersWith(next && ((roomId, entryId, text) => {
+    const group = next.store.groups.find((each) => each.hosted?.roomId === roomId);
+    const row = group && next.store.messagesFor(group.threadId).find((message) => message.roomEntryId === entryId);
+    return row ? shownAnswer({ ...row, text }) : text;
+  }));
 }
 
 function need(): RoomAskDeps {
@@ -480,9 +487,14 @@ export async function endAsk(id: string, end: AskEnd, line?: string, why?: AskWh
   return ended ?? finishEnd(id);
 }
 
+export function askedBy(ask: RoomAsk, by?: string): boolean {
+  const entry = roomEntry(ask.roomId, ask.entryId);
+  return entry ? chainHalted(entry, { seq: entry.seq, by }, id => roomEntry(ask.roomId, id)) : ask.asker.id === (by ?? "host");
+}
+
 /** Room Stop: queued asks end now; running ones take stopping before the interrupt. `by` pressed it. */
 export function stopRoomAsks(roomId: string, by: AskWhy = "host"): string[] {
-  return roomAsks(roomId, ["queued", "running"]).filter((ask) => beginEnd(ask.id, "cancelled", undefined, by) === "stopping").map((ask) => ask.id);
+  return roomAsks(roomId, ["queued", "running"]).filter((ask) => askedBy(ask, by.startsWith("person:") ? by.slice(7) : undefined) && beginEnd(ask.id, "cancelled", undefined, by) === "stopping").map((ask) => ask.id);
 }
 
 /** Remove or Leave: end the person's asks once they are out of the room. */

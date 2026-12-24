@@ -129,9 +129,7 @@ function decodeConfig(raw: unknown): CodexConfig {
 const STATE_RUNTIME_RETRY_MS = 300;
 const INTERRUPT_ACK_MS = 2_000;
 
-const QUESTION_TIMEOUT_NOTE = "No answer was given — use your best judgment.";
-const DENY_TIMEOUT_NOTE =
-  "Wink: nobody answered this permission request in time. Skip this action and finish what you can without it.";
+const NO_ANSWER_NOTE = "No answer was given — use your best judgment.";
 
 type TurnUsage = { input: number; output: number; cachedInput?: number };
 type CodexTokens = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number };
@@ -398,11 +396,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     };
     const modelsReady = input.deferCatalog ? input.deferCatalog.then(() => { if (!disposed) return refreshModels(); }, () => { if (!disposed) return refreshModels(); }) : undefined;
     if (!modelsReady) await refreshModels();
-    const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra);
+    const incarnation = input.incarnation ?? newId();
+    const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra, { engine: DRIVER_KIND, instanceId, incarnation });
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
       stop: (reason?: "sendNow") => void;
-      steer: (text: string, consumed?: (taken: boolean) => void) => Promise<boolean>;
+      steer: (text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto") => Promise<boolean>;
       /** settle as a clean finish; settle's own stop retires the app-server */
       end?: () => void;
       turnId: string;
@@ -412,7 +411,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const lastThread = new Map<string, { cwd: string; model: string | undefined; cursor: string }>();
     /** codex thread id -> started read-only */
     const readOnlyThreads = new Map<string, boolean>();
-    const incarnation = input.incarnation ?? newId();
     const warmKey = (threadId: string) => ({ engine: DRIVER_KIND, instanceId, threadId });
     const captured = (threadId: string) => ({ generation: input.account?.generation ?? warmPool.generation(warmKey(threadId)), incarnation, identity: "" });
     const warmServers = new WeakMap<Lease, AppServer>();
@@ -731,7 +729,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const unread = new Set<{ id: string; text: string; accepted: boolean; taken: (read: boolean) => void }>();
       // an older Codex names no message it reads, not even the turn's first
       let namesReads = false;
-      const steer = async (text: string, consumed?: (taken: boolean) => void): Promise<boolean> => {
+      const steer = async (text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto"): Promise<boolean> => {
+        if (approval === "ask" && turn.approval === "auto") return false;
         if (state.settled || abandoned || stopRequested || interrupting || asks.size || !nativeThreadId || !nativeTurnId) return false;
         if (voice) voiceSteers = (voiceSteers ?? 0) + 1;
         const sent = {
@@ -890,11 +889,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           : undefined;
         const finish = (behavior: "allow" | "deny" | "answer", message?: string, source: "user" | "timeout" | "system" = "user") => {
           if (!asks.delete(requestId)) return;
-          clearTimeout(timer);
           if (isQuestion) {
             const answers: Record<string, { answers: string[] }> = {};
             for (const q of Array.isArray(params.questions) ? params.questions : []) {
-              answers[q.id] = { answers: [message || QUESTION_TIMEOUT_NOTE] };
+              answers[q.id] = { answers: [message || NO_ANSWER_NOTE] };
             }
             send({ jsonrpc: "2.0", id: msg.id, result: { answers } });
           } else {
@@ -910,11 +908,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior, source });
         };
-        const timer = setTimeout(
-          () => (isQuestion ? finish("answer", QUESTION_TIMEOUT_NOTE, "timeout") : finish("deny", DENY_TIMEOUT_NOTE, "timeout")),
-          15 * 60_000,
-        );
-        timer.unref?.();
         asks.set(requestId, finish);
         emit({
           ...base(threadId, turnId),
@@ -1322,6 +1315,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!codexThreadId) {
           if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
           const selection = usingPreviousAstra ? decodeSavedCodexSelection(model) : decodeCodexSelection(model);
+          const system = resumeFailed ? turn.resumeFallback?.freshSystem?.() ?? turn.system : turn.system;
           const started = await request("thread/start", {
             cwd: turn.cwd ?? homedir(),
             model: selection.model,
@@ -1329,11 +1323,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             sandbox,
             approvalPolicy,
             approvalsReviewer,
-            ...(turn.system ? { developerInstructions: turn.system } : {}),
+            ...(system ? { developerInstructions: system } : {}),
             ephemeral: false,
             config: { web_search: "live", ...mcpOff },
           });
-          trace?.delivered("thread/start", () => ({ system: turn.system ?? "" }));
+          trace?.delivered("thread/start", () => ({ system: system ?? "" }));
           codexThreadId = started?.thread?.id ?? null;
           startedModel = started?.model ?? null;
           if (astra && startedModel) actualModel = startedModel;
@@ -1512,6 +1506,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       if (!admitted || accountBlocked) return Promise.reject(new Error("Sign in to this Codex account before using helpers"));
       return traceHelperCall("codex", options?.onUsage, () => text.generateText(prompt, options));
     },
+    keepText: (options) => { if (admitted && !accountBlocked) text.keepText(options); },
     get textModel() { return models.default; },
     textTimeoutMs: CODEX_TEXT_TIMEOUT_MS,
     fork: (side) => {
@@ -1546,7 +1541,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (approvalPolicy === "never") return FREE_ACCESS;
         return approvalPolicy || turn.readOnly ? routedAccess(turn) : { edits: "own", commands: "own" };
       },
-      steer: async (threadId, text, consumed) => active.get(threadId)?.steer(text, consumed) ?? false,
+      steer: async (threadId, text, consumed, opts) => active.get(threadId)?.steer(text, consumed, opts?.approval) ?? false,
       interruptTurn: async (threadId, _turnId, reason) => active.get(threadId)?.stop(reason),
       endTurn: async (threadId, turnId) => {
         const turn = active.get(threadId);

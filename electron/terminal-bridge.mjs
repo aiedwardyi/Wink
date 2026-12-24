@@ -339,7 +339,9 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         }
         if (req.method === "POST" && match[2] === "open") {
           notDispatched = true;
-          const pane = await host.openForBot(botId, await readJson(req), null, () => { notDispatched = false; });
+          const operation = req.headers["x-orbit-launch"];
+          if (operation && !/^[a-f0-9-]{32,36}$/.test(operation)) throw new Error("Invalid terminal launch");
+          const pane = await host.openForBot(botId, await readJson(req), null, () => { notDispatched = false; }, () => res.destroyed || req.socket.destroyed, operation);
           return json(res, 200, pane);
         }
         if (req.method === "POST" && match[2] === "main") {

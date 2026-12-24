@@ -10,7 +10,7 @@ import { createGroupRoutes } from "./group-routes.ts";
 import { groupResponders } from "./group-responders.ts";
 import { replaceThread } from "./message-db.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry } from "./rooms/db.ts";
 import { doorEntry } from "./rooms/door-streams.ts";
 import { roomFile, saveRoomFile } from "./rooms/files.ts";
 import { taggedQuestion } from "./rooms/question-replies.ts";
@@ -54,11 +54,12 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   });
   const queue = new Map<string, Promise<void>>();
   const calls: string[] = [];
+  const recorded: string[] = [];
   const nop = () => { };
   const startGroupTurn = load("startGroupTurn", {
     store, hostSend, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: () => null, noteTalked: nop,
-    mentionedBots, roomResponders, groupResponders, taggedQuestion, resumePaneWakes: nop, taskPacketForWrite: () => null,
-    seedTaskResumePacket: () => ({ instructionId: "i" }), persistTaskPacket: nop,
+    mentionedBots, roomResponders, groupResponders, taggedQuestion, councilQuestion: () => false, resumePaneWakes: nop, taskPacketForWrite: () => null,
+    seedTaskResumePacket: ({ text }: { text: string }) => { recorded.push(text); return { instructionId: "i" }; }, persistTaskPacket: nop,
     beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i" }), finishGroupTurnOperation: nop,
     groupQueues: queue, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
     runGroupMemberTurn: async (_group: string, _thread: string, botId: string) => { calls.push(store.bot(botId)!.name); return true; },
@@ -91,7 +92,8 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
     expect(await post(text, { cardId: q.id, answered: choice })).toBe(202);
     return rows().findLast(m => m.role === "user")!;
   };
-  return { store, members, group, threadId, rows, card, from, calls, response, request, post, tap, rule, steer };
+  const settle = (q: Message, choice = "Yes") => routes.settleQuestion(store.group(id)!, q.id, { choice });
+  return { store, members, group, threadId, rows, card, from, calls, recorded, response, request, post, tap, settle, rule, steer };
 }
 
 it.each([false, true])("keeps an active pick before words completing an archived name (reply: %s)", async (reply) => {
@@ -314,6 +316,54 @@ it("a group choice remains open when its asker is unavailable or its option is i
   expect(f.calls).toEqual(["Unit2"]);
 });
 
+it("accepts only a typed answer when a question has no options field", async () => {
+  const f = fixture();
+  const question = f.card(1, "Which day?", []);
+  Reflect.deleteProperty(question.card!, "options");
+  expect(await f.post("Friday", { questionId: question.id })).toBe(202);
+  expect(f.calls).toEqual(["Unit2"]);
+});
+
+it("refuses a tap on a question with no options field", async () => {
+  const f = fixture();
+  const question = f.card(1, "Which day?", []);
+  Reflect.deleteProperty(question.card!, "options");
+  expect(await f.request("patchCard", { answered: "Yes" }, question.id)).toBe(400);
+  expect(await f.post("Yes", { cardId: question.id, answered: "Yes" })).toBe(400);
+  expect(waitingCards(f.rows())).toEqual([question.id]);
+});
+
+it("gives a typed answer to the question it was written for, and refuses it once that one is closed", async () => {
+  const f = fixture();
+  const first = f.card(0, "Which color?", []), second = f.card(1, "Which day?", []);
+  expect(await f.post("the blue one", { questionId: first.id })).toBe(202);
+  expect(f.rows().filter((row) => row.role === "user")).toMatchObject([{ text: "the blue one", answersCard: first.id }]);
+  expect(waitingCards(f.rows())).toEqual([second.id]);
+  expect(f.calls).toEqual(["Unit1"]);
+  expect(await f.response("postMessage", { text: "the red one", threadId: f.threadId, questionId: first.id })).toMatchObject({ status: 409, body: { message: { id: first.id } } });
+  expect(f.rows().filter((row) => row.role === "user")).toHaveLength(1);
+  // one in the asker's own words, beside its choices
+  const third = f.card(2, "Which hall?");
+  expect(await f.post("neither, ask me tomorrow", { questionId: third.id })).toBe(202);
+  expect([waitingCards(f.rows()), f.calls]).toEqual([[second.id], ["Unit1", "Unit3"]]);
+});
+
+it("lets only the first of a tapped and a typed answer count, also while a busy bot takes the first", async () => {
+  let read = (_: boolean) => {};
+  const steer = vi.fn().mockImplementationOnce(() => new Promise<boolean>((resolve) => { read = resolve; })).mockResolvedValue(true);
+  const f = fixture(["Unit1", "Unit2"], steer);
+  const ask = f.card(0, "Ship it?");
+  f.store.patchGroup(f.group.id, { busyBotId: f.members[0]!.id });
+  const tapped = f.settle(ask);
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
+  const typed = f.post("No");
+  await new Promise((resolve) => setImmediate(resolve));
+  read(true);
+  expect([(await tapped).status, await typed]).toEqual([202, 202]);
+  expect(f.rows().filter((row) => row.role === "user").map((row) => row.text)).toEqual(["Yes", "No"]);
+  expect(askStates(f.rows()).get(f.store.row(f.threadId, ask.id)!)).toMatchObject({ state: "answered", reply: "Yes" });
+});
+
 it("M2 an archived bot's explicit tag must not dispatch an unaddressed room", async () => {
   const f = fixture();
   f.rule("everyone");
@@ -408,6 +458,66 @@ it.each([false, true])("routes a hosted choice to its asker (steering: %s)", asy
   f.turns.heard(f.roomId, f.put(doorEntry(f.latest())));
   await f.drain();
   expect(f.starts).toEqual([]);
+});
+
+it.each(["on this PC", "while its bot works", "on their other PC"])("sends the room only the answer to an older question (%s)", async (where) => {
+  const f = paired();
+  const asker = f.members[0]!;
+  const card = f.card(0, "Which hall did the mayor pick?");
+  f.card(0, "One more question?");
+  const steering = where === "while its bot works";
+  if (steering) {
+    f.store.patchBot(asker.id, { busy: true });
+    f.store.patchGroup(f.group.id, { busyBotId: asker.id });
+  }
+  if (where === "on their other PC") expect(await f.settle(card)).toMatchObject({ status: 202 });
+  else await f.tap(card);
+  const text = "Re: “Which hall did the mayor pick?”\nYes";
+  expect(f.rows().findLast((row) => row.role === "user")).toMatchObject({ text, answersCard: card.id });
+  expect(f.latest()).toMatchObject({ text: "Yes", typed: "" });
+  expect(doorEntry(f.latest()).text).toBe("Yes");
+  expect(f.recorded).toEqual(steering ? [] : ["Yes"]);
+  if (steering) expect(JSON.stringify(f.steer.mock.calls[0])).toContain("Which hall did the mayor pick?");
+});
+
+it("reads an answer an older version stored with its question as the answer alone", async () => {
+  const f = paired();
+  const card = f.card(0, "Which hall did the mayor pick?");
+  const text = "Re: “Which hall did the mayor pick?”\nYes";
+  const store = (answersCard?: string) => {
+    const entry = appendRoomEntry(f.roomId, { author: { kind: "host", id: "host", name: "Host" }, text });
+    f.store.appendMessage(f.threadId, { role: "user", kind: "text", text, author: entry.author, roomEntryId: entry.id, answersCard });
+    return entry.id;
+  };
+  const [old, own] = [store(card.id), store()];
+  expect(roomEntry(f.roomId, old)!.text).toBe("Yes");
+  expect(recentRoomEntries(f.roomId, 2).map((entry) => doorEntry(entry).text)).toEqual(["Yes", text]);
+  expect(roomEntry(f.roomId, own)!.text).toBe(text);
+  expect(f.rows().findLast((row) => row.answersCard === card.id)!.text).toBe(text);
+});
+
+it("quotes an owner's answer to a busy bot without the question another bot asked", async () => {
+  const f = fixture();
+  const card = f.card(0, "Which hall did the mayor pick?");
+  f.card(0, "One more question?");
+  const answer = await f.tap(card);
+  f.rule(1);
+  f.store.patchBot(f.members[1]!.id, { busy: true });
+  f.store.patchGroup(f.group.id, { busyBotId: f.members[1]!.id });
+  expect(await f.post("@Unit2 go on with this", { replyToId: answer.id })).toBe(202);
+  const prompt = JSON.stringify(f.steer.mock.calls[0]);
+  expect(prompt).toContain("Yes");
+  expect(prompt).not.toContain("Which hall did the mayor pick?");
+});
+
+it("leaves a line a person starts like an answer as they typed it", async () => {
+  const f = paired();
+  f.rule(0);
+  f.card(0, "Ready?");
+  const text = "Re: “Ready?”\nYes";
+  expect(await f.post(text)).toBe(202);
+  expect(f.latest().text).toBe(text);
+  expect(f.recorded).toEqual([text]);
 });
 
 it("P2 host can reply to a teammate photo with or without a caption", async () => {

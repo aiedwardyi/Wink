@@ -12,10 +12,9 @@ import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { trackButton, trackUpdate } from "@/lib/usage-stats";
-import { AiUpdateCard, UPDATE_CARD, UpdateBar, UpdateListCard, UpdatesEndCard } from "./AiUpdates";
+import { AiUpdateCard, UpdateBar, UpdateListCard, UpdatesEndCard } from "./AiUpdates";
 import { ErrorDetails } from "./ErrorDetails";
-
-export { UPDATE_CARD };
+import { UpdateCard } from "./UpdateCard";
 
 // The one action button in the card. Disabled drops the accent fill for the
 // flat raised grey — the "I heard you" the click needs while the main process
@@ -105,8 +104,8 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
     if (running) return null;
   }
   if (!wink || !s) return null;
-  const setDismissed = (key: string) => hideUpdates([key]);
   const key = winkUpdateKey(s);
+  const dismiss = () => hideUpdates([key]);
   const updater = window.ogb!.updater!;
   // downloaded by itself: the card is only the restart step
   const background = s.status === "downloaded" && s.background;
@@ -146,7 +145,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
             : friendlyError(t, s.message);
 
   return (
-    <div className={UPDATE_CARD}>
+    <UpdateCard about={key} close={busy ? undefined : dismiss}>
       <div className="flex items-start gap-2.5">
         {/* the app's own icon, as the tab and the pairing page show it */}
         <img data-update-logo src="/app-icon.svg?v=2" alt="" width={28} height={28} draggable={false} className="mt-0.5 block size-7 shrink-0" />
@@ -159,7 +158,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
         </div>
         {!busy && (
           <button
-            onClick={() => setDismissed(key)}
+            onClick={dismiss}
             className="shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
             title={t("update.dismiss")}
           >
@@ -244,7 +243,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
             </button>
           )}
           <button
-            onClick={() => { trackButton("update-later", s.version, "ok"); setDismissed(key); }}
+            onClick={() => { trackButton("update-later", s.version, "ok"); dismiss(); }}
             disabled={pending !== null}
             className={`${CARD_BUTTON} px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50 disabled:hover:bg-transparent`}
           >
@@ -252,6 +251,6 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
           </button>
         </div>
       )}
-    </div>
+    </UpdateCard>
   );
 }

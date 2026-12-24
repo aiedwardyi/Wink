@@ -15,10 +15,10 @@ import { importLocalImage, saveImage, type SavedAttachment } from "./attachments
 import type { BoardCalls } from "./board-calls.ts";
 import type { BotCalls } from "./bot-call.ts";
 import { checkPicture } from "./bot-hooks.ts";
+import { parseBotProfilePatch } from "./bot-profile.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { postRefusalNotice, refusalText } from "./comms-notice.ts";
 import type { CommsSource } from "./webhook-sessions.ts";
-import { callerSnapshot, release, reserve, type Reservation } from "./comms-root.ts";
+import { callerSnapshot, type CallerSnapshot } from "./comms-root.ts";
 import { getOrCreateChannel, mirrorExchange, type CommsBus } from "./comms-visibility.ts";
 import * as composio from "./composio.ts";
 import type { ComputerControl } from "./computer-control.ts";
@@ -55,9 +55,8 @@ type InternalRouteDeps = {
   utilityParentPort: object | undefined;
   googleAccount: GoogleAccount;
   MAX_COMMS_DEPTH: number;
-  MAX_WORKSPACE_BOTS: number;
   computerControl: ComputerControl;
-  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope; webhook?: boolean }) => Promise<AskReply>;
+  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope; webhook?: boolean }) => Promise<AskReply>;
   runDelegatedTurn?: Parameters<typeof drainDelegations>[3];
   /** Whether the turn running there may search the owner's chats. A job it hands another bot can do the same. */
   ownerSearch?: (botId: string, threadId: string) => boolean;
@@ -83,6 +82,9 @@ type InternalRouteDeps = {
   stepsDone?: (botId: string, threadId: string, steps: EndedStep[], at: number, files: string[]) => void;
   pictureShown?: (botId: string, threadId: string, name: string) => void;
   answeredLine: (threadId: string, botId: string) => string | undefined;
+  /** An answer to that group question is on its way to its bot. */
+  answering?: (threadId: string, cardId: string) => boolean;
+  joinedAsk?: (threadId: string) => string | undefined;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
   notify: (notification: Notification | null, turnMs?: number, routineRun?: RoutineRun | null) => void;
@@ -132,13 +134,12 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
   const caller = (req: IncomingMessage | undefined, botId: string, threadId: string): CommsSource | undefined => deps.resolveCommsCaller
     ? deps.resolveCommsCaller(req?.headers?.authorization) : { botId, threadId };
   // a turn someone else had a part in reaches the owner's other bots only on the owner's own request
-  const guestGroupTurn = (botId: string, threadId: string, rootId?: string | null) => Boolean(!rootId && deps.guestTurn?.(botId, threadId) && deps.store.groupByThread(threadId));
+  const unaskedGroupTurn = (threadId: string, snapshot: CallerSnapshot | null | undefined) => Boolean(snapshot && !snapshot.rootId && deps.store.groupByThread(threadId));
   const {
     cfg,
     utilityParentPort,
     googleAccount,
     MAX_COMMS_DEPTH,
-    MAX_WORKSPACE_BOTS,
     computerControl,
     askBotAndWait,
     checkedMemberIds,
@@ -166,6 +167,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     routineProposalPersistence,
     maybeResumeConnectors,
   } = deps;
+  const depthLimitError = () =>
+    `message chains are limited to ${MAX_COMMS_DEPTH === 1 ? "one hop" : `${MAX_COMMS_DEPTH} hops`}`;
   const connectedApps = (owner: NonNullable<ReturnType<typeof connectorThread>>) => composio.configured(cfg) && owner.bot.composio !== false;
   // A turn going on after its card is no webhook turn any more; the card says that one raised it.
   const webhookCard = (req: IncomingMessage, botId: string, threadId: string) =>
@@ -401,10 +404,10 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const reader = body.reader === true;
       const depth = snapshot?.depth ?? 0;
       if (source.readOnly || deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
-      if (!reader && guestGroupTurn(fromBotId, source.threadId, snapshot?.rootId)) return json(res, 403, { error: OWNER_ASKS_BOTS });
+      if (unaskedGroupTurn(source.threadId, snapshot)) return json(res, 403, { error: OWNER_ASKS_BOTS });
       if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
       if (requestedId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
-      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
+      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: depthLimitError() });
       // An unknown sender used to fall through: no mirroring AND no
       // approval, while still running the peer turn. That made an
       // unresolvable id the cheapest way past the gate, so it is now a
@@ -421,6 +424,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const active = snapshot && turnRegistry.get(snapshot.turnId);
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      if (active.limited) return json(res, 403, { error: "ask_bot is unavailable in peer turns." });
       // Capture the sender's access and Forum privacy scope before a possible approval or queue outlives this turn.
       const ownerChats = !reader && deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined;
       const webhook = source.webhook === true;
@@ -440,29 +444,14 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const answer = turnLineId && store.groupAnswer(fromThreadId, turnLineId, toBotId);
       if (answer) return json(res, 200, { botName: target.name, text: answer.text, replied: true, shown: true });
-      // Depth stops recursion, the root budget breadth. The claim happens before the
-      // approval card so a turn cannot open unbounded cards either.
       const taskId = newId();
-      const credit = reserve(snapshot.rootId, "ask");
-      if (!credit.ok) {
-        postRefusalNotice(store, credit.reason, snapshot.rootId, taskId, fromThreadId, store.dmGroup(from.id, target.id)?.threadId);
-        return json(res, 200, { limit: refusalText(credit.reason) });
-      }
-      const reservation = credit.reservation;
-      const refuse = (code: number, error: string) => {
-        release(reservation);
-        return json(res, code, { error });
-      };
       let currentFrom = from;
       let currentTarget = target;
       const queueAsk = (approved = false) => {
         // A queued ask runs later as a normal turn, so web_read's reader is never queued.
-        if (reader) {
-          release(reservation);
-          return json(res, 200, { busy: true });
-        }
-        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats, forumScope }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, reservation, webhook });
-        if (!queued.id) return refuse(200, "no such bot");
+        if (reader) return json(res, 200, { busy: true });
+        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats, forumScope }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, webhook });
+        if (!queued.id) return json(res, 200, { error: "no such bot" });
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
       };
@@ -487,15 +476,16 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           message,
           "ask_bot",
           fromThreadId,
+          snapshot.rootId ?? undefined,
         );
-        if (verdict !== "allow") return refuse(200, "denied by user");
-        if (!turnRegistry.get(snapshot.turnId)) return refuse(200, "This turn has ended, so it can't message teammates.");
+        if (verdict !== "allow") return json(res, 200, { error: "denied by user" });
+        if (!turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
         // The card may have been open for minutes. Re-read both records so
         // deleted bots cannot recreate transcripts through stale objects.
         const freshFrom = store.bot(fromBotId);
         const freshTarget = store.bot(toBotId);
-        if (!freshFrom || !freshTarget) return refuse(404, "no such bot");
-        if (!connectorThread(freshFrom.id, fromThreadId)) return refuse(404, "source task no longer exists");
+        if (!freshFrom || !freshTarget) return json(res, 404, { error: "no such bot" });
+        if (!connectorThread(freshFrom.id, fromThreadId)) return json(res, 404, { error: "source task no longer exists" });
         currentFrom = freshFrom;
         currentTarget = freshTarget;
         if (freshTarget.busy || commsBus.senderBusy?.(freshTarget.id, freshTarget.threadId)) return queueAsk(true);
@@ -511,7 +501,6 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         transcriptText: message,
         taskId,
         commsRoot: snapshot.rootId,
-        reservation,
         ownerChats,
         forumScope,
         webhook,
@@ -586,6 +575,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           appendMessage: (threadId, message) => store.appendMessage(threadId, message),
           activePath: (threadId) => store.activePath(threadId),
           patchMessage: (threadId, messageId, patch) => store.patchMessage(threadId, messageId, patch),
+          answering: (threadId, cardId) => deps.answering?.(threadId, cardId) ?? false,
+          joinedAsk: (threadId) => deps.joinedAsk?.(threadId),
           cancelHeld: (botId, threadId, question, forumOnly) => askHold.cancel(botId, threadId, question, forumOnly),
           alertThread: (bot, threadId) => {
             // A routine run's alert opens the conversation that owns the routine.
@@ -790,15 +781,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       if (source.readOnly || deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("delegate_bot") });
-      if (guestGroupTurn(from.id, fromThreadId, snapshot?.rootId)) return json(res, 403, { error: OWNER_ASKS_BOTS });
+      if (unaskedGroupTurn(fromThreadId, snapshot)) return json(res, 403, { error: OWNER_ASKS_BOTS });
       const active = snapshot && turnRegistry.get(snapshot.turnId);
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
-      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
-      const credit = reserve(snapshot.rootId, "delegation");
-      if (!credit.ok) {
-        postRefusalNotice(store, credit.reason, snapshot.rootId, newId(), fromThreadId, store.dmGroup(from.id, target.id)?.threadId);
-        return json(res, 200, { error: refusalText(credit.reason) });
-      }
+      if (active.limited) return json(res, 403, { error: "delegate_bot is unavailable in peer turns." });
+      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: depthLimitError() });
       const forumScope: ForumPeerScope = deps.forumScope
         ? deps.forumScope(from.id, fromThreadId)
         : store.groupByThread(fromThreadId)
@@ -810,15 +797,14 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined, ownerChats: deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined, forumScope },
         MAX_COMMS_DEPTH,
         fromThreadId,
-        { turnId: snapshot.turnId, reservation: credit.reservation, ready: !!source.backgroundKey, webhook: source.webhook },
+        { turnId: snapshot.turnId, ready: !!source.backgroundKey, webhook: source.webhook },
       );
       if (queued.result !== "ok" || !queued.id) {
-        release(credit.reservation);
         // the agent reads this string - a bare enum ("too_deep") tells it
         // nothing about what to do instead
         const said: Record<Exclude<QueueResult, "ok">, string> = {
           self: "a bot cannot delegate to itself",
-          too_deep: "message chains are limited to one hop",
+          too_deep: depthLimitError(),
           no_target: "no such bot",
         };
         return json(res, 200, { error: said[queued.result === "ok" ? "no_target" : queued.result] });
@@ -837,19 +823,16 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const body = await readBody(req);
       const source = caller(req, String(body.fromBotId ?? ""), String(body.fromThreadId ?? ""));
       if (!source) return json(res, 403, { error: "unknown sender" });
+      if (source.webhook) return json(res, 403, { error: "create_bot is unavailable in webhook turns." });
       const chief = store.bot(source.botId);
       if (!chief) return json(res, 403, { error: "unknown sender" });
       const fromThreadId = source.threadId || chief.threadId;
-      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId, chief.id)?.depth ?? 0);
-      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
+      const currentTurn = turnRegistry.current(fromThreadId, chief.id);
+      const depth = Math.max(Number(body.depth) || 0, currentTurn?.depth ?? 0);
+      if (currentTurn?.limited) return json(res, 403, { error: "create_bot is unavailable in peer turns." });
+      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: depthLimitError() });
       if (!connectorThread(chief.id, fromThreadId)) {
         return json(res, 403, { error: "source conversation does not belong to sender" });
-      }
-      if (!chief.chiefOfStaff) {
-        return json(res, 403, { error: "only a section's Chief of Staff can create operator bots" });
-      }
-      if (store.bots.length >= MAX_WORKSPACE_BOTS) {
-        return json(res, 409, { error: `this workspace is limited to ${MAX_WORKSPACE_BOTS} bots` });
       }
       const name = String(body.name ?? "").trim();
       const role = String(body.role ?? "").trim();
@@ -857,11 +840,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!name || !role || !instructions) {
         return json(res, 400, { error: "name, role, and instructions are required" });
       }
-      if (name.length > 80) return json(res, 400, { error: "name must be at most 80 characters" });
-      if (role.length > 120) return json(res, 400, { error: "role must be at most 120 characters" });
-      if (instructions.length > 1_000) {
-        return json(res, 400, { error: "instructions must be at most 1000 characters" });
-      }
+      const profile = parseBotProfilePatch({ name, title: role, description: instructions });
+      if (!profile.ok) return json(res, 400, { error: profile.error });
       const duplicate = store.bots.find(
         (candidate) =>
           !candidate.hidden &&
@@ -906,8 +886,10 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const sender = store.bot(source.botId);
       if (!sender) return json(res, 403, { error: "unknown sender" });
       const fromThreadId = source.threadId || sender.threadId;
-      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId, sender.id)?.depth ?? 0);
-      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
+      const currentTurn = turnRegistry.current(fromThreadId, sender.id);
+      const depth = Math.max(Number(body.depth) || 0, currentTurn?.depth ?? 0);
+      if (currentTurn?.limited) return json(res, 403, { error: "create_channel is unavailable in peer turns." });
+      if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: depthLimitError() });
       if (!connectorThread(sender.id, fromThreadId)) {
         return json(res, 403, { error: "source conversation does not belong to sender" });
       }

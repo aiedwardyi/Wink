@@ -100,6 +100,11 @@ import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { councilRows } from "@/lib/council-rows";
+import { catalogModelLabel } from "@/lib/model-chip";
+import { councilView } from "../../shared/council";
+import { CouncilCard } from "./CouncilCard";
+import { Fold } from "./Fold";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { trackButton } from "@/lib/usage-stats";
 import { useSearchFindSeed } from "@/lib/chat-find";
@@ -272,8 +277,10 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 const NO_JOINS: RoomJoin[] = [];
 const NO_ONLINE: readonly string[] = [];
 const NO_ROWS: Message[] = [];
+const NO_RUNS: ShownRun[] = [];
 
 export const Transcript = memo(function Transcript({
+  bare = false,
   group,
   members,
   messages: listed,
@@ -291,6 +298,8 @@ export const Transcript = memo(function Transcript({
   joins = NO_JOINS,
   readOnly = false,
 }: {
+  /** One answer inside its question's card: no day line and no name above it. */
+  bare?: boolean;
   group: Group;
   members: Bot[];
   /** The windowed suffix of group.messages — the boundary lives in GroupView. */
@@ -324,10 +333,12 @@ export const Transcript = memo(function Transcript({
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
   const live = useLiveReplies(shownRows ? replying : NO_ROWS);
+  const council = useMemo(() => councilRows(transcript), [transcript]);
   const messages = useMemo(() => {
-    const rows = peekRows(listed, shownRows);
+    const plain = bare || !council.folded.size ? listed : listed.filter((row) => !council.folded.has(row.id));
+    const rows = peekRows(plain, shownRows);
     return shownRows && (drafts.length || live.length) ? [...rows, ...drafts, ...live.filter((row) => !drafts.some((draft) => draft.id === row.id))] : rows;
-  }, [listed, shownRows, drafts, live]);
+  }, [bare, council, listed, shownRows, drafts, live]);
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, group.threadId);
   const replyKey = useReplyKeys(streamingMessage && replySlot(group.threadId, streamingMessage, transcript));
   const sideText = [...drafts, ...live].map((row) => row.text).join("\n");
@@ -405,7 +416,9 @@ export const Transcript = memo(function Transcript({
   return (
     <>
       {items.map((item, i) => {
-        const { visible, newDay, cluster } = rows[i];
+        const { visible } = rows[i];
+        const newDay = !bare && rows[i].newDay;
+        const cluster = !bare && rows[i].cluster;
         const found = item.kind === "message"
           ? item.message.kind === "activity" && itemMatchesFind(item, findCurrent)
           : itemMatchesFind(item, findCurrent);
@@ -682,6 +695,7 @@ export const Transcript = memo(function Transcript({
             </div>
           ) : null;
         if (!row) return null;
+        const seats = m.council && !bare ? { live: group.councils?.find((asked) => asked.id === m.id), answers: council.answers.get(m.id) ?? NO_ROWS } : undefined;
         return (
           <div key={key} className="contents" data-mid={m.id} data-settled={settled} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {newDay && <DaySeparator at={m.at} />}
@@ -692,6 +706,33 @@ export const Transcript = memo(function Transcript({
             {person && cluster && <PersonLabel name={person.name} />}
             {row}
             {m.verdict && <VerdictCard {...m.verdict} />}
+            {user && !bare && <Fold open={Boolean(seats)} keep instant={Boolean(seats)}>
+              {m.council && seats && (
+                <CouncilCard
+                  view={councilView(m.id, m.council, seats.answers, seats.live)}
+                  questionId={m.id}
+                  live={seats.live}
+                  opened={seats.answers.find((answer) => answer.id === focusedId || answer.id === findCurrent)?.from?.botId}
+                  renderAnswer={(id) => (
+                    <Transcript
+                      bare
+                      group={group}
+                      members={members}
+                      messages={seats.answers.filter((answer) => answer.id === id)}
+                      transcript={transcript}
+                      streamingMessage={null}
+                      dock={null}
+                      onReply={onReply}
+                      onMessageMenu={onMessageMenu}
+                      workers={NO_RUNS}
+                      readOnly={readOnly}
+                    />
+                  )}
+                  modelName={({ engine, vote }) => vote?.model && catalogModelLabel(state.instances.find((instance) => instance.driverKind === engine), vote.model)}
+                  onJump={(messageId) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId })}
+                />
+              )}
+            </Fold>}
           </div>
         );
       })}
@@ -1147,8 +1188,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const { label: activityLabel, noReply, responding } = useRoomTurnStage(group.threadId, turnRows, turn, showActivities, speakerEngine?.driverKind, speaker?.activity === "no-signal");
   const accepted = state.acceptedSends[group.threadId];
   const pending = accepted?.find((send) => send.kind === "thinking");
-  const starting = !group.dm && !speaker && Boolean(pending);
-  const mainWaiting = starting || (!turn.ended && turnPresenceWaiting({
+  // a card's seats show their own waiting
+  const inCard = !speaker && Boolean(group.messages.findLast((message) => message.role === "user")?.council);
+  const starting = !group.dm && !speaker && !inCard && Boolean(pending);
+  const mainWaiting = starting || (!inCard && !turn.ended && turnPresenceWaiting({
     busy: Boolean(speaker),
     turnActive: turn.signal !== undefined,
     activity: speaker?.activity,
@@ -1156,7 +1199,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     speakerBotId: speaker?.id,
     accepted,
   }));
-  const waiting = mainWaiting || Boolean(group.replying?.length);
+  const replyingRows = useMemo(() => (group.replying ?? []).filter((work) => group.councils?.find((asked) => asked.id === work.lineId)?.seats[work.id] !== "asked"), [group.replying, group.councils]);
+  const waiting = mainWaiting || replyingRows.length > 0;
   const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
     id: `stream:${group.threadId}:${lastGroupMessage?.id ?? ""}`,
     parentId: lastGroupMessage?.id,
@@ -1287,14 +1331,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot && all.findIndex((each) => each.id === work.id) === at ? [{ id: work.id, bot, since: roomStepClock(group.hosted?.roomId, work) }] : [];
   });
-  const replying = useMemo(() => (group.replying ?? []).map(({ id, since: at, slot }): Message => {
+  const replying = useMemo(() => replyingRows.map(({ id, since: at, slot }): Message => {
     const bot = members.find((candidate) => candidate.id === id);
     return { id: slot, role: "bot", kind: "text", text: "", at, placeholder: true, from: bot && { botId: bot.id, name: bot.name, color: bot.color } };
-  }), [group.replying, members]);
+  }), [replyingRows, members]);
   const silent = useStreamSelect((stream) => replying.flatMap(({ id }) => liveReply(stream, id) ? [] : id).join());
   // side by side, every bot at work shows as a teammate sees it
-  const several = Number(mainWaiting) + (group.replying?.length ?? 0) + teamWorking.length > 1;
-  const replyWorking = (group.replying ?? []).flatMap((work) => {
+  const several = Number(mainWaiting) + replyingRows.length + teamWorking.length > 1;
+  const replyWorking = replyingRows.flatMap((work) => {
     const bot = (several || work.beside || silent.split(",").includes(work.slot)) && members.find((candidate) => candidate.id === work.id);
     return bot ? [{ id: work.id, bot, since: stepClock(turnOrigin, work.slot, work.since) }] : [];
   });
@@ -1315,7 +1359,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     };
   }, [history, pageHead, hasMore]);
   const waitingIds = useGroupTab(group.threadId) === "people" ? readWaitingIds() : undefined;
-  const working = useMemo(() => [...(mainId ? [{ id: mainId, since }] : []), ...(group.replying ?? []), ...(room?.working ?? [])], [group.replying, mainId, since, room?.working]);
+  const working = useMemo(() => [...(mainId ? [{ id: mainId, since }] : []), ...(group.replying ?? []).filter((work) => work.id !== mainId), ...(room?.working ?? [])], [group.replying, mainId, since, room?.working]);
   const queuedIds = group.waitingBotIds;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
@@ -1385,9 +1429,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   useEffect(() => {
     const focus = state.focusMessage;
     if (preview || !focus || focus.consumed || focus.threadId !== group.threadId || appliedFocus.current === focus.nonce) return;
-    const liveIndex = group.messages.findIndex((message) => message.id === focus.messageId);
+    // an answer inside a card is where its question is
+    const placeOf = (rows: Message[]) => {
+      const at = councilRows(rows).folded.get(focus.messageId) ?? focus.messageId;
+      return rows.findIndex((message) => message.id === at);
+    };
+    const liveIndex = placeOf(group.messages);
     const list = liveIndex >= 0 ? group.messages : shown;
-    const targetIndex = liveIndex >= 0 ? liveIndex : shown.findIndex((message) => message.id === focus.messageId);
+    const targetIndex = liveIndex >= 0 ? liveIndex : placeOf(shown);
     // older than every loaded page: fetch one window around it
     if (targetIndex < 0) {
       if (group.hasMore && requestedFocus.current !== focus.nonce) {

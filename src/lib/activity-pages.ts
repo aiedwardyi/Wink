@@ -21,35 +21,35 @@ export function hostActivity(threadId: string, messages: readonly Message[], hos
   return { lines: hostJobLines(page, host, message => messageMedia(threadId, message, roomId)), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
 }
 
+/** A question without a text answer belongs to its own ask, even if an earlier turn posted a reply. */
+export function withOwnAsks(working: GroupJobsInput["working"], lines: JobPage["lines"], asked: Iterable<readonly [botId: string, askId?: string]>): GroupJobsInput["working"] {
+  const own = [...asked].filter(([id, askId]) => askId && !working.some(bot => bot.id === id)
+    && !lines.some(line => line.author.id === id && line.tie === askId && !line.progress && !line.end));
+  return [...working, ...own.map(([id, askId]) => ({ id, askId }))];
+}
+
 export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">, label: string): GroupJobsInput {
   const page = hostActivity(group.threadId, group.messages, room.host, group.hasMore, group.hosted?.roomId);
   const open = needsYou(group);
   const questions = [...open.questions, ...(open.request ? openRequests(group.messages) : [])];
-  const pending = new Map(questions.flatMap(row => row.from ? [[row.from.botId, row] as const] : []));
+  const pending = questions.flatMap(row => row.from ? [{ id: row.id, botId: row.from.botId, at: row.at, card: row.card, askId: row.turnLineId }] : []);
   const { taskState } = group;
   const mainId = mainSpeakerId(group);
   const turn = mainId && group.messages.findLast(row => row.from?.botId === mainId && row.turnLineId);
   const instruction = taskState?.instructionId !== taskState?.settledInstructionId ? taskState?.instructionId : undefined;
   const askId = group.mainTurn ? group.mainTurn.lineId : turn && !turn.turnEnd && !turn.roomEntryId && !turn.askEnd ? turn.turnLineId : instruction;
   const working = room.working.map(bot => {
-    const reply = group.replying?.find(work => work.id === bot.id);
+    const reply = bot.id === mainId ? undefined : group.replying?.find(work => work.id === bot.id);
     if (reply) {
       const posted = group.messages.findLast(row => row.roomReplyId && "room-reply-" + row.roomReplyId === reply.slot);
       return { ...bot, askId: posted?.turnLineId ?? reply.lineId, step: slotStep(group.messages, reply.slot, bot.id) };
     }
     return bot.id === mainId ? { ...bot, askId, label } : bot;
   });
-  // A question without a text answer belongs to its own ask, even if an earlier turn posted a reply.
-  for (const [id, row] of pending) {
-    if (!row.turnLineId || working.some(bot => bot.id === id)) continue;
-    if (!page.lines.some(line => line.author.id === id && line.tie === row.turnLineId && !line.progress && !line.end)) {
-      working.push({ id, askId: row.turnLineId });
-    }
-  }
   const legacy = !group.hosted && !group.dm && !group.plans?.length && taskState?.instructionStep === undefined && taskState?.plan.length
     ? [{ botId: taskState.botId, goal: taskState.instructionGoal === undefined ? taskState.goal : undefined, plan: taskState.plan, updatedAt: taskState.updatedAt }]
     : undefined;
-  return { ...room, ...page, name: group.name, plans: legacy ?? group.plans, questions: pending, working, answers: group.defaultResponder, queued: group.waitingBotIds, needs: new Set(pending.keys()) };
+  return { ...room, ...page, name: group.name, plans: legacy ?? group.plans, questions: pending, working: withOwnAsks(working, page.lines, pending.map(({ botId, askId }) => [botId, askId])), answers: group.defaultResponder, queued: group.waitingBotIds, needs: new Set(pending.map(({ botId }) => botId)) };
 }
 
 export function joinedActivity(base: string, entries: readonly JoinedEntry[], more = false, end = entries.length): JobPage {

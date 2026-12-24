@@ -316,7 +316,7 @@ describe("flags off", () => {
   };
 
   it("builds the real system prompt as the untraced source does", () => {
-    const head = "        const system =\n";
+    const head = "        let system =\n";
     const system = section(head, "\n        // a rewound, Orbit-compacted").slice(head.length);
     const image = section("      const showImagePrompt =", "\n");
     const untraced = (code: string) => code.replace(/tracePart\("\w+", (.*)\) \+$/gm, "($1) +").replace(/slimStaticText\((\w+), [\w.]+\)/, "$1");

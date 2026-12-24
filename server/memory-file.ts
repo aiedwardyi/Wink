@@ -5,7 +5,7 @@ import { z } from "zod";
 import { cleanerSkip, historyTarget, noteGroups, sha256 } from "./memory-clean.ts";
 import { isMemoryTopicName, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES } from "./workspace.ts";
 
-/** Filing starts this full, the share of the load budget that brings the trim notice. */
+/** Filing starts this full, as a share of the load budget. */
 const FILE_FROM_SHARE = 0.8;
 const FILE_TO_BYTES = 16_000;
 const FILE_TO_LINES = 140;

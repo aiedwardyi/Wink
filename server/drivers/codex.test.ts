@@ -382,6 +382,15 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await instance.adapter.steer!("t-steer", "late")).toBe(false);
   });
 
+  it("joins no line sent after a change to Ask to a turn that runs on Auto", async () => {
+    await create({ mode: "steer" });
+    await instance.adapter.sendTurn({ threadId: "t-steer-ask", text: "first", approval: "auto" });
+    await recorder.until((e) => e.type === "content.delta");
+    expect(await instance.adapter.steer!("t-steer-ask", "ask me first", undefined, { approval: "ask" })).toBe(false);
+    expect(await instance.adapter.steer!("t-steer-ask", "extra", undefined, { approval: "auto" })).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
   it.each([false, true])("tells a C13 follow-up that earlier final answers stay visible (later commentary: %s)", async (commentary) => {
     const recorded = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/codex/steer-after-answer.json", import.meta.url), "utf8"));
     const messages = recorded.reply.events
@@ -1371,7 +1380,8 @@ describe("CodexDriver turns (fake app-server)", () => {
       threadId: "t-fallback",
       text: "go",
       resumeCursor: "gone-thread",
-      resumeFallback: { text: "durable summary and recent tail\n\ngo" },
+      system: "held notes",
+      resumeFallback: { text: "durable summary and recent tail\n\ngo", freshSystem: () => "current notes" },
     });
     const started = await recorder.until((e) => e.type === "session.started");
     expect(started).toMatchObject({ sessionId: "codex-thread-1" });
@@ -1380,6 +1390,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const calls = JSON.parse(readFileSync(dump, "utf8")).calls as Array<{ method: string; params: any }>;
     const input = calls.find((call) => call.method === "turn/start")?.params?.input?.[0]?.text;
     expect(input).toBe("durable summary and recent tail\n\ngo");
+    expect(calls.find((call) => call.method === "thread/start")?.params.developerInstructions).toBe("current notes");
   });
 
   // SAFETY: the fake owns this dump and writes one method and params pair per call.
@@ -1531,6 +1542,28 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.completed");
     // legacy method name → legacy decision vocabulary
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
+  });
+
+  it("keeps an approval request open past 15 minutes until answered", async () => {
+    const rawSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= 15 * 60_000) longTimers.push(() => fn(...args));
+      return rawSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await create({ mode: "approval" });
+      await instance.adapter.sendTurn({ threadId: "t-wait-approve", text: "clean up" });
+      const opened = await recorder.until((e) => e.type === "request.opened");
+      for (const fire of longTimers) fire();
+      expect(longTimers).toHaveLength(0);
+      expect(recorder.events.filter((e) => e.type === "request.resolved")).toEqual([]);
+      await instance.adapter.respondToRequest("t-wait-approve", opened.requestId!, { behavior: "allow" });
+      expect(await recorder.until((e) => e.type === "request.resolved")).toMatchObject({ behavior: "allow", source: "user" });
+      await recorder.until((e) => e.type === "turn.completed");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   describe("five approval asks in one turn", () => {

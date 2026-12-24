@@ -108,7 +108,6 @@ function BubbleEditor({
           onRemove={(id) => setFiles((current) => current.filter((file) => file.attachment.id !== id))}
           onAdd={() => {}}
           onDisplayInChatBox={() => {}}
-          notice={null}
           onNotice={() => {}}
         />
       )}
@@ -387,7 +386,7 @@ const Bubble = memo(function Bubble({
 
   const reading = readingFor(message, threadId, botName, picture, streaming || dock?.live);
   const menuTarget =
-    message.kind === "text" && (!message.placeholder || user)
+    message.kind === "text" && (!message.placeholder || user || message.peerTyped === "ended")
       ? {
         threadId,
         message,
@@ -540,7 +539,7 @@ const Bubble = memo(function Bubble({
             // the wrapper is w-fit, so right-0 would grow it off the left edge
             className="pointer-events-none absolute bottom-0 left-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100"
           >
-            {message.kind === "text" && <ReactionBar threadId={threadId} message={message} />}
+            {message.kind === "text" && !message.placeholder && <ReactionBar threadId={threadId} message={message} />}
             <CopyButton text={text} className="opacity-100" />
             <PlayButton item={reading} />
             {isLastBotText && !busy && onRegenerate && (
@@ -553,7 +552,7 @@ const Bubble = memo(function Bubble({
                 <RefreshCw size={14} />
               </button>
             )}
-            {!quick && (
+            {!quick && !message.placeholder && (
               <button
                 type="button"
                 onClick={() => onReply(message)}

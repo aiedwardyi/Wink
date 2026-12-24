@@ -806,6 +806,16 @@ it("clicking an open folder's link again draws the fresh listing, even behind an
   expect(calls.filter((url) => url.includes("/linked-folder?"))).toEqual([]);
 });
 
+it("shows a sent picture in the grid once its file lands", async () => {
+  await act(async () => showMedia("t1"));
+  await render({ threadId: "t1", messages: [upload] });
+  await settle();
+  await act(async () => host.querySelector("[data-media-grid] img")!.dispatchEvent(new Event("error")));
+  await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "abc-1.png" })));
+  await settle();
+  expect(thumbs()).toEqual(["/api/attachments/abc-1.png?retry=1"]);
+});
+
 it("GATE-C #1 updates a mounted Media grid when a new reply reuses the workspace path", async () => {
   const text = "[result.png](C:/workspace/result.png)";
   const href = "C:/workspace/result.png";

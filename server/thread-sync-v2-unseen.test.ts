@@ -101,6 +101,36 @@ async function threePcs() {
   return { home, third, laptop, draft, sends };
 }
 
+/** Home's corrected question goes out of sight once the laptop's lines come; `meanwhile` runs on home each time the worker has looked for such lines, before its answer counts. */
+async function correctedApart(meanwhile: string) {
+  const source = new URL("./thread-sync-v2.ts", import.meta.url).href;
+  const home = twoPc("home", LOW, { preload: `import { parentPort } from "node:worker_threads"; import { ThreadSyncV2 } from "${source}";
+    const { unseen } = ThreadSyncV2.prototype;
+    const does = (method, args) => parentPort.emit("message", { method, args });
+    let looks = 0;
+    ThreadSyncV2.prototype.unseen = async function (...args) {
+      const answer = await unseen.apply(this, args);
+      looks++;
+      ${meanwhile}
+      return answer;
+    };` });
+  const laptop = twoPc("laptop", HIGH);
+  for (const pc of [home, laptop]) await pc.call("still");
+  let sent = 0;
+  /** The laptop writes these lines; what it sends live for them. */
+  const writes = async (...lines: string[]) => {
+    for (const id of lines) await laptop.call("append", { text: id, patch: { id } });
+    const batch = await laptop.call<LivePacketBatch>("packets", { after: sent });
+    sent += batch.packets.length;
+    return batch;
+  };
+  const takes = (...batches: LivePacketBatch[]) => Promise.all(batches.map((batch) => home.call("ingest", { batch })));
+  await takes(await writes("Start"));
+  await home.call("append", { text: "Mine", patch: { id: "Mine" } });
+  await home.call("branch", { id: "Mine", text: "Mine revised" });
+  return { home, writes, takes };
+}
+
 describe("a line written here that other PCs put out of sight", () => {
   it("keeps its notice after every further answer and a restart", { timeout: 60_000 }, async () => {
     const { home, laptop: old, away, now, wakes } = await apart();
@@ -221,6 +251,61 @@ describe("a line written here that other PCs put out of sight", () => {
     for (const pc of [home, third, laptop]) {
       expect((await shows(pc)).lines).toEqual(["Start", "Start answer", "Book Tuesday", "Book Tuesday answer", "Window seat", "Window seat answer", "Include breakfast", "Include breakfast answer"]);
     }
+  });
+
+  it("is looked for once an update while this PC writes on, so the other PC's next lines do not wait", { timeout: 60_000 }, async () => {
+    const { home, writes, takes } = await correctedApart('if (looks <= 20) does("append", { text: "Typed " + looks });');
+    await takes(await writes("Theirs", "Theirs too"), await writes("Next", "And next"));
+    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
+  });
+
+  it("gets its notice on the version that shows when a line is corrected while the worker looks", { timeout: 60_000 }, async () => {
+    const { home, writes, takes } = await correctedApart('if (looks === 1) does("branch", { id: "Theirs", text: "Theirs corrected" });');
+    await takes(await writes("Theirs", "Theirs too"));
+    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs corrected"], notices: 1 });
+  });
+
+  it("has no notice again when the person flips through the versions while the worker looks", { timeout: 60_000 }, async () => {
+    const { home, writes, takes } = await correctedApart('if (looks === 1) for (const id of ["Mine", "Theirs"]) does("head", { id });');
+    await takes(await writes("Theirs", "Theirs too"));
+    await takes(await writes("Next"));
+    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs", "Theirs too", "Next"], notices: 0 });
+  });
+
+  it("costs the same to look for however many versions the chat already has", { timeout: 60_000 }, async () => {
+    const pcs = [twoPc("home", LOW), twoPc("laptop", HIGH)] as const;
+    for (const pc of pcs) {
+      await pc.call("still");
+      await pc.call("move", { text: "" });
+    }
+    const sent = [0, 0];
+    const exchange = async () => {
+      for (let moved = true; moved;) {
+        moved = false;
+        for (const [index, from] of pcs.entries()) {
+          const batch = await from.call<LivePacketBatch>("packets", { after: sent[index] });
+          if (!batch.packets.length) continue;
+          sent[index]! += batch.packets.length;
+          moved = true;
+          await pcs[1 - index]!.call("ingest", { batch });
+        }
+      }
+    };
+    await pcs[0].call("append", { text: "Start" });
+    await exchange();
+    const reads: number[] = [];
+    for (let round = 0, before = 0; round < 12; round++) {
+      // too many turns to join the other line by itself
+      for (const pc of pcs) for (let line = 0; line < 5; line++) await pc.call("append", { text: `${pc.writer} ${round}.${line}` });
+      await exchange();
+      const snapshots = await Promise.all(pcs.map((pc) => pc.snapshot()));
+      expect(texts(snapshots[0]!)).toEqual(texts(snapshots[1]!));
+      expect(snapshots.some((snapshot) => visible(snapshot).some(isNotice))).toBe(true);
+      const total = snapshots[0]!.lineReads + snapshots[1]!.lineReads;
+      reads.push(total - before);
+      before = total;
+    }
+    expect(reads.slice(2)).toEqual(reads.slice(2).fill(reads[2]!));
   });
 });
 

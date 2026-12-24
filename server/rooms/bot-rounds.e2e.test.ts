@@ -1,12 +1,10 @@
 // Three PCs, one shared group and one group of the host's own: bots hand work to each other, line by line.
 // The engine is a fake. A line's hold:<name> stops the turn that reads it, so the test picks each answer in turn.
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { BOTS_PAUSED_LINE } from "../../shared/bot-chain.ts";
-import { ROOT_TURNS } from "../comms-root.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "../testing/harness-auth.ts";
 import { freePortBlock } from "../testing/ports.ts";
@@ -14,19 +12,20 @@ import { createFixtureHome, removeTestData } from "../testing/test-home.ts";
 
 const server = join(import.meta.dirname, "..");
 const hook = (name: string) => new URL(`../testing/${name}.ts`, import.meta.url).href;
-const until = <T>(fn: () => T | Promise<T>) => vi.waitFor(async () => {
+const until = <T>(fn: () => T | Promise<T>, timeout = 30_000) => vi.waitFor(async () => {
   const got = await fn();
   expect(got).toBeTruthy();
   return got;
-}, { timeout: 30_000, interval: 50 });
+}, { timeout, interval: 50 });
 const shared = createFixtureHome("omb-rounds-holds-");
 const holds = join(shared, "holds");
+const tags = join(shared, "tags");
 const open = (hold: string) => writeFileSync(join(holds, hold), "");
 const held = (hold: string) => until(() => existsSync(join(holds, `${hold}.argv`)));
 let count = 0;
 
 type Turn = { text: string; readOnly?: boolean; integrations: { agents: { env: Record<string, string> } } };
-type Line = { id: string; author: { kind: string; name: string }; text: string };
+type Line = { id: string; author: { kind: string; name: string }; text: string; askEnd?: "failed" | "cancelled" };
 
 function pc(person: string, names: string[]) {
   const home = createFixtureHome("omb-rounds-");
@@ -74,7 +73,7 @@ function pc(person: string, names: string[]) {
       writeFileSync(log, "");
       writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({
         profile: { name: person }, features: { memoryNotes: false },
-        instances: Object.fromEntries(bots.map((bot, n) => [n ? `script${n}` : "claude", { driver: "claudeAgent", environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_REPLY_FIXTURE: bot.reply }, config: { cli: join(server, "testing", "fake-claude-cli.ts") } }])),
+        instances: Object.fromEntries(bots.map((bot, n) => [n ? `script${n}` : "claude", { driver: "claudeAgent", environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_TAGS: tags, FAKE_CLAUDE_REPLY_FIXTURE: bot.reply }, config: { cli: join(server, "testing", "fake-claude-cli.ts") } }])),
       }));
       await self.boot();
       for (const [n, bot] of bots.entries()) {
@@ -89,21 +88,21 @@ function pc(person: string, names: string[]) {
   return self;
 }
 
-const ada = pc("Ada", ["Alpha", "Alto"]);
+const ada = pc("Ada", ["Alpha", "Alto", "Ash", "Aster"]);
 const ben = pc("Ben", ["Beta"]);
 const cam = pc("Cam", ["Cedar"]);
 const pcs = [ada, ben, cam];
-const [alpha, alto, beta, cedar] = pcs.flatMap((each) => each.bots) as [Bot, Bot, Bot, Bot];
+const [alpha, alto, , , beta, cedar] = pcs.flatMap((each) => each.bots) as [Bot, Bot, Bot, Bot, Bot, Bot];
 type Bot = (typeof ada.bots)[number];
 let team: { id: string; hosted: { roomId: string } };
 let desk: { id: string };
 let joined = "";
 
 const groupNow = async (id: string) => (await ada.api("GET", "bots?messages=500")).groups.find((group: { id: string }) => group.id === id);
-const roomOf = async (side: typeof ada) => (await side.api("GET", `${joined}?limit=500`)).room;
+const roomOf = async (side: typeof ada) => (await side.api("GET", `${joined}?limit=5000`)).room;
 const lines = async (id = team.id): Promise<Line[]> => id === team.id ? (await roomOf(ben)).entries
   : (await groupNow(id)).messages.flatMap((row: { id: string; kind: string; role: string; text?: string; from?: { name: string }; tool?: { name: string } }) =>
-    row.kind === "text" ? [{ id: row.id, author: { kind: row.role, name: row.from?.name ?? "Ada" }, text: row.text ?? "" }] : row.tool?.name.startsWith("Bot messaging paused") ? [{ id: row.id, author: { kind: "bot", name: "" }, text: BOTS_PAUSED_LINE }] : []);
+    row.kind === "text" ? [{ id: row.id, author: { kind: row.role, name: row.from?.name ?? "Ada" }, text: row.text ?? "" }] : row.tool?.name.startsWith("Bot messaging paused") ? [{ id: row.id, author: { kind: "bot", name: "" }, text: row.tool.name }] : []);
 const says = (side: typeof ada, text: string, id = team.id) => side === ada ? ada.api("POST", `groups/${id}/messages`, { text }) : side.api("POST", `${joined}/send`, { text });
 const idle = async () => {
   await until(async () => {
@@ -115,11 +114,14 @@ const idle = async () => {
   });
 };
 /** The new lines once nothing runs or waits on any PC, the same number on each. */
-async function rows(from: number, id = team.id) {
+async function rows(from: number, id = team.id, afterStop = false) {
   await idle();
-  const all = (await lines(id)).slice(from);
-  if (id === team.id) for (const side of [ben, cam]) await until(async () => (await roomOf(side)).entries.length === from + all.length);
-  return all.map((line) => [line.author.name, line.text]);
+  const all = id !== team.id ? (await lines(id)).slice(from) : await until(async () => {
+    const [left, right] = await Promise.all([roomOf(ben), roomOf(cam)]);
+    expect(left.entries.map((line: Line) => line.id)).toEqual(right.entries.map((line: Line) => line.id));
+    return (left.entries as Line[]).slice(from);
+  });
+  return all.filter(line => !afterStop || line.askEnd !== "cancelled").map((line) => [line.author.name, line.text]);
 }
 /** The bots take turns; each answer names the next step, and the last tags nobody. */
 async function relay(asker: typeof ada, order: Bot[], id = team.id, before?: (step: number) => Promise<void>) {
@@ -190,16 +192,129 @@ describe("bots that hand work back and forth", () => {
     expect(steps.sort()).toEqual(["0", "1", "2", "3", "4", "5"]);
   }, 90_000);
 
+  it.each(["Ada", "Ben"])("keeps the other person's answer when %s stops their work", async who => {
+    const key = `separate${++count}`;
+    const from = (await lines()).length;
+    alpha.answer(`Ada done ${key}`);
+    beta.answer(`Ben done ${key}`);
+    await says(ada, `@Alpha first hold:${key}-a`);
+    await held(`${key}-a`);
+    await says(ben, `@Beta second hold:${key}-b`);
+    await held(`${key}-b`);
+    try {
+      if (who === "Ada") await ada.api("POST", `groups/${team.id}/interrupt`, {});
+      else await ben.api("POST", `${joined}/stop`, { seq: (await roomOf(ben)).entries.at(-1).seq });
+    } finally {
+      open(`${key}-a`);
+      open(`${key}-b`);
+    }
+    const answers = (await rows(from)).map(([, text]) => text).filter(text => text!.endsWith(`done ${key}`));
+    expect(answers).toEqual([`${who === "Ada" ? "Ben" : "Ada"} done ${key}`]);
+  }, 60_000);
+
+  it("stops a teammate's request on a third PC without touching the host's turn", async () => {
+    const key = `other${++count}`;
+    const from = (await lines()).length;
+    alpha.answer(`Ada done ${key}`);
+    cedar.answer(`Ben done ${key}`);
+    await says(ada, `@Alpha first hold:${key}-a`);
+    await held(`${key}-a`);
+    await says(ben, `@Cedar second hold:${key}-b`);
+    await held(`${key}-b`);
+    try {
+      await ben.api("POST", `${joined}/stop`, { seq: (await roomOf(ben)).entries.at(-1).seq });
+    } finally {
+      open(`${key}-a`);
+      open(`${key}-b`);
+    }
+    const answers = (await rows(from)).map(([, text]) => text).filter(text => text!.endsWith(`done ${key}`));
+    expect(answers).toEqual([`Ada done ${key}`]);
+  }, 60_000);
+
+  it("keeps a teammate's request to a host bot alive on group Stop", async () => {
+    const key = `shared${++count}`;
+    const from = (await lines()).length;
+    alto.answer(`For Ben ${key}`);
+    await says(ben, `@Alto second hold:${key}`);
+    await held(key);
+    try {
+      await ada.api("POST", `groups/${team.id}/interrupt`, {});
+    } finally {
+      open(key);
+    }
+    expect((await rows(from)).map(([, text]) => text)).toContain(`For Ben ${key}`);
+  }, 60_000);
+
+  it("stops five bots at random stages on two PCs and keeps both people's words", async () => {
+    let seed = 354;
+    const pick = (size: number) => (seed = (seed * 16807) % 2147483647) % size;
+    const bots = [...ada.bots, beta];
+    for (let round = 0; round < 10; round++) {
+      const key = `random${++count}`;
+      const from = (await lines()).length;
+      const order = [...bots];
+      const first = order.splice(pick(order.length), 1)[0]!;
+      const ask = `@${first.name} start hold:${key}`;
+      const more = `${order.map(bot => "@" + bot.name).join(" ")} help hold:${key}`;
+      for (const bot of bots) bot.answer(`Late ${key}`);
+      const side = pick(2) ? ada : ben;
+      await says(side, ask);
+      if (pick(2)) await held(key);
+      const before = side === ben ? await groupNow(team.id) : undefined;
+      const sendId = `group-send-${key}`;
+      if (before) await ada.api("POST", `groups/${team.id}/messages`, { text: more, sendId });
+      else await says(ben, more);
+      if (pick(2)) await held(key);
+      let result;
+      try {
+        const stop = before ? { threadId: before.threadId, dispatchKey: before.dispatchKey, sendId } : {};
+        result = await ada.api("POST", `groups/${team.id}/interrupt`, stop);
+        const seq = await until(async () => (await roomOf(ben)).entries.find((line: Line) => line.text === more)?.seq);
+        await ben.api("POST", `${joined}/stop`, { seq });
+      } finally {
+        open(key);
+      }
+      const after = (await rows(from)).map(([, text]) => text);
+      expect(result.stopped).not.toBe(false);
+      expect(after.filter(text => text === ask || text === more)).toEqual([ask, more]);
+      expect(after).not.toContain(`Late ${key}`);
+    }
+  }, 120_000);
+
   it("runs a bot once that a person's message and an earlier answer both tag", async () => {
     const from = (await lines()).length;
     const hold = `round${++count}`;
+    const ask = `@Alpha take the list hold:${hold} @Alto take the map`;
     alpha.answer("@Alto take the table too");
     alto.answer("Map and table done.");
-    await says(ada, `@Alpha take the list hold:${hold} @Alto take the map`);
+    await says(ada, ask);
     await held(hold);
     open(hold);
     await until(async () => (await lines()).slice(from).some((line) => line.text === "Map and table done."));
-    expect((await rows(from)).slice(1)).toEqual([["Alpha", "@Alto take the table too"], ["Alto", "Map and table done."]]);
+    const round = await rows(from);
+    expect(round.slice(round.findIndex(([, text]) => text === ask))).toEqual([["Ada", ask], ["Alpha", "@Alto take the table too"], ["Alto", "Map and table done."]]);
+  }, 60_000);
+
+  it("stops the third bot with the key shown while the first bot worked", async () => {
+    const key = `handoff${++count}`;
+    const from = (await lines()).length;
+    await says(ada, `@Alpha go hold:${key}-0`);
+    await held(`${key}-0`);
+    const { threadId, dispatchKey } = await groupNow(team.id);
+    alpha.answer(`@Beta go hold:${key}-1`);
+    open(`${key}-0`);
+    await held(`${key}-1`);
+    beta.answer(`@Cedar go hold:${key}-2`);
+    open(`${key}-1`);
+    await held(`${key}-2`);
+    cedar.answer("Too late.");
+    try {
+      await ada.api("POST", `groups/${team.id}/interrupt`, { threadId, dispatchKey });
+    } finally {
+      open(`${key}-2`);
+    }
+    expect(dispatchKey).toBeTruthy();
+    expect((await rows(from)).map(([, text]) => text)).not.toContain("Too late.");
   }, 60_000);
 
   it.each([["the host's bot", 2], ["a teammate's bot", 3]] as const)("end on Stop in a later round while %s works", async (_who, at) => {
@@ -338,19 +453,60 @@ describe("bots that hand work back and forth", () => {
     expect((await rows(start)).filter(([name]) => name === target.name)).toEqual([[target.name, `Checked ${hold}.`]]);
   }, 120_000);
 
-  // last: 24 turns in a few seconds use up what the host takes of "is working" from one person in a minute
-  it.each([["one on each side", () => [alpha, beta]], ["on two other PCs", () => [beta, cedar]]] as const)("stop after 24 quick turns with one line on every PC, and go on once a person writes, %s", async (_where, pair) => {
+  it("go on for 60 turns while the PC of one of them sleeps in the middle", async () => {
+    const start = (await lines()).length;
+    let back: Promise<void> | undefined;
+    const { got, want } = await relay(ada, Array.from({ length: 60 }, (_, n) => n % 2 ? cedar : beta), team.id, async (step) => {
+      if (step !== 40) return;
+      await cam.stop();
+      back = until(async () => (await lines()).length === start + 42).then(() => cam.boot());
+    });
+    await back;
+    expect(got).toEqual(want);
+  }, 180_000);
+
+  // last: many turns in a few seconds use up what the host takes of "is working" from one person in a minute
+  const everywhere: [string, () => [Bot, Bot], boolean][] = [
+    ["both on the host", () => [alpha, alto], true],
+    ["one on each side", () => [alpha, beta], true],
+    ["on two other PCs", () => [beta, cedar], true],
+    ["in a group on one PC", () => [alpha, alto], false],
+  ];
+  it.each(everywhere)("go on for 60 quick turns until one tags nobody, %s", async (_where, pair, hosted) => {
     const [one, two] = pair();
-    const from = (await lines()).length;
-    one!.answer(`@${two!.name} your turn`);
-    two!.answer(`@${one!.name} your turn`);
-    await says(ada, `@${one!.name} start`);
-    await until(async () => (await lines()).slice(from).some((line) => line.text === BOTS_PAUSED_LINE));
-    const got = await rows(from);
-    expect(got).toHaveLength(1 + ROOT_TURNS + 1);
-    for (const side of [ben, cam]) expect((await roomOf(side)).entries.slice(from).filter((line: Line) => line.text === BOTS_PAUSED_LINE)).toHaveLength(1);
-    expect((await groupNow(team.id)).messages.filter((row: { text?: string }) => row.text === BOTS_PAUSED_LINE).length).toBeGreaterThan(0);
-    const again = await relay(cam, [one!, two!, one!]);
-    expect(again.got).toEqual(again.want);
-  }, 120_000);
+    const id = hosted ? team.id : desk.id;
+    const from = (await lines(id)).length;
+    one.answer(`@${two.name} take{{step}}`);
+    two.answer(`@${one.name} take{{step}}`);
+    writeFileSync(tags, "59");
+    await says(ada, `@${one.name} start`, id);
+    await until(async () => (await lines(id)).slice(from).some((line) => line.text === `${one.name} take step 0`), 120_000);
+    rmSync(tags);
+    expect(await rows(from, id)).toEqual([
+      ["Ada", `@${one.name} start`],
+      ...Array.from({ length: 59 }, (_, n) => n % 2 ? [two.name, `@${one.name} take step ${59 - n}`] : [one.name, `@${two.name} take step ${59 - n}`]),
+      [two.name, `${one.name} take step 0`],
+    ]);
+  }, 180_000);
+
+  it.each(everywhere)("end on Stop after 30 turns and stay ended until a person writes, %s", async (_where, pair, hosted) => {
+    const [one, two] = pair();
+    const id = hosted ? team.id : desk.id;
+    const from = (await lines(id)).length;
+    one.answer(`@${two.name} take{{step}}`);
+    two.answer(`@${one.name} take{{step}}`);
+    writeFileSync(tags, "59");
+    await says(ada, `@${one.name} start`, id);
+    await until(async () => (await lines(id)).length > from + 30, 120_000);
+    await ada.api("POST", `groups/${id}/interrupt`, {});
+    const ended = (await rows(from, id)).length;
+    writeFileSync(tags, "1");
+    await says(ada, `@${one.name} go on`, id);
+    await until(async () => {
+      expect((await lines(id)).slice(from + ended).map(line => line.text)).toContain(`${one.name} take step 0`);
+      return true;
+    });
+    rmSync(tags);
+    expect(await rows(from + ended, id, true)).toEqual([["Ada", `@${one.name} go on`], [one.name, `@${two.name} take step 1`], [two.name, `${one.name} take step 0`]]);
+  }, 180_000);
 });

@@ -18,6 +18,9 @@ import {
 const h = utcHour(Date.UTC(2026, 10, 12, 13, 59));
 const hex = (char: string) => char.repeat(32);
 
+// Older builds still send these. They keep their place in SKINS, and out of its exports: the relay reads one schema id only.
+const GONE_SKINS = ["circuit"] as const;
+
 const SAMPLES: Record<(typeof EVENT_NAMES)[number], Record<string, unknown>> = {
   state: {
     e: "state", h,
@@ -147,6 +150,11 @@ describe("events", () => {
     expect(statsEventSchema.safeParse({ ...SAMPLES.setting, key, to: "astra-dark" }).success).toBe(true);
   });
 
+  it.each(GONE_SKINS)("still accepts %s from older builds in state and setting events", (skin) => {
+    expect(statsEventSchema.safeParse(patched(SAMPLES.state, ["ui", "skin"], skin)).success).toBe(true);
+    for (const key of ["from", "to"]) expect(statsEventSchema.safeParse({ ...SAMPLES.setting, [key]: skin }).success).toBe(true);
+  });
+
   it.each(EVENT_NAMES)("accepts %s", (name) => {
     expect(statsEventSchema.safeParse(SAMPLES[name]).error?.issues).toBeUndefined();
   });
@@ -269,7 +277,7 @@ describe("envelope", () => {
 
 describe("lists", () => {
   it("cover what the app can pick, so a new id is added here before it ships", () => {
-    expect([...SKINS]).toEqual([...SKIN_IDS, "other"]);
+    expect(SKINS.filter((skin) => !GONE_SKINS.some((gone) => gone === skin))).toEqual([...SKIN_IDS, "other"]);
     expect([...EFFORTS]).toEqual([...EFFORT_LEVELS, "auto"]);
     expect(ENGINES).toEqual(expect.arrayContaining(BUILT_IN_DRIVERS.map((driver) => driver.driverKind)));
     // New relay model ids need a coordinated deploy; until then the app sends "custom".

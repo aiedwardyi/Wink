@@ -12,6 +12,7 @@ import type { Routine, RoutineRun } from "@/lib/routines";
 import type { NotificationTarget, TerminalAttentionReason } from "@/lib/notify";
 import type { SidebarOrder } from "@/lib/sidebar-order";
 import type { MessageKey } from "@/lib/i18n-catalog";
+import type { RestCounts } from "@/lib/memory-clean";
 import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
 import type { AcceptedSend, AcceptedSends } from "@/lib/send-accept";
@@ -120,7 +121,7 @@ export interface Message {
     ok?: boolean;
     spoken?: string;
     lines?: string[];
-    tidy?: { runId: string; count?: number; undoneAt?: number };
+    tidy?: { runId: string; count?: number; undoneAt?: number; rest?: RestCounts };
     summary?: string;
     durationMs?: number;
     detail?: ToolDetail;
@@ -157,6 +158,8 @@ export interface Message {
   /** Client-only accepted send; replaced by the canonical transcript row. */
   placeholder?: true;
   streamWhole?: number;
+  /** Client-only: another PC's typed line beside a turn here, no server row behind it. */
+  peerTyped?: "typing" | "ended";
   /** screen messages: a frame of the bot's computer (base64) */
   png?: string;
   mime?: string;
@@ -184,6 +187,10 @@ export interface Message {
   turnLineId?: string;
   roomReplyId?: string;
   verdict?: import("../components/VerdictCard").VerdictCardProps;
+  /** rooms: the bots this question asked at once; their answers show in its card. */
+  council?: import("../../shared/council").Council;
+  /** rooms: a bot's answer to such a question. */
+  vote?: import("../../shared/council").CouncilVote;
   /** Team rooms: an ask's line that ended it without an answer. */
   askEnd?: "failed" | "cancelled";
   /** Beside askEnd, from a newer host: "host" or "person:<id>" who stopped it, or why it failed. */
@@ -242,6 +249,7 @@ export interface Group {
   /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
   dm?: boolean;
   busyBotId?: string | null;
+  dispatchKey?: string | null;
   /** the room's shared desk - where member turns run their shell tools,
    * overriding each member's own folder; absent = each member's own */
   cwd?: string;
@@ -265,8 +273,12 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
-  /** `beside`: started while another bot holds the main chat, not one of several answering the same question. */
-  replying?: { id: string; since: number; slot: string; lineId?: string; beside?: boolean }[];
+  /** A turn still waits here, so Stop has something to stop while nobody works. */
+  stoppable?: boolean;
+  /** `beside`: started while another bot holds the main chat, not one of several answering the same question. `short`: a card's short answer, given while its bot may hold the main chat too. */
+  replying?: { id: string; since: number; slot: string; lineId?: string; beside?: boolean; short?: boolean }[];
+  /** Questions to several bots that are being answered now. */
+  councils?: import("../../shared/council").LiveCouncil[];
   /** The line the main chat's bot answers, and when a person wrote it. */
   mainTurn?: { lineId: string; at?: number } | null;
   replyDrafts?: Message[];
@@ -757,7 +769,7 @@ export type Action =
       sidebarOrder: SidebarOrder;
     }
   | { type: "createdSections"; names: string[] }
-  | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
+  | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; lines?: Message[]; hasMore: boolean; focusNonce?: number }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }
   | { type: "routineDeleted"; routineId: string }
@@ -791,6 +803,8 @@ export type Action =
       mentionIds?: string[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
+      /** The question this line answers in the person's own words. */
+      questionId?: string;
       answered?: string;
       /** The message whose numbered choice this line is: its bot replies, whoever else is at work. */
       pickOf?: string;
@@ -808,6 +822,7 @@ export type Action =
       sendId: string;
       replyToId?: string;
       mentionIds?: string[];
+      questionId?: string;
       fileIds?: string[];
       posted: boolean;
       reached: boolean;
@@ -919,7 +934,7 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean }
+  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }

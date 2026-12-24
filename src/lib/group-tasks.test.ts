@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { Group } from "@/state/store";
 import { joinedActivity, localActivity } from "./activity-pages";
 import type { GroupJobsInput, JobLine } from "./group-jobs";
-import { firstSentence, groupTasks } from "./group-tasks";
+import { firstSentence, groupTasks, type TaskRow } from "./group-tasks";
 import { translate } from "./i18n";
 
 const a = { id: "a", name: "One", kind: "bot" } as const;
@@ -57,7 +57,7 @@ it("links a file only to one answer by the same bot on the completed turn", () =
 
 it("marks only an open question the reader can answer", () => {
   const input = { plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]),
-    questions: new Map([["a", { id: "q", at: 2, card: { title: "Ready?" } }]]) };
+    questions: [{ id: "q", botId: "a", at: 2, card: { title: "Ready?" } }] };
   expect(tasks(input)?.current).toEqual([]);
   expect(tasks(input)?.next[0]).toMatchObject({ waiting: true, detail: "Ready?", target: "q" });
   expect(tasks({ ...input, answerable: new Set() })?.next[0]?.waiting).toBeFalsy();
@@ -65,11 +65,38 @@ it("marks only an open question the reader can answer", () => {
 });
 
 it("shows the words a bot asked, not the card's own title", () => {
-  const questions = new Map([["a", { id: "q", at: 2, card: { title: "Your bot has a question", subtitle: "Piano or guitar?", askUser: true } }]]);
+  const questions = [{ id: "q", botId: "a", at: 2, card: { title: "Your bot has a question", subtitle: "Piano or guitar?", askUser: true } }];
   const rows = tasks({ plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]), questions })!;
   expect(rows.next[0]?.detail).toBe("Piano or guitar?");
   const busy = tasks({ plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]), questions, working: [{ id: "a" }] })!;
   expect(busy.current[0]).toMatchObject({ state: "ask", detail: "Piano or guitar?" });
+});
+
+it("gives every open question its own row, whatever plan is saved", () => {
+  const ask = (id: string, botId = "a") => ({ id, botId, at: 2, card: { title: "", subtitle: id + "?", askUser: true } });
+  const asked = (input: Partial<GroupJobsInput>) => {
+    const { current, next } = tasks({ needs: new Set(["a"]), ...input })!;
+    return [...current, ...next].filter(row => row.waiting).map(row => [row.target, row.detail]);
+  };
+  const one = [["where", "where?"]];
+  const both = [["where", "where?"], ["when", "when?"]];
+  const done = [{ step: "Print", status: "done" as const, doneAt: 1 }];
+  expect(asked({ questions: [ask("where")] })).toEqual(one);
+  expect(asked({ questions: [ask("where")], plans: [{ botId: "b", updatedAt: 2, plan }] })).toEqual(one);
+  expect(asked({ questions: [ask("where")], plans: [{ botId: "a", updatedAt: 2, plan: done }] })).toEqual(one);
+  for (const plans of [undefined, [{ botId: "a", updatedAt: 2, plan }]]) expect(asked({ questions: [ask("where"), ask("when")], plans }).sort()).toEqual([...both].sort());
+  expect(asked({ questions: [ask("where")], answerable: new Set() })).toEqual([]);
+});
+
+it("shows a waiting bot without a question's words as only waiting, never its newest message as the question", () => {
+  const said: JobLine = { id: "said", at: 9, author: a, text: "Nothing needed from you.", tie: "ask" };
+  const joined = { lines: [ask, said], needs: new Set(["a"]), answerable: new Set(["a"]), live: true };
+  const shown = (row?: TaskRow) => ({ state: row?.state, waiting: row?.waiting, detail: row?.detail, since: row?.since, target: row?.target });
+  const only = (detail?: string) => ({ state: "ask", waiting: true, detail, since: undefined, target: undefined });
+  expect(shown(tasks(joined)!.current[0])).toEqual(only("Needs someone"));
+  expect(shown(tasks({ ...joined, plans: [{ botId: "a", updatedAt: 2, plan }] })!.next[0])).toEqual(only());
+  const questions = [{ id: "q", botId: "a", at: 2, card: { title: "", subtitle: "Piano or guitar?", askUser: true } }];
+  expect(shown(tasks({ ...joined, questions })!.current[0])).toEqual({ state: "ask", waiting: true, detail: "Piano or guitar?", since: 2, target: "q" });
 });
 
 it("uses old bot plans only at home and never uses seeded steps or goals", () => {
@@ -162,7 +189,7 @@ it("shows a bot in line or waiting for an answer with no saved steps, and no fin
   const lines = [ask, answer, { id: "n", at: 6, author: b, text: "Ready.", tie: "ask" }];
   expect(tasks({ lines })).toBeUndefined();
   expect(tasks({ queued: ["a"] })?.current).toMatchObject([{ state: "queued", detail: "Queued", target: "ask" }]);
-  expect(tasks({ lines, needs: new Set(["a"]) })?.current).toMatchObject([{ state: "ask", waiting: true, detail: "Piano or guitar?", target: "m", since: 5 }]);
+  expect(tasks({ lines, needs: new Set(["a"]) })?.current).toMatchObject([{ state: "ask", waiting: true, detail: "Needs someone", target: undefined, since: undefined }]);
   expect(tasks({ lines, needs: new Set(["a"]), answerable: new Set() })?.current).toMatchObject([{ state: "queued", detail: "Needs someone", target: "m" }]);
   expect(tasks({ lines, needs: new Set(["gone"]) })).toBeUndefined();
   expect(tasks({ lines: [ask, { ...answer, author: { ...a, id: "gone" } }], needs: new Set(["gone"]) })).toBeUndefined();

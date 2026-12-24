@@ -444,9 +444,17 @@ describe("Terminal composer", () => {
     expect(prompt).toContain("pointer-events: none;");
   });
 
-  it("aligns the prompt with the first textarea line", () => {
+  it("moves the terminal prompt with the input in the short composer grid", () => {
+    const short = css.slice(css.indexOf("@media (max-height: 599.98px)"));
+    const input = short.match(/\[data-orbit-composer-frame\] > \.row-start-2\s*\{\s*grid-row-start: (\d+)/)?.[1];
+    expect(input).toBe("3");
+    expect(short).toContain(`[data-orbit-composer-frame]::after { grid-row: ${input} / 4; }`);
+  });
+
+  it("aligns the prompt with the first textarea line, whatever stands over it in the box", () => {
     const prompt = terminal.match(/\[data-orbit-composer-frame\]::after\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(prompt).toContain("top: 0.5rem;");
+    expect(prompt).toContain("grid-row: 2 / 3;");
+    expect(prompt).toContain("top: 0.25rem;");
     expect(prompt).toContain("font-size: 15px;");
     expect(prompt).toContain("line-height: 1.5rem;");
   });
@@ -1950,6 +1958,13 @@ describe("skin persistence", () => {
     expect(readSkin()).toBe("merlot");
   });
 
+  it("opens a stored Circuit on Astra Dark and saves that", () => {
+    store.set("omb-skin", "circuit");
+    applySkin(readSkin());
+    expect(dataset.skin).toBe("astra-dark");
+    expect(store.get("omb-skin")).toBe("astra-dark");
+  });
+
   it("lists the same light skins as the desktop overlay", () => {
     const { skinThemeSource } = createRequire(import.meta.url)("../../electron/skin-overlay.cjs");
     for (const id of SKIN_IDS) {
@@ -1994,7 +2009,6 @@ describe("Lagoon and Snow scene themes", () => {
     ["samurai-ink", "Samurai Ink", { app: "#0c0c0d", card: "#151516", ink: "#f1efea", accent: "#e8e4dc", focus: "#ffffff", "bubble-user": "#2e2e31" }],
     ["night-rain", "Night Rain", { app: "#0a0b1a", card: "#131429", ink: "#eef0ff", accent: "#ff5277", focus: "#4fe3ff", "bubble-user": "#2a2d5e" }],
     ["warp", "Warp", { app: "#080a18", card: "#0e1126", ink: "#edf2ff", accent: "#7aa8ff", focus: "#9ad7ff", "bubble-user": "#2b3a8f" }],
-    ["circuit", "Circuit", { app: "#08111f", card: "#0b1628", ink: "#eaf4ff", accent: "#2e9bff", focus: "#44e0ff", "bubble-user": "#0f3a73" }],
     ["glass-waves", "Glass Waves", { app: "#070914", card: "#10132a", ink: "#f1f2ff", accent: "#ff4d9d", focus: "#ffd447", "bubble-user": "#2b2754" }],
     ["event-horizon", "Event Horizon", { app: "#080710", card: "#19182a", ink: "#fff6ea", accent: "#ffb55e", focus: "#ccbbff", "bubble-user": "#63371e" }],
   ] as const)("adds %s as a dark theme with its own palette", (id, name, palette) => {

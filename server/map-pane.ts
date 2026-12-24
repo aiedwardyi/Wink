@@ -319,7 +319,8 @@ export function createMapPane(deps: MapPaneDeps) {
     }
     if (route === "prs") {
       const folder = deps.folder?.(botId, threadId);
-      const roots = [record?.root, folder].flatMap(root => root || []);
+      const helpers = [...open ?? []].flatMap(panes => [...panes.values()]).filter(({ pane }) => !pane.self);
+      const roots = [record?.root, folder, ...helpers.map(({ root }) => root)].flatMap(root => root || []);
       const list = await (url.searchParams.get("cached") === "1" ? prs.last(roots) : prs.read(roots));
       const away = list && record?.pane.self && (!folder || resolve(folder) !== resolve(record.root)) && (await prs.project(folder ? [folder] : []))?.url !== list.url;
       return json(res, 200, away ? { ...list, away } : list);

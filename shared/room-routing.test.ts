@@ -1,10 +1,31 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponders, ROOM_TEXT_MAX, roomResponder, roomResponders, roomTextParts, roomWords, unwrapPastes } from "./room-routing.ts";
+import { botLineResponders, freshReplyTags, ROOM_TEXT_MAX, roomResponder, roomResponders, roomTextParts, roomWords, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
 const bots = [wink, helper];
+
+describe("freshReplyTags", () => {
+  it.each(["Thanks, all done!", "thank you", "Done", "OK", "got it", "감사합니다", "완료", "확인했습니다."])("ends a handoff on %s", (text) => {
+    expect(freshReplyTags(new Set(), wink.id, `**@위키** ${text}`, [helper], false)).toEqual([]);
+  });
+
+  it.each(["Done?", "완료？", "OK 12", "Done [file](draft.pdf)", "thanks https://example.test", "the draft is ready, please check the prices"])("passes on %s", (text) => {
+    expect(freshReplyTags(new Set(), wink.id, `@위키 ${text}`, [helper], false)).toEqual([helper]);
+  });
+
+  it("remembers the same words only for that sender, recipient and chain", () => {
+    const chain = new Set<string>();
+    const fern = { id: "fern", name: "Fern" };
+    const line = "@Fern check the draft";
+    expect(freshReplyTags(chain, wink.id, line, [fern], false)).toEqual([fern]);
+    expect(freshReplyTags(chain, wink.id, "@Fern check the prices", [fern], false)).toEqual([fern]);
+    expect(freshReplyTags(chain, wink.id, "@Fern @위키 CHECK  the-draft!", [fern, helper], false)).toEqual([helper]);
+    expect(freshReplyTags(chain, helper.id, line, [fern], false)).toEqual([fern]);
+    expect(freshReplyTags(new Set(), wink.id, line, [fern], false)).toEqual([fern]);
+  });
+});
 
 it("compares a forwarded line without its room tags and keeps other words intact", () => {
   const members = [...bots, { name: "Wink Kim" }];

@@ -16,13 +16,13 @@
       // The stylesheet can paint before the bundle loads.
       var skin;
       try { skin = localStorage.getItem("omb-skin"); } catch (e) {}
-      if (skin == null) {
-        skin = matchMedia("(prefers-color-scheme: light)").matches ? "astra" : "astra-dark";
+      if (skin == null || skin === "circuit") {
+        skin = skin == null && matchMedia("(prefers-color-scheme: light)").matches ? "astra" : "astra-dark";
         document.querySelector('meta[name="theme-color"]').content = skin === "astra" ? "#f8f9fb" : "#0b0e19";
       }
       document.documentElement.dataset.skin = skin;
       try {
-        var font = { wink: "SpaceGrotesk", "wink-cyber": "IBMPlexSans", "wink-violet": "Nunito", "wink-black": "JetBrainsMono", "wink-day": "Manrope", instrument: "IBMPlexSans", matte: "Nunito", carbon: "JetBrainsMono", pewter: "Manrope", "pewter-dusk": "Manrope", "pewter-night": "Manrope", coal: "SpaceGrotesk", folio: "Literata", midnight: "Geist", atelier: "Geist", foundry: "Geist", lagoon: "Geist", ledger: "Geist", "catppuccin-frappe": "Geist", "tokyo-night": "Geist", vesper: "Geist", onyx: "Geist", peach: "Geist", coral: "Geist", dracula: "Geist", cobalt: "Geist", gruvbox: "Geist", kanagawa: "Geist", hurtado: "Geist", "rose-pine": "Geist", nord: "Geist", "github-dimmed": "Geist", "studio-gray": "Geist", "steel-gray": "Geist", claude: "Geist", "mono-hud": "Geist", "servo-gray": "Geist", "blueprint-gray": "Geist", "blueprint-charcoal": "Geist", notebook: "Geist", inkwell: "AtkinsonHyperlegibleNext", graphite: "Lexend", merlot: "Manrope", "precision": "Geist", "precision-arcade": "Geist", "precision-dimmed": "Geist", bronze: "Geist", "dim-sand": "Manrope", "lagoon-night": "Geist", snow: "Manrope", "snow-night": "SpaceGrotesk", "neon-grid": "Geist", "samurai-ink": "Geist", "night-rain": "Geist", "warp": "Geist", "circuit": "Geist", "glass-waves": "Geist", "event-horizon": "Geist", "sky-palace": "Geist" }[skin];
+        var font = { wink: "SpaceGrotesk", "wink-cyber": "IBMPlexSans", "wink-violet": "Nunito", "wink-black": "JetBrainsMono", "wink-day": "Manrope", instrument: "IBMPlexSans", matte: "Nunito", carbon: "JetBrainsMono", pewter: "Manrope", "pewter-dusk": "Manrope", "pewter-night": "Manrope", coal: "SpaceGrotesk", folio: "Literata", midnight: "Geist", atelier: "Geist", foundry: "Geist", lagoon: "Geist", ledger: "Geist", "catppuccin-frappe": "Geist", "tokyo-night": "Geist", vesper: "Geist", onyx: "Geist", peach: "Geist", coral: "Geist", dracula: "Geist", cobalt: "Geist", gruvbox: "Geist", kanagawa: "Geist", hurtado: "Geist", "rose-pine": "Geist", nord: "Geist", "github-dimmed": "Geist", "studio-gray": "Geist", "steel-gray": "Geist", claude: "Geist", "mono-hud": "Geist", "servo-gray": "Geist", "blueprint-gray": "Geist", "blueprint-charcoal": "Geist", notebook: "Geist", inkwell: "AtkinsonHyperlegibleNext", graphite: "Lexend", merlot: "Manrope", "precision": "Geist", "precision-arcade": "Geist", "precision-dimmed": "Geist", bronze: "Geist", "dim-sand": "Manrope", "lagoon-night": "Geist", snow: "Manrope", "snow-night": "SpaceGrotesk", "neon-grid": "Geist", "samurai-ink": "Geist", "night-rain": "Geist", "warp": "Geist", "glass-waves": "Geist", "event-horizon": "Geist", "sky-palace": "Geist" }[skin];
         if (font) {
           var link = document.createElement("link");
           link.rel = "preload";

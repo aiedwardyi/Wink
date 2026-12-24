@@ -19,7 +19,7 @@ import { linkPaths, pageBase, SHARED_PAGE_MAX } from "./linked-files.ts";
 import { selfContained, sitePages } from "./page-files.ts";
 import { PICKS_FILE } from "./picks.ts";
 import { PROFILE_SYNC_FORMAT, PROFILE_SYNC_WORKSPACE_FILE } from "./profile-sync.ts";
-import { DOCUMENT_MAX_BYTES, MAX_MESSAGE_FILES, roomFileCheck } from "./rooms/files.ts";
+import { DOCUMENT_MAX_BYTES, roomFileCheck } from "./rooms/files.ts";
 import { roomFilesFolder } from "./rooms/files-folder.ts";
 import { contentTells, holdsKeyBlock, holdsToken, KEY_TAIL, original, secretInZip, secretName, type Reader, type ZipFile } from "./secret-files.ts";
 import { signInFolders } from "./sign-in-folders.ts";
@@ -241,7 +241,7 @@ async function stage(path: string, to: string, guard: Guard): Promise<Omit<Stage
 /** The worker's part of stageLinks. `dir` was made as the bot answered: a file changed since is no longer what it linked. */
 export async function copyLinks(text: string, source: LinkSource, dir: string): Promise<StagedLink[]> {
   const links: StagedLink[] = [];
-  const paths = [...linkPaths(text, source.roots)].slice(0, MAX_MESSAGE_FILES);
+  const paths = [...linkPaths(text, source.roots)];
   if (!paths.length) return links;
   const made = lstatSync(dir, { bigint: true });
   // Some drives keep no creation time; the folder is still empty, so its change time is the same moment.

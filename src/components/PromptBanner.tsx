@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { EASE_STANDARD, MOTION_LARGE_MS, MOTION_MODERATE_MS } from "@/lib/motion";
-import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
+import { LIGHT_SKIN_IDS, useSkin, type SkinId } from "@/lib/skins";
 import { startScene } from "@/scenes/scene-host";
 import "@/skins/precision-arcade.css";
 
@@ -85,9 +85,10 @@ const LightStrips = memo(function LightStrips({ cell }: { cell: number }) {
 });
 
 /** Mounted only while a bot works or its last light is on its way: at rest the art stands alone. */
-const PromptLight = memo(function PromptLight({ cell, working, opening, art, boxRef }: {
+const PromptLight = memo(function PromptLight({ cell, working, loop, opening, art, boxRef }: {
   cell: number;
   working: boolean;
+  loop: boolean;
   /** The art plays its own first light now, so the next one waits for it. */
   opening: boolean;
   art: RefObject<SVGSVGElement | null>;
@@ -105,7 +106,7 @@ const PromptLight = memo(function PromptLight({ cell, working, opening, art, box
   useEffect(() => {
     const box = boxRef.current;
     if (!working || !box) return;
-    let rounds = ROLL_CAP_MS / ROUND_MS;
+    let rounds = loop ? Infinity : ROLL_CAP_MS / ROUND_MS;
     const host = startScene(box, {
       pauseOnBlur: true,
       create: (api) => ({
@@ -130,21 +131,24 @@ const PromptLight = memo(function PromptLight({ cell, working, opening, art, box
     host.emit({ name: "busy" });
     // Only the next light is called off; the one on its way finishes.
     return () => host.stop();
-  }, [working, boxRef]);
+  }, [working, loop, boxRef]);
   return shown ? <div ref={boxRef} data-prompt-light className="absolute"><LightStrips cell={cell} /></div> : null;
 });
 
-export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false, working = false }: {
+export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, intro, backdrop = false, working = false, tileSkin }: {
   transcriptKey: string;
   cell: number;
   intro: HTMLDivElement | null;
   backdrop?: boolean;
   /** A bot of this chat works and the chat is on screen. */
   working?: boolean;
+  /** The theme whose picker tile this fills, in its own look; its light loops. */
+  tileSkin?: SkinId;
 }) {
   const [openedWithMessages] = useState(backdrop);
   const [firstOpen] = useState(() => !openedTranscripts.has(transcriptKey));
-  const light = LIGHT_SKIN_IDS.has(useSkin());
+  const active = useSkin();
+  const light = LIGHT_SKIN_IDS.has(tileSkin ?? active);
   const clipRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const lightRef = useRef<HTMLDivElement>(null);
@@ -155,19 +159,21 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
     const clip = clipRef.current;
     const svg = svgRef.current;
     // The sibling is in the DOM before React attaches its ref.
-    const transcript = clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]");
+    const transcript = tileSkin ? clip?.parentElement : clip?.parentElement?.querySelector<HTMLElement>(":scope > [data-orbit-transcript]");
     if (!transcript || !clip || !svg) return;
 
     const fit = () => {
-      const box = transcript.getBoundingClientRect();
+      // Settings scales up as it opens, so a tile takes its layout size.
+      const box = tileSkin ? { top: 0, width: transcript.offsetWidth, height: transcript.offsetHeight } : transcript.getBoundingClientRect();
       const introEnd = intro?.lastElementChild?.getBoundingClientRect().bottom;
       const top = introEnd === undefined ? 0 : Math.max(0, introEnd - box.top + transcript.scrollTop);
       const height = Math.max(0, box.height - top);
       const pitch = Math.min(cell, height / (STROKE_BOTTOM - STROKE_TOP), box.width / STROKE_COLS);
       clip.style.top = `${top}px`;
       clip.style.height = `${height}px`;
-      clip.style.visibility = pitch < MIN_CELL ? "hidden" : "";
-      if (pitch < MIN_CELL) return;
+      const tooSmall = !tileSkin && pitch < MIN_CELL;
+      clip.style.visibility = tooSmall ? "hidden" : "";
+      if (tooSmall) return;
 
       // Keep the original center until the chevron or cursor needs more room.
       const centered = box.height / 2 - FOCUS[1] * pitch - top;
@@ -190,7 +196,7 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
     observer.observe(transcript);
     if (intro) observer.observe(intro);
     return () => observer.disconnect();
-  }, [cell, intro, openedWithMessages]);
+  }, [cell, intro, openedWithMessages, tileSkin]);
 
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const size = cell * 0.56;
@@ -263,7 +269,7 @@ export const PromptBanner = memo(function PromptBanner({ transcriptKey, cell, in
           </>
         )}
       </svg>
-      <PromptLight cell={cell} working={working} opening={!openedWithMessages && firstOpen} art={svgRef} boxRef={lightRef} />
+      <PromptLight cell={cell} working={working} loop={Boolean(tileSkin)} opening={!openedWithMessages && firstOpen} art={svgRef} boxRef={lightRef} />
     </div>
   );
 });

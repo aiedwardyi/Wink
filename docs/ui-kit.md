@@ -41,6 +41,12 @@ Lint `tabs`: one `overflow-y-auto` box that shows several tabs by turns without 
 |---|---|---|
 | `ConfirmDialog` | src/components/ConfirmDialog.tsx | Every confirm or destructive step: backdrop and Escape cancel, focus starts on Cancel. |
 
+## Lower left cards
+
+| Part | File | When |
+|---|---|---|
+| `UpdateCard` | src/components/UpdateCard.tsx | Every notice card in the lower left corner. `close` is what its X does; sliding the card away does the same. |
+
 ## Menus
 
 | Part | File | When |
@@ -101,8 +107,17 @@ Lint `row`: a full-width, left-aligned row (`w-full text-left`) with a `hover:bg
 | `RoomToolChip` | src/components/GroupView.tsx | A tool in a room header. |
 | `WorkerChip` | src/components/WorkerRows.tsx | A worker's status. |
 | `DEMO_CHIP` | src/lib/chip-style.ts | The label on an example that shows until the user's own content replaces it (Timeline). |
+| `SOFT_CHIP` | src/lib/chip-style.ts | One quiet word that is true of a row (a shared bot in Members). |
+| `RECOMMENDED_CHIP` | src/components/PendingQuestion.tsx | The bot's own pick on a question: the theme's green on `bg-card` with a thin green edge. Green on its own tint falls under 4.5:1. |
 
 A new chip starts from the nearest one by job.
+
+## Question card
+
+- Over the message box, top to bottom: the tray of notices, the question card last in it, then the usage bar, right over the box in every state. What you send stands inside the box: the reply quote, pictures, files and pasted text in a row over the text.
+- Its arrows, count and name share the heading line, folded and open; the question and its choices use the card's whole width.
+- `FRAME`, `FILL`, `QUOTE_LABEL` and the buttons take every color from the theme's tokens. Accent as words is `text-accent-text`, never `text-accent`, which some themes leave under 4.5:1.
+- `scripts/question-card.browser.test.mjs` lays it out on a phone and reads it in every theme; run it with `PLAYWRIGHT` set to a Playwright module.
 
 ## Settings row
 

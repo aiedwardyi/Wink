@@ -8,7 +8,7 @@ import { looksSensitive } from "./auto-approve.ts";
 import { backupSettings } from "./config.ts";
 import type { GroupPostContext, PostTarget, RoomFixDeps } from "./room-fixes.ts";
 import { ownerRequest, roomById, type RoomFile } from "./rooms/db.ts";
-import { discardUnpostedRoomFile, DOCUMENT_MAX_BYTES, MAX_MESSAGE_FILES, roomFileCheck, saveRoomStream } from "./rooms/files.ts";
+import { discardUnpostedRoomFile, DOCUMENT_MAX_BYTES, roomFileCheck, saveRoomStream } from "./rooms/files.ts";
 import { roomFilesFolder } from "./rooms/files-folder.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
 import { writeRoomEntry } from "./rooms/mirror.ts";
@@ -88,7 +88,6 @@ function received<T>(result: GuestResult<T>): T {
 export async function postGroupFiles(deps: RoomFixDeps, bot: BotRecord, target: PostTarget, text: string, paths: string[], context?: GroupPostContext) {
   let path = paths[0]!;
   if (context?.webhook) return fileRefusal(path, "a webhook started this turn.");
-  if (paths.length > MAX_MESSAGE_FILES) return fileRefusal(paths[MAX_MESSAGE_FILES]!, `at most ${MAX_MESSAGE_FILES} files per message.`);
   const roomId = target.kind === "hosted" ? target.group.hosted?.roomId : target.room.roomId;
   if (!roomId) return fileRefusal(path, "this group has no shared room.");
   const client = target.kind === "joined" ? deps.fileClient?.() : undefined;

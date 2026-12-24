@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { waitForAppToken } from "../electron/local-api-auth.mjs";
+import { buildGiveWay } from "../electron/give-way.mjs";
 import { leavePane } from "../electron/pane-reap.mjs";
 
 // The desktop is handed to the user, so it and the server and Vite it needs outlive the pane that started them.
@@ -11,6 +12,9 @@ if (process.argv.includes("--desktop")) leavePane();
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../", import.meta.url));
+if (process.platform === "win32" && process.argv.includes("--desktop")) {
+  try { buildGiveWay(join(root, "dist-native")); } catch {}
+}
 const port = process.env.OMB_PORT || process.env.OGB_PORT || "8799";
 const userData = process.env.OMB_USER_DATA || join(process.env.APPDATA || process.env.XDG_CONFIG_HOME || join(process.env.HOME || root, ".config"), "orbit-desktop");
 const children = new Set();

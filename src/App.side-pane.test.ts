@@ -361,7 +361,7 @@ describe("side pane", () => {
     await act(async () => people.click());
     const list = await until(() => watchPanel()?.querySelector("[data-people-list]"));
     const rows = [...list!.querySelectorAll<HTMLElement>("[data-member]")];
-    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent])).toEqual([["person", "Host", "Online"], ["bot", "Juno", "Idle"], ["bot", "Scout", "Working"]]);
+    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector<HTMLElement>('[role="img"][title]')?.title])).toEqual([["person", "Host", "Online"], ["bot", "Juno", undefined], ["bot", "Scout", "Working"]]);
     expect(rows.map((row) => row.textContent!.includes("Lead"))).toEqual([false, true, false]);
     // PaneTray draws the list's dividers on each row's only child, as in the worker list.
     expect(rows.map((row) => row.children.length)).toEqual([1, 1, 1]);

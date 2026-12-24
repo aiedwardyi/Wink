@@ -879,7 +879,7 @@ describe("brief caps", () => {
     expect(Buffer.byteLength(notes, "utf8")).toBeLessThanOrEqual(NOTES_MAX_BYTES);
   });
 
-  it("gives a call the 200 lines of an over-cap MEMORY.md a chat loads, newest included", async () => {
+  it("gives a call the 200 lines of an over-cap MEMORY.md a chat loads, newest included, and says how many are left out", async () => {
     const h = harness();
     mkdirSync(workspaceDir(h.bot.id), { recursive: true });
     writeFileSync(join(workspaceDir(h.bot.id), "MEMORY.md"), Array.from({ length: 250 }, (_, i) => `- note ${i}`).join("\n"));
@@ -888,6 +888,8 @@ describe("brief caps", () => {
     const notes = brief.split("YOUR NOTES:\n")[1]!.split("\n\nRECENT CHAT:")[0]!;
     expect(notes.split("\n").filter((line) => line.startsWith("- note "))).toHaveLength(200);
     expect(notes).toContain("- note 249");
+    expect(notes.startsWith("[50 older notes are not shown here.]\n- note 0\n")).toBe(true);
+    expect(Buffer.byteLength(notes, "utf8")).toBeLessThanOrEqual(NOTES_MAX_BYTES);
   });
 });
 

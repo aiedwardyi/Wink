@@ -1,4 +1,4 @@
-type RoomLine = { id: string; seq: number; author: { kind: string }; replyToId?: string; turnRootId?: string };
+type RoomLine = { id: string; seq: number; author: { kind: string; id: string }; replyToId?: string; turnRootId?: string; requestIds?: readonly string[] };
 
 export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | null): string | undefined {
   while (entry.author.kind === "bot") {
@@ -12,26 +12,30 @@ export function roomTurnRoot(entry: RoomLine, find: (id: string) => RoomLine | n
   return entry.id;
 }
 
-/** The request a line is on: where it began, and whether another line is on it too. */
-export function requestOf(entry: RoomLine, find: (id: string) => RoomLine | null): { from: number; has(line: RoomLine): boolean } {
-  const began = (line: RoomLine): string => {
-    const known = roomTurnRoot(line, find);
-    if (known !== undefined) return known;
-    // no person's line: a post a bot made on its own began it
-    for (let parent = line.replyToId ? find(line.replyToId) : null; parent && parent.seq < line.seq; parent = line.replyToId ? find(line.replyToId) : null) line = parent;
-    return line.id;
-  };
-  const root = began(entry);
-  return { from: find(root)?.seq ?? 0, has: (line) => began(line) === root };
-}
+/** An older Stop with no sender belongs to the host. Only this PC can stop all its own bots. */
+export type RoomStop = { seq: number; until?: number; by?: string; local?: boolean };
 
-/** A room Stop: the newest line it was pressed at, and the first line a person or the host wrote after it. */
-export type RoomStop = { seq: number; until?: number };
-
-/** Whether a bot's line wakes no bot: no person or host spoke since the Stop, or its chain began at or before it. */
 export function chainHalted(line: RoomLine, stop: RoomStop | undefined, find: (id: string) => RoomLine | null): boolean {
   if (!stop) return false;
-  if (stop.until === undefined || line.seq < stop.until) return true;
-  const root = roomTurnRoot(line, find);
-  return root !== undefined && (find(root)?.seq ?? Infinity) <= stop.seq;
+  const seen = new Set<string>();
+  const pending = [line];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.author.kind !== "bot") {
+      if (current.seq <= stop.seq && (stop.local || (current.author.kind === "host" ? "host" : current.author.id) === (stop.by ?? "host"))) return true;
+      continue;
+    }
+    if (seen.has(current.id)) continue;
+    seen.add(current.id);
+    let linked = false;
+    for (const id of [current.turnRootId, current.replyToId, ...current.requestIds ?? []]) {
+      const parent = id && find(id);
+      if (parent && parent.seq < current.seq) {
+        linked = true;
+        pending.push(parent);
+      }
+    }
+    if (!linked && (!stop.by || stop.by === "host" || stop.local) && (stop.until === undefined || current.seq < stop.until)) return true;
+  }
+  return false;
 }

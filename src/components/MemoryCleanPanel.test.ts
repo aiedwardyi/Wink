@@ -23,6 +23,39 @@ async function until(found: () => Element | null | undefined) {
 afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); applyLocale("en"); vi.unstubAllGlobals(); });
 
 describe("Memory tab targets", () => {
+  it.each([
+    ["is the night's one home", 0, null],
+    ["leaves a night's archived lines in the Memory File card", 2, "2 archived to memory/dreamed.md, still searchable"],
+  ])("the chat's line opens the list under the brain, which %s, and Undo closes it", async (_, moved, tidied) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("innerWidth", 390);
+    const rest = { goAheads: 1, choices: 0, notes: 0, back: 0, beforeBytes: 9_000, afterBytes: 8_000, kept: 1, items: [{ text: "Print the menu: Yes", back: false, kind: "go-ahead" }] };
+    let run = { runId: "r", at: 1, files: [], beforeBytes: 0, afterBytes: 0, merged: 0, replaced: 0, moved, undoneAt: null as number | null, undoable: true, rest };
+    const fetch = vi.fn(async (path: unknown) => {
+      if (String(path).endsWith("/undo")) {
+        run = { ...run, undoneAt: 2, undoable: false };
+        return Response.json({ ok: true, revision: "r2", restored: 1, skipped: 0 });
+      }
+      return Response.json(String(path).endsWith("/clean") ? { run } : { text: "- Seoul", topics: [], revision: "r", truncated: false });
+    });
+    vi.stubGlobal("fetch", fetch);
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollTo = vi.fn();
+    const other = { ...bot, id: `b${moved}` };
+    mock.state = reducer({ ...initialState, bots: [other] }, { type: "toggleSettings", open: true, memory: { cleanup: true } });
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root.render(createElement(SettingsPanel, { bot: other })));
+    const list = await until(() => host.querySelector(".mm-core .mm-fold"));
+    expect(list!.textContent).toContain("Print the menu: Yesgo-ahead");
+    expect(host.textContent).not.toContain("old go-ahead");
+    expect(host.querySelector("div.mc-target")?.nextElementSibling?.textContent ?? null).toBe(tidied);
+    expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>(".mm-sleep .mm-undo")!.click());
+    await until(() => (host.querySelector(".mm-sleep .mm-undo") ? null : host));
+    expect(host.querySelector(".mm-sleep-stats")!.textContent).toBe("Undone");
+    expect(host.querySelector(".mm-core .mm-fold:not([inert])")).toBeNull();
+    expect(fetch.mock.calls.filter(([path]) => String(path).endsWith("/undo"))).toHaveLength(1);
+  });
   it.each(["en", "ko"] as const)("opens, scrolls and replays the target in %s", async (locale) => {
     applyLocale(locale); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("fetch", vi.fn(async (path) => Response.json(String(path).endsWith("/clean") ? { run: null } : { text: "- Seoul", topics: [], revision: "r", truncated: false })));
@@ -52,5 +85,4 @@ describe("Memory tab targets", () => {
     await act(async () => root.render(createElement(SettingsPanel, { bot })));
     expect((await until(() => host.querySelector(".mc-tint")))?.parentElement?.textContent).toContain("Seoul");
   });
-
 });

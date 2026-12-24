@@ -35,7 +35,6 @@ export function ComposerAttachments({
   onRemove,
   onDisplayInChatBox,
   allowImages = true,
-  notice,
   onNotice,
   onCancelUpload = onRemove,
   onRetryUpload,
@@ -51,7 +50,6 @@ export function ComposerAttachments({
   onRemove: (id: string) => void;
   onDisplayInChatBox: (attachment: PasteAttachment) => void;
   allowImages?: boolean;
-  notice: string | null;
   onNotice: (notice: string | null) => void;
   onCancelUpload?: (id: string) => void;
   onRetryUpload?: (id: string) => void;
@@ -86,25 +84,12 @@ export function ComposerAttachments({
   return (
     <>
       {dragging && <FileDropOverlay label={dropLabel ?? t("composer.dropToAttach")} />}
-      {quote && !row && <div className="mb-2 px-1">{quote}</div>}
-
-      {notice && (
-        <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          <span className="min-w-0 flex-1">{notice}</span>
-          <button
-            onClick={() => onNotice(null)}
-            aria-label={t("chat.dismiss")}
-            className="shrink-0 rounded p-0.5"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      {quote && !row && <div className="mb-1 mt-1.5 px-1">{quote}</div>}
 
       {items.length > 0 && (
         <div data-attachment-tray={row ? "row" : ""} className={cn("mb-2", row && "flex items-end gap-3 px-1")}>
         {row && <div className="min-w-0 flex-1">{quote}</div>}
-        <div className={cn("flex gap-2 overflow-x-auto pr-1.5 pt-1.5", row && "max-w-[50%] shrink-0 gap-2.5")}>
+        <div className={cn("flex items-start gap-2 overflow-x-auto pr-1.5 pt-1.5", row && "max-w-[50%] shrink-0 gap-2.5")}>
           {items.map((a) => {
             const local = a.kind === "upload" ? localFile?.(a.id) : undefined;
             const media = local || undrawn.includes(a.id) ? undefined : trayMedia(a.id);
@@ -197,7 +182,7 @@ function FileBody({ name, small = false }: { name: string; small?: boolean }) {
   );
 }
 
-const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-[76px] rounded-xl");
+const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-(--thumb,76px) rounded-xl");
 
 function LocalPictureChip({ name, blob, onRemove, onPreview, small = false }: { name: string; blob: File; onRemove: () => void; onPreview: (image: PreviewImage) => void; small?: boolean }) {
   const url = useMemo(() => URL.createObjectURL(blob), [blob]);
@@ -322,7 +307,7 @@ function Chip({
   removeLabel?: string;
   /** a 40px thumb with no kind line, for the row beside a reply quote */
   small?: boolean;
-  /** a pending picture, clip or file as a chat app's composer shows it: a 76px thumb, or an icon and name; no size or kind line */
+  /** a pending picture, clip or file as a chat app's composer shows it: a thumb (`--thumb`, 60px in the message box), or an icon and name; no size or kind line */
   compact?: "thumb" | "file";
 }) {
   const { t } = useI18n();
@@ -333,7 +318,7 @@ function Chip({
       title={title}
       className={cn(
         "group relative shrink-0 rounded-xl border border-hairline/40 bg-raised",
-        small ? "size-10 rounded-lg" : compact === "thumb" ? "w-[76px]" : compact === "file" ? "h-[76px] w-[172px] px-2.5" : "w-[172px] px-2.5 py-2",
+        small ? "size-10 rounded-lg" : compact === "thumb" ? "w-(--thumb,76px)" : compact === "file" ? "h-[76px] w-[172px] px-2.5" : "w-[172px] px-2.5 py-2",
         "hover:border-hairline",
       )}
     >

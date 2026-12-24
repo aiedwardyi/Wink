@@ -64,9 +64,11 @@ const BOT_ID = process.env.OMB_BOT_ID ?? "";
 const THREAD_ID = process.env.OMB_THREAD_ID ?? "";
 const TOKEN = process.env.OMB_COMMS_TOKEN ?? "";
 const DEPTH = Number(process.env.OMB_TURN_DEPTH ?? "0") || 0;
+const MAX_DEPTH = Math.max(1, Number(process.env.OMB_MAX_COMMS_DEPTH ?? "4") || 4);
+const AT_DEPTH_LIMIT = DEPTH >= MAX_DEPTH;
 // Machine-wide mounts outside a bot turn have no identity and get no tools.
 const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
-// A turn that answers another bot starts no other bot: that is what stops two bots from answering each other forever.
+// Turns at the depth cap or limited peer turns cannot start another bot: that bounds bot-to-bot loops and keeps guest/webhook hops contained.
 const STARTS_BOT = new Set(["ask_bot", "delegate_bot", "create_bot", "create_channel"]);
 // What stays open when such a turn traces back to a guest, a webhook or a read-only ask.
 const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats", "post_to_owner"]);
@@ -74,7 +76,8 @@ const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_del
 export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read", "search_my_chats", "save_lesson"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
 const LIMITED_PEER = DEPTH > 0 && (READ_ONLY || process.env.OMB_PEER_LIMITED === "1");
-const peerAllows = (name: string) => DEPTH === 0 || (!STARTS_BOT.has(name) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name)));
+const NO_BOT_STARTS = AT_DEPTH_LIMIT || LIMITED_PEER;
+const peerAllows = (name: string) => (!NO_BOT_STARTS || !STARTS_BOT.has(name)) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name));
 // In-flight verify_site and post_to_group calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
 const liveCalls = new Map<unknown, AbortController>();
 
@@ -233,9 +236,8 @@ const ROUTINE_FIELDS_SCHEMA = {
   },
   duration_minutes: {
     type: "integer",
-    minimum: 15,
-    maximum: 240,
-    description: "Maximum run duration in minutes. Defaults to 30.",
+    minimum: 1,
+    description: "Optional maximum run duration in minutes. Omit for no time limit.",
   },
 } as const;
 
@@ -303,7 +305,7 @@ const TOOLS = [
   ...BOARD_TOOLS,
   {
     name: "list_bots",
-    description: DEPTH > 0
+    description: NO_BOT_STARTS
       ? "Inspect the other bots in your Wink workspace, your own section first, with their section, model and whether they're busy."
       : "List the other bots (agents) in your Wink workspace you can message, your own section first, with their section, model and whether they're busy. Call it when you need a teammate's id or availability, not to survey the team before answering.",
     inputSchema: { type: "object", properties: {
@@ -442,7 +444,7 @@ const TOOLS = [
   {
     name: "create_bot",
     description:
-      "Create a specialist bot in your section. Only a section's Chief of Staff may use this. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
+      "Create a specialist bot in your section. The new bot runs on model and effort if given, else yours, copies your approval and connected-app settings, and can then receive work through delegate_bot. Create only the smallest useful team. If the user asked for a shared channel or two-bot room, call create_channel next with this bot in member_ids — do not leave them only in the new bot's 1:1.",
     inputSchema: {
       type: "object",
       properties: {
@@ -877,7 +879,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: String(r.text ?? ""), ...(r.status === "blocked" ? { isError: true } : {}) };
   }
   if (name === WEB_READ_TOOL.name) {
-    return await webRead(args, api, DEPTH > 0 ? undefined : (toBotId, message) =>
+    return await webRead(args, api, NO_BOT_STARTS ? undefined : (toBotId, message) =>
       api("/api/internal/ask-bot", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH, reader: true }) }), READ_ONLY);
   }
   if (name === "report_issue") {
@@ -897,7 +899,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       const about = b.description ? ` (${String(b.description).slice(0, 120)})` : "";
       return `- ${b.name}${role}${about} [id: ${b.id}${b.section ? `, section: ${b.section}` : ""}, model: ${b.model}${b.busy ? ", busy" : ""}]`;
     });
-    const heading = DEPTH > 0 ? "Other bots in your Wink workspace:" : "Other bots you can message with ask_bot:";
+    const heading = NO_BOT_STARTS ? "Other bots in your Wink workspace:" : "Other bots you can message with ask_bot:";
     return { text: `${heading}\n${lines.join("\n")}` };
   }
   if (name === "update_task_state") {
@@ -946,9 +948,6 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
       body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH }),
     });
     if (r.busy) return { text: `That bot is busy right now — try again after it finishes.` };
-    // a spent per-turn budget is not a reachability problem; saying so sends
-    // the model hunting for a broken peer instead of using what it has
-    if (typeof r.limit === "string") return { text: r.limit, isError: true };
     if (r.error) return { text: `Couldn't reach that bot: ${r.error}`, isError: true };
     if (r.taskId) return { text: String(r.text) };
     const shown = r.shown === true ? "\n\nThe user sees this reply in the chat, so add only your own take." : "";
@@ -1354,7 +1353,7 @@ export async function handle(msg: Json) {
       let args = (params.arguments ?? {}) as Json;
       const gateway = name === "call_wink_tool" && catalog;
       const wanted = gateway ? String(args.name) : name;
-      if (DEPTH > 0 && STARTS_BOT.has(wanted)) return textResult(id, `${wanted} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.`, true);
+      if (NO_BOT_STARTS && STARTS_BOT.has(wanted)) return textResult(id, `${wanted} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.`, true);
       if (name === "find_wink_tool" && catalog) {
         const result = catalog.find(args);
         return textResult(id, result.text, result.isError);

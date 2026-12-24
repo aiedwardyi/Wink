@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CommsCallers } from "./comms-caller.ts";
-import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, commit, release, reserve, ROOT_TURNS, rootForStart, rootThreadOf } from "./comms-root.ts";
+import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
 import { loadDelegationReceipts, resetDelegationReceipts } from "./delegation-ledger.ts";
 import { _loadPending, _resetPending, drainDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt } from "./delegations.ts";
@@ -146,9 +146,6 @@ it("keeps each group bot's own last request while two work at once", () => {
   expect(rootForStart(chat, { kind: "inherit", rootId: null }, "beside")).toBeNull();
   expect(rootForStart(chat, again, "beside")).toBeNull();
   expect(rootForStart(chat, again, "main")).toBe(own);
-  // a report past the hourly limit falls back to the same bot's
-  for (let fire = 0; fire < 6; fire++) rootForStart(chat, { kind: "scheduled", fireKey: `report-${fire}` }, "third");
-  expect(rootForStart(chat, { kind: "scheduled", fireKey: "one-more" }, "beside")).toBeNull();
   // the owner's line that joins the bot beside goes to that turn alone
   turnRegistry.prepare({ botId: "main", threadId: chat, owner: "room", depth: 0, rootId: null });
   turnRegistry.prepare({ botId: "beside", threadId: chat, owner: "room", depth: 0, rootId: null }, "slot");
@@ -157,7 +154,6 @@ it("keeps each group bot's own last request while two work at once", () => {
   const joined = adoptHumanRoot(chat, "joined", { botId: "beside", slot: "slot" });
   expect(callerSnapshot("beside", chat)?.rootId).toBe(joined);
   expect(callerSnapshot("main", chat)?.rootId).toBeNull();
-  expect(rootThreadOf(joined)).toBe(chat);
   turnRegistry.settle("main-turn");
   turnRegistry.settle("beside-turn");
 });
@@ -209,7 +205,6 @@ it("mints one root per scheduled fire, reused by its retry", () => {
   expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-1" })).toBe(fire);
   expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-2" })).not.toBe(fire);
   expect(rootForStart(from.threadId, { kind: "human", messageKey: "run-1" })).not.toBe(fire);
-  expect(rootThreadOf(fire!)).toBe(from.threadId);
 });
 
 it("drops idle roots on a human start and forgets all roots on restart", () => {
@@ -359,74 +354,30 @@ it("keeps room roots out of queued-sends.json", () => {
   expect(readFileSync(join(DATA_DIR, "queued-sends.json"), "utf8")).not.toContain("room-secret");
 });
 
-it("spends one root credit per started ask, open asks past four included", async () => {
+it("starts every ask of one request, 60 in a row", async () => {
   const root = start()!;
-  const commitPeer = vi.fn(async (..._args: unknown[]) => {
-    const peer = _args[4] as { reservation?: Parameters<typeof commit>[0] };
-    if (peer.reservation) commit(peer.reservation);
-    return { replied: false, text: "", taskId: "adopted" };
-  });
-  for (let index = 0; index < 6; index++) expect(await send(request(commitPeer))).not.toHaveProperty("limit");
-  expect(commitPeer).toHaveBeenCalledTimes(6);
-  for (let index = 6; index < ROOT_TURNS; index++) commit((reserve(root, "wake") as { reservation: Parameters<typeof commit>[0] }).reservation);
-  expect(reserve(root, "ask")).toEqual({ ok: false, reason: "exhausted" });
+  const peerTurn = vi.fn(async (..._args: unknown[]) => ({ replied: false, text: "", taskId: "adopted" }));
+  for (let index = 0; index < 60; index++) expect(await send(request(peerTurn))).toMatchObject({ taskId: "adopted" });
+  expect(peerTurn).toHaveBeenCalledTimes(60);
+  expect(peerTurn.mock.calls.every((call) => (call[4] as { commsRoot?: string }).commsRoot === root)).toBe(true);
 });
 
-it("reserves, commits and releases each credit once", () => {
+it("keeps a human root for inherit-thread starts and gives scheduled fires their own", () => {
   const root = start()!;
-  expect(rootThreadOf(root)).toBe(from.threadId);
-  const held = Array.from({ length: ROOT_TURNS }, () => reserve(root, "ask"));
-  expect(held.every((credit) => credit.ok)).toBe(true);
-  expect(reserve(root, "delegation")).toEqual({ ok: false, reason: "reserved" });
-  const [first, second] = held.map((credit) => (credit as { reservation: Parameters<typeof commit>[0] }).reservation);
-  release(first!);
-  release(first!);
-  commit(first!);
-  const again = reserve(root, "rerun");
-  expect(again.ok).toBe(true);
-  expect(reserve(root, "rerun")).toEqual({ ok: false, reason: "reserved" });
-  commit(second!);
-  commit(second!);
-  release(second!);
-  expect(reserve(root, "wake")).toEqual({ ok: false, reason: "reserved" });
-  for (const credit of [...held.slice(2), again]) commit((credit as { reservation: Parameters<typeof commit>[0] }).reservation);
-  expect(reserve(root, "ask")).toEqual({ ok: false, reason: "exhausted" });
-  expect(reserve(null, "ask")).toEqual({ ok: false, reason: "missing" });
-  expect(reserve("forged-root", "ask")).toEqual({ ok: false, reason: "missing" });
-  expect(rootThreadOf("forged-root")).toBeNull();
-});
-
-it("never refills a spent human root: inherit-thread starts share it, scheduled fires get their own", () => {
-  const root = start()!;
-  for (let index = 0; index < ROOT_TURNS; index++) commit((reserve(root, "ask") as { reservation: Parameters<typeof commit>[0] }).reservation);
   for (const start of ["provider continuation", "keep-going", "limit wait", "card resume", "verify fix"]) {
-    const rootId = rootForStart(from.threadId, { kind: "inherit-thread" });
-    expect(rootId, start).toBe(root);
-    expect(reserve(rootId, "wake"), start).toEqual({ ok: false, reason: "exhausted" });
+    expect(rootForStart(from.threadId, { kind: "inherit-thread" }), start).toBe(root);
   }
   for (const fireKey of ["routine-run", "pane:note"]) {
-    const rootId = rootForStart(from.threadId, { kind: "scheduled", fireKey })!;
-    expect(rootId, fireKey).not.toBe(root);
-    expect(reserve(rootId, "wake").ok, fireKey).toBe(true);
+    expect(rootForStart(from.threadId, { kind: "scheduled", fireKey }), fireKey).not.toBe(root);
   }
-  expect(reserve(root, "wake")).toEqual({ ok: false, reason: "exhausted" });
   expect(rootForStart(from.threadId, { kind: "inherit", rootId: root })).toBe(root);
-  const next = rootForStart(from.threadId, { kind: "human", messageKey: "second" })!;
-  expect(next).not.toBe(root);
-  expect(reserve(next, "ask").ok).toBe(true);
+  expect(rootForStart(from.threadId, { kind: "human", messageKey: "second" })).not.toBe(root);
 });
 
-it("counts helper reports apart from alarms and routines, six an hour each", () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  const fire = (fireKey: string) => rootForStart("chat", { kind: "scheduled", fireKey });
-  const reports = Array.from({ length: 6 }, (_, index) => fire(`pane:${index}`));
-  expect(fire("pane:6")).toBe(reports[5]);
-  const alarms = Array.from({ length: 6 }, (_, index) => fire(`run-${index}`));
-  expect(new Set([...reports, ...alarms]).size).toBe(12);
-  expect(fire("run-6")).toBe(alarms[5]);
-  expect(fire("pane:7")).toBe(alarms[5]);
-  now.mockReturnValue(1_000 + 60 * 60 * 1_000);
-  expect(new Set([...reports, ...alarms, fire("pane:8"), fire("run-8")]).size).toBe(14);
+it("gives every helper report and alarm of an hour its own root", () => {
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const fires = Array.from({ length: 10 }, (_, index) => [`pane:${index}`, `run-${index}`]).flat();
+  expect(new Set(fires.map((fireKey) => rootForStart("chat", { kind: "scheduled", fireKey }))).size).toBe(20);
 });
 
 it("stores opaque roots without account identity", () => {

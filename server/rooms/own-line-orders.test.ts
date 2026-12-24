@@ -5,20 +5,18 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { BOT_RUN_MS, botTurns, requestTurns } from "../../shared/bot-chain.ts";
-import { postCommsNotice } from "../comms-notice.ts";
-import { ROOT_TURNS } from "../comms-root.ts";
+import { freshReplyTags } from "../../shared/room-routing.ts";
 import { groupResponders } from "../group-responders.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store, type GroupRecord } from "../store.ts";
 import { ownLineDeps } from "../testing/own-lines.ts";
 import { askById, closeAsksDb, configureRoomAsks, hostedTurnRefused, moveAsk, startAsk, type HostedGroup } from "./asks.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, setPersonWorks } from "./db.ts";
+import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks } from "./db.ts";
 import { closeInvitesDb } from "./invites.ts";
 import { hostedBotAnswered, hostedTurnRoot, publishTurnAnswer } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { taggedQuestion } from "./question-replies.ts";
-import { botsPaused, hostedSend, hostSend } from "./send.ts";
+import { hostedSend, hostSend } from "./send.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 const js = (code: string) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
@@ -28,7 +26,7 @@ const load = <T extends Parameters<typeof ownLineDeps>[0]>(name: string, deps: T
   return new Function(...Object.keys(scope), js(source(name)) + "\nreturn " + name + ";")(...Object.values(scope));
 };
 const claimed = source("runClaimedGroupMemberTurn");
-const chain = claimed.slice(claimed.indexOf("  // chained mentions:"), claimed.lastIndexOf("  return true;"));
+const chain = claimed.slice(claimed.indexOf("  if ((vote || !isCancelled?.()) && replyText.trim()"), claimed.lastIndexOf("  return true;"));
 
 const NAMES = ["Ann", "Bee", "Cee"];
 const orders = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
@@ -55,14 +53,13 @@ function crew(hosted: boolean) {
   const working: { name: string; end: () => void }[] = [];
   let tags: (name: string) => string[] = () => [];
   const nothing = () => {};
-  const handoff = new Function("store", "groupResponders", "groupPaused", "runGroupMemberTurn", "enqueueDrainedRoomTurn", "groupLines", "args", js(`
-    const { group, groupId, threadId, bot, hop, spoken, published, isCancelled, dispatchedInstructionId, rootId, asked, turn } = args;
+  const handoff = new Function("store", "groupResponders", "runGroupMemberTurn", "enqueueDrainedRoomTurn", "groupLines", "args", js(`
+    const { group, groupId, threadId, bot, hop, spoken, published, isCancelled, dispatchedInstructionId, rootId, asked, turn, messagesAtStart, freshReplyTags } = args;
     let { replyText } = args;
     const { answerId } = asked, continuation = undefined, vote = undefined;
     const works = true, webhook = false, unshared = false, awaited = (id) => ">" + id;
     return (async () => { ${chain} return true; })();
   `));
-  const groupPaused = load("groupPaused", { store, roomEntry, botsPaused, botTurns, requestTurns, BOT_RUN_MS, ROOT_TURNS, groupResponders, postCommsNotice });
   const operationDeps = {
     beginGroupTurnOperation: (_group: string, _thread: string, instructionId?: string) => {
       const operation = { cancelled: false, instructionId };
@@ -91,20 +88,20 @@ function crew(hosted: boolean) {
       // SAFETY: only a shared group has its answers published.
       const published = hosted && replyText ? publishTurnAnswer(store, store.group(groupId) as HostedGroup, threadId, bot, since, askId, turnRootId) : undefined;
       const answerId = hosted ? recentRoomEntries(roomId!, 5).findLast((entry) => entry.author.id === botId)?.id : undefined;
-      return handoff(store, groupResponders, groupPaused, run, enqueue, ownLineDeps({ store }).groupLines, {
+      return handoff(store, groupResponders, run, enqueue, ownLineDeps({ store }).groupLines, {
         group: store.group(groupId), groupId, threadId, bot, hop, spoken, replyText, published, isCancelled, dispatchedInstructionId, rootId, turn,
-        asked: { askId: askId ?? chainAsk?.askId, answerId },
+        messagesAtStart: since, freshReplyTags, asked: { askId: askId ?? chainAsk?.askId, answerId },
       });
     },
     queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: nothing, publicGroupState: (value: GroupRecord) => value }),
     drainQueuedSends: nothing, drainConnectorResumes: nothing, drainSecretResumes: nothing, drainWaitingOn: nothing, commsBus: {}, approvalBus: {}, runDelegatedTurn: nothing,
-    paneWake: { settled: nothing }, summaryBuild: { onSettled: nothing }, hostShutdownStarted: false, publishSilentEnd: nothing, endUnstartedTurn: nothing,
+    paneWake: { settled: nothing }, summaryBuild: { onSettled: nothing }, restBack: { onSettled: nothing }, hostShutdownStarted: false, publishSilentEnd: nothing, endUnstartedTurn: nothing,
   });
   const roomTurnStillAssigned = load("roomTurnStillAssigned", { store });
   const failed = vi.fn(() => false);
   const enqueue = load("enqueueDrainedRoomTurn", { store, ...operationDeps, runGroupMemberTurn: run, roomTurnStillAssigned, hostedTurnRefused, writeChatError: failed, terminalBridgeAccess: {} });
   const startGroupTurn = load("startGroupTurn", {
-    store, ...operationDeps, runGroupMemberTurn: run, roomTurnStillAssigned, hostSend, peopleOnlyRoom, groupResponders, taggedQuestion, mentionedBots, roomResponders,
+    store, ...operationDeps, runGroupMemberTurn: run, roomTurnStillAssigned, hostSend, peopleOnlyRoom, groupResponders, taggedQuestion, councilQuestion: () => false, mentionedBots, roomResponders,
     roomSetupPending: () => false, rootForStart: () => null, noteTalked: nothing, resumePaneWakes: nothing, taskPacketForWrite: () => null,
     seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: nothing,
   });
@@ -175,7 +172,7 @@ for (const hosted of [false, true]) for (const people of [2, 3]) {
       const told: string[] = [];
       room.answer((name) => {
         const others = NAMES.filter((other) => other !== name);
-        const tagged = [[others[0]!], [others[1]!], others, others.toReversed(), []][pick(5)]!;
+        const tagged = told.length >= 60 ? [] : [[others[0]!], [others[1]!], others, others.toReversed(), []][pick(5)]!;
         told.push(name + ">" + tagged.join("+"));
         return tagged;
       });

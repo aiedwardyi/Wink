@@ -59,7 +59,7 @@ export interface JobPage {
 }
 
 /** A bot's open question or approval. */
-export interface JobQuestion { id: string; at: number; card?: { title: string; subtitle?: string; askUser?: boolean } }
+export interface JobQuestion { id: string; botId: string; at: number; card?: { title: string; subtitle?: string; askUser?: boolean } }
 
 export interface GroupJobsInput extends JobPage {
   offline?: readonly OfflineJob[];
@@ -68,7 +68,7 @@ export interface GroupJobsInput extends JobPage {
   plans?: readonly import("../../shared/group-steps").GroupPlan[];
   /** A joined bot waiting for a slot needs no answer from the reader. */
   answerable?: ReadonlySet<string>;
-  questions?: ReadonlyMap<string, JobQuestion>;
+  questions?: readonly JobQuestion[];
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
   host: string;

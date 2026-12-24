@@ -12,9 +12,9 @@ import { useBarTip } from "./BarTip";
 import { OrbitMark } from "./OrbitRing";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ProviderUpdateAction } from "./ProviderUpdateAction";
+import { UpdateCard } from "./UpdateCard";
 
-// UpdateBanner's own spot, frame, motion and buttons.
-export const UPDATE_CARD = "animate-pop-in fixed bottom-4 left-4 z-50 w-[300px] rounded-xl border border-hairline/40 bg-panel p-3.5 shadow-2xl shadow-black/50";
+// UpdateBanner's own buttons.
 const PRIMARY = cn(PRIMARY_BUTTON, CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 py-1.5 text-[13px] font-medium disabled:cursor-default disabled:bg-control disabled:text-ink-secondary");
 const NEUTRAL = cn(CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover");
 const LATER = cn(CARD_BUTTON, "px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink");
@@ -75,18 +75,19 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
   const { t } = useI18n();
   const { name, from, to, phase } = update;
   const later = () => hideUpdates([aiUpdateKey(update)]);
+  const close = phase === "updating" || phase === "done" ? closeRound : later;
   const [title, subtitle] =
     phase === "available" ? [t("update.ai.available", { name, version: to }), t("update.ai.availableNote")]
       : phase === "updating" ? [t("update.ai.updating", { name, version: to }), progressText(t, update)]
         : phase === "done" ? [t("update.ai.done", { name }), t("update.ai.doneNote", { version: to })]
           : [t("update.ai.failed", { name }), failedNote(t, update.reason, t("update.ai.failedNote", { name, version: from }))];
   return (
-    <div data-ai-update={phase} className={UPDATE_CARD}>
+    <UpdateCard about={`${aiUpdateKey(update)}:${phase}`} data-ai-update={phase} close={close}>
       <Head
         icon={<span data-update-logo="" className="mt-0.5 flex size-7 shrink-0 items-center justify-center"><ProviderBrandMark driverKind={update.kind} size={24} /></span>}
         title={title}
         subtitle={subtitle}
-        onClose={phase === "updating" || phase === "done" ? closeRound : later}
+        onClose={close}
       />
       {phase === "updating" && (
         <>
@@ -106,7 +107,7 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
           <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
         </div>
       )}
-    </div>
+    </UpdateCard>
   );
 }
 
@@ -154,7 +155,7 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   const { t } = useI18n();
   const count = updates.length + (wink ? 1 : 0);
   return (
-    <div data-ai-update="list" className={UPDATE_CARD}>
+    <UpdateCard about={[busy ? "busy" : wink, ...updates.map(aiUpdateKey)].join()} data-ai-update="list" close={onLater}>
       <Head title={t("update.many", { count })} subtitle={t(busy ? "update.ai.updatingNote" : "update.manyNote")} onClose={onLater} />
       <UpdateIcons updates={updates} wink={wink} />
       <div className="mt-2.5 flex gap-2">
@@ -163,7 +164,7 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
         </button>
         {!busy && <button type="button" onClick={() => { if (wink !== undefined) trackButton("update-later", wink, "ok"); onLater(); }} className={LATER}>{t("update.later")}</button>}
       </div>
-    </div>
+    </UpdateCard>
   );
 }
 
@@ -172,10 +173,10 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   const failed = updates.filter((each) => each.phase === "failed");
   if (!failed.length) {
     return (
-      <div data-ai-update="done" className={UPDATE_CARD}>
+      <UpdateCard about="done" data-ai-update="done" close={closeRound}>
         <Head title={t("update.allDone")} subtitle={t("update.allDoneNote")} onClose={closeRound} />
         <UpdateIcons updates={updates} />
-      </div>
+      </UpdateCard>
     );
   }
   const later = () => hideUpdates(failed.map(aiUpdateKey));
@@ -183,14 +184,14 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   const reason = failed.every((each) => each.reason === failed[0].reason) ? failed[0].reason : undefined;
   const note = failedNote(t, reason, failed.length === 1 ? t("update.ai.failedNote", { name: names, version: failed[0].from }) : t("update.manyFailedNote"));
   return (
-    <div data-ai-update="failed" className={UPDATE_CARD}>
+    <UpdateCard about={failed.map(aiUpdateKey).join()} data-ai-update="failed" close={later}>
       <Head title={t("update.ai.failed", { name: names })} subtitle={note} onClose={later} />
       <UpdateIcons updates={updates} />
       <div className="mt-2.5 flex gap-2">
         <button type="button" onClick={() => void runAiUpdates(failed)} className={NEUTRAL}>{t("onboarding.tryAgain")}</button>
         <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
       </div>
-    </div>
+    </UpdateCard>
   );
 }
 

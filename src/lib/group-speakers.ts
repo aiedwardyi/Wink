@@ -5,7 +5,7 @@ export type Speakers = Pick<Group, "busyBotId" | "replying">;
 
 /** The bot in the main chat. `busyBotId` can also name the first slot when the main chat is free. */
 export const mainSpeakerId = ({ busyBotId, replying }: Speakers): string | undefined =>
-  busyBotId && !replying?.some((work) => work.id === busyBotId) ? busyBotId : undefined;
+  busyBotId && !replying?.some((work) => work.id === busyBotId && !work.short) ? busyBotId : undefined;
 
 export const worksInGroup = ({ busyBotId, replying }: Speakers, botId?: string): boolean =>
   Boolean(botId) && (busyBotId === botId || Boolean(replying?.some((work) => work.id === botId)));

@@ -12,6 +12,9 @@ interface Row {
   author?: { kind: string };
   call?: CallTag;
   answersCard?: string;
+  stopped?: boolean;
+  steered?: boolean;
+  queueId?: string;
   card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; answeredBy?: string; dismissed?: boolean };
 }
 
@@ -41,9 +44,13 @@ export function isSentByPerson(message: Row): boolean {
   return message.role === "user" && message.kind === "text" && !webhookWork(message) && !message.from && (!message.author || message.author.kind === "host");
 }
 
+export function stoppedBeforeRead(message: Row): boolean {
+  return message.role === "user" && Boolean(message.stopped && (message.queueId || message.steered));
+}
+
 /** A call's transcript line is not an answer: only what went to the bot is. */
 export function answersQuestion(message: Row): boolean {
-  return isSentByPerson(message) && !isVoiceLine(message);
+  return isSentByPerson(message) && !isVoiceLine(message) && !stoppedBeforeRead(message);
 }
 
 /** A live approval or engine-native question still waiting on the person. */
@@ -60,6 +67,11 @@ export function answerPrefix(card: Row): string {
 export function answerText(messages: readonly Row[], card: Row, answer: string): string {
   const index = messages.indexOf(card);
   return index >= 0 && messages.slice(index + 1).some(isAskUserCard) ? `${answerPrefix(card)}${answer}` : answer;
+}
+
+/** The answer to `card` without the question `answerText` put before it. */
+export function plainAnswer(text: string, card: Row | undefined): string {
+  return card && isAskUserCard(card) && text.startsWith(answerPrefix(card)) ? text.slice(answerPrefix(card).length) : text;
 }
 
 const QUOTED = /^Re: “[^\n]*”\n/;
@@ -244,6 +256,13 @@ export function selectedAskStates<T extends Row>(messages: readonly T[], path?: 
     }
   }
   return { states, discarded };
+}
+
+/** The card a new line from the person answers without naming one, if any. */
+export function questionAnsweredBy<T extends Row>(messages: readonly T[], text: string): T | undefined {
+  // SAFETY: askStates reads only Row's fields, and hands `then` back untouched.
+  const line = { role: "user", kind: "text", text } as T;
+  for (const [card, status] of askStates(messages, messages.length, line)) if (status.state === "answered" && status.by === line) return card;
 }
 
 /** The chat's newest waiting ask_user card, if any. */

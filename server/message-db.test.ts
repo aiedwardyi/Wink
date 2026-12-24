@@ -1,6 +1,7 @@
 // SQLite message-store contract: per-mutation persistence, one-time legacy
 // import, deletion, and the LIKE search used by /api/search.
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync, type SQLOutputValue, StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,15 +12,20 @@ import {
   closeMessageDb,
   deleteThread,
   insertMessage,
+  lastMessageAt,
   messageDatabase,
+  messageDbFile,
   notesBack,
   notesSinceOn,
   readThread,
   replaceThread,
   scanThreadRows,
+  searchBlockRows,
   searchHaystack,
   searchMessages,
+  searchMessagesOn,
   setActiveLeaf,
+  stampSearchBlock,
   onStoredPath,
   storedWindow,
   threadVersion,
@@ -271,6 +277,52 @@ describe("message-db", () => {
     expect(searchMessages("railway", 40, "missing")).toEqual([]);
   });
 
+  it("finds the words of a question's written verdict on the question", () => {
+    const verdict = { decision: "Cook pasta", reason: "The sunbowl is there.", agree: ["b1", "b2"] };
+    insertMessage("t7", msg("q1", "@everyone What do we eat?", { council: { seats: [], verdict } }));
+    insertMessage("t7", msg("q2", "@everyone And tomorrow?", { council: { seats: [] } }));
+    const [hit, ...more] = searchMessages("SUNBOWL", 40, "t7");
+    expect(more).toEqual([]);
+    expect(hit).toMatchObject({ messageId: "q1", role: "user" });
+    expect(hit!.snippet.slice(hit!.matchStart, hit!.matchStart + hit!.matchLength)).toBe("sunbowl");
+    expect(searchMessages("cook pasta").map((row) => row.messageId)).toEqual(["q1"]);
+    // the names of the fields are no words of the chat
+    expect(searchMessages("verdict")).toEqual([]);
+    expect(searchHaystack({ kind: "text", text: "What do we eat?", council: { seats: [], verdict } })).toBe("What do we eat?\nCook pasta\nThe sunbowl is there.");
+  });
+
+  it("searches the visible answer without quoting the private question in a hit", () => {
+    const text = "Re: “Private orchard?”\nPlant lavender";
+    const answer = msg("answer", text, { answersCard: "card" });
+    insertMessage("room", answer);
+    insertMessage("other", msg("typed", text));
+    expect(searchMessages("orchard", 10, "room")).toEqual([]);
+    expect(searchMessages("orchard").map(hit => hit.messageId)).toEqual(["typed"]);
+    expect(searchMessages("lavender", 10, "room")).toMatchObject([{ messageId: "answer", snippet: "Plant lavender", matchStart: 6 }]);
+    expect(searchHaystack(answer)).toBe("Plant lavender");
+    expect(searchHaystack(msg("typed", text))).toBe(text);
+  });
+
+  it("repairs old answer blocks and invalidates the index when only the card link changes", () => {
+    const row = msg("answer", "Re: “Private orchard?”\nPlant lavender");
+    insertMessage("room", row);
+    messageDatabase().exec(`DROP TRIGGER search_block_update;
+      CREATE TRIGGER search_block_update AFTER UPDATE ON messages
+        WHEN (old.json -> '$.council') IS NOT (new.json -> '$.council') OR (old.json -> '$.summarized') IS NOT (new.json -> '$.summarized')
+        BEGIN DELETE FROM search_blocks WHERE block = old.rowid >> 12; END;`);
+    stampSearchBlock(0, "old");
+    updateMessage("room", { ...row, answersCard: "card" });
+    closeMessageDb();
+    const db = messageDatabase();
+    const stamp = db.prepare("SELECT stamp FROM search_blocks WHERE block = 0");
+    expect(stamp.get()).toBeUndefined();
+    expect(searchBlockRows(db, 0)).toMatchObject([{ words: "plant lavender" }]);
+    stampSearchBlock(0, "new");
+    updateMessage("room", row);
+    expect(stamp.get()).toBeUndefined();
+    expect(searchBlockRows(db, 0)).toMatchObject([{ words: row.text!.toLowerCase() }]);
+  });
+
   it("search never matches a summarized bot note", () => {
     insertMessage("t7", msg("m1", "Checking the deploy logs.", { role: "bot", summarized: true }));
     insertMessage("t7", msg("m2", "The deploy logs are clean.", { role: "bot" }));
@@ -338,6 +390,20 @@ describe("message-db", () => {
     expect(hits.map((hit) => hit.kind)).toEqual(["text", "activity"]);
     expect(searchMessages("최세훈", 1)[0]?.messageId).toBe("text-hit");
     expect(searchMessages("최세훈", 40, "t-rank").map((hit) => hit.messageId)).toEqual(["tool-hit", "text-hit"]);
+  });
+
+  it("ends a scan partway once it is dropped", () => {
+    withMessageTransaction(() => {
+      for (let i = 0; i < 9000; i++) insertMessage("t-drop", msg(`m${i}`, "kiwi", { at: i }));
+    });
+    let asked = 0;
+    const scan = (last: number) => {
+      asked = 0;
+      return searchMessagesOn(messageDatabase(), "kiwi", 1, undefined, { dropped: () => ++asked > last });
+    };
+    expect(scan(100).map((hit) => hit.messageId)).toEqual(["m8999"]);
+    expect(() => scan(3)).toThrow("search dropped");
+    expect(asked).toBe(4);
   });
 
   it("counts every copy in a chat hit, newest first", () => {
@@ -553,6 +619,32 @@ describe("message-db", () => {
       }
     }
     expect(storedWindow("tw", "nope", 4)).toBeNull();
+    // a page with a question to several bots holds all its answers, or its card would count too few
+    insertMessage("tv", msg("q", "Which?", { council: { seats: [] } }));
+    for (const id of ["v1", "x", "v2"]) insertMessage("tv", msg(id, id, id === "x" ? {} : { turnLineId: "q", vote: {} }));
+    insertMessage("tv", msg("y", "y"));
+    expect(storedWindow("tv", "q", 2)!.messages.map((row) => row.id)).toEqual(["q", "v1", "x", "v2"]);
+  });
+
+  it("keeps all answers to overlapping questions in one search window", () => {
+    const ask = (id: string) => msg(id, "Which?", { council: { seats: [] } });
+    const vote = (id: string, turnLineId: string) => msg(id, "Tea", { role: "bot", turnLineId, vote: {} });
+    const rows = [ask("first"), vote("a", "first"), ask("second"), vote("b", "first"), ask("third"), vote("c", "second"), vote("d", "third")];
+    for (const row of [msg("before", ""), ...rows, ask("next"), vote("e", "next"), vote("f", "before")]) {
+      insertMessage("window", row);
+      insertMessage("other", row);
+    }
+    const page = storedWindow("window", "first", 2)!;
+    expect(page.messages.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+    expect(page.messages.map((row) => row.parentId)).toEqual(["before", "first", "a", "second", "b", "third", "c"]);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it("uses answers already fetched beyond the middle of a near-end window", () => {
+    for (const id of ["a", "b", "c", "target", "d"]) insertMessage("near", msg(id, id));
+    for (const id of ["one", "two"]) insertMessage("near", msg(id, "Which?", { council: { seats: [] } }));
+    for (const id of ["one", "two"]) insertMessage("near", msg("v" + id, "Tea", { role: "bot", turnLineId: id, vote: {} }));
+    expect(storedWindow("near", "target", 7)!.messages.slice(7).map((row) => row.id)).toEqual(["vone", "vtwo"]);
   });
 
   it("Store round-trips branching through the DB across a restart", () => {
@@ -642,5 +734,116 @@ describe("message-db", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("last message time", () => {
+  beforeEach(() => {
+    closeMessageDb();
+    removeTestData(DATA_DIR);
+    mkdirSync(DATA_DIR, { recursive: true });
+  });
+
+  it("reads nothing for a chat list of chats that did not change, and asks the drive once a turn", async () => {
+    const chats = Array.from({ length: 300 }, (_, i) => `chat${i}`);
+    for (const [i, id] of chats.entries()) insertMessage(id, msg("m", "row", { at: 1_000 + i }));
+    const list = () => chats.map(lastMessageAt);
+    const first = list();
+    expect(first).toEqual(chats.map((_, i) => 1_000 + i));
+    await new Promise((resolve) => setImmediate(resolve));
+    const asked = vi.spyOn(fs, "existsSync");
+    syncBuiltinESMExports();
+    const prepared = vi.spyOn(messageDatabase(), "prepare");
+    try {
+      asked.mockClear();
+      expect(list()).toEqual(first);
+      expect(prepared).not.toHaveBeenCalled();
+      expect(asked.mock.calls.length).toBeLessThanOrEqual(1);
+      insertMessage("chat7", msg("next", "row", { at: 9_000 }));
+      prepared.mockClear();
+      expect(list()[7]).toBe(9_000);
+      expect(prepared).toHaveBeenCalledTimes(1);
+    } finally {
+      asked.mockRestore();
+      syncBuiltinESMExports();
+      prepared.mockRestore();
+    }
+  });
+
+  it.each(["before following", "just before deletion", "during an import"])("keeps a chat another writer filled %s", (when) => {
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    insertMessage(bot.threadId, msg("earlier", "first", { at: 100 }));
+    const current = store.createTask(bot.id)!.threadId;
+    expect(lastMessageAt(current)).toBeNull();
+    const save = () => {
+      const other = new DatabaseSync(messageDbFile());
+      const row = msg("saved", "keep this", { at: 200 });
+      try {
+        other.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)").run(current, row.id, row.at, row.role, row.kind, row.text!, JSON.stringify(row));
+        other.prepare("INSERT OR REPLACE INTO thread_state VALUES (?, ?)").run(current, row.id);
+      } finally {
+        other.close();
+      }
+      return false;
+    };
+    if (when === "before following") save();
+    else vi.spyOn(store, "oldFileWaits").mockImplementationOnce(save);
+    const switched = when === "during an import"
+      ? store.adoptSyncedTask(bot.id, { threadId: "other", title: "Other", createdAt: 1 }, [msg("new", "hello")], "new", true)
+      : store.followNewestTask(bot.id);
+    expect(readThread(current, legacy(current))).toMatchObject({ activeLeafId: "saved", messages: [{ text: "keep this" }] });
+    expect(lastMessageAt(current)).toBe(200);
+    expect(bot.tasks).toHaveLength(when === "during an import" ? 3 : 2);
+    if (when === "before following") expect(switched).toBe(false);
+  });
+
+  it("stays the stored newest time through every write, delete, import and synced page", () => {
+    let state = 7;
+    const random = (below: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return (state >>> 8) % below;
+    };
+    const chats = ["a", "b", "c"];
+    const right = () => {
+      for (const id of chats) {
+        const stored = messageDatabase().prepare("SELECT MAX(at) AS at FROM messages WHERE thread_id = ?").get(id)!.at;
+        expect(lastMessageAt(id), id).toBe(stored);
+        expect(lastMessageAt(id), id).toBe(stored);
+      }
+    };
+    const write = () => {
+      const id = chats[random(3)]!;
+      const row = msg(`m${random(12)}`, "row", { at: 1 + random(1_000) });
+      const roll = random(6);
+      if (roll === 0) insertMessage(id, row);
+      else if (roll === 1) updateMessage(id, row);
+      else if (roll === 2) applySyncedRows(id, [row, msg(`m${random(12)}`, "row", { at: 1 + random(1_000) })]);
+      else if (roll === 3) messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(id, row.id);
+      else if (roll === 4 && random(3) === 0) deleteThread(id);
+    };
+    for (let turn = 0; turn < 600; turn++) {
+      const undo = random(4) === 0;
+      try {
+        withMessageTransaction(() => {
+          for (let i = random(3); i >= 0; i--) write();
+          right();
+          if (undo) throw new Error("undone");
+        });
+      } catch (error) {
+        if (!undo) throw error;
+      }
+      right();
+      if (random(20) === 0) replaceThread("b", [msg("m1", "row", { at: 1 + random(1_000) })], "m1");
+      right();
+    }
+    expect(lastMessageAt("old")).toBeNull();
+    writeFileSync(legacy("old"), JSON.stringify([msg("m1", "row", { at: 5 }), msg("m2", "row", { at: 4 })]));
+    readThread("old", legacy("old"));
+    expect(lastMessageAt("old")).toBe(5);
+    closeMessageDb();
+    removeTestData(DATA_DIR);
+    mkdirSync(DATA_DIR, { recursive: true });
+    expect(chats.map(lastMessageAt)).toEqual([null, null, null]);
   });
 });

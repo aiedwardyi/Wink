@@ -13,6 +13,7 @@ import { isShownMessage } from "@/lib/shown-message";
 import { leftOf } from "@/lib/usage-pace";
 import { useUsageBoard } from "@/lib/use-usage-board";
 import { useVisibleClock } from "@/lib/use-visible-clock";
+import { missingRow } from "@/state/row-places";
 import { shownModelSelection, useStore, useStoreDispatch, useStreamSelect, visibleMessages, type Bot } from "@/state/store";
 import { choiceScroll, linesAbove, OLDER_STEP, olderWindow, replyMove, type ReplyMove } from "./glass-keys";
 
@@ -152,7 +153,7 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
   // the open question whose Up read the reply through; any other question takes the first Down
   const read = useRef<string | undefined>(undefined);
   const oldest = useRef<string | undefined>(undefined);
-  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore);
+  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore, () => missingRow(bot.messages, bot.activeLeafId), bot);
   const reach = olderWindow(list.length, limit, Boolean(bot.hasMore));
   const found = at === null ? -1 : list.findIndex((candidate) => candidate.id === at);
   const shown = found >= reach.first ? found : list.length - 1;
@@ -288,7 +289,7 @@ export function GlassChat({ bot, ids, pressed, reading, handle }: { bot: Bot; id
             <div ref={asked} className="glass-ask-q" data-glass="ask" tabIndex={-1}>
               {card.subtitle}
             </div>
-            {card.options.length > 0 && (
+            {card.options?.length > 0 && (
               <div ref={offered} className="glass-choices">
                 {card.options.map((choice) => (
                   <button key={choice} type="button" tabIndex={-1} className="glass-choice" data-glass="choice">

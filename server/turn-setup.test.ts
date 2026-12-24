@@ -30,15 +30,15 @@ describe("turn setup", () => {
     const script = ts.transpileModule(integration.getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    const agentsIntegration = new Function("process", "agentsProxyPath", "AGENTS_NODE_FLAG", "PORT", "commsCallers", "teamReports", `${script}; return agentsIntegration;`)(
+    const agentsIntegration = new Function("process", "agentsProxyPath", "AGENTS_NODE_FLAG", "PORT", "commsCallers", "teamReports", "MAX_COMMS_DEPTH", `${script}; return agentsIntegration;`)(
       process, "/agents-proxy.ts", { ELECTRON_RUN_AS_NODE: "1" }, 8799,
-      { token: () => "fixture-token" }, { prompt: () => "" },
+      { token: () => "fixture-token" }, { prompt: () => "" }, 4,
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
     const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "session", mounts[index]!.getText(source));
-    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 1, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
+    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 4, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
     if (capable) expect(integrations.agents?.env).toMatchObject({
-      OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth),
+      OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth), OMB_MAX_COMMS_DEPTH: "4",
     });
     else expect(integrations.agents).toBeUndefined();
   });
@@ -94,9 +94,10 @@ describe("turn setup", () => {
     const gate = declarations.filter((node) => node.name.getText(source) === "canMessage")[index];
     const coordination = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "chiefOfStaffSystemPrompt")[index]!;
     const evaluate = new Function("integrations", "commsDepth", "hop", "MAX_COMMS_DEPTH", "works", "readOnly", `const canMessage = ${gate?.initializer?.getText(source) ?? "Boolean(integrations.agents)"}; return ${coordination.arguments[2]!.getText(source)};`);
-    expect(evaluate({ agents: {} }, 0, 0, 1, true, false)).toBe(true);
-    expect(evaluate({ agents: {} }, 1, 1, 1, true, false)).toBe(false);
-    expect(evaluate({ agents: {} }, 0, 0, 1, false, true)).toBe(false);
+    expect(evaluate({ agents: {} }, 0, 0, 4, true, false)).toBe(true);
+    expect(evaluate({ agents: {} }, 1, 1, 4, true, false)).toBe(true);
+    expect(evaluate({ agents: {} }, 4, 4, 4, true, false)).toBe(false);
+    expect(evaluate({ agents: {} }, 0, 0, 4, false, true)).toBe(false);
   });
 
   // The proxy keeps the short tool list exactly when this is true, and the prompt drops the matching guidance.
@@ -124,11 +125,16 @@ describe("turn setup", () => {
 
   it("gives a room turn that answers another bot its chain's Forum scope, unless it is limited", () => {
     const spread = nodes(ts.isSpreadAssignment).find((node) => node.getText(source).includes("chainForum("))!;
-    const scope = (hop: number, peerLimited: boolean) => new Function("hop", "peerLimited", "chainForum", "spoken", "group", "threadId", `return { ${spread.getText(source)} };`)(
-      hop, peerLimited, () => ({ scope: "private" }), new Set(), {}, "group");
-    expect(scope(1, false)).toEqual({ peerForum: { scope: "private" } });
+    const scope = (hop: number, peerLimited: boolean) => new Function("hop", "peerLimited", "chainForum", "spoken", "group", "threadId", "roomThreadId", `return { ${spread.getText(source)} };`)(
+      hop, peerLimited, (_spoken: Set<string>, _hosted: boolean, id: string) => id, new Set(), {}, "slot", "group");
+    expect(scope(1, false)).toEqual({ peerForum: "group" });
     expect(scope(1, true)).toEqual({});
     expect(scope(0, false)).toEqual({});
+  });
+
+  it("checks who started a hosted reply in the room thread", () => {
+    const owner = nodes(ts.isPropertyAssignment).find(node => node.name.getText(source) === "asOwner" && node.getText(source).includes("dispatchedInstructionId"))!;
+    expect(owner.getText(source)).toContain("store.row(roomThreadId, dispatchedInstructionId");
   });
 
   it("limits a room turn only when it answers another bot for a guest, a webhook or a read-only ask", () => {

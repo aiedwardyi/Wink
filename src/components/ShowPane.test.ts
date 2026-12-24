@@ -419,6 +419,29 @@ it("opens a link only for its own page, a tap and the word of Wink's script in i
   expect(fetch).toHaveBeenLastCalledWith(`${granted}?wink-end=1`, { keepalive: true });
 });
 
+it("takes an Escape only from its own page with the word of Wink's script in it, and typing goes on in the chat", async () => {
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206, headers: { "x-page-word": "made-up" } }), "url", { value: "http://localhost:8799/api/threads/t1/linked-file/page/grant/" }));
+  const composer = document.body.appendChild(Object.assign(document.createElement("textarea"), { value: "draft" }));
+  composer.setAttribute("data-orbit-composer", "");
+  const heard: KeyboardEvent[] = [];
+  const hear = (event: KeyboardEvent) => heard.push(event);
+  window.addEventListener("keydown", hear);
+  onTestFinished(() => { composer.remove(); window.removeEventListener("keydown", hear); });
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  // Escape gives a page no tap, so none is asked for.
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: false } }));
+  const say = (source: unknown, word: unknown) => act(async () => { window.dispatchEvent(Object.assign(new Event("message"), { source, data: { winkEscape: true, word } })); });
+  const page = host.querySelector("iframe")!.contentWindow;
+  await say(window, "made-up");
+  for (const word of [undefined, null, "", "guess"]) await say(page, word);
+  expect(heard).toEqual([]);
+  await act(async () => button("Maximize")!.click());
+  await say(page, "made-up");
+  expect([heard.length, Boolean(button("Maximize")), document.activeElement === composer]).toEqual([1, true, false]);
+  await say(page, "made-up");
+  expect([heard.length, heard[1]!.key, heard[1]!.defaultPrevented, document.activeElement === composer]).toEqual([2, "Escape", true, true]);
+});
+
 it("opens no link for a page that came without a word", async () => {
   vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206 }), "url", { value: "http://localhost:8799/api/threads/t1/linked-file/page/grant/" }));
   const opened = vi.spyOn(window, "open").mockReturnValue(null);

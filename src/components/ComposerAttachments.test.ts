@@ -21,7 +21,6 @@ describe("ComposerAttachments remove button", () => {
       onAdd: () => {},
       onRemove: () => {},
       onDisplayInChatBox: () => {},
-      notice: null,
       onNotice: () => {},
     }),
   );
@@ -60,7 +59,6 @@ describe("ComposerAttachments upload chip", () => {
           onRemove: () => {},
           onCancelUpload,
           onDisplayInChatBox: () => {},
-          notice: null,
           onNotice: () => {},
         }),
       ),
@@ -82,7 +80,6 @@ describe("ComposerAttachments upload chip", () => {
           onAdd: () => {},
           onRemove: () => {},
           onDisplayInChatBox: () => {},
-          notice: null,
           onNotice: () => {},
         }),
       );
@@ -106,10 +103,10 @@ describe("ComposerAttachments media previews", () => {
     document.body.append(host);
     const root = createRoot(host);
     await act(async () =>
-      root.render(createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {} })),
+      root.render(createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {} })),
     );
     expect(host.querySelector('img[alt="shot.png"]')?.getAttribute("src")).toMatch(/^blob:/);
-    expect(host.querySelectorAll(".size-\\[76px\\]")).toHaveLength(2);
+    expect(host.querySelectorAll('[class*="size-(--thumb"]')).toHaveLength(2);
     forgetTrayMedia(attachments[0]!.id);
     expect(trayMedia(attachments[0]!.id)).toBeUndefined();
     await act(async () => root.unmount());
@@ -124,7 +121,7 @@ describe("ComposerAttachments media previews", () => {
       document.body.append(host);
       const root = createRoot(host);
       await act(async () =>
-        root.render(createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {} })),
+        root.render(createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {} })),
       );
       await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
       expect(host.querySelector("img")).toBeNull();
@@ -139,11 +136,11 @@ describe("ComposerAttachments media previews", () => {
     const notes = new File(["x".repeat(2048)], "notes.pdf", { type: "application/pdf" });
     const { attachments } = await intakeFiles([shot, notes], { allowImages: false, getPath: (file) => `C:/w/${file.name}`, t: (key) => key });
     const markup = renderToStaticMarkup(
-      createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {} }),
+      createElement(ComposerAttachments, { items: attachments, onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {} }),
     );
     expect(markup).toContain("notes.pdf");
     expect(markup).not.toMatch(/\d KB|IMAGE|>FILE</);
-    expect(markup).toContain("w-[76px]");
+    expect(markup).toContain("w-(--thumb,76px)");
     expect(markup).not.toContain("w-[172px] px-2.5 py-2");
   });
 });
@@ -154,7 +151,7 @@ describe("ComposerAttachments paste chip language", () => {
     try {
       const text = Array.from({ length: lines }, (_, n) => `line ${n}`).join("\n");
       return renderToStaticMarkup(createElement(I18nProvider, null, createElement(ComposerAttachments, {
-        items: [pasteAttachment(text)], onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {},
+        items: [pasteAttachment(text)], onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {},
       })));
     } finally {
       persistPreference("en");

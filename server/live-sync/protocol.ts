@@ -1,7 +1,7 @@
 // Narrow, versioned peer-feed frame schema for live chat sync.
 // Carries only session handshakes, per-writer progress summaries, masked
 // assistant preview deltas, original committed chat-sync packets, preview
-// clears, card claims and heartbeats — never reasoning, memory, screens, or commands.
+// clears, card claims, questions for missed packets and heartbeats — never reasoning, memory, screens, or commands.
 import { z } from "zod";
 
 import { parseJson } from "../schema.ts";
@@ -10,6 +10,7 @@ import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
 export const LIVE_SYNC_PROTOCOL_VERSION = 1 as const;
 export const LIVE_SYNC_SCOPE = "live-sync" as const;
 export const LIVE_SYNC_MAX_PACKETS_PER_FRAME = 128;
+export const LIVE_SYNC_REPLAY_LIMIT = 1_000;
 export const LIVE_SYNC_MAX_DELTA_CHARS = 64 * 1024;
 export const LIVE_SYNC_MAX_FRAME_BYTES = 1024 * 1024;
 export const LIVE_SYNC_MAX_THREADS_PER_PROGRESS = 10_000;
@@ -107,6 +108,19 @@ const cardReplySchema = cardClaimSchema.extend({
   choice: z.union([nonNegInt, z.literal("dismissed"), z.literal("answered")]).optional(),
 });
 
+const missingNoneSchema = z.object({
+  v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
+  kind: z.literal("missing.none"),
+  source: liveSyncIdSchema,
+  threadId: liveSyncThreadIdSchema,
+  first: posInt,
+}).strict();
+
+const missingAskSchema = missingNoneSchema.extend({
+  kind: z.literal("missing.ask"),
+  last: posInt,
+});
+
 const heartbeatFrameSchema = z.object({
   v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
   kind: z.literal("heartbeat"),
@@ -121,6 +135,8 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
   previewClearFrameSchema,
   cardClaimSchema,
   cardReplySchema,
+  missingAskSchema,
+  missingNoneSchema,
   heartbeatFrameSchema,
 ]).superRefine((frame, ctx) => {
   if (frame.kind !== "packets") return;
@@ -138,6 +154,8 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
 
 export type LiveSyncPacket = RawSyncPacket;
 export type LiveCardFrame = z.infer<typeof cardClaimSchema> | z.infer<typeof cardReplySchema>;
+export type LiveMissingAsk = z.infer<typeof missingAskSchema>;
+export type LiveMissingFrame = LiveMissingAsk | z.infer<typeof missingNoneSchema>;
 export type LiveSyncThreadProgress = z.infer<typeof threadProgressSchema>;
 export type LiveSyncHelloFrame = z.infer<typeof helloFrameSchema>;
 export type LiveSyncProgressFrame = z.infer<typeof progressFrameSchema>;

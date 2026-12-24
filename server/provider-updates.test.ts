@@ -682,7 +682,7 @@ it("does not block app startup on launcher recovery and only holds launches of t
     ],
     startupTiming: createStartupTiming({ write: () => {} }),
     instanceConfigs: () => ({ codex: { driver: "codex" }, claude: { driver: "claudeAgent" } }),
-    cfg: {}, accounts: { snapshot: [] },
+    cfg: {}, accounts: { snapshot: [] }, osMachineId: Promise.resolve("fixture"),
   }) as Promise<ProviderRegistry>).then((loaded) => { registry = loaded; booted = true; });
   try {
     await new Promise(setImmediate);

@@ -2277,6 +2277,21 @@ it("renders the workspace-link chip through its saved attachment with the origin
   }
 });
 
+it("shows a reply picture written by its saved address once its file lands", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ChatMarkdown, { text: "![late](/api/attachments/late.png)" })));
+    await act(async () => host.querySelector("img")!.dispatchEvent(new Event("error")));
+    await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "late.png" })));
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/late.png?retry=1");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 it("GATE-C #4 makes zero extra image requests for unrelated picture arrivals", async () => {
   const requests: string[] = [];
   const server = createServer((req, res) => {

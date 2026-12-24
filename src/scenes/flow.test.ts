@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import astra from "./astra-wave";
-import circuit from "./circuit";
 import { flowScene } from "./flow";
 import glassWaves from "./glass-waves";
 import nightRain from "./night-rain";
@@ -66,7 +65,7 @@ it.each([astra, glassWaves, samuraiInk, nightRain])("keeps chat readable on grap
   expect(late.defaultPrevented).toBe(false);
 });
 
-describe.each([["astra", astra], ["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
+describe.each([["astra", astra], ["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
   beforeEach(() => void (scenes = module));
 
   it("rests the window in the background, like Snow", () => {

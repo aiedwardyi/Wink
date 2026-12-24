@@ -34,7 +34,7 @@ import type { Message } from "@/state/store-types";
 import { cardFile } from "../../shared/file-cards";
 import { unwrapUserTags } from "../../shared/user-tags";
 import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
-import { savedPictureName, spacedLinks } from "../../shared/markdown-pictures";
+import { attachmentPictureName, savedPictureName, spacedLinks } from "../../shared/markdown-pictures";
 import { windowsPathLinks } from "../../shared/windows-path-links";
 import { remarkDateLines } from "@/lib/date-lines";
 import { remarkWebLinks } from "@/lib/web-links";
@@ -946,7 +946,7 @@ function ChatMarkdownComponent({
       return <CodeBlock code={code} lang={offer ? "text" : lang} importOffer={offer} />;
     },
     img({ src, alt }: { src?: string; alt?: string }) {
-      const name = src && savedPictureName(savedPictures, src);
+      const name = src && (savedPictureName(savedPictures, src) ?? attachmentPictureName(src));
       if (name) return <SavedMarkdownPicture src={`/api/attachments/${name}`} alt={alt} />;
       const shared = src && roomBase && roomLinks && Object.hasOwn(roomLinks, src) ? roomLinks[src] : undefined;
       if (shared) return <LocalPicture src={sharedFileUrl(roomBase!, shared)} alt={alt} />;

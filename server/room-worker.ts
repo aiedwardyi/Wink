@@ -1,6 +1,6 @@
 import { paneNoteText } from "./context-compaction.ts";
 import { messageDatabase } from "./message-db.ts";
-import { guestPanes, ownerNotes, ownPanes, panesReported } from "./pane-owners.ts";
+import { guestPanes, ownerNotes, ownPanes, panesReported, stopPaneWakes } from "./pane-owners.ts";
 import { webhookWork } from "./webhook-work.ts";
 import { isWakeNote, paneWakeStart } from "./pane-wake.ts";
 import type { Message, Store } from "./store.ts";
@@ -27,6 +27,13 @@ export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: rea
       return notes.length > 0 && roomWorkerNotes(store.activePath(threadId), botId).length > 0;
     },
   };
+}
+
+export function stopRoomWorkers(store: RoomStore, threadId: string): void {
+  stopPaneWakes(threadId);
+  for (const row of store.activePath(threadId)) {
+    if (row.roomWorker && !row.roomWorker.delivered) store.patchRow(threadId, row.id, { roomWorker: { ...row.roomWorker, delivered: true } });
+  }
 }
 
 export function roomWorkerWake(store: RoomStore, botId: string, threadId: string) {

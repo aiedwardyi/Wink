@@ -2,9 +2,8 @@
 import { askEndLine } from "../../shared/ask-end.ts";
 import { lineWakes, tagsAgain } from "../../shared/bot-chain.ts";
 import { ROOM_LINE_WAKES_MS } from "../../shared/room-routing.ts";
-import { ROOT_TURNS } from "../comms-root.ts";
 import { roomAskDeps, type HostedGroup } from "./asks.ts";
-import { recentRoomEntries, roomBotEntries, roomBotReplies, roomBotTurns, roomCallsAfter, roomEntry, roomPeople, type RoomEntry, type RoomPerson } from "./db.ts";
+import { recentRoomEntries, roomBotEntries, roomBotReplies, roomCallsAfter, roomEntry, roomPeople, type RoomEntry, type RoomPerson } from "./db.ts";
 import { hostedBotAnswered } from "./multiplayer.ts";
 import { teamBotsWorking } from "./door-streams.ts";
 import { chainStopped, teamBotSend } from "./send.ts";
@@ -14,15 +13,16 @@ import { WINDOW_ENTRIES, wordsWindow } from "./windows.ts";
 /** The lines a request came with: the ones before it, the one it answers and the ones its chain began with. */
 function linesOf(roomId: string, entry: RoomEntry): RoomEntry[] {
   const lines = new Map<string, RoomEntry>();
-  const chain = (line: RoomEntry) => {
+  const pending = [entry];
+  while (pending.length) {
+    const line = pending.pop()!;
     for (const id of [line.replyToId, line.turnRootId, ...(line.requestIds ?? [])]) {
       const earlier = id === undefined || lines.has(id) ? null : roomEntry(roomId, id);
-      if (!earlier) continue;
+      if (!earlier || earlier.seq >= line.seq) continue;
       lines.set(earlier.id, earlier);
-      chain(earlier);
+      pending.push(earlier);
     }
-  };
-  chain(entry);
+  }
   for (const line of wordsWindow(recentRoomEntries(roomId, WINDOW_ENTRIES, entry.seq))) lines.set(line.id, line);
   return [...lines.values()].sort((a, b) => a.seq - b.seq);
 }
@@ -36,7 +36,7 @@ function owed(group: HostedGroup, person: RoomPerson, entry: RoomEntry): string[
   const hits = lineWakes(entry, entry.replyToId ? roomEntry(roomId, entry.replyToId) : null, bots, people)
     .filter((bot) => "owner" in bot && bot.owner === person.id);
   const tag = entry.author.kind === "bot";
-  if (!hits.length || (tag && (chainStopped(roomId, entry) || roomBotTurns(roomId, entry) >= ROOT_TURNS))) return [];
+  if (!hits.length || chainStopped(roomId, entry)) return [];
   const later = tag ? roomBotEntries(roomId, entry.author.id, entry.seq) : [];
   // rounds between bots share a root: only a reply to that very tag answers it
   return hits.filter((bot) => !tagsAgain(entry, later, bot.id, bots, people, (id) => roomEntry(roomId, id)) && (tag || !hostedBotAnswered(roomId, entry.id, bot.id)) && !roomBotReplies(roomId, bot.id, entry.seq).some((reply) => reply.replyToId === entry.id)).map((bot) => bot.id);

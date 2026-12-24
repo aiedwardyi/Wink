@@ -1,17 +1,11 @@
-// A bot's memory check: long lines, side files with no pointer, auto notes
-// a full file turned away. Computed after a reply settles, never at send.
+// A bot's memory check: long lines and side files with no pointer.
+// Computed after a reply settles, never at send.
 import { setImmediate } from "node:timers/promises";
 
-import { OVERFLOW_FILE, type DroppedNotes } from "./memory-pass.ts";
 import { sessionNoticeDue, type SessionNoticeMarks } from "./session-notice.ts";
 import { MEMORY_LINE_MAX_BYTES, type MemoryHealth } from "./workspace.ts";
 
 const LISTED_ORPHANS = 3;
-
-const monthDay = (ms: number) => {
-  const date = new Date(ms);
-  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
 
 function listed(names: string[]): string {
   const shown = names.slice(0, LISTED_ORPHANS);
@@ -20,9 +14,7 @@ function listed(names: string[]): string {
   return items.length === 1 ? items[0]! : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-const notes = (count: number) => (count === 1 ? "1 auto note" : `${count} auto notes`);
-
-export function memoryNotice(health: MemoryHealth, dropped?: DroppedNotes): string {
+export function memoryNotice(health: MemoryHealth): string {
   const { longLines, orphans, untriggered = [] } = health;
   const parts = [
     longLines === 1 ? `1 line is over ${MEMORY_LINE_MAX_BYTES} bytes` : longLines ? `${longLines} lines are over ${MEMORY_LINE_MAX_BYTES} bytes` : "",
@@ -32,25 +24,19 @@ export function memoryNotice(health: MemoryHealth, dropped?: DroppedNotes): stri
     untriggered.length
       ? `${listed(untriggered.map((name) => `memory/${name}`))} ${untriggered.length === 1 ? "has a pointer line" : "have pointer lines"} that never ${untriggered.length === 1 ? "says" : "say"} when to read ${untriggered.length === 1 ? "it" : "them"}`
       : "",
-    dropped?.lost?.dropped
-      ? `${notes(dropped.lost.dropped)} since ${monthDay(dropped.lost.since)} ${dropped.lost.dropped === 1 ? "was" : "were"} not saved because the file is full`
-      : "",
-    dropped?.dropped ? `${notes(dropped.dropped)} since ${monthDay(dropped.since)} went to memory/${OVERFLOW_FILE} because MEMORY.md is full` : "",
   ].filter(Boolean);
   if (!parts.length) return "";
-  const move = longLines || dropped?.dropped || dropped?.lost?.dropped;
   const fix = [
-    move ? "This session, move details into memory/ side files, one topic each, with a short pointer line in MEMORY.md saying when to read it. Keep every fact and exact value whole." : "",
-    orphans.length ? (move ? "Add the missing pointer lines too." : "This session, add a short pointer line in MEMORY.md for each, saying when to read it.") : "",
+    longLines ? "This session, move details into memory/ side files, one topic each, with a short pointer line in MEMORY.md saying when to read it. Keep every fact and exact value whole." : "",
+    orphans.length ? (longLines ? "Add the missing pointer lines too." : "This session, add a short pointer line in MEMORY.md for each, saying when to read it.") : "",
     untriggered.length ? `This session, end each of those pointer lines with when to read the file, like "read memory/${untriggered[0]} before X".` : "",
-    "Put pointer lines in the first 200 lines. Use the file edit tool, not scripts. Recheck no original line was lost.",
+    "Put pointer lines near the top. Use the file edit tool, not scripts. Recheck no original line was lost.",
   ].filter(Boolean).join(" ");
   return `[Memory check: ${parts.join("; ")}. ${fix}]`;
 }
 
 export interface MemoryHealthCheckDeps {
   health: (botId: string) => MemoryHealth;
-  dropped: (botId: string) => DroppedNotes | undefined;
   now?: () => number;
 }
 
@@ -73,7 +59,7 @@ export function createMemoryHealthCheck(deps: MemoryHealthCheckDeps): MemoryHeal
   const shown: SessionNoticeMarks = {};
   const key = (threadId: string) => `memory-health:${threadId}`;
   const refresh = (botId: string) => {
-    const notice = memoryNotice(deps.health(botId), deps.dropped(botId));
+    const notice = memoryNotice(deps.health(botId));
     if (notice) notices.set(botId, notice);
     else notices.delete(botId);
   };

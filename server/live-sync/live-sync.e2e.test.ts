@@ -1,6 +1,6 @@
 import { appendFileSync, mkdtempSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer } from "node:http";
+import { createConnection, createServer as createRelay, type AddressInfo, type Server } from "node:net";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -481,6 +481,7 @@ describe("live chat sync through the app's wired entry points", () => {
     for (const pc of [a, b]) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).toBe("connected"));
     const tap = (pc: PeerHandle, text: string) => pc.call<{ starts: number; status: number; answered: string }>("tap", { ...card, text });
     const [first, second] = await Promise.all([tap(a, "Yes"), tap(b, "Yes")]);
+    for (const pc of [a, b]) expect(await pc.call("answered")).toEqual([]);
     expect(first.starts + second.starts).toBe(1);
     expect([first.status, second.status].sort()).toEqual([202, 409]);
     expect([first.answered, second.answered]).toEqual(["Yes", "Yes"]);
@@ -514,7 +515,7 @@ describe("live chat sync through the app's wired entry points", () => {
     await a.call("driveSync");
     await b.call("driveSync");
     await b.call("pull");
-    return { drive, a, b, deviceFolder, peer };
+    return { drive, a, b, deviceFolder, peer, rootB };
   }
 
   const question = { id: "question", threadId: "thread-shared" };
@@ -636,6 +637,7 @@ describe("live chat sync through the app's wired entry points", () => {
     try {
       await vi.waitFor(async () => expect(settled || (await state(a)).strayReplies > 0).toBe(true));
       expect((await state(a)).strayReplies).toBe(0);
+      expect(await b.call("answered")).toEqual([]);
       expect(await pending).toMatchObject({ status: 409, answered: "No" });
       await vi.waitFor(async () => expect((await a.snapshot()).receiverState).not.toBe("connected"));
     } finally {
@@ -670,6 +672,128 @@ describe("live chat sync through the app's wired entry points", () => {
       for (const pc of pcs) await pc.call("release");
     }
     expect((await Promise.all(picks)).map(p => p.starts).sort()).toEqual([0, 0, 1]);
+  });
+
+  async function busyPair() {
+    const pair = await wiredPair();
+    for (const pc of [pair.a, pair.b]) await pc.call("publishRecord");
+    for (const pc of [pair.a, pair.b]) await pc.call("recheck");
+    await vi.waitFor(async () => expect((await pair.b.snapshot()).wirePeers).toEqual([{ deviceId: "pc-a", state: "connected" }]));
+    await pair.b.call("setRunning", { running: true });
+    const turn = { threadId: "thread-shared", turnId: "turn-1" };
+    const typing = (delta: string, turnId = turn.turnId) => pair.a.call("runtime", { events: [{ ...turn, turnId, type: "content.delta", streamKind: "assistant_text", delta }] });
+    const finish = (text: string) => pair.a.call("runtime", { text, events: [{ ...turn, type: "item.completed", itemType: "assistant_text" }] });
+    const lines = async () => (await pair.b.snapshot()).replay.flatMap((frame) => ("delta" in frame ? [[frame.delta.text, frame.delta.ended ?? false]] : []));
+    return { ...pair, turn, typing, finish, lines };
+  }
+
+  it("keeps each line typed during a turn here until its own row lands", async () => {
+    const { a, b, typing, finish, lines } = await busyPair();
+    await typing("First line");
+    await finish("First line");
+    await typing("Second");
+    await vi.waitFor(async () => expect(await lines()).toEqual([["First line", true], ["Second", false]]));
+    expect((await b.snapshot()).previews.filter(({ frame }) => "clear" in frame)).toEqual([]);
+
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    await vi.waitFor(async () => expect(await lines()).toEqual([["Second", false]]));
+    const snap = await b.snapshot();
+    const row = snap.activePath.find(({ text }) => text === "First line")!;
+    const named = snap.previews.find(({ frame }) => "ended" in frame && frame.ended.row === row.id)!;
+    const left = snap.previews.find(({ frame }) => "clear" in frame)!;
+    const shown = snap.commitEvents.find(({ messageId }) => messageId === row.id)!;
+    expect(BigInt(named.receivedNs)).toBeLessThan(BigInt(left.receivedNs));
+    expect(BigInt(shown.receivedNs)).toBeLessThan(BigInt(left.receivedNs));
+
+    await typing(" line");
+    await finish("Second line");
+    await vi.waitFor(async () => expect((await b.snapshot()).activePath.map(({ text }) => text)).toEqual((await a.snapshot()).activePath.map(({ text }) => text)));
+    await vi.waitFor(async () => expect(await lines()).toEqual([]));
+  });
+
+  it.each(["stops", "edits", "goes offline"])("keeps the lines of a PC that %s mid-line until the turn here is over", async (how) => {
+    const { a, b, turn, typing, finish, lines } = await busyPair();
+    await typing("First line");
+    await finish("First line");
+    await typing("Half a li");
+    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
+    await vi.waitFor(async () => expect((await lines()).map(([text]) => text)).toEqual(["First line", "Half a li"]));
+    if (how === "edits") await a.call("branch", { id: (await a.snapshot()).activePath[0]!.id, text: "Edited" });
+    if (how === "goes offline") await a.close();
+    else await a.call("runtime", { events: [{ ...turn, type: "turn.completed", ok: false }] });
+    await vi.waitFor(async () => expect(await lines()).toEqual([["First line", true], ["Half a li", true]]));
+    expect((await b.snapshot()).replay.map((frame) => "delta" in frame && frame.delta.passed)).toEqual([true, true]);
+
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    await vi.waitFor(async () => expect(await lines()).toEqual([]));
+    expect((await b.snapshot()).rows.some(({ text }) => text === "First line")).toBe(true);
+  });
+
+  it("keeps the line being typed when the turn here ends and both PCs' rows are joined", async () => {
+    const { a, b, typing, finish, lines } = await busyPair();
+    await typing("First line");
+    await finish("First line");
+    await b.call("append", { role: "bot", text: "Answer here" });
+    await typing("Half a li");
+    await vi.waitFor(async () => expect((await lines()).map(([text]) => text)).toEqual(["First line", "Half a li"]));
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    const texts = async (pc: typeof a) => (await pc.snapshot()).activePath.map(({ text }) => text);
+    await vi.waitFor(async () => expect(await texts(b)).toEqual(expect.arrayContaining(["First line", "Answer here"])));
+    await vi.waitFor(async () => expect(await texts(a)).toEqual(await texts(b)));
+    await a.call("settle");
+    await b.call("settle");
+    expect(await lines()).toEqual([["Half a li", false]]);
+
+    await a.call("branch", { id: (await a.snapshot()).activePath[0]!.id, text: "Edited" });
+    await vi.waitFor(async () => expect(await lines()).toEqual([]));
+  });
+
+  it("keeps a saved line on screen when the same PC changes address during a turn here", async () => {
+    const { a, b, turn, typing, finish, lines } = await busyPair();
+    await typing("Saved line");
+    await finish("Saved line");
+    await a.call("runtime", { events: [{ ...turn, type: "turn.completed", ok: true }] });
+    await vi.waitFor(async () => expect(await lines()).toEqual([["Saved line", true]]));
+    const relay = createRelay((socket) => {
+      const peer = createConnection(a.info.port, "127.0.0.1");
+      socket.pipe(peer).pipe(socket);
+      peer.on("error", () => socket.end());
+      socket.on("error", () => peer.end());
+    });
+    servers.push(relay);
+    await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+    const address = relay.address();
+    if (!address || typeof address === "string") throw new Error("missing relay port");
+    await b.call("setPeerPort", { peerDeviceId: a.info.deviceId, port: address.port });
+    await b.call("recheck");
+    await vi.waitFor(async () => expect((await b.snapshot()).wirePeers[0]?.state).toBe("connected"));
+    expect(await lines()).toEqual([["Saved line", true]]);
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    expect((await b.snapshot()).activePath.map(({ text }) => text)).toEqual(["Seed message", "Saved line"]);
+    expect(await lines()).toEqual([]);
+  });
+
+  it("does not mark a finished line that waits here as stopped", async () => {
+    const { a, b, turn, typing, finish, lines } = await busyPair();
+    await typing("First line");
+    await finish("First line");
+    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
+    await a.call("runtime", { events: [{ ...turn, type: "turn.completed", ok: true }] });
+    await vi.waitFor(async () => expect(await lines()).toEqual([["First line", true]]));
+    expect((await b.snapshot()).replay.map((frame) => "delta" in frame && frame.delta.passed)).toEqual([undefined]);
+  });
+
+  it("gives a new line the place of the older one while no turn runs here", async () => {
+    const { b, typing, lines } = await busyPair();
+    await b.call("setRunning", { running: false });
+    await typing("One");
+    await vi.waitFor(async () => expect(await lines()).toEqual([["One", false]]));
+    await typing("Two", "turn-2");
+    await vi.waitFor(async () => expect(await lines()).toEqual([["Two", false]]));
   });
 
   it("replays only the saved reply to a fresh window after a busy peer settles", async () => {
@@ -783,7 +907,7 @@ describe("live chat sync through the app's wired entry points", () => {
     // No double: the saved answer lands before the preview is cleared, and no typing follows it.
     const finalAt = BigInt(snapB.commitEvents.find((event) => event.messageId === finalRow.id)!.receivedNs);
     const firstClear = snapB.previews.find((entry) => "clear" in entry.frame)!;
-    expect(BigInt(firstClear.receivedNs)).toBeGreaterThanOrEqual(finalAt);
+    expect(BigInt(firstClear.receivedNs), JSON.stringify({ firstClear, commits: snapB.commitEvents })).toBeGreaterThanOrEqual(finalAt);
     expect(previewDeltas.filter((entry) => BigInt(entry.receivedNs) > finalAt)).toEqual([]);
 
     const report = `[live-sync ${relay ? "relay" : "wired"}] preview_ms=${previewMs.toFixed(2)} commit_ms max=${Math.max(...commitMs).toFixed(2)} median=${[...commitMs].sort((x, y) => x - y)[Math.floor(commitMs.length / 2)]!.toFixed(2)} rows=${commitMs.length} preview_frames=${previewDeltas.length}`;
@@ -911,6 +1035,208 @@ describe("live chat sync through the app's wired entry points", () => {
     const uploads = drive.uploads.length;
     for (const pc of [a, b, late]) await pc.call("driveSync");
     expect(drive.uploads.length).toBe(uploads);
+  });
+
+  describe("lines a PC missed", () => {
+    const linked = async (pcs: PeerHandle[]) => {
+      for (const pc of pcs) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).toBe("connected"), { timeout: 10_000 });
+    };
+    const online = async (pcs: PeerHandle[]) => {
+      for (const pc of pcs) await pc.call("publishRecord");
+      for (const pc of pcs) await pc.call("recheck");
+      await linked(pcs);
+    };
+    const cut = async (pcs: PeerHandle[]) => {
+      for (const pc of pcs) await pc.call("cut", { running: true });
+      for (const pc of pcs) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).not.toBe("connected"));
+    };
+    const mend = async (pcs: PeerHandle[]) => {
+      for (const pc of pcs) await pc.call("cut", { running: false });
+    };
+    const numbered = (text: string, count: number) => Array.from({ length: count }, (_, index) => `${text} ${index + 1}`);
+    const holds = (pc: PeerHandle, count: number) => vi.waitFor(async () => expect(await pc.call("count")).toBe(count), { timeout: 20_000, interval: 25 });
+    const clean = async (pc: PeerHandle) => {
+      const snap = await pc.snapshot();
+      expect({ pending: snap.pendingCount, quarantined: snap.quarantineCount, twice: snap.allIds.length - new Set(snap.allIds).size }).toEqual({ pending: 0, quarantined: 0, twice: 0 });
+    };
+
+    it("come over the link after a drop while the other PC's turn still runs", { timeout: 90_000 }, async () => {
+      const { a, b } = await wiredPair();
+      await online([a, b]);
+      await a.call("append", { text: "Before the drop" });
+      await holds(b, 2);
+      await a.call("setRunning", { running: true });
+      await cut([a, b]);
+      await a.call("appendMany", { text: "Missed", count: 1_200 });
+      await mend([a, b]);
+      await linked([a, b]);
+      const back = performance.now();
+      await a.call("append", { text: "One more" });
+      await holds(b, 1_203);
+      console.log(`[live-sync missed] 1,200 lines in ${Math.round(performance.now() - back)} ms`);
+      expect(await texts(b)).toEqual(["Seed message", "Before the drop", ...numbered("Missed", 1_200), "One more"]);
+      expect((await a.snapshot()).gzipFiles.filter((name) => name.includes("/from-"))).toEqual([]);
+      await clean(b);
+    });
+
+    it("are asked for once and exactly when they lie in the middle", { timeout: 60_000 }, async () => {
+      const { a, b } = await wiredPair();
+      const seq = async () => {
+        let last = 0;
+        for (;;) {
+          const { packets } = await a.call<{ packets: RawSyncPacket[] }>("localPackets", { afterSeq: last });
+          if (!packets.length) return last;
+          last = packets.at(-1)!.seq;
+        }
+      };
+      const had = await seq();
+      await a.call("appendMany", { text: "Middle", count: 200 });
+      const middle = await seq();
+      await a.call("appendMany", { text: "Late", count: 20 });
+      const { packets } = await a.call<{ packets: RawSyncPacket[] }>("localPackets", { afterSeq: middle });
+      await b.call("ingest", { writerId: a.info.writerId, packets });
+      expect(await texts(b)).toEqual(["Seed message"]);
+      await online([a, b]);
+      await holds(b, 221);
+      expect(await texts(b)).toEqual(["Seed message", ...numbered("Middle", 200), ...numbered("Late", 20)]);
+      const answered = await a.call<Array<{ first: number; last: number }>>("answered");
+      expect({ first: answered[0]?.first, last: answered.at(-1)?.last }).toEqual({ first: had + 1, last: middle });
+      expect(answered.slice(1).every((range, index) => range.first === answered[index]!.last + 1)).toBe(true);
+      await clean(b);
+    });
+
+    it("come both ways when each PC lacks some of the other", { timeout: 90_000 }, async () => {
+      const { a, b } = await wiredPair();
+      await Promise.all([a.call("appendMany", { text: "A says", count: 200 }), b.call("appendMany", { text: "B says", count: 200 })]);
+      await online([a, b]);
+      const all = [...numbered("A says", 200), ...numbered("B says", 200), "Seed message"].sort();
+      for (const pc of [a, b]) {
+        await vi.waitFor(async () => expect(written(await pc.snapshot())).toHaveLength(401), { timeout: 30_000 });
+        expect(written(await pc.snapshot()).map((row) => row.text).sort()).toEqual(all);
+        await clean(pc);
+      }
+    });
+
+    it("go on after a second drop in the middle, with no new line to wake them", { timeout: 90_000 }, async () => {
+      const { a, b } = await wiredPair();
+      await a.call("setRunning", { running: true });
+      await a.call("appendMany", { text: "Missed", count: 1_200 });
+      await online([a, b]);
+      await vi.waitFor(async () => expect(await b.call<number>("count")).toBeGreaterThan(100), { timeout: 20_000, interval: 5 });
+      await cut([a, b]);
+      expect(await b.call<number>("count")).toBeLessThan(1_201);
+      expect(await b.call("behind")).toBe(false);
+      await mend([a, b]);
+      await holds(b, 1_201);
+      expect(await texts(b)).toEqual(["Seed message", ...numbered("Missed", 1_200)]);
+      await clean(b);
+    });
+
+    it("say that more than one page is still to come, and nothing for a single line", { timeout: 60_000 }, async () => {
+      const { a, b } = await wiredPair();
+      await online([a, b]);
+      await a.call("append", { text: "One line" });
+      await holds(b, 2);
+      expect(await b.call("piles")).toEqual([]);
+      await cut([a, b]);
+      await a.call("appendMany", { text: "Missed", count: 1_200 });
+      expect(await b.call("behind")).toBe(false);
+      await b.call("hold");
+      await mend([a, b]);
+      await vi.waitFor(async () => expect(await b.call("behind")).toBe(true), { timeout: 10_000 });
+      expect(new Set(await b.call<string[]>("piles"))).toEqual(new Set(["thread-shared"]));
+      expect(await a.call("behind")).toBe(false);
+      await b.call("release");
+      await holds(b, 1_202);
+      await vi.waitFor(async () => expect(await b.call("behind")).toBe(false));
+    });
+
+    it("say so too when they are here already and wait for the answer that runs", { timeout: 60_000 }, async () => {
+      const { a, b } = await wiredPair();
+      await online([a, b]);
+      await b.call("setRunning", { running: true });
+      await a.call("appendMany", { text: "Waiting", count: 400 });
+      await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThanOrEqual(400), { timeout: 10_000 });
+      expect({ behind: await b.call("behind"), piles: await b.call("piles") }).toEqual({ behind: false, piles: [] });
+      await b.call("setRunning", { running: false });
+      await a.call("append", { text: "Last" });
+      await holds(b, 402);
+      expect(await b.call("piles")).toEqual(["thread-shared"]);
+      expect(await b.call("behind")).toBe(false);
+    });
+
+    it.each([false, true])("hides only lines covered by a deletion across a gap (local reply: %s)", async (reply) => {
+      const { a, b } = await wiredPair();
+      const threadId = await a.call<string>("createTask");
+      await a.call("appendMany", { threadId, text: "Old", count: 3 });
+      await a.call("deleteTask", { threadId });
+      const { packets } = await a.call<{ packets: RawSyncPacket[] }>("localPackets", { threadId });
+      const give = (part: RawSyncPacket[]) => b.call("ingest", { threadId, writerId: a.info.writerId, packets: part });
+      await give(packets.slice(0, 3));
+      expect(await b.call("count", { threadId })).toBe(1);
+      if (reply) await b.call("append", { threadId, text: "Mine" });
+      await give(packets.slice(-1));
+      expect(await b.call("count", { threadId })).toBe(reply ? 2 : 0);
+      await give(packets.slice(3, -1));
+      const count = await b.call<number>("count", { threadId });
+      if (reply) expect(count).toBeGreaterThanOrEqual(4);
+      else expect(count).toBe(0);
+    });
+
+    it("saves the page held on a full disk once a local write succeeds", async () => {
+      const { a, b } = await wiredPair();
+      const threadId = await a.call<string>("createTask");
+      await a.call("setRunning", { threadId, running: true });
+      await a.call("appendMany", { threadId, text: "x".repeat(8900), count: 90 });
+      await b.call("fillDisk");
+      await online([a, b]);
+      await vi.waitFor(async () => expect(await b.call("full")).toBe(true));
+      expect(await b.call("behind", { threadId })).toBe(false);
+      await b.call("freeDisk");
+      await b.call("append", { text: "Space again" });
+      await vi.waitFor(async () => expect(await b.call("count", { threadId })).toBe(90), { timeout: 5_000 });
+      const pages = await a.call<Array<{ first: number }>>("answered");
+      expect(pages.filter(({ first }) => first === 1)).toHaveLength(1);
+    });
+
+    it.each([false, true])("recover a new chat after a restart before its first page is shown (deleted: %s)", { timeout: 60_000 }, async (deleted) => {
+      const { a, b: before, peer, rootB } = await wiredPair();
+      const threadId = await a.call<string>("createTask");
+      if (deleted) {
+        await a.call("append", { threadId, text: "Old" });
+        await a.call("append", { threadId, text: "Later" });
+        await a.call("deleteTask", { threadId });
+      } else await a.call("prepareCard", { threadId, id: "question" });
+      const { packets } = await a.call<{ packets: RawSyncPacket[] }>("localPackets", { threadId });
+      await before.call("setRunning", { threadId, running: true });
+      const give = (part: RawSyncPacket[]) => before.call("ingest", { threadId, writerId: a.info.writerId, packets: part });
+      await give(packets.slice(0, 3));
+      if (deleted) await give(packets.slice(-1));
+      expect(await before.call("applyPending", { threadId })).toBe(3);
+      await before.close();
+      const b = await peer(rootB, "pc-b", before.info.writerId);
+      await vi.waitFor(async () => expect(await b.call("count", { threadId })).toBe(deleted ? 0 : 1), { timeout: 5_000 });
+    });
+
+    it.each([false, true])("show in a new chat that was saved here just before a restart (registered: %s)", { timeout: 60_000 }, async (registered) => {
+      const { a, b: before, peer, rootB } = await wiredPair();
+      const threadId = await a.call<string>("createTask");
+      await a.call("setRunning", { threadId, running: true });
+      await a.call("appendMany", { threadId, text: "New", count: 3 });
+      const { packets } = await a.call<{ packets: RawSyncPacket[] }>("localPackets", { threadId });
+      const batch = { threadId, writerId: a.info.writerId, packets };
+      if (registered) {
+        await before.call("setRunning", { threadId, running: true });
+        expect(await before.call("ingest", batch)).toMatchObject({ staged: packets.length, deferred: true });
+      } else expect(await before.call("stage", batch)).toBe(packets.length);
+      await before.close();
+      const b = await peer(rootB, "pc-b", before.info.writerId);
+      await vi.waitFor(async () => expect(await b.call("count", { threadId })).toBe(3), { timeout: 5_000 });
+      await a.call("setPeerPort", { peerDeviceId: "pc-b", port: b.info.port });
+      await b.call("setPeerPort", { peerDeviceId: "pc-a", port: a.info.port });
+      await online([a, b]);
+      expect(await b.call("count", { threadId })).toBe(3);
+    });
   });
 
   it("deletes a chat on B within a second when A deletes it, before any Drive pass", async () => {

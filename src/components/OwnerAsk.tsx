@@ -3,7 +3,8 @@ import { Check, Users, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import type { OwnerAnswer } from "@/lib/team-rooms";
+import { DEFAULT_MAUS_COLOR } from "@/lib/mascot";
+import type { JoinedEntry, OwnerAnswer, QuestionReply, RoomQuestion } from "@/lib/team-rooms";
 import { useStoreDispatch } from "@/state/store";
 import type { Message, OwnerAsk } from "@/state/store-types";
 
@@ -58,10 +59,54 @@ const NONE: readonly OwnerAsk[] = [];
 
 export interface OwnerAskPin {
   message: Message;
-  head: QuestionHead;
+  /** Absent on a bot's own question, which looks as it does on the host. */
+  head?: QuestionHead;
   onPick: (choice: string) => void;
+  onDismiss?: () => void;
+  onJump?: () => void;
+  movedOn?: boolean;
+  /** Takes what I type for a question of my own bot, which no one else in the group sees. */
+  onAnswer?: (text: string) => Promise<boolean>;
   /** Only a lesson: it waits behind every question, and my next message here answers it. */
   onSend?: () => void;
+}
+
+/** An answer leaves this screen at once, and comes back when it could not be sent. */
+function useGiven<A, R>(answer: (askId: string, answer: A) => Promise<R>) {
+  const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
+  const give = async (id: string, reply: A) => {
+    setGiven((ids) => new Set(ids).add(id));
+    try {
+      return await answer(id, reply);
+    } catch (error) {
+      setGiven((ids) => new Set([...ids].filter((each) => each !== id)));
+      throw error;
+    }
+  };
+  return { given, give };
+}
+
+/** The open questions of the owner's bots, on a PC that does not keep the group. */
+export function useRoomQuestions({ questions, bots, entries, answer, onJump }: {
+  questions: readonly RoomQuestion[];
+  bots: readonly (RoomBotLook & { id: string })[];
+  entries: readonly JoinedEntry[];
+  answer: (id: string, reply: QuestionReply) => Promise<{ ok: boolean }>;
+  onJump: (entryId: string) => void;
+}): OwnerAskPin[] {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const { given, give } = useGiven(answer);
+  const put = (id: string, reply: QuestionReply) => void give(id, reply).catch(() => dispatch({ type: "error", message: t("errors.request") }));
+  return questions.filter(({ id }) => !given.has(id)).map(({ id, botId, at, text, options, details, entryId, own }) => ({
+    message: { id, role: "bot", kind: "options", at, from: { botId, name: bots.find((bot) => bot.id === botId)?.name ?? t("chrome.aBot"), color: DEFAULT_MAUS_COLOR }, card: { title: "", subtitle: text, options, details, askUser: true } },
+    onPick: (choice) => put(id, { choice }),
+    onDismiss: () => put(id, { dismissed: true }),
+    onJump: entryId === undefined ? undefined : () => onJump(entryId),
+    onAnswer: own && (async (choice) => (await give(id, { choice })).ok),
+    // its own reply to the group ends the turn that asked
+    movedOn: !own && entries.some(({ at: said, author }) => said > at && (author.kind === "host" || (author.kind === "bot" && author.id === botId))),
+  }));
 }
 
 /** `photo` gives a person's picture, `localBot` this PC's id for a bot of the group; `canShare` is false where an older host decides. */
@@ -78,18 +123,9 @@ export function useOwnerAsks({ asks, lessons = NONE, group, picture, photo, bots
 }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
-  const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
+  const { given, give } = useGiven(answer);
   const sharing = useRef("");
   const fail = (message: string) => dispatch({ type: "error", message });
-  const give = async (id: string, reply: OwnerAnswer) => {
-    setGiven((ids) => new Set(ids).add(id));
-    try {
-      await answer(id, reply);
-    } catch (error) {
-      setGiven((ids) => new Set([...ids].filter((each) => each !== id)));
-      throw error;
-    }
-  };
   const share = useShareBot({
     group,
     localBot,
@@ -103,8 +139,8 @@ export function useOwnerAsks({ asks, lessons = NONE, group, picture, photo, bots
   }, [asks]);
   const [allow, everyone, deny] = [t("approval.allowOnce"), t("teamRoom.shareEveryone"), t("ownerAsk.deny")];
   const options = canShare ? [allow, everyone, deny] : [allow, deny];
-  const pin = (ask: OwnerAsk, bot: RoomBotLook, says: MessageKey, why: MessageKey, choices: string[], icons: QuestionHead["icons"]): Omit<OwnerAskPin, "onPick"> => ({
-    message: { id: ask.id, role: "bot", kind: "options", at: 0, card: { title: bot.name, subtitle: ask.text, options: choices } },
+  const pin = (ask: OwnerAsk, bot: RoomBotLook, says: MessageKey, why: MessageKey, choices: string[], icons: QuestionHead["icons"]) => ({
+    message: { id: ask.id, role: "bot", kind: "options", at: 0, card: { title: bot.name, subtitle: ask.text, options: choices } } satisfies Message,
     head: {
       label: t(says, { person: ask.person.name, bot: bot.name }),
       why: t(why, { bot: bot.name }),

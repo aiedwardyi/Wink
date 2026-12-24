@@ -10,8 +10,9 @@ import { groupPlans } from "../group-steps.ts";
 import { ownChat, serveLinkedFile, serveLinkedFolder } from "../linked-files.ts";
 import { linkedRows } from "../linked-rows.ts";
 import { Store, type GroupRecord } from "../store.ts";
-import { closeRoomsDb, createRoom, type RoomAuthor } from "./db.ts";
+import { closeRoomsDb, createRoom, lastRoomPersonLine, type RoomAuthor } from "./db.ts";
 import * as guards from "./guards.ts";
+import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./joined.ts";
 import { linkRoomEntry, writeRoomEntry } from "./mirror.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { turnCompletionDisposition } from "../task-recovery-flush.ts";
@@ -67,6 +68,7 @@ beforeEach(() => {
   hosted = store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId: "restored-room" });
 });
 afterEach(closeRoomsDb);
+afterEach(closeJoinedDb);
 
 describe("team rooms on the phone", () => {
   it("includes hosted and joined frames live and in replay, while keeping screen filtering", () => {
@@ -102,11 +104,13 @@ describe("team rooms on the phone", () => {
   });
 
   it("includes hosted threads in relay search", async () => {
+    saveMyRoomBot("joined", "bot", "local");
+    setMyRoomBotTurn("joined", "bot", "private-work", 1);
     const search = vi.fn();
-    const run = (relay: boolean) => routeBlock('path === "/api/search"', { relay, store, threadRoutes: { search } })({}, "res", "/api/search", "GET", "url");
+    const run = (relay: boolean) => routeBlock('path === "/api/search"', { relay, store, myRoomBotThreads, threadRoutes: { search } })({}, "res", "/api/search", "GET", "url");
     await run(true);
     await run(false);
-    expect(search.mock.calls).toEqual([["res", "url"], ["res", "url"]]);
+    expect(search.mock.calls).toEqual([["res", "url", ["private-work"]], ["res", "url", ["private-work"]]]);
   });
 
   it("sends no phone push for a hosted room", () => {
@@ -258,9 +262,10 @@ describe("hosted thread seams", () => {
 
   it("reports a restored room's missing data on the group", () => {
     const state = load("publicGroupState", {
-      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
+      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [], live: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
       localHelpers: () => [],
+      groupDispatchKey: load("groupDispatchKey", { store, lastRoomPersonLine }),
       mainTurn: () => null,
     });
     expect(state(hosted).room).toEqual({ missing: true });

@@ -124,6 +124,11 @@ export const idle = () => until(async () => {
   const { bots, groups } = await api("bots?messages=0");
   if (bots.some((bot: any) => bot.busy) || groups.some((group: any) => group.working)) throw new Error("busy");
 }, 40_000);
+/** What bots on the scripted engine answer from now on. */
+export const answers = (text: string) => writeFileSync(join(home, "answer.json"), JSON.stringify([
+  { type: "assistant", message: { content: [{ type: "text", text }] } },
+  { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0 },
+]));
 export const letGo = (turn: Turn) => writeFileSync(join(holds, turn.name), "");
 export const end = async (turn: Turn) => { letGo(turn); await idle(); };
 export const prompts = () => (existsSync(join(home, "prompts")) ? readFileSync(join(home, "prompts"), "utf8") : "").split("\n").filter(Boolean).map((line) => String(JSON.parse(line).text));
@@ -151,7 +156,7 @@ export async function tool(turn: Turn, name: string, args: unknown): Promise<str
 }
 /** Uses both messaging tools from a held turn. */
 export const messages = async (turn: Turn) => {
-  const verdict = (text: string) => (/bot turn budget is no longer available|Only the owner can ask you to message other bots/.test(text) ? "refused" : /error|limit|can't|cannot|does not belong/i.test(text) ? text : "sent");
+  const verdict = (text: string) => (/Only the owner can ask you to message other bots/.test(text) ? "refused" : /error|limit|can't|cannot|does not belong/i.test(text) ? text : "sent");
   return {
     ask: verdict(await tool(turn, "ask_bot", { bot_id: mate.id, message: `ask from ${turn.name}` })),
     delegate: verdict(await tool(turn, "delegate_bot", { bot_id: mate.id, message: `job from ${turn.name}` })),
@@ -194,11 +199,13 @@ beforeAll(async () => {
   dir = join(home, ".orbit");
   holds = join(home, "holds");
   for (const path of [dir, holds]) mkdirSync(path, { recursive: true });
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ instances: { claude: {
-    driver: "claudeAgent",
-    environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: join(home, "prompts") },
-    config: { cli: `"${process.execPath}" "${fileURLToPath(new URL("./fake-claude-cli.ts", import.meta.url))}"`, permissionMode: "acceptEdits" },
-  } } }));
+  const config = { cli: `"${process.execPath}" "${fileURLToPath(new URL("./fake-claude-cli.ts", import.meta.url))}"`, permissionMode: "acceptEdits" };
+  const environment = { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: join(home, "prompts") };
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ instances: {
+    claude: { driver: "claudeAgent", environment, config },
+    // answers what the test last wrote with `answers`
+    scripted: { driver: "claudeAgent", environment: { ...environment, FAKE_CLAUDE_REPLY_FIXTURE: join(home, "answer.json") }, config },
+  } }));
   await new Promise<void>((resolve) => { bridge.listen(0, "127.0.0.1", resolve); });
   await boot();
   lead = await newBot("Lead");

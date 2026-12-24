@@ -1,4 +1,3 @@
-import { providerVersion } from "../shared/provider-update.ts";
 import { gitMissing } from "./harness-playbook.ts";
 import { GIT_BESIDE, GIT_INSTALL, PROBE_TIMEOUT, probeProvider, type ProviderUpdates } from "./provider-updates.ts";
 
@@ -10,7 +9,7 @@ export function createPcGit(updates: Pick<ProviderUpdates, "pending" | "install"
   const check = async () => {
     if (!windows || missing()) { broken = false; return; }
     const version = await probe("git");
-    broken = version !== PROBE_TIMEOUT && !providerVersion(version);
+    broken = version !== PROBE_TIMEOUT && !/^git version \S/im.test(version ?? "");
   };
   const absent = () => windows && (missing() || broken);
   const install = () => updates.install("git", "git", broken ? GIT_BESIDE : GIT_INSTALL);

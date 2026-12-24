@@ -253,11 +253,11 @@ it.each([160, 5000])("defers host approval scans until a pane reads the %i messa
   expect(pastFirst()).toBe(size - 1);
   await click($("[data-pane-people] > [role=tab]"));
   const list = $("[data-people-list]")!;
-  const status = () => list.querySelector("[data-member=bot] [data-worker-state]")?.getAttribute("data-worker-state");
-  expect(status()).toBe("waiting");
+  const status = () => botSign(list.querySelector("[data-member=bot]"));
+  expect(status()).toBe("Needs someone");
   expect(pastFirst()).toBe(size - 1);
   await patch(answered);
-  expect(status()).toBe("working");
+  expect(status()).toBe("Working");
   await click($("[data-pane-activity] > [role=tab]"));
   expect(jobs()).toEqual(["working"]);
   await click($("[data-pane-people] > [role=tab]"));
@@ -267,7 +267,7 @@ it.each([160, 5000])("defers host approval scans until a pane reads the %i messa
   checks.mockClear();
   await sendFrame({ kind: "group", group: { id: "g1", busyBotId: nova.id, working: true } });
   expect(pastFirst()).toBe(0);
-  expect(reopened.querySelector("[data-member=bot] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("waiting");
+  expect(botSign(reopened.querySelector("[data-member=bot]"))).toBe("Needs someone");
   expect($("[data-people-list]")).toBe(reopened);
   await click($("[data-pane-activity] > [role=tab]"));
   expect(jobs()).toEqual(["waiting"]);
@@ -388,6 +388,8 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
   });
 });
 
+/** What a Members row says: its word, else the hint on its face, else nothing. */
+const botSign = (row: Element | null | undefined) => row?.querySelector("[data-worker-state]")?.textContent ?? row?.querySelector<HTMLElement>("[role=img][title]")?.title ?? "";
 const peopleBots = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, Boolean(row.textContent?.includes("Lead"))]);
 
 it.each(["host", "joined"])("keeps open %s People in sync with Workers across duplicate status IDs", async side => {
@@ -419,9 +421,9 @@ it.each(["host", "joined"])("keeps open %s People in sync with Workers across du
 
     expect($("[data-people-list]")).toBe(people);
     const labels = [...people.querySelectorAll("[data-member=bot]")].map(row => [
-      row.querySelector(".font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent,
+      row.querySelector(".font-medium")?.textContent, botSign(row),
     ]);
-    expect(labels).toEqual([nova, ...teamBots].map(bot => [bot.name, ids.includes(bot.id) ? "Working" : "Idle"]));
+    expect(labels).toEqual([nova, ...teamBots].map(bot => [bot.name, ids.includes(bot.id) ? "Working" : ""]));
     if (!changed) expect(renderPeople).not.toHaveBeenCalled();
   }
 
@@ -522,31 +524,28 @@ it("shows unreachable bots in joined People and keeps their status current while
   await joinedFrame("r9");
   await vi.waitFor(() => expect($("main [role=status]")?.textContent).toBe("Unavailable. Ada is offline."));
   await click(await found(() => $("[data-pane-people] > [role=tab]")));
-  const statuses = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => {
-    const status = row.querySelector("[data-worker-state]");
-    return [row.querySelector(".font-medium")?.textContent, status?.getAttribute("data-worker-state"), status?.textContent];
-  });
-  const offline = [["Local", "working", "Working"], ["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"]];
+  const statuses = () => [...document.querySelectorAll("[data-people-list] [data-member=bot]")].map(row => [row.querySelector(".font-medium")?.textContent, botSign(row)]);
+  const offline = [["Local", "Working"], ["Captain", "Can't reach Ada's PC"], ["Scout", "Can't reach Ben's PC"]];
   expect(statuses()).toEqual(offline);
 
   link = "live";
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual(["Local", "Captain", "Scout"].map(name => [name, "working", "Working"])));
+  await vi.waitFor(() => expect(statuses()).toEqual(["Local", "Captain", "Scout"].map(name => [name, "Working"])));
 
   waiting = ["captain"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "waiting", "Needs someone"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "Needs someone"]));
   waiting = [];
   active = false;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "ended", "Idle"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", ""]));
   active = true;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "working", "Working"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "Working"]));
 
   online = ["p-mina"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual([["Local", "working", "Working"], ["Captain", "working", "Working"], offline[2]]));
+  await vi.waitFor(() => expect(statuses()).toEqual([["Local", "Working"], ["Captain", "Working"], offline[2]]));
   await click($("[data-pane-activity] > [role=tab]"));
   expect($('[data-activity-row="live:scout"]')?.textContent).toContain("Scout is offline");
   await click($("[data-pane-people] > [role=tab]"));

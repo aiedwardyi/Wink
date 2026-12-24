@@ -162,6 +162,12 @@ describe("composer stop on a bot handoff", () => {
     expect(dispatch.mock.calls.map(([action]) => action)).toContainEqual({ type: "interruptGroup", groupId: "g1" });
   });
 
+  it("keeps a room Stop, and Send, while a turn only waits for its bot", async () => {
+    await mountRoom({ ...room, stoppable: true });
+    await act(async () => host!.querySelector<HTMLElement>("[data-orbit-composer-stop]")!.click());
+    expect(dispatch.mock.calls.map(([action]) => action)).toContainEqual({ type: "interruptGroup", groupId: "g1" });
+  });
+
   it("shows no strip or Stop once the handoff ends", async () => {
     await mountRoom(room);
     expect(host!.querySelector("[data-bot-chain]")).toBeNull();

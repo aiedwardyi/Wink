@@ -122,7 +122,7 @@ const send = (pane, seq, bytes) => {
 };
 // A command that ends leaves its shell open, so the shell's exit alone would miss the end of the job.
 const follow = (pane, kind, value) => {
-  if (pane.doomed || !value.startsWith(`;${pane.id};`)) return;
+  if (pane.doomed) return;
   const over = kind === "D" && (pane.working || pane.over);
   pane.working = kind === "C";
   if (over === pane.over) return;
@@ -140,6 +140,7 @@ const record = (pane, text) => {
   const source = pane.carry + text;
   let last = null;
   for (const match of source.matchAll(MARK)) {
+    if (!match[2].startsWith(`;${pane.id};`)) continue;
     last = match;
     follow(pane, match[1], match[2]);
   }

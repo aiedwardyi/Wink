@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { avatarRound, subscribeAvatarRound } from "@/lib/avatar-keep";
+import { useI18n } from "@/lib/i18n";
 import { DEFAULT_MAUS_COLOR, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { mascotLayerMarkup, mascotSvgMarkup, scopeMascotSvgIds } from "@/lib/mascot-art";
 import {
@@ -146,8 +147,8 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
     /** a room bot's picture from another PC: a teammate's bot's small copy, or this PC's address for a host bot's */
     portrait?: string;
   };
-  /** Working-row only. Other call sites leave this off. */
-  orbitRing?: boolean;
+  /** Working-row only. Other call sites leave this off. "still" keeps the ring, unturned, under less motion. */
+  orbitRing?: boolean | "still";
 };
 
 const useAvatarRound = () => useSyncExternalStore(subscribeAvatarRound, avatarRound, avatarRound);
@@ -261,6 +262,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   if (!orbitRing) return face;
   return (
     <OrbitRingFrame
+      still={orbitRing === "still"}
       style={workingRingStyle({
         size,
         crop: profile.avatarCrop,
@@ -341,5 +343,19 @@ export function InitialsAvatar({
     >
       {initials || <User size={size * 0.6} aria-hidden="true" />}
     </div>
+  );
+}
+
+/** A person in a member list. The green dot is cut out of the face, so its edge is whatever lies behind the row. */
+export function PersonFace({ name, imageUrl, online = false }: { name: string; imageUrl?: string; online?: boolean }) {
+  const { t } = useI18n();
+  const hint = online ? t("team.online") : undefined;
+  return (
+    <span role={hint && "img"} aria-label={hint} title={hint} className="relative flex shrink-0 *:pointer-events-none">
+      <span className={online ? "flex mask-[radial-gradient(circle_at_21px_21px,transparent_5.5px,#000_6px)]" : "flex"}>
+        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
+      </span>
+      {online && <span data-online className="absolute -bottom-px -right-px size-2 rounded-full bg-success" />}
+    </span>
   );
 }

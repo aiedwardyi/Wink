@@ -1014,6 +1014,21 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect(readFileSync(join(folder, "pictures", "test.png"), "utf8")).toBe("picture-bytes");
   });
 
+  it("sends a picture with its line while the turn still runs", async () => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    await a.call("live", { value: true });
+    await a.call("append", { text: "words only" });
+    expect((await a.snapshot()).logs).not.toContain("pictures left");
+    await a.call("picture");
+    await vi.waitFor(async () => expect((await a.snapshot()).logs).toContain("pictures left"));
+    expect(readFileSync(join(folder, "pictures", "test.png"), "utf8")).toBe("picture-bytes");
+    expect(await a.call("flush")).toBe("running");
+    await a.call("live", { value: false });
+    expect(await a.call("flush")).toBe("written");
+    expect((await a.snapshot()).logs.filter((line) => line === "pictures left")).toHaveLength(1);
+  });
+
   it("rolls back the local row when the outbox transaction fails", async () => {
     const a = pc(temp(), "a");
     await a.call("fail");

@@ -3,7 +3,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getOrCreateChannel, type CommsBus } from "./comms-visibility.ts";
-import { _resetCommsRoots, commit, reserve, ROOT_TURNS, rootForStart } from "./comms-root.ts";
+import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn, prepareModelContext, withoutTurnNotes } from "./context-compaction.ts";
 import { _resetPending, acceptPeerTask, drainDelegations, finishDelegatedTurn, queueDelegation, type DelegatedTurn } from "./delegations.ts";
@@ -56,12 +56,6 @@ describe("delegated ask-back", () => {
   let busy: boolean;
   let root: string;
   const wake = vi.fn();
-  const spend = (count = ROOT_TURNS) => {
-    for (let index = 0; index < count; index++) {
-      const credit = reserve(root, "delegation");
-      if (credit.ok) commit(credit.reservation);
-    }
-  };
 
   beforeEach(async () => {
     removeTestData(DATA_DIR);
@@ -87,8 +81,7 @@ describe("delegated ask-back", () => {
       busy: () => busy,
       paused: (id) => store.bot(id)?.paneWakePaused === true,
       hasNotes: prod.paneNotesPending,
-      wake: (botId, threadId, admission) => {
-        if (admission.reservation) commit(admission.reservation);
+      wake: (botId, threadId) => {
         const pending = notes(threadId);
         const parts = mailForTurn(store, threadId, pending.ids, 128_000, pending.tokens);
         const input = buildTurnContext({
@@ -178,8 +171,7 @@ describe("delegated ask-back", () => {
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it("preserves the root credit when posting the reply fails", async () => {
-    spend(ROOT_TURNS - 1);
+  it("still wakes for the next question after posting a reply fails", async () => {
     const post = vi.spyOn(store, "appendMessage");
     for (let index = 0; index < 4; index++) {
       post.mockImplementationOnce((_threadId, message) => ({ ...message, id: "unsaved", at: Date.now() }));
@@ -203,20 +195,6 @@ describe("delegated ask-back", () => {
     vi.spyOn(store, "appendMessage").mockImplementationOnce((_threadId, message) => ({ ...message, id: "unsaved", at: Date.now() }));
     finishDelegatedTurn(bus, turn, true, "@Sender, which branch?");
     expect(replyUnwoken).toHaveBeenCalledExactlyOnceWith(sender.id, "reply post failed");
-    queueDelegation(bus, sender, { toBotId: peer.id, message: "Try again", depth: 0, root }, 1);
-    drainDelegations(bus, bus, sender.threadId, (toBotId, _text, _depth, sourceThreadId, channel, taskId, sourceBotId) => {
-      turn = { toBotId, sourceThreadId, channelId: channel?.id, taskId, sourceBotId };
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    spend();
-    finishDelegatedTurn(bus, turn, true, "@Sender, which tag?");
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(wake).not.toHaveBeenCalled();
-    expect(replyUnwoken).toHaveBeenLastCalledWith(sender.id, "wake budget spent");
-    expect(replyUnwoken).toHaveBeenCalledTimes(2);
-    const paused = (threadId: string) => store.messagesFor(threadId).filter((row) => row.tool?.name?.startsWith("Bot messaging"));
-    expect(paused(sender.threadId)).toHaveLength(1);
-    expect(paused(getOrCreateChannel(store, sender, peer).threadId)).toHaveLength(1);
   });
 
   it.each([true, false])("delivers to the original task after the sender switches tasks (terminal sharing: %s)", async (shareTerminalWithChat) => {
@@ -281,18 +259,6 @@ describe("delegated ask-back", () => {
     expect(store.messagesFor(sender.threadId).some(isWakeNote)).toBe(false);
   });
 
-  it("wakes for a pane note after the reply wake budget is spent", async () => {
-    const replyUnwoken = vi.fn();
-    bus.replyUnwoken = replyUnwoken;
-    spend();
-    finishDelegatedTurn(bus, turn, true, "@Sender, which branch?");
-    store.appendMessage(sender.threadId, { role: "bot", kind: "note", text: "Worker finished", origin: "local-device" });
-    scheduler.noteArrived(sender.id, sender.threadId);
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(wake).toHaveBeenCalledExactlyOnceWith(sender.id, expect.stringContaining("Worker finished"));
-    expect(replyUnwoken).not.toHaveBeenCalled();
-  });
-
   it("re-arms only local, undelivered ask-back rows after restart", () => {
     finishDelegatedTurn(bus, turn, true, "@Sender, which branch?");
     const messages = new Store(() => ({ instanceId: "claude", model: "fake-model" })).activePath(sender.threadId);
@@ -328,38 +294,23 @@ describe("delegated ask-back", () => {
     expect(messages.filter((message) => message.kind === "note")).toHaveLength(0);
   });
 
-  it("bounds ping-pong by the root budget while preserving the depth cap", async () => {
+  it("keeps a ping-pong going for 60 rounds while preserving the depth cap", async () => {
     const ids = new Set([turn.taskId]);
-    // the first delegation's start and one other start, then a reply wake and a follow-up start per round
-    spend(2);
-    const rounds = (ROOT_TURNS - 2) / 2;
-    for (let index = 0; index <= rounds; index++) {
+    for (let index = 0; index < 60; index++) {
       finishDelegatedTurn(bus, turn, true, `@Sender, question ${index}?`);
       await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-      if (index === rounds) break;
       expect(wake).toHaveBeenCalledTimes(index + 1);
       expect(queueDelegation(bus, peer, { toBotId: sender.id, message: "Recurse", depth: 1, root }, 1).result).toBe("too_deep");
       const queued = queueDelegation(bus, sender, { toBotId: peer.id, message: "Follow up", depth: 0, root }, 1);
       expect(queued.result).toBe("ok");
       expect(ids.has(queued.id)).toBe(false);
       ids.add(queued.id);
-      spend(1);
       drainDelegations(bus, bus, sender.threadId, (toBotId, _text, depth, sourceThreadId, channel, taskId, sourceBotId) => {
         expect(depth).toBe(1);
         turn = { toBotId, sourceThreadId, channelId: channel?.id, taskId, sourceBotId };
       });
       await vi.advanceTimersByTimeAsync(0);
     }
-    expect(wake).toHaveBeenCalledTimes(rounds);
-    expect(reserve(root, "wake")).toEqual({ ok: false, reason: "exhausted" });
-    root = rootForStart(sender.threadId, { kind: "human", messageKey: "send-2" })!;
-    queueDelegation(bus, sender, { toBotId: peer.id, message: "User's next request", depth: 0, root }, 1);
-    drainDelegations(bus, bus, sender.threadId, (toBotId, _text, _depth, sourceThreadId, channel, taskId, sourceBotId) => {
-      turn = { toBotId, sourceThreadId, channelId: channel?.id, taskId, sourceBotId };
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    finishDelegatedTurn(bus, turn, true, "@Sender, another question?");
-    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-    expect(wake).toHaveBeenCalledTimes(rounds + 1);
-  });
+    expect(store.messagesFor(sender.threadId).filter((row) => row.tool?.name?.startsWith("Bot messaging"))).toEqual([]);
+  }, 60_000);
 });

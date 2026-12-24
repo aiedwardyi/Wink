@@ -172,6 +172,16 @@ describe("a host's line in a shared group with a person", () => {
     expect(store.messagesFor(group.threadId)).toEqual([]);
   });
 
+  it.each(["mentions", "everyone", "helper"])("gives a line the busy lead's turn refused to the lead alone, when a plain line goes to %s", async (rule) => {
+    const helper = store.bots.find((bot) => bot.name === "Helper")!;
+    store.patchGroup(group.id, { defaultResponder: rule === "helper" ? { kind: "member", botId: helper.id } : { kind: rule as "mentions" | "everyone" } });
+    const { send, steer } = room(true);
+    steer.mockResolvedValueOnce(false);
+    expect(await send("also the tests")).toEqual({ woke: [lead.id], steered: [] });
+    steer.mockResolvedValueOnce(false);
+    expect((await send("@Helper look at this")).woke).toEqual([lead.id, helper.id]);
+  });
+
   it("still steers a plain line into the busy lead", async () => {
     const { send, steer } = room(true);
     expect((await send("also the tests")).steered).toHaveLength(1);

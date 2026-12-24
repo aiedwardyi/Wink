@@ -147,7 +147,8 @@ export const ends = (pc: LivePc, ok = true) => pc.call("runtime", { events: [{ .
 /** Everything A sent so far is with B: the end of another turn comes last on the same line. */
 export async function through(a: LivePc, b: LivePc) {
   await a.call("runtime", { events: [{ ...turn, turnId: "turn-2", type: "turn.completed", ok: false }] });
-  await vi.waitFor(async () => expect((await b.snapshot()).previews.some(({ frame }) => "clear" in frame && frame.clear.turnId === "turn-2")).toBe(true));
+  await vi.waitFor(async () => expect((await b.snapshot()).previews.some(({ frame }) =>
+    "clear" in frame ? frame.clear.turnId === "turn-2" : "ended" in frame && frame.ended.turnId === "turn-2")).toBe(true));
 }
 
 export const rowTexts = (pc: PeerSnapshot) => pc.activePath.map((row) => row.text);

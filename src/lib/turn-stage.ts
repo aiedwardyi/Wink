@@ -13,6 +13,7 @@ import { isRetryRow } from "./activity-runs";
 import { worksInGroup, type Speakers } from "./group-speakers";
 import { t } from "./i18n";
 import { snapshotCoversHello } from "./live-events";
+import type { PeerPreview } from "./live-sync-preview";
 
 /** Last turn-lifecycle runtime event seen on a thread. Cleared each turn. */
 export type TurnSignal = "preparing" | "started" | "retrying";
@@ -47,7 +48,9 @@ export type TurnStreamState = {
   reasoning: Record<string, string>;
   signal: TurnSignals;
   /** `peerAt`: the text is another PC's answer, not this PC's turn, and began then. */
-  reveal?: Record<string, { whole: number; ended?: boolean; peerAt?: number }>;
+  reveal?: Record<string, { whole: number; ended?: boolean; peerAt?: number; beside?: boolean }>;
+  /** Other PCs' lines typed while a turn runs here: rows of their own, so the live row leaves their text alone (`reveal.beside`). */
+  beside?: Record<string, PeerPreview[]>;
   /** Client wait generation. Bumped when a turn starts before the tail moves. */
   gen?: Record<string, number>;
   /** Identity the current buffers were written under, per thread. */
@@ -71,12 +74,12 @@ export function heardEngine(prev: TurnStreamState, threadId: string): TurnStream
 
 /** Discard buffers that do not belong to this thread's current wait. */
 export function buffersForTurn(
-  state: Pick<TurnStreamState, "streaming" | "reasoning" | "gen" | "turn">,
+  state: Pick<TurnStreamState, "streaming" | "reasoning" | "gen" | "turn" | "reveal">,
   threadId: string,
   lastMessageId?: string,
 ): StreamBuffers {
   if ((state.turn?.[threadId] ?? "") !== currentTurnId(state, threadId, lastMessageId)) return {};
-  return { streaming: state.streaming[threadId], reasoning: state.reasoning[threadId] };
+  return { streaming: state.reveal?.[threadId]?.beside ? undefined : state.streaming[threadId], reasoning: state.reasoning[threadId] };
 }
 
 /** A thread's turn without its typed text: it changes per stage, not per frame. */

@@ -33,18 +33,21 @@ export interface Chain<T extends ChainLine> {
 
 /** An empty request list records a starter without permission. */
 export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boolean {
-  const known = new Map<string, boolean>();
-  const walk = (entry: T, before: number, viaHost: boolean): boolean => {
-    if (entry.seq >= before) return false;
+  if (chain.shared && !line.unshared && chain.wrote(line)) return true;
+  const known = new Set<string>();
+  const pending = [{ entry: line, viaHost: false }];
+  while (pending.length) {
+    const { entry, viaHost } = pending.pop()!;
     const key = `${viaHost}\n${entry.id}`;
-    if (!known.has(key)) known.set(key, step(entry, viaHost));
-    return known.get(key)!;
-  };
-  const step = (entry: T, viaHost: boolean): boolean => {
+    if (known.has(key)) continue;
+    known.add(key);
     const bot = entry.author.kind === "bot";
     const who = bot ? chain.owner(entry) : chain.person(entry);
     if (who === null) return false;
-    if (!bot) return chain.may(who) && !(viaHost && chain.hostOff(who));
+    if (!bot) {
+      if (!chain.may(who) || (viaHost && chain.hostOff(who))) return false;
+      continue;
+    }
     if (chain.through && !chain.through(who)) return false;
     if (entry.turnRootId && entry.replyToId) return false;
     const hosted = chain.hosted(entry);
@@ -61,10 +64,9 @@ export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boole
     // an older host names no requests: its answer may have taken along anyone's earlier line, and its hop may have passed another bot
     const passed = (other: T) => other.author.kind === "bot" && roomTurnRoot(other, (id) => chain.line(id)) === asked[0]!.id;
     if (hosted && !entry.requestIds && (entry.replyToId || chain.between(asked[0]!, entry).some(passed))) return false;
-    return asked.every((request) => walk(request!, entry.seq, viaHost || hosted));
-  };
-  // a line with outside words behind it needs its starter's own right
-  return Boolean(chain.shared && !line.unshared && chain.wrote(line)) || walk(line, Infinity, false);
+    for (const request of asked) pending.push({ entry: request!, viaHost: viaHost || hosted });
+  }
+  return true;
 }
 
 /** Whether a room line may make this one of this PC's bots work; `botId` is the host's id for it. */

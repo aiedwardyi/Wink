@@ -7,7 +7,7 @@ import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { useModelDividers } from "./ModelDividers";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type Ref } from "react";
 import {
   Check,
   ChevronDown,
@@ -37,6 +37,7 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
+import { missingRow } from "@/state/row-places";
 import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
@@ -63,7 +64,8 @@ import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
 import { stepClock } from "@/lib/turn-origin";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
-import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { withTypedRows } from "@/lib/peer-typed";
+import { useLiveReply, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
@@ -119,6 +121,7 @@ import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
 import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { subscribeUsageBoard } from "@/lib/usage-board-client";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
@@ -626,6 +629,10 @@ export function stampedReplyComm(message: Message): Message["comm"] {
     : undefined;
 }
 
+const TypedBubble = memo(function TypedBubble(props: ComponentProps<typeof Bubble>) {
+  return <Bubble {...props} message={useTypedRow(props.message, props.threadId)} streaming={props.message.peerTyped === "typing"} />;
+});
+
 const MessagesList = memo(function MessagesList({
   bot,
   messages,
@@ -780,7 +787,7 @@ const MessagesList = memo(function MessagesList({
   const focusedId = focus && !focus.consumed && focus.threadId === bot.threadId ? focus.messageId : null;
   // the current find hit shows even when the tool-call setting hides its row
   const findCurrent = useFindCurrentId();
-  const dockTarget = dock ? items.findLast((item, i) => rows[i].visible && item.kind === "message" && item.message.role === "bot" && item.message.kind === "text" && !isVoiceLine(item.message)) : undefined;
+  const dockTarget = dock ? items.findLast((item, i) => rows[i].visible && item.kind === "message" && item.message.role === "bot" && item.message.kind === "text" && !item.message.peerTyped && !isVoiceLine(item.message)) : undefined;
   const slots = new Set<string>();
   return (
     <>
@@ -936,9 +943,10 @@ const MessagesList = memo(function MessagesList({
               const live = livePanes && worker.run.sessionId ? livePanes.has(worker.run.sessionId) : null;
               return <WorkerRow {...worker} live={live} onOpenTerminalPane={onOpenTerminalPane} open={open.has(worker.run.id)} onToggle={() => toggle(worker.run.id)} />;
             }
-            default:
+            default: {
+              const Row = m.peerTyped ? TypedBubble : Bubble;
               return (
-                <Bubble
+                <Row
                   {...bubble}
                   {...versionProps(bot.messages, m)}
                   pinned={bot.pinnedMessageId === m.id}
@@ -961,11 +969,12 @@ const MessagesList = memo(function MessagesList({
                   onMessageMenu={onMessageMenu}
                 />
               );
+            }
           }
         })();
         // a call line that opens a day keeps the divider, now that the card may sit further down
         if (!row && !callHere && !(callId && newDay)) return null;
-        const slot = m.role === "bot" && m.kind === "text" && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
+        const slot = m.role === "bot" && m.kind === "text" && !m.peerTyped && !isVoiceLine(m) ? replySlot(bot.threadId, m, transcript) : null;
         const worker = workerAt.get(m.id);
         // a worker's row moves to its newest note; a new key there would drop the row and build it again
         const fallbackKey = worker ? `worker:${worker.run.id}` : slot ? m.id : m.sendId ?? m.id;
@@ -1193,6 +1202,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
   const terminal = isTerminalSkin(skin);
+  const metered = !terminal && !preview && Boolean(shownEngine);
+  // The usage bar mounts again with each chat's message box; without this its board would be read again too.
+  useEffect(() => metered ? subscribeUsageBoard(() => {}) : undefined, [metered]);
   const showToolCalls = showToolCallsEnabled(state.config);
   // Count rows the way MessagesList draws them, or a long run of tool steps counts as one.
   const flatTools = isTerminalToolSkin(skin);
@@ -1233,7 +1245,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     });
   }
   // The window is index-based, so an older page landing on top shifts it.
-  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore);
+  const loadOlder = useOlderMessages(dispatch, bot.threadId, bot.messages[0]?.id, bot.hasMore, () => missingRow(bot.messages, bot.activeLeafId), bot);
   const revealOlder = useRef(false);
   // the window's first row, so a snapshot that replaces the head can re-anchor by id
   const windowAnchor = useRef<{ id?: string; index: number }>({ index: 0 });
@@ -1294,6 +1306,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const { listed, queued } = useMemo(
     () => splitQueuedSends(windowedMessages, accepted, pending, canSteer),
     [canSteer, windowedMessages, accepted, pending],
+  );
+  const typedLines = useTypedLines(bot.threadId);
+  const drawn = useMemo(
+    () => jump.messages ? listed : withTypedRows(listed, typedLines, messages, startIndex > 0 || Boolean(bot.hasMore), laterCount > 0),
+    [jump.messages, listed, typedLines, messages, startIndex, bot.hasMore, laterCount],
   );
   // busy-gated so an entry stranded by a server restart shows nothing
   const sendsNext = composerIsBusy(Boolean(bot.busy), accepted) || waitingAccepted(accepted).length > 0;
@@ -2033,7 +2050,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           <MessagesList
             key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
             bot={bot}
-            messages={listed}
+            messages={drawn}
             transcript={shown}
             editingId={editingId}
             lastBotTextId={lastBotTextId}
@@ -2169,21 +2186,21 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           busy={modelSwitch.active || bot.busy}
           turns={activeTask?.usage?.turns ?? 0}
         />
-        {!terminal && (
-          <ChatPlanMeters
-            identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}
-            hidden={hidden || preview}
-            instanceId={shownEngine?.instanceId}
-            windows={shownEngine?.rateLimits?.windows}
-            driverKind={shownEngine?.driverKind}
-            observedAt={shownEngine?.rateLimits?.observedAt}
-            onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
-          />
-        )}
         <Composer
           key={bot.threadId}
           bot={bot}
           composerRef={composerInputRef}
+          meters={!terminal && (
+            <ChatPlanMeters
+              identity={`${bot.id}:${bot.threadId}:${shownEngine?.accountOf ?? shownEngine?.instanceId}`}
+              hidden={hidden || preview}
+              instanceId={shownEngine?.instanceId}
+              windows={shownEngine?.rateLimits?.windows}
+              driverKind={shownEngine?.driverKind}
+              observedAt={shownEngine?.rateLimits?.observedAt}
+              onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+            />
+          )}
           onSend={() => {
             jumpToLatest();
             sceneSend.current?.();

@@ -229,7 +229,6 @@ describe("Must-fix 3: rooms and guests cannot get private Forum help through ano
       commsBus: bus,
       approvalBus: bus,
       MAX_COMMS_DEPTH: 1,
-      MAX_WORKSPACE_BOTS: 100,
       checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
       checkedGroupResponder: () => ({ kind: "everyone" }),
       createdBotSelection: (chief: Record<string, unknown>) => ({ ok: true, selection: { ...chief } }),
@@ -1398,7 +1397,6 @@ describe("Review Finding 1: unknown peer scope stays closed across ask_bot and d
       commsBus: bus,
       approvalBus: bus,
       MAX_COMMS_DEPTH: 2,
-      MAX_WORKSPACE_BOTS: 100,
       checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
       checkedGroupResponder: () => ({ kind: "everyone" }),
       createdBotSelection: (chief: Record<string, unknown>) => ({ ok: true, selection: { ...chief } }),
@@ -1420,7 +1418,7 @@ describe("Review Finding 1: unknown peer scope stays closed across ask_bot and d
     await callRoute(routes.delegateBot, { toBotId: botB.id, message: "Follow up on build fix" });
     const drainedScopes: Array<roomGuards.ForumPeerScope | undefined> = [];
     drainDelegations(bus, bus, botA.threadId, (...args) => {
-      drainedScopes.push(args[12]);
+      drainedScopes.push(args[11]);
     }, botA.id);
     expect(drainedScopes).toHaveLength(1);
     expect(drainedScopes[0]).not.toBe("private");
@@ -1496,7 +1494,7 @@ describe("Review Finding 2: a room's Forum scope on a bot's own thread ends with
     };
 
     // 1. Hosted room dispatches a peer turn onto Bot A's private thread.
-    harness.runDelegatedTurn(botA.id, "Guest request", 1, hosted.threadId, undefined, "task-f2", roomBot.id, "Guest request", undefined, undefined, false, false, "guest");
+    harness.runDelegatedTurn(botA.id, "Guest request", 1, hosted.threadId, undefined, "task-f2", roomBot.id, "Guest request", undefined, false, false, "guest");
     const peerOpts = harness.startedTurns[0]!.opts;
     harness.turnDispatchedAt.set(botA.threadId, 10);
     harness.prepareTurn(botA, botA.threadId, 1, peerOpts);

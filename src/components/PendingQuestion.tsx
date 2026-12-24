@@ -47,6 +47,12 @@ export function foldQuestion(id: string, folded = true) {
   mark(rowQuestions, id, folded);
 }
 
+/** Brings a question back as its card, also one swiped away. */
+export function openQuestion(id: string) {
+  hiddenQuestions.delete(id);
+  foldQuestion(id, false);
+}
+
 // the arrow pressed unmounts with its question, so the next question's row takes the focus
 let stepFocus = 0;
 
@@ -64,7 +70,7 @@ const CHOICE_ROW = cn(CHIP, "relative block w-full min-w-0 px-9 py-[7px] text-ce
 // two short choices share the card's line while both fit it whole
 const CHOICE_PAIR = cn(CHIP, "relative flex min-w-max flex-1 items-center justify-center gap-1.5 px-3.5 py-[7px] pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]");
 const CHOICE_NUMBER = "absolute left-[7px] top-[8px] flex size-[18px] items-center justify-center rounded-full border border-hairline bg-card text-[11px] font-semibold leading-none tabular-nums text-ink-secondary before:content-[attr(data-choice-number)]";
-const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-success/15 px-2 align-[1px] text-[11px] text-success");
+const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-card px-2 align-[1px] text-[11px] text-success ring-1 ring-inset ring-success/35");
 // a bot marks its own pick "(my pick)"; the card shows a Recommended chip and still answers with the bot's own words
 const PICK = /\s*\((?:my pick|recommended)\)\s*/i;
 function choiceLabel(choice: string): { text: string; recommended: boolean } {
@@ -313,8 +319,9 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   };
   const card = message.card;
   if (!card || hidden) return null;
+  const options = card.options ?? [];
   const lead = count > 1 ? (
-    <span ref={arrows} className="flex shrink-0 items-center gap-0.5">
+    <span ref={arrows} className="-my-0.5 -ml-1 flex shrink-0 items-center gap-0.5">
       <button type="button" onClick={() => step(-1)} disabled={index <= 0} aria-label={t("ask.previousQuestion")} title={t("ask.previousQuestion")} className={ARROW}>
         <ChevronLeft size={14} aria-hidden="true" />
       </button>
@@ -323,7 +330,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
         <ChevronRight size={14} aria-hidden="true" />
       </button>
     </span>
-  ) : head ? null : <span className={BADGE}>{count}</span>;
+  ) : head ? null : <span className={cn(BADGE, "-my-0.5")}>{count}</span>;
   const label = head?.label ?? t("ask.asks", { name: askerName });
   const controls = (open: boolean) => (
     <>
@@ -389,19 +396,23 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
         >
           <div className={cn("flex min-w-0 items-center gap-2 py-1.5", FILL)}>
             {head?.tile}
-            {lead}
-            <button
-              type="button"
-              ref={rowButton}
-              onClick={(event) => fold(false, byKeyboard(event))}
-              aria-expanded={false}
-              aria-label={`${t("ask.expandQuestion")}: ${card.subtitle}`}
-              className={cn("min-w-0 flex-1 text-left", card.options.length && "min-w-[40%]")}
-            >
-              <span className={QUOTE_LABEL}>{label}</span>
-              <span className={QUOTE_TEXT}>{card.subtitle.trim().split(/\r?\n/, 1)[0]}</span>
-            </button>
-            <RowChoices options={card.options} onPick={onPick} onOpen={(keyboard) => fold(false, keyboard)} />
+            <div className={cn("min-w-0 flex-1", options.length && "min-w-[40%]")}>
+              <div className="flex items-center gap-2">
+                {lead}
+                <button type="button" tabIndex={-1} onClick={() => fold(false)} className={cn(QUOTE_LABEL, "min-w-0 flex-1 text-left")}>{label}</button>
+              </div>
+              <button
+                type="button"
+                ref={rowButton}
+                onClick={(event) => fold(false, byKeyboard(event))}
+                aria-expanded={false}
+                aria-label={`${t("ask.expandQuestion")}: ${card.subtitle}`}
+                className="relative block w-full text-left"
+              >
+                <span className={QUOTE_TEXT}>{card.subtitle.trim().split(/\r?\n/, 1)[0]}</span>
+              </button>
+            </div>
+            <RowChoices options={options} onPick={onPick} onOpen={(keyboard) => fold(false, keyboard)} />
             {controls(false)}
           </div>
         </div>
@@ -435,12 +446,10 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           onTouchCancel={() => { touch.current = null; }}
           className={cn("relative mb-2 flex flex-col", lifted ? "max-h-[calc(100%-0.5rem)]" : "max-h-[30dvh]", FRAME, glowing && "arrival-glow")}
         >
-          {/* the lead keeps its own column so the question starts where the row's line does */}
-          <div className={cn("flex min-h-0 gap-2 py-3", FILL)}>
-            {!head && <span className="flex h-5 shrink-0 items-center">{lead}</span>}
+          <div className={cn("flex min-h-0 py-3", FILL)}>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               <div data-card-part={head && ""} className="flex shrink-0 items-center gap-2" aria-live="polite">
-                {head?.title ?? <span className={cn(QUOTE_LABEL, "min-w-0 flex-1")}>{label}</span>}
+                {head?.title ?? <>{lead}<span className={cn(QUOTE_LABEL, "min-w-0 flex-1")}>{label}</span></>}
                 {head ? <span className="flex items-center gap-2 self-start">{lead}{controls(true)}</span> : controls(true)}
               </div>
               {/* only a long question's text scrolls, so the card stays a third of the chat with its choices in sight */}
@@ -453,8 +462,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
               {head?.under && <div data-card-part="" className="mt-1 shrink-0 break-words text-[12px] leading-relaxed text-ink-secondary [word-break:keep-all]">{head.under}</div>}
               {head && <div data-card-part="" className={cn("shrink-0 leading-relaxed", head.quote ? "mt-2.5 text-[13.5px] font-medium text-ink" : "mt-0.5 text-[12px] text-ink-secondary")}>{head.why}</div>}
               {phone
-                ? <ChoiceRows options={card.options} details={card.details} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
-                : <AskChoices options={card.options} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
+                ? <ChoiceRows options={options} details={card.details} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
+                : <AskChoices options={options} icons={head?.icons} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
             </div>
           </div>
         </div>
@@ -478,6 +487,8 @@ const KEPT_LINES = 3;
 // a phone's narrow card wraps a question over twice the lines, so it opens to twice the lines
 const PHONE_LINES = 6;
 const PHONE_KEPT_LINES = 5;
+// the short page of styles.css, where the message box shares its height out by rows
+const SHORT_PAGE = 600;
 
 /** CARD_REST for a card with a head of its own, whose sentence may wrap: border and padding, its parts and the gaps. */
 function restOf(card: HTMLElement): number {
@@ -508,6 +519,7 @@ function fitChoices(card: HTMLDivElement | null) {
     if (choices && pane) pane.style.maxHeight = phone ? "none" : "";
     // the last fit's snap would be read back as the window's own height
     body.style.maxHeight = "";
+    card.removeAttribute("data-tight");
     if (choices) {
       // the last fit's min-height would be read back as the text's own height
       body.style.minHeight = "";
@@ -522,11 +534,24 @@ function fitChoices(card: HTMLDivElement | null) {
       const over = pane ? overflowAtRest(card, pane) : 0;
       if (over > 0) {
         // other content in the pane can overflow it too: the card keeps its heading, a line of the question and a line of choices
+        const least = window.innerHeight < SHORT_PAGE ? (choices.firstElementChild?.getBoundingClientRect().bottom ?? 0) - choices.getBoundingClientRect().top : 0;
+        if (least && card.offsetHeight - over < rest + line + least) {
+          // less than one line and one choice: the question's words go (styles.css) and the choices scroll under the name
+          card.setAttribute("data-tight", "");
+          body.style.minHeight = "";
+          const name = body.previousElementSibling instanceof HTMLElement ? body.previousElementSibling.offsetHeight : 0;
+          const left = Math.max(name + line + 2, card.offsetHeight - overflowAtRest(card, pane!));
+          card.style.maxHeight = `${left}px`;
+          choices.style.maxHeight = `${left - name - 2}px`;
+          choices.style.overflowY = "auto";
+          markCut(choices);
+          return;
+        }
         const room = Math.max(rest + 2 * line, card.offsetHeight - over);
         card.style.maxHeight = `${room}px`;
         if (phone) {
           // a phone's question keeps five whole lines, at most half the card, and its choices scroll under them; a card only a choice answers keeps those in sight first
-          const lines = Math.max(line, Math.floor(Math.min(opened, PHONE_KEPT_LINES * line, answersOnly ? room - rest - tall : (room - rest) / 2) / line) * line);
+          const lines = Math.max(line, Math.floor(Math.min(opened, PHONE_KEPT_LINES * line, answersOnly ? room - rest - tall : (room - rest) / 2, room - rest - least) / line) * line);
           body.style.minHeight = `${lines}px`;
           if (tall + rest + lines > room) {
             choices.style.maxHeight = `${room - rest - lines}px`;
@@ -571,9 +596,15 @@ function fitChoices(card: HTMLDivElement | null) {
     if (!dock?.hasAttribute("data-sheet-moving")) fit();
   });
   if (dock) rest.observe(dock, { attributes: true, attributeFilter: ["data-sheet-moving"] });
+  // the text and the pictures under the card take from its room
+  const squeezed = new ResizeObserver(() => {
+    if (fold?.getAttribute("data-fold") === "open" && !dock?.hasAttribute("data-sheet-moving")) fit();
+  });
+  if (pane) squeezed.observe(pane);
   return () => {
     watch.disconnect();
     rest.disconnect();
+    squeezed.disconnect();
     window.removeEventListener("resize", fit);
     fold?.removeEventListener("animationend", landed);
     if (choices && pane) pane.style.maxHeight = "";
@@ -716,7 +747,7 @@ export function ChoiceRows({ options, details, icons, onPick, className }: { opt
               <span className="min-w-0 break-words font-medium leading-5">{text}</span>
               {recommended && <span className={RECOMMENDED_CHIP}>{t("ask.recommended")}</span>}
             </span>
-            {detail && <span title={detail} className="block truncate text-[12px] leading-4 text-ink-secondary">{detail}</span>}
+            {detail && <span title={detail} className="block truncate text-[12px] leading-4 text-[color-mix(in_srgb,var(--color-ink-secondary)_85%,var(--color-ink))]">{detail}</span>}
           </button>
         );
       })}

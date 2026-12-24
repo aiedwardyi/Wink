@@ -97,6 +97,40 @@ it("runs beside another bot in its own place, acts on the group's chat, and goes
   for (const token of [header, chat]) expect(bus.callers.resolve(token)).toBeUndefined();
 });
 
+it.each([false, true])("refuses bot creation from a webhook at depth zero (background: %s)", async (background) => {
+  const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  const { id: botId, threadId } = store.createBot();
+  const { bus, adapter, credentials, input, base, header } = harness(botId, threadId);
+  await bus.send(adapter, { ...input, threadId }, credentials);
+  turnRegistry.start("hook", { botId, threadId, owner: "user", depth: 0 });
+  try {
+    if (background) {
+      bus.publish({ ...base, type: "turn.completed", ok: true });
+      turnRegistry.settle("hook");
+      turnRegistry.start("owner", { botId, threadId, owner: "user", attended: true, depth: 0 });
+    }
+    const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
+      store, MAX_COMMS_DEPTH: 4, connectorThread: (id, thread) => store.conversationForBot(id, thread),
+      resolveCommsCaller: bus.callers.resolve.bind(bus.callers),
+      createdBotSelection: selection => ({ ok: true, selection }),
+    };
+    const routes = createInternalRoutes(deps as Parameters<typeof createInternalRoutes>[0]);
+    const count = store.bots.length;
+    const req = new IncomingMessage(new Socket());
+    req.headers = { authorization: header };
+    const res = new ServerResponse(req);
+    vi.spyOn(res, "end").mockReturnValue(res);
+    const pending = routes.createBot(req, res);
+    req.emit("data", JSON.stringify({ name: randomUUID(), role: "Reviewer", instructions: "Check the draft." }));
+    req.emit("end");
+    await pending;
+    expect(res.statusCode).toBe(403);
+    expect(store.bots).toHaveLength(count);
+  } finally {
+    for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
+  }
+});
+
 it("settles an inline answer with the background helper while the owner is still working", async () => {
   const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
   const { id: botId, threadId } = store.createBot();

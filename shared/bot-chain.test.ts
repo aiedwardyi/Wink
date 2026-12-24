@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botChain, botTurns, CHAIN_PENDING_MS, handoffTargets, handsOff } from "./bot-chain.ts";
+import { botChain, CHAIN_PENDING_MS, handoffTargets, handsOff } from "./bot-chain.ts";
 
 const rando = { id: "b-rando", name: "Rando" };
 const star = { id: "tb-star", name: "스타줌" };
@@ -23,42 +23,7 @@ describe("handoffTargets", () => {
     expect(tags("@Mini do the map, @스타줌 do the table, @Mini check, @Rando @Edward")).toEqual(["b-mini", star.id]);
     expect(tags("Like this:\n```text\n@Mini go\n```\n@스타줌 go")).toEqual([star.id]);
     expect(tags("@Mini", { files: [{}] })).toEqual([]);
-  });
-});
-
-describe("botTurns", () => {
-  const from = Date.UTC(2026, 0, 5, 9);
-  const turns = (count: number, apart: number) => Array.from({ length: count }, (_, n) => ({ ...line("bot", n % 2 ? star.id : rando.id, "@Rando @스타줌 go on", from + n * apart), replyToId: "ask" }));
-
-  it("counts what one bot says in a row once, and each tag it posts from elsewhere", () => {
-    const [first, second] = turns(2, 1_000);
-    expect(botTurns([line("person", "p1", "go", from), first!, { ...first!, text: "more" }, second!])).toBe(2);
-    expect(botTurns([line("bot", rando.id, "@스타줌 one", from), line("bot", rando.id, "@스타줌 two", from), line("bot", rando.id, "note", from)])).toBe(2);
-    expect(botTurns([first!, line("person", "p1", "go", from + 1)])).toBe(0);
-  });
-
-  it("counts no line that only ends a request, from this version or an older one", () => {
-    const [first, second] = turns(2, 1_000);
-    const end = (text: string, extra = {}) => ({ at: from, author: { kind: "bot", id: "b-mini", name: "Mini" }, text, replyToId: "ask", ...extra });
-    for (const ended of [end("Mini can't reply right now.", { askEnd: "failed" as const }), end("Cancelled."), end("Mini couldn't finish this."), end("Stopped: Edward's PC restarted. Ask again.")]) {
-      expect(botTurns([first!, ended, second!])).toBe(2);
-      expect(botTurns([first!, ended, { ...first!, text: "more" }])).toBe(1);
-    }
-    expect(handoffTargets({ ...line("bot", rando.id, "@스타줌 couldn't finish this."), askEnd: "failed" }, bots, people)).toEqual([]);
-  });
-
-  it("counts only the hour before the newest line, by the lines' own times", () => {
-    expect(botTurns(turns(24, 1_000))).toBe(24);
-    expect(botTurns(turns(40, 10 * 60_000))).toBe(7);
-    expect(botTurns(turns(40, 24 * 60 * 60_000))).toBe(1);
-    expect(botTurns([...turns(24, 1_000), ...turns(1, 0).map((row) => ({ ...row, at: from + 24 * 60 * 60_000 }))])).toBe(1);
-  });
-
-  it("counts every turn on the newest line's own request, however slow", () => {
-    const slow = turns(40, 10 * 60_000);
-    expect(botTurns(slow, () => true)).toBe(40);
-    expect(botTurns(slow, (row) => row.at >= from + 380 * 60_000)).toBe(7);
-    expect(botTurns([...slow, line("person", "p1", "go", from + 400 * 60_000), ...turns(2, 0).map((row) => ({ ...row, at: from + 401 * 60_000 }))], () => true)).toBe(2);
+    expect(tags("@Mini couldn't finish this.", { askEnd: "failed" })).toEqual([]);
   });
 });
 

@@ -7,11 +7,11 @@ import { useI18n } from "@/lib/i18n";
 import { typedRoomName } from "@/lib/team-rooms";
 import { api, useStore } from "@/state/store";
 
-import { InitialsAvatar, profileInitials } from "./Avatar";
+import { PersonFace } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
 import { RenameActions } from "./RenameActions";
 
-export function RoomOwnName({ name, fallback = "", below, compact = false, right, imageUrl }: { name: string; fallback?: string; below?: ReactNode; compact?: boolean; right?: ReactNode; imageUrl?: string }) {
+export function RoomOwnName({ name, fallback = "", below, compact = false, online, imageUrl }: { name: string; fallback?: string; below?: ReactNode; compact?: boolean; online?: boolean; imageUrl?: string }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [editing, setEditing] = useState(false);
@@ -37,7 +37,7 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, right
   const body = (
     <>
       <div className={cn("flex min-w-0 items-center gap-2.5", compact && "min-h-[36px] px-3 py-1")}>
-        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
+        <PersonFace name={name} imageUrl={imageUrl} online={online} />
         {editing ? (
           <>
             <input
@@ -73,7 +73,6 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, right
                 </button>
               )}
             </span>
-            {right}
             {!compact && (
               <button
                 type="button"

@@ -58,7 +58,9 @@ function messagePreview(last: PreviewBot["messages"][number], translate: Transla
   if (last.kind === "screen") return showToolCalls ? translate("chrome.screenFrame") : "";
   if (last.kind === "note" && last.text) return notePreview(parsePaneNote(last.text), translate);
   if (last.kind === "launch" && last.text) return last.text.split("\n", 1)[0] ?? "";
-  return withoutBoldMarks(linkWords(attachedFilePreview(last.text ?? "")));
+  // a vote's choice stands alone on its first line; on one line it would run into its reason
+  const text = last.vote ? (last.text ?? "").replace(/^(\*\*[^*\r\n]+\*\*)[ \t]*\r?\n\s*/, "$1 · ") : last.text ?? "";
+  return withoutBoldMarks(linkWords(attachedFilePreview(text)));
 }
 
 export function conversationPreview(

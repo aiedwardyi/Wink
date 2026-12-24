@@ -115,7 +115,7 @@ it("selecting Birch's numbered option should never send the choice to the video 
   const deliveries: string[] = [];
   const steered = await steerRoomSend({
     store: {
-      group: () => current, bot: id => roster.find(b => b.id === id) ?? null, activePath: () => rows,
+      group: () => current, bot: id => roster.find(b => b.id === id) ?? null, activePath: () => rows, groupTaskByThread: () => undefined,
       appendMessage: (_, row) => ({ ...row, id: "selection", at: 100_000 }),
     },
     instanceForBot: (asked): ProviderInstance => Object.assign(JSON.parse("{}"), { adapter: { capabilities: { queueing: true }, steer: async () => { deliveries.push(asked.id); return true; } } }),

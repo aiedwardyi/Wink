@@ -447,10 +447,10 @@ describe("SettingsModal friends chrome", () => {
     expect(dark).toBeGreaterThan(animated);
     expect(light).toBeGreaterThan(dark);
     const ids = (part: string) => [...part.matchAll(/data-skin="([a-z-]+)"/g)].map(([, id]) => id);
-    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"]);
+    expect(ids(html.slice(animated, dark))).toEqual(["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra", "precision-arcade", "precision-arcade-light"]);
     expect(ids(html.slice(dark, light))).toEqual(["precision-arcade", "github-dimmed", "terminal"]);
     expect(ids(html.slice(light))).toEqual(["precision-arcade-light", "atelier", "ledger"]);
-    expect(ids(html)).toHaveLength(12);
+    expect(new Set(ids(html)).size).toBe(12);
   });
 
 

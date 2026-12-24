@@ -2,7 +2,8 @@
 import { z } from "zod";
 
 import type { NoteGenerator, NoteOut } from "./memory-pass.ts";
-import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, type Move, type NoteLine } from "./memory-sleep.ts";
+import { headingsOver, loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, type Move, type NoteLine } from "./memory-sleep.ts";
+import type { PickEntry } from "./picks.ts";
 import { hiddenFromRecall } from "./recall-row.ts";
 
 const DREAM_MOVES_MAX = 20;
@@ -31,9 +32,16 @@ const FULL_DATE = /(?<![\d/-])(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?!
 const SHORT_DATE = /(?<![\d/-])(0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])(?![\d/-])/g;
 // a standing rule, however old its date: an ALL CAPS label, or always, never, must, a rule
 const RULE_CAPS = /^[-*+]\s+(?:\*\*)?[A-Z][A-Z0-9&/'+-]{2,}(?:\s+[A-Z0-9&/'+-]+)*(?:\*\*)?\s*[:(]/;
-const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not)\b/i;
+export const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not|shouldn['’]?t|should not|exclude(?:d)?|no\s+paid|not\s+only|stop\s+(?:testing|paying|asking|using|doing|showing|sending|running|scanning)|every\s*time|left out)\b|\bleave\b.{0,40}\bout\b|절대|항상|반드시|규칙|꼭|매번|금지|지\s*(?:마|말)|안\s*(?:돼|됨|된다)|해야\s*(?:해|함|한다|합니다)/i;
 const QUOTED = /"[^"\n]{2,}"|“[^”\n]{2,}”|「[^」\n]{2,}」/;
+// what a heading says holds for every line under it, however harmless the line reads alone
+const RULE_HEADING = /\b(?:permissions?|approvals?|ask (?:first|before)|goals?)\b|허락|허가|승인|목표/i;
 const PINNED = /\bpin(?:ned|s)?\b|\block(?:ed)?\b|\bpicks?\b|\bdecisions?\b|📌/i;
+
+export function standingPick(entry: PickEntry): boolean {
+  return RULE_WORDS.test(entry.key) || /\bwording$/i.test(entry.key) ||
+    [entry.picked, ...entry.tweaks.map(({ said }) => said)].some((answer) => RULE_WORDS.test(answer) || /\b(?:permission|while)\b/i.test(answer));
+}
 
 const ref = (line: NoteLine) => `L${line.at + 1}`;
 const withoutStamp = (text: string) => text.replace(STAMP, " ");
@@ -52,11 +60,11 @@ export function expired(text: string, today: string): boolean {
   return days.length > 0 && days.every((day) => day < today);
 }
 
-/** Lines no judge may move: a standing rule, the user's quoted words with a date, anything under a pinned, locked, picks or decisions heading, and a line recall could not return from the archive. */
+/** Lines no judge may move: a standing rule, the user's quoted words with a date, anything under a pinned, locked, picks or decisions heading or one that states a rule, a permission or a goal, and a line recall could not return from the archive. */
 export function neverMoves(line: NoteLine, lines: readonly string[]): boolean {
   const heading = line.section >= 0 ? lines[line.section] ?? "" : "";
   const dated = STAMP.test(line.text) || writtenDays(line.text, "2000-01-01").length > 0;
-  return RULE_CAPS.test(line.text) || RULE_WORDS.test(line.text) || (QUOTED.test(line.text) && dated) || PINNED.test(heading) || /📌/.test(line.text) || hiddenFromRecall(line.text);
+  return RULE_CAPS.test(line.text) || RULE_WORDS.test(line.text) || (QUOTED.test(line.text) && dated) || PINNED.test(heading) || headingsOver(line, lines).some((over) => RULE_WORDS.test(over) || RULE_HEADING.test(over)) || /📌/.test(line.text) || hiddenFromRecall(line.text);
 }
 
 // the day a note was written: its stamp, else the first day it names, else unknown

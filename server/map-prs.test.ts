@@ -258,6 +258,28 @@ it("serves the project of the helper in view, else the bot's own folder", async 
   expect(await project("far")).toBe("own");
 });
 
+it("serves the project another helper works in when neither the helper in view nor the bot's folder has one", async () => {
+  const plain = temp(), helper = repo("https://github.com/o/helper");
+  const feature = createMapPane({
+    gh: github({ open: () => answer([pull(1)]) }), folder: () => plain, subscribe: () => () => {},
+    panes: async () => [{ sessionId: "script", cwd: temp() }, { sessionId: "self", cwd: repo("https://github.com/o/elsewhere"), self: [] }, { sessionId: "here", cwd: helper }],
+  });
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
+  });
+  servers.push(server);
+  const at = `http://127.0.0.1:${await listenLocal(server)}`;
+  // SAFETY: the route answers with the list createMapPrs built, or null without a project.
+  const ask = async (query: string) => (await fetch(`${at}/prs?${query}`).then(res => res.json() as Promise<MapPrs | null>))?.repo;
+  expect(await ask("worker=script")).toBeUndefined();
+  const abort = new AbortController();
+  await (await fetch(`${at}/live`, { signal: abort.signal })).body!.getReader().read();
+  expect(await ask("worker=script")).toBe("helper");
+  expect(await ask("worker=script&cached=1")).toBe("helper");
+  abort.abort();
+});
+
 it("answers for the task that asks, whichever task is open, and marks a list from outside its folder", async () => {
   const harbor = repo("https://github.com/o/harbor"), sails = repo("https://github.com/o/sails");
   const folders: Record<string, string> = { t1: harbor, t2: sails };

@@ -85,11 +85,15 @@ describe("a change of an earlier line from A leaves the answer A is still typing
     expect(typing(settled)).toEqual([]);
   });
 
-  it("so it stops with A's turn when nothing of it is saved", { timeout: 60_000 }, async () => {
+  it("so it stops with B's turn when nothing of it is saved", { timeout: 60_000 }, async () => {
     const { a, b } = await secondLineTyping(true);
     await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
     await ends(a);
-    await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([]));
+    await through(a, b);
+    expect(typing(await b.snapshot())).toEqual(["Still being typed "]);
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    expect(typing(await b.snapshot())).toEqual([]);
   });
 
   it("so it stays on screen when the change lands", { timeout: 60_000 }, async () => {
@@ -159,7 +163,7 @@ describe.each([
     await ends(a, ok);
     const { writerId, packets } = await a.call<LocalPacketRange>("localPackets");
     for (const packet of packets) await b.call("ingest", { writerId, packets: [packet] });
-    expect(typing(await b.snapshot())).toHaveLength(1);
+    expect(typing(await b.snapshot())).toHaveLength(busy ? 1 : 0);
     await b.call("release");
     return pair;
   }
@@ -201,15 +205,20 @@ describe.each([
   });
 });
 
-it("an answer from A that is stopped before it is saved leaves B's screen at once, also while an earlier one waits there", { timeout: 60_000 }, async () => {
+it("an answer from A that is stopped before it is saved stays on B's screen with an earlier one that waits there, until B's turn is over", { timeout: 60_000 }, async () => {
   const { a, b } = await livePair();
   await b.call("setRunning", { running: true });
   await types(a, "First line\n", "text-1");
   await saves(a, "First line\n", "text-1");
   await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
   await types(a, "Never saved\n", "text-2");
-  await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual([expect.stringMatching(/^Never/)]));
+  await vi.waitFor(async () => expect(typing(await b.snapshot())).toEqual(["First line\n", "Never saved\n"]));
   await ends(a, false);
   await through(a, b);
-  expect(typing(await b.snapshot())).toEqual([]);
+  expect(typing(await b.snapshot())).toEqual(["First line\n", "Never saved\n"]);
+  await b.call("setRunning", { running: false });
+  await b.call("settle");
+  const settled = await b.snapshot();
+  expect(rowTexts(settled)).toEqual(["Asked on A", "First line\n"]);
+  expect(typing(settled)).toEqual([]);
 });

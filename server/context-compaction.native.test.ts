@@ -43,7 +43,7 @@ describe("native compaction wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const background = source.slice(source.indexOf("const summaryBuild ="), source.indexOf("const memoryPass ="));
   const dispatch = source.slice(source.indexOf("  const modelContextWindow ="), source.indexOf("  const messagesBeforeSummary ="));
-  const room = source.slice(source.indexOf("  const catalogWindow = contextWindowFor", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")), source.indexOf("  const recovering = isRecoveringPacket(taskRecord);", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")));
+  const room = source.slice(source.indexOf("  const catalogWindow = contextWindowFor", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")), source.indexOf("  const recovering = isRecoveringPacket(", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")));
   const settled = source.slice(source.indexOf("              const nativeAt = nativeCompactAt"), source.indexOf("              flushNotes = nearNativeCompact"));
 
   function run(path: string, window: number) {
@@ -251,7 +251,7 @@ describe("native compaction plan", () => {
     const plan = planCompaction({ ...input, resumeNativeReplay: { compactionId: "saved", budgetTokens: 90_000 } });
     expect(plan).toMatchObject({ needed: false, status: "fits", nativeReplay: true });
     expect(await prepareModelContext({ ...input, plan, taskRecordText: "Goal: keep going" })).toMatchObject({
-      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: "request 0" }]),
+      status: "ready", transcript: expect.arrayContaining([{ id: "u0", role: "user", text: "request 0" }]),
     });
     expect(planCompaction({ ...input, resumeNativeReplay: { compactionId: "stale", budgetTokens: 90_000 } }).needed).toBe(true);
   });

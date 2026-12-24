@@ -12,7 +12,7 @@ import { inertMentions } from "./replies.ts";
 import type { GithubProblem, RoutineRequestOperation, RoutineRequestSchedule } from "../shared/routine-request.ts";
 import { githubPrompt, githubTask } from "../shared/github-prompt.ts";
 import { githubSchedule } from "./github-schedule.ts";
-import { GithubReader, githubProblem, githubSlowdown, pullOf, type GithubOptions, type GithubStart, type PullEvent, type PullRead } from "./routine-github.ts";
+import { GithubReader, githubProblem, githubSlowdown, commitOf, pullOf, type GithubOptions, type GithubStart, type PullEvent, type PullRead } from "./routine-github.ts";
 import { schemaIssue } from "./schema.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import { activeRunForRoutine, runThread } from "../shared/working-thread.ts";
@@ -62,7 +62,7 @@ export interface Routine {
   githubDevice?: string;
   /** A restart reads GitHub from here. */
   githubScan?: number;
-  durationMinutes: number;
+  durationMinutes?: number;
   /** Conversation that created this routine in chat. Calendar/import-created
    * routines intentionally have no source, and older files migrate in place. */
   sourceThreadId?: string;
@@ -244,14 +244,10 @@ const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 const CATCH_UP_MS = 12 * 60 * 60_000;
 const MAX_RUNS = 2_000;
 const GITHUB_RUNS_KEPT = 200;
-const GITHUB_RECEIPTS_KEPT = 2_000;
 const GITHUB_POLL_MS = 60_000;
 const GITHUB_OVERLAP_MS = 180_000;
 const GITHUB_SCAN_SAVE_MS = 600_000;
 const GITHUB_SLOW_MAX_MS = 3_600_000;
-/** Two bots that answer each other on one pull request start at most this often in this time. */
-const GITHUB_BURST = 5;
-const GITHUB_BURST_MS = 3_600_000;
 const ROUTINE_REQUEST_ACTIONS = new Set<RoutineRequestOperation["action"]>([
   "create",
   "update",
@@ -314,6 +310,7 @@ function sanitizeInput(input: RoutineInput): Omit<Routine, "id" | "createdAt" | 
   if (!botId) throw new Error("Choose a bot");
   const runOn = input.runOn ?? "maus";
   if (runOn !== "maus" && runOn !== "cloud") throw new Error("Choose where this routine runs");
+  const rawDuration = input.durationMinutes == null ? undefined : Math.max(1, Math.round(Number(input.durationMinutes)));
   return {
     name,
     prompt,
@@ -321,7 +318,7 @@ function sanitizeInput(input: RoutineInput): Omit<Routine, "id" | "createdAt" | 
     runOn,
     enabled: input.enabled !== false,
     schedule: cleanSchedule(input.schedule),
-    durationMinutes: Math.max(1, Math.round(Number(input.durationMinutes) || 30)),
+    ...(rawDuration !== undefined && Number.isFinite(rawDuration) ? { durationMinutes: rawDuration } : {}),
   };
 }
 
@@ -884,7 +881,13 @@ export class RoutineManager {
     return { ...run };
   }
 
-  async cancelRun(id: string): Promise<RoutineRun | null> {
+  stopChatRuns(threadId: string): void {
+    for (const run of this.runs) {
+      if (isActive(run) && firesInChat(run) && run.sourceThreadId === threadId) void this.cancelRun(run.id, false);
+    }
+  }
+
+  async cancelRun(id: string, interrupt = true): Promise<RoutineRun | null> {
     const run = this.runs.find((r) => r.id === id);
     if (!run || !["queued", "running", "waiting"].includes(run.status)) return null;
     const threadId = run.status === "queued" ? undefined : runThread(run);
@@ -897,7 +900,7 @@ export class RoutineManager {
     this.save();
     this.options.onRunCancelled?.({ ...run });
     this.emitRun(run);
-    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
+    if (interrupt && threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
     queueMicrotask(() => void this.tick());
     return { ...run };
   }
@@ -970,7 +973,7 @@ export class RoutineManager {
         const since = Math.min(...group.map((r) => Math.max(r.githubFrom ?? r.createdAt, (this.githubScans.get(r.id) ?? r.githubScan ?? 0) - GITHUB_OVERLAP_MS)));
         const checks = group.filter((r) => r.schedule.type === "github" && r.schedule.event === "checks");
         const checksFrom = Math.min(...checks.map((r) => r.githubFrom ?? r.createdAt));
-        const settled = checks.map((r) => new Set(this.githubDeliveries[r.id]));
+        const settled = checks.map((r) => new Set(this.githubDeliveries[r.id]?.map(commitOf)));
         let read: PullRead | undefined;
         let problem: GithubProblem | undefined = slow ? "slow" : undefined;
         if (!slow) {
@@ -1067,20 +1070,25 @@ export class RoutineManager {
     if (routine.schedule.type !== "github") return;
     const { event } = routine.schedule;
     const seen = new Set(this.githubDeliveries[routine.id]);
-    const found = (read?.events ?? []).filter((d) => d.event === event && d.at > (routine.githubFrom ?? routine.createdAt) && !seen.has(d.id));
+    const found = (read?.events ?? []).filter((d) => d.event === event && d.at > (routine.githubFrom ?? routine.createdAt) && !seen.has(d.id) && !seen.has(commitOf(d.id)));
+    const newer = new Set(found.map((d) => commitOf(d.id)));
     const before = this.githubWaiting[routine.id] ?? [];
     const closedBy = (pull: string, at: number) => at <= (read?.closed.get(pull) ?? -Infinity);
+    // The bot works with this PC's account: what that opened while a run worked would start the bot without end.
+    const byRun = (id: string) => {
+      const at = read?.own.get(id);
+      return at !== undefined && this.runs.some((run) => run.routineId === routine.id && run.startedAt !== undefined && at >= run.startedAt && at <= (run.finishedAt ?? Infinity));
+    };
     // The PC that keeps the start reads all of it itself.
-    const waiting = problem === "elsewhere" ? [] : [...before, ...found].filter((d) => !closedBy(pullOf(d.id), d.at));
+    const waiting = problem === "elsewhere" ? [] : [...before.filter((d) => !newer.has(commitOf(d.id))), ...found.filter((d) => !byRun(d.id))].filter((d) => !closedBy(pullOf(d.id), d.at));
     const pulls = new Map<string, PullEvent[]>();
     // Only a read tells which pull requests were closed meanwhile.
     if (read) for (const d of waiting) pulls.set(pullOf(d.id), [...(pulls.get(pullOf(d.id)) ?? []), d]);
     const mine = this.runs.filter((run) => run.routineId === routine.id && run.github);
     for (const pull of pulls.keys()) {
-      const earlier = mine.filter((run) => run.github!.pull === pull);
-      if (earlier.some(isActive) || earlier.filter((run) => (run.startedAt ?? 0) > this.now() - GITHUB_BURST_MS).length >= GITHUB_BURST) pulls.delete(pull);
+      if (mine.some((run) => run.github!.pull === pull && isActive(run))) pulls.delete(pull);
     }
-    const late = mine.filter((run) => run.status === "queued" && closedBy(run.github!.pull ?? "", run.scheduledFor));
+    const late = mine.filter((run) => run.status === "queued" && (problem === "elsewhere" || closedBy(run.github!.pull ?? "", run.scheduledFor)));
     const changed = routine.githubError !== problem;
     if (!found.length && waiting.length === before.length && !pulls.size && !late.length && !changed) return;
     const runs: RoutineRun[] = [];
@@ -1100,7 +1108,7 @@ export class RoutineManager {
         runs.push(run);
       }
       // Receipts outlive the run history, so nothing starts twice.
-      if (found.length) this.githubDeliveries[routine.id] = [...seen, ...found.map((d) => d.id)].slice(-GITHUB_RECEIPTS_KEPT);
+      if (found.length) this.githubDeliveries[routine.id] = [...seen, ...found.map((d) => d.id)];
       this.dropRuns(this.runs.filter((run) => run.github && !isActive(run)).slice(0, -GITHUB_RUNS_KEPT));
     });
     // Not in the commit: it writes two files, and a stop between them must leave what starts in one of them.
@@ -1174,6 +1182,15 @@ export class RoutineManager {
         .sort((a, b) => a.scheduledFor - b.scheduledFor);
       for (const run of queued) {
         if (run.status !== "queued" || this.isForeign(run.github?.device)) continue;
+        if (run.github && this.options.github?.elsewhere) {
+          const watch = this.routines.find(r => r.id === run.routineId);
+          if (watch?.schedule.type === "github" && this.options.github.elsewhere([{
+            botId: watch.botId, repo: watch.schedule.repo, event: watch.schedule.event, from: watch.githubFrom ?? watch.createdAt,
+          }])[0]) {
+            this.deliverGithub(watch, undefined, "elsewhere");
+            continue;
+          }
+        }
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
         if (state === "busy") continue;
         if (state === "missing") {
@@ -1395,7 +1412,7 @@ export class RoutineManager {
       routineId: routine.id,
       routineName: routine.name,
       prompt: routine.prompt,
-      durationMinutes: routine.durationMinutes,
+      ...(routine.durationMinutes !== undefined ? { durationMinutes: routine.durationMinutes } : {}),
       botId: routine.botId,
       runOn: routine.runOn ?? "maus",
       scheduledFor,

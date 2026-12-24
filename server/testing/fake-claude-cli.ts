@@ -44,6 +44,14 @@
 //                      | think-steer (thinks with no tool; a line written
 //                        after `requesting` misses the reply unless an
 //                        interrupt aborts it first)
+//                      | command (a Bash runs until FAKE_CLAUDE_TASK_GATE
+//                        exists; background_tasks moves it once registered)
+//   FAKE_CLAUDE_COMMAND  command only: late / late-two (registered at the
+//                      first / second mid-turn line) | pair (two run at once)
+//                      | batch (a Read follows in the same message) | helper
+//                      | web | old (refuses the move) | hold (never answers
+//                      it) | exit (dies on it) | die (dies as the command ends)
+//   FAKE_CLAUDE_COMMAND_FAIL  command only: a moved command ends with exit 1
 //   FAKE_CLAUDE_INTERRUPT  think-steer only: late (finish the reply before
 //                      reading the interrupt) | lag (one text delta after the
 //                      ack) | hold (ack, never end) | drops (end, run nothing)
@@ -89,7 +97,17 @@
 //                      private temp file and deletes it when the turn settles,
 //                      so a test cannot open it after the fact.
 //   FAKE_CLAUDE_REPLY_FIXTURE  path to a JSON array of recorded stream-json
-//                      messages, written after init in place of the reply
+//                      messages, written after init in place of the reply. Before a
+//                      compact_boundary the SessionStart callbacks `initialize` named
+//                      for "compact" are asked, all at once, as 2.1.358 does. Its `ask`
+//                      names other parts or another session, takes every ask back
+//                      (cancel), or leaves the boundary itself out (dropped)
+//   FAKE_CLAUDE_COMPACT_LOG  path; what those callbacks answered, one JSON array
+//                      of {id, response} per shortening or tool_hook frame
+//   FAKE_CLAUDE_HELPER_REPLY  path; what a one-shot helper answers, its prompts
+//                      go to <path>.asked
+//   FAKE_CLAUDE_TAGS   path; while it exists, it holds how many more fixture
+//                      replies keep their @: the ones after that tag nobody
 //   FAKE_CLAUDE_AUTH   in (default) | out | unsupported | malformed |
 //                      inherited-api-key — what `auth status` reports
 //   FAKE_CLAUDE_AUTH_FILE  path; while it exists, its JSON is what `auth status`
@@ -191,7 +209,7 @@ if (argv[0] === "auth" && argv[1] === "status" && authFile && existsSync(authFil
 // One-shot helper mode used by generateText/reviewPermission. The prompt is
 // deliberately read from stdin so sensitive review text never appears in
 // argv or process listings.
-if (argAfter("--output-format") === "json") {
+if (argAfter("--output-format") === "json" || argv.includes("--safe-mode")) {
   const rejected = process.env.FAKE_CLAUDE_REJECT_FLAG;
   if (rejected && argv.includes(rejected)) {
     process.stderr.write(`error: unknown option '${rejected}'\n`);
@@ -218,7 +236,15 @@ if (argAfter("--output-format") === "json") {
   if (Number.isFinite(delayMs) && delayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  const result = { type: "result", subtype: "success", is_error: false, result: "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
+  const answers = process.env.FAKE_CLAUDE_HELPER_REPLY;
+  if (answers) appendFileSync(`${answers}.asked`, `${JSON.stringify(prompt)}\n`);
+  // a group's short answer: logged, held and answered like a turn
+  const asked = argv.includes("stream-json") && prompt.includes("[Newest lines in the group]") ? String(JSON.parse(prompt).message.content) : undefined;
+  if (asked && process.env.FAKE_CLAUDE_PROMPT_LOG) appendFileSync(process.env.FAKE_CLAUDE_PROMPT_LOG, JSON.stringify({ pid: process.pid, argv, systemPrompt: argAfter("--system-prompt") ?? "", text: asked }) + "\n");
+  const hold = asked && process.env.FAKE_CLAUDE_HOLD_DIR && [...asked.matchAll(/\bhold:([\w-]+)/g)].at(-1)?.[1];
+  while (hold && !existsSync(join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold))) await new Promise((resolve) => setTimeout(resolve, 20));
+  const said = asked && process.env.FAKE_CLAUDE_REPLY_FIXTURE && JSON.parse(readFileSync(process.env.FAKE_CLAUDE_REPLY_FIXTURE, "utf8")).at(-1).result;
+  const result = { type: "result", subtype: "success", is_error: false, result: said || (answers && existsSync(answers) ? readFileSync(answers, "utf8") : "fake generated text"), usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
   const reply = process.env.FAKE_CLAUDE_VERBOSE === "1"
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;
@@ -293,7 +319,38 @@ if (lateRole === "speaker") {
 // exits only when stdin ends. `slow` leaves a gap between the tool result
 // and the reply so a test can steer into it.
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-type StdinLine = { type?: string; request_id?: string; request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string } };
+type StdinLine = {
+  type?: string; request_id?: string; response?: { request_id?: string; response?: JsonValue };
+  request?: { subtype?: string; tool_use_id?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string; hooks?: Partial<Record<"SessionStart" | "PostToolUse", Array<{ matcher?: string; hookCallbackIds: string[] }>>> };
+};
+let compactHooks: string[] = [];
+const hookAnswers = new Map<string, (response: JsonValue) => void>();
+const askCompactHooks = async (helper: string | undefined, ask: { parts?: number[]; session?: string; cancel?: boolean } = {}) => {
+  const answers = await Promise.all((ask.parts?.map((part) => compactHooks[part]!) ?? compactHooks).map((id) => new Promise<{ id: string; response: JsonValue }>((resolve) => {
+    const requestId = randomUUID();
+    hookAnswers.set(requestId, (response) => {
+      if (ask.cancel) out({ type: "control_cancel_request", request_id: requestId });
+      resolve({ id, response });
+    });
+    out({ type: "control_request", request_id: requestId, request: { subtype: "hook_callback", callback_id: id,
+      input: { session_id: ask.session ?? sessionId, hook_event_name: "SessionStart", source: "compact", model, ...(helper && { agent_id: helper }) } } });
+  })));
+  if (process.env.FAKE_CLAUDE_COMPACT_LOG) appendFileSync(process.env.FAKE_CLAUDE_COMPACT_LOG, JSON.stringify(answers) + "\n");
+};
+let toolHooks: Array<{ matcher?: string; hookCallbackIds: string[] }> = [];
+/** A tool call's hooks; with `until`, tools go on until one hands text over. */
+const askToolHooks = async ({ until, ...input }: { tool_name: string; until?: boolean }): Promise<void> => {
+  const answers = await Promise.all(toolHooks.filter(({ matcher }) => !matcher || new RegExp(matcher).test(input.tool_name)).flatMap(({ hookCallbackIds }) => hookCallbackIds).map((id) => new Promise<{ id: string; response: JsonValue }>((resolve) => {
+    const requestId = randomUUID();
+    hookAnswers.set(requestId, (response) => resolve({ id, response }));
+    out({ type: "control_request", request_id: requestId, request: { subtype: "hook_callback", callback_id: id, input: { session_id: sessionId, hook_event_name: "PostToolUse", ...input } } });
+  })));
+  if (until && !JSON.stringify(answers).includes("additionalContext")) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return askToolHooks({ until, ...input });
+  }
+  if (process.env.FAKE_CLAUDE_COMPACT_LOG) appendFileSync(process.env.FAKE_CLAUDE_COMPACT_LOG, JSON.stringify(answers) + "\n");
+};
 const sessionId = forked ? (argAfter("--session-id") ?? `${argAfter("--resume")}-fork`) : (argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session");
 let model = argAfter("--model") ?? "claude-fake";
 let effort = argAfter("--effort");
@@ -551,9 +608,11 @@ const hookDecision = (tool: string, input: { [key: string]: JsonValue }): string
 // A retained process outlives the temporary launch file.
 const launchConfig = argAfter("--mcp-config");
 const teamConfig = process.env.FAKE_TEAM_HOME && launchConfig ? JSON.parse(readFileSync(launchConfig, "utf8")) : undefined;
+let toolConfig = teamConfig;
 const playTools = async (tools: Array<[id: string, name: string, input: { [key: string]: JsonValue }, run: () => void]>, answer?: () => string | undefined) => {
-  const mcpConfig = teamConfig ?? JSON.parse(readFileSync(launchConfig ?? "", "utf8"));
-  const socketPath = String(mcpConfig.mcpServers.ogb.args[1]);
+  // the driver deletes this file when the first turn settles
+  toolConfig ??= JSON.parse(readFileSync(launchConfig ?? "", "utf8"));
+  const socketPath = String(toolConfig.mcpServers.ogb.args[1]);
   const denials: string[] = [];
   const useTool = async (id: string, name: string, input: { [key: string]: JsonValue }, run: () => void) => {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
@@ -606,9 +665,12 @@ const playSubagentWake = () => {
 // outlives its turn; its notification lands between turns, then the parent
 // wakes and replies itself.
 let taskStarted = false;
-const playTaskWake = () => {
+const playTaskWake = (tasks: [toolUseId: string, taskId: string][] = [["tu-task", "task-1"]]) => {
   turnRunning = true;
-  const notify = () => out({ type: "system", subtype: "task_notification", task_id: "task-1", tool_use_id: "tu-task", status: "completed", output_file: "", summary: "fake task", session_id: sessionId });
+  const [status, summary] = process.env.FAKE_CLAUDE_COMMAND_FAIL ? ["failed", 'Background command "npm test" failed with exit code 1'] : ["completed", "fake task"];
+  const notify = () => {
+    for (const [toolUseId, taskId] of tasks) out({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: toolUseId, status, output_file: "", summary, session_id: sessionId });
+  };
   notify();
   if (process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS) setInterval(notify, Number(process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS));
   const delay = process.env.FAKE_CLAUDE_WAKE_DELAY_MS;
@@ -622,6 +684,7 @@ const playTaskWake = () => {
 };
 const playWakeReply = () => {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
+  out({ type: "system", subtype: "status", status: "requesting" });
   const path = process.env.FAKE_CLAUDE_WAKE_RESULT;
   if (!path) return finishWake("ok");
   const poll = setInterval(() => {
@@ -758,6 +821,90 @@ const playThinkSteer = (prompt: JsonValue) => {
   }, 100);
 };
 
+// `command`, in the order 2.1.357 prints: the call, seconds later its
+// task_started, and only then can background_tasks move it. The move is a
+// task_updated, the call's result says so, and the next request takes the lines.
+let onBackground: ((requestId: string, toolUseId: string) => void) | null = null;
+const moved: [toolUseId: string, taskId: string][] = [];
+const playCommand = (prompt: JsonValue) => {
+  const how = process.env.FAKE_CLAUDE_COMMAND ?? "";
+  if (moved.length) {
+    out({ type: "system", subtype: "status", status: "requesting" });
+    if (promptText(prompt).includes("fail this")) {
+      out({ type: "result", is_error: true, result: "the reply broke off", total_cost_usd: 0 });
+      turnRunning = false;
+      return;
+    }
+    out({ type: "assistant", message: { content: [{ type: "text", text: `reply to: ${promptText(prompt)}` }] } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
+    turnRunning = false;
+    finishIfDone();
+    return;
+  }
+  const tasks: Record<string, string> = { "tu-task": "task-1", "tu-second": "task-2" };
+  const open = new Set<string>();
+  const stream = (type: string) => out({ type: "stream_event", event: { type, ...(type === "message_start" ? { message: { id: "msg-command" } } : {}) } });
+  const call = (id: string, name: string, input: JsonValue) => {
+    open.add(id);
+    out({ type: "assistant", message: { id: "msg-command", content: [{ type: "tool_use", id, name, input }] } });
+  };
+  const register = (id: string, type = "local_bash") =>
+    out({ type: "system", subtype: "task_started", task_id: tasks[id] ?? id, tool_use_id: id, description: "fake task", is_backgrounded: false, task_type: type, session_id: sessionId });
+  const settle = (id: string, content: string) => {
+    open.delete(id);
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: false }] } });
+    if (open.size) return;
+    onSteer = onBackground = null;
+    out({ type: "system", subtype: "status", status: "requesting" });
+    out({ type: "assistant", message: { content: [{ type: "text", text: `reply to: ${promptText(prompt)} + steered: ${steered.join(" | ")}` }] } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 } });
+    turnRunning = false;
+    finishIfDone();
+  };
+  onBackground = (requestId, id) => {
+    if (how === "hold") return;
+    if (how === "exit") process.exit(1);
+    if (how === "old") return out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "Unsupported control request subtype: background_tasks" } });
+    moved.push([id, tasks[id]!]);
+    out({ type: "system", subtype: "task_updated", task_id: tasks[id], patch: { is_backgrounded: true }, session_id: sessionId });
+    out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: { backgrounded: true } } });
+    settle(id, `Command was manually backgrounded by user with ID: ${tasks[id]}. Output is being written to: ${tasks[id]}.output.`);
+    if (how === "recall") void askToolHooks({ tool_name: "Read" }).then(() => askCompactHooks(undefined)).then(() => {
+      out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+    });
+  };
+  out({ type: "system", subtype: "status", status: "requesting" });
+  stream("message_start");
+  if (how === "web") call("tu-task", "WebFetch", { url: "https://example.com" });
+  else if (how === "helper") {
+    call("tu-task", "Task", { description: "look", prompt: "look" });
+    register("tu-task", "local_agent");
+    out({ type: "assistant", parent_tool_use_id: "tu-task", message: { id: "msg-helper", content: [{ type: "tool_use", id: "tu-nested", name: "Bash", input: { command: "npm test" } }] } });
+    register("tu-nested");
+  } else {
+    call("tu-task", "Bash", { command: "npm test" });
+    if (!how.startsWith("late")) register("tu-task");
+    if (how === "pair") {
+      call("tu-second", "Bash", { command: "npm run lint" });
+      register("tu-second");
+    }
+  }
+  if (how !== "batch") stream("message_stop");
+  onSteer = () => {
+    if (steered.length === (how === "late-two" ? 2 : 1) && how.startsWith("late")) register("tu-task");
+    if (how !== "batch" || open.has("tu-read")) return;
+    call("tu-read", "Read", { file_path: "result.txt" });
+    stream("message_stop");
+  };
+  const poll = setInterval(() => {
+    if (!(steered.length || moved.length) || !existsSync(process.env.FAKE_CLAUDE_TASK_GATE!)) return;
+    clearInterval(poll);
+    if (how === "die") process.exit(1);
+    if (moved.length) playTaskWake(moved.splice(0));
+    else for (const id of [...open]) settle(id, "done");
+  }, 10);
+};
+
 const playTurn = (prompt: JsonValue, held = false) => {
   turnRunning = true;
   steered = [];
@@ -814,7 +961,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
         seven_day_opus: { utilization: 1, resetsAt: reset + 172800 },
       },
     } });
-    if (mode === "usage-limit-after-text") out({ type: "assistant", message: { content: [{ type: "text", text: "Work saved so far." }] } });
+    if (mode === "usage-limit-after-text") out({ type: "assistant", message: { content: [{ type: "text", text: process.env.FAKE_CLAUDE_LIMIT_TEXT ?? "Work saved so far." }] } });
     if (mode === "usage-warning") {
       out({ type: "assistant", message: { content: [{ type: "text", text: message }] } });
     } else if (mode !== "usage-limit-result") {
@@ -852,9 +999,32 @@ const playTurn = (prompt: JsonValue, held = false) => {
   const replyFixture = forked ? process.env.FAKE_CLAUDE_FORK_FIXTURE : process.env.FAKE_CLAUDE_REPLY_FIXTURE;
   if (replyFixture) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
-    for (const message of JSON.parse(readFileSync(replyFixture, "utf8"))) out(message);
-    turnRunning = false;
-    finishIfDone();
+    let reply = readFileSync(replyFixture, "utf8");
+    const tags = process.env.FAKE_CLAUDE_TAGS;
+    if (tags && existsSync(tags)) {
+      const left = Number(readFileSync(tags, "utf8"));
+      reply = reply.replaceAll("{{step}}", ` step ${left}`);
+      if (left > 0) writeFileSync(tags, String(left - 1));
+      else reply = reply.replaceAll("@", "");
+    } else if (tags) reply = reply.replaceAll("{{step}}", "");
+    const messages = JSON.parse(reply);
+    const play = (from: number) => {
+      for (let at = from; at < messages.length; at++) {
+        if (messages[at].subtype === "compact_boundary" && compactHooks.length) {
+          const { ask, ...boundary } = messages[at];
+          void askCompactHooks(boundary.parent_tool_use_id, ask).then(() => { if (!ask?.dropped) out(boundary); play(at + 1); });
+          return;
+        }
+        if (messages[at].tool_hook) {
+          void askToolHooks(messages[at].tool_hook).then(() => play(at + 1));
+          return;
+        }
+        out(messages[at]);
+      }
+      turnRunning = false;
+      finishIfDone();
+    };
+    play(0);
     return;
   }
   const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT && promptText(prompt).includes(process.env.FAKE_CLAUDE_SIGNED_OUT));
@@ -908,7 +1078,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
     writeFileSync(process.env.FAKE_CLAUDE_STATE, String(launched + 1));
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     if (launched >= after && launched < after + quota) {
-      if (process.env.FAKE_CLAUDE_PARTIAL_FAILS) {
+      // "command" and "answer" fail after a whole call or a whole reply instead
+      const whole = { command: { type: "tool_use", id: "tu-partial", name: "Bash", input: { command: "npm publish" } }, answer: { type: "text", text: "published" } }[process.env.FAKE_CLAUDE_PARTIAL_FAILS ?? ""];
+      if (whole) out({ type: "assistant", message: { id: "msg-partial", content: [whole] } });
+      else if (process.env.FAKE_CLAUDE_PARTIAL_FAILS) {
         out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "half an answer" } } });
       }
       // FAKE_CLAUDE_BLIP_TEXT fails the way the real CLI reports an API
@@ -984,6 +1157,11 @@ const playTurn = (prompt: JsonValue, held = false) => {
 
   if (mode === "think-steer") {
     playThinkSteer(prompt);
+    return;
+  }
+
+  if (mode === "command") {
+    playCommand(prompt);
     return;
   }
 
@@ -1264,6 +1442,10 @@ process.stdin.on("data", (c) => {
     if (process.env.FAKE_CLAUDE_STDIN_LOG) {
       appendFileSync(process.env.FAKE_CLAUDE_STDIN_LOG, `${control.type === "control_request" ? control.request?.subtype : "user"}\n`);
     }
+    if (control.type === "control_response") {
+      hookAnswers.get(String(control.response?.request_id))?.(control.response?.response ?? null);
+      continue;
+    }
     if (control.type === "control_request") {
       const requestId = String(control.request_id ?? "");
       if (control.request?.subtype === "interrupt" && onInterrupt) onInterrupt(requestId);
@@ -1273,11 +1455,14 @@ process.stdin.on("data", (c) => {
         if (process.env.FAKE_USAGE_CALLS) appendFileSync(process.env.FAKE_USAGE_CALLS, `${process.env.FAKE_CLAUDE_GET_USAGE}\n`);
         out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: usageReply(process.env.FAKE_CLAUDE_GET_USAGE) } });
       }
+      else if (control.request?.subtype === "background_tasks" && onBackground) onBackground(requestId, String(control.request.tool_use_id));
       else if (control.request?.subtype === "initialize") {
         if (process.env.FAKE_CLAUDE_INIT_REPLY === "error") out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });
         else {
           // the real CLI appends this to the system text of every later request
           if (control.request.appendSystemPrompt) systemPrompt = control.request.appendSystemPrompt;
+          compactHooks = (control.request.hooks?.SessionStart ?? []).filter((entry) => entry.matcher === "compact").flatMap((entry) => entry.hookCallbackIds);
+          toolHooks = control.request.hooks?.PostToolUse ?? [];
           ackInterrupt(requestId);
         }
       }
