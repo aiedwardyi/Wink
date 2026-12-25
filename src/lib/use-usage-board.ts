@@ -19,7 +19,7 @@ const cachedBoard = () => () => {};
 /** The cached board at once; reads happen behind it and never gate paint. */
 export function useUsageBoard() {
   const preview = useChatPreview();
-  const { state, refreshInstances } = useStore();
+  const { state, refreshInstances } = useStore(["instances", "terminalThreads", "terminalPanes"]);
   useLayoutEffect(() => { if (!preview) usageBoardInstances(state.instances); }, [state.instances, preview]);
   const key = state.terminalThreads ? JSON.stringify(state.terminalThreads) : panesKey(state.terminalPanes);
   const panes = useRef(key);

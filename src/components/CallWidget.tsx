@@ -7,14 +7,14 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useActiveCall, useCallChatShown, type CallNote } from "@/lib/live-call/active";
 import { BotAvatar } from "./Avatar";
-import { CallFailure, clock, noticeText, OrderCard, ResumeButton, SoundPill, useLive, WORDS } from "./LiveCallBar";
+import { CallFailure, clock, noticeText, OrderCard, ResumeButton, SoundPill, TookOver, useLive, WORDS } from "./LiveCallBar";
 
 /** The live call outside its own chat: tap to go back, mute, hang up, and answer an order. */
 export function CallWidget({ narrow = false, className, failure }: { narrow?: boolean; className?: string; failure?: CallNote }) {
   const active = useActiveCall();
   const live = useLive(active?.botId ?? "");
   const inChat = useCallChatShown();
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["bots"]);
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   const bot = active && (state.bots.find((candidate) => candidate.id === active.botId) ?? (active.openaiTrial ? undefined : active.bot));
@@ -85,6 +85,7 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
   return (
     <div data-call-widget={snap.status} className={className}>
       {pending && <OrderCard bot={bot} live={live} narrow />}
+      <TookOver why={active.tookOver} />
       {note}
       {(paused || blocked) && (snap.noSound ? <div className="flex pb-1.5"><SoundPill bot={bot} live={live} /></div> : <ResumeButton live={live} />)}
       <div className="flex min-w-0 items-center gap-1 rounded-xl border border-hairline/50 bg-card py-1 pl-1 pr-1.5 shadow-sm">

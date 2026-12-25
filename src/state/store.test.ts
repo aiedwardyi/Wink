@@ -988,6 +988,17 @@ describe("mascot motion", () => {
     expect(reducer(selected, { type: "mascotMotionDone", nonce: motion.nonce + 1 })).toBe(selected);
     expect(reducer(selected, { type: "mascotMotionDone", nonce: motion.nonce }).mascotMotion).toBeNull();
   });
+
+  it("moves only the open chat's mascot, so another bot's tool step ends without a draw", () => {
+    const kite = {
+      id: "kite", threadId: "kite-thread", name: "Kite", title: "", description: "", notifications: true, color: "green", unread: false,
+      modelSelection: { instanceId: "first", model: "default" }, messages: [],
+    } satisfies Bot;
+    const open = { ...initialState, bots: [kite, { ...kite, id: "wren", threadId: "wren-thread" }], selectedId: "wren" };
+    const step = (threadId: string) => reducer(open, { type: "messageAdded", threadId, message: { id: "s", at: 1, role: "bot", kind: "activity", tool: { name: "Read", ok: true } } });
+    expect(step("kite-thread").mascotMotion).toBeNull();
+    expect(step("wren-thread").mascotMotion).toMatchObject({ botId: "wren", kind: "success" });
+  });
 });
 
 describe("canonical message races", () => {

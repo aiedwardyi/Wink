@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VoiceRefusal } from "../shared/live-call.ts";
 import type { JsonValue } from "./schema.ts";
 
 // The offer exchange carries no chat data.
@@ -46,8 +47,19 @@ const offerSchema = z.object({ threadId: z.string().min(1), sdp: audioDescriptio
 const sessionSchema = z.object({ session: z.object({ id: z.string().min(1) }) });
 const answerSchema = z.object({ transport: z.object({ type: z.literal("webrtc"), sdp: audioDescription }) });
 
-type Result = { status: number; body: { sdp: string } | { error: string } };
+const errorSchema = z.object({ error: z.object({ code: z.string().nullish(), type: z.string().nullish() }) });
+
+type Result = { status: number; body: { sdp: string } | { error: string; why?: VoiceRefusal } };
 type Send = (url: string, init: RequestInit) => Promise<Response>;
+
+async function refusal(response: Response): Promise<VoiceRefusal> {
+  if (response.status === 401) return "key";
+  if (response.status === 403 || response.status === 404) return "access";
+  if (response.status !== 429) return "other";
+  // too many requests at once also answers 429, with credit left
+  const said = errorSchema.safeParse(await response.json().catch(() => null)).data?.error;
+  return said?.code === "rate_limit_exceeded" || said?.type === "rate_limit_exceeded" ? "other" : "credit";
+}
 
 /** The calls this server opened at OpenAI, by the page's own call id. OpenAI's session id is never handed out or logged. */
 export class VoiceSessions {
@@ -87,7 +99,7 @@ export async function exchangeVoiceOffer(
   const stale = { status: 409, body: { error: "Conversation changed" } };
   if (threadId !== thread) return stale;
 
-  const unavailable = { status: 502, body: { error: "Voice session unavailable" } };
+  const unavailable = (why: VoiceRefusal) => ({ status: 502, body: { error: "Voice session unavailable", why } });
   try {
     const response = await send("https://api.openai.com/v1/live/sessions", {
       method: "POST",
@@ -104,7 +116,7 @@ export async function exchangeVoiceOffer(
         transport: { type: "webrtc", sdp },
       }),
     });
-    if (!response.ok) return unavailable;
+    if (!response.ok) return unavailable(await refusal(response));
     const created: unknown = await response.json();
     const result = answerSchema.safeParse(created);
     const session = sessionSchema.safeParse(created).data?.session.id;
@@ -117,11 +129,11 @@ export async function exchangeVoiceOffer(
     const current = allowedThread() === thread;
     if (!current || !result.success) {
       hangUp();
-      return current ? unavailable : stale;
+      return current ? unavailable("other") : stale;
     }
     opened?.(hangUp);
     return { status: 200, body: { sdp: result.data.transport.sdp } };
   } catch {
-    return unavailable;
+    return unavailable("other");
   }
 }

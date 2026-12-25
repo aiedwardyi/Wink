@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
 import { CodePane } from "./CodePane";
-import { applyLocale } from "@/lib/i18n";
+import * as i18n from "@/lib/i18n";
+import * as highlight from "@/lib/map-highlight";
 import { closeShow, closeTab, paneTabs, tabKey } from "@/lib/show-pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -62,7 +63,7 @@ afterEach(async () => {
   host.remove();
   closeShow();
   for (const tab of paneTabs("t1")) closeTab("t1", tabKey(tab), null);
-  applyLocale("en");
+  i18n.applyLocale("en");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -79,7 +80,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   expect(host.querySelector(".code-stream")?.textContent).toBe("Not a git folder");
   await act(async () => root.unmount());
   root = createRoot(host);
-  await act(async () => { applyLocale("ko"); root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })); });
+  await act(async () => { i18n.applyLocale("ko"); root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })); });
   await emit([]);
   expect(host.textContent).toBe("아직 작업자가 없어요" + "작업자가 시작되거나 봇이 파일을 고치면 여기에 보여요");
   await emit([{ ...workers[0], files: [] }]);
@@ -688,4 +689,71 @@ it("lets Back close the helper picker without closing the pane", async () => {
 
 it("keeps diff stat counts in the mono font", () => {
   expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
+});
+
+it("lets the first live answer choose the helper, and shows another project nothing from this one", async () => {
+  const at = (project: string) => act(async () => root.render(createElement(CodePane, { botId: "live", threadId: "t1", project })));
+  const leave = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+  const pane = () => host.querySelector(".code-pane")!;
+  await at("C:/Lake");
+  await emit([{ ...workers[0], id: "live-a" }]);
+  expect(pane().getAttribute("aria-busy")).toBeNull();
+  await leave();
+  await at("C:/Hills");
+  expect(host.querySelector(".code-stream")).toBeNull();
+  await leave();
+  await at("C:/Lake");
+  expect(pane().textContent).toContain("ALPHA");
+  expect(pane().getAttribute("aria-busy")).toBe("true");
+  await emit([{ ...workers[0], id: "live-a" }, { ...workers[1], id: "live-b", editedAt: 9 }]);
+  expect(host.querySelector(".code-bar")?.textContent).toContain("BETA");
+  expect(pane().getAttribute("aria-busy")).toBeNull();
+  await emit([{ ...workers[0], id: "live-a", editedAt: 10 }, { ...workers[1], id: "live-b", editedAt: 9 }]);
+  expect(host.querySelector(".code-bar")?.textContent).toContain("BETA");
+});
+
+it("drops the last visit's pull request when it can't be read any more", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "flows", threadId: "t1" })));
+  const pr = () => host.querySelector(".code-pr")?.textContent ?? "";
+  await at();
+  await emit([{ ...workers[0], id: "flow-a" }]);
+  expect(pr()).toBe("#7Passing");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  vi.mocked(fetch).mockImplementation(async url => Response.json(null, { status: String(url).includes("/flow?") ? 503 : 200 }));
+  await at();
+  expect(pr()).toBe("#7Passing");
+  await emit([{ ...workers[0], id: "flow-a" }]);
+  expect(pr()).toBe("");
+});
+
+it("draws nothing again for the same props or the same answer, and no diff when the pane widens", async () => {
+  const at = (maximized: boolean) => act(async () => root.render(createElement(CodePane, { botId: "still", threadId: "t1", maximized })));
+  await at(false);
+  await emit();
+  const drawn = vi.spyOn(i18n, "useI18n");
+  const diffs = vi.spyOn(highlight, "useMapTokens");
+  await at(false);
+  await emit();
+  expect(drawn).not.toHaveBeenCalled();
+  await at(true);
+  expect(drawn).toHaveBeenCalled();
+  expect(diffs).not.toHaveBeenCalled();
+});
+
+it("reopens on the helper shown last, and asks for files only once its stream has answered", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "reopen", threadId: "t1" })));
+  await at();
+  await emit();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  vi.mocked(fetch).mockClear();
+  await at();
+  await settle();
+  expect(host.querySelectorAll(".code-stream-file")).toHaveLength(2);
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(asked()).toEqual([]);
+  await emit();
+  expect(asked().filter(url => url.includes("/file?"))).toEqual([]);
+  expect(asked().filter(url => url.includes("/flow?"))).toHaveLength(2);
 });

@@ -1,6 +1,6 @@
 // One live call: the voice talks, the bot works. Lines become chat rows, orders wait for a yes, replies come back as [Wink] lines.
 import { callStatus, clip, OPTION_CHARS } from "../../../shared/call-status";
-import { callPace, isVoiceLine, LIVE_VAD, liveVoiceNames, ORDER_EXPIRY_MS, spokenText, type CallLine, type CallPrefs, type CallRoom, type LiveVoice } from "../../../shared/live-call";
+import { callPace, isVoiceLine, LIVE_VAD, liveVoiceNames, ORDER_EXPIRY_MS, spokenText, type CallLine, type CallPrefs, type CallRoom, type LiveVoice, type VoiceRefusal } from "../../../shared/live-call";
 import { answerPrefix, isSentByPerson } from "../../../shared/open-question";
 import { activeLocale } from "@/lib/i18n";
 import { openQuestion } from "@/lib/open-question";
@@ -97,6 +97,8 @@ type Deps = {
   prefs?: CallPrefs;
   /** The team room the call was placed from: its chat rides along as silent context. */
   room?: CallRoom;
+  /** Why this voice answers a call placed on OpenAI. */
+  tookOver?: VoiceRefusal;
   gate?: SpeechGate;
 };
 
@@ -602,7 +604,7 @@ export class LiveCall {
     this.standby = undefined;
     if (!this.engine || !this.connected || this.ended) return this.dropStandby();
     this.since = [];
-    const posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.roomBody(), callId: this.callId, swap: true, call: this.prefs }).catch(() => null);
+    const posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.placed(), callId: this.callId, swap: true, call: this.prefs }).catch(() => null);
     if (run !== this.swaps) return;
     if (this.ended || posted?.status !== 200) return this.dropStandby();
     const engine = this.deps.engine();
@@ -665,7 +667,7 @@ export class LiveCall {
   private async token(resume: boolean): Promise<LiveSession | null> {
     let posted: Posted;
     try {
-      posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.roomBody(), ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }) });
+      posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.placed(), ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }) });
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error));
       return null;
@@ -690,8 +692,10 @@ export class LiveCall {
     return { url: posted.data.url, token: posted.data.token, model: posted.data.model, voice: posted.data.voice, ...(resume && this.handle ? { handle: this.handle } : {}) };
   }
 
-  private roomBody() {
-    return this.deps.room ? { room: this.deps.room } : {};
+  /** How the call was placed: every session's brief needs it again. */
+  private placed() {
+    const { room, tookOver } = this.deps;
+    return { ...(room && { room }), ...(tookOver && { tookOver }) };
   }
 
   private connect(session: LiveSession) {

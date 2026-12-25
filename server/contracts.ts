@@ -366,6 +366,8 @@ export interface ProviderAdapter {
     /** True when the driver can mount the built-in browser MCP. Same rule:
      * a bot must never be told it has a browser its driver cannot hand it. */
     browserMcp?: boolean;
+    /** True when a turn has only its CLI's own tools: Wink's terminal and dweb stay out too. */
+    ownToolsOnly?: boolean;
     /** True when the driver forwards the account's subscription windows
      * (account.rate-limits.updated). The Usage screen tells the user an
      * engine without it does not report a limit, rather than guessing one. */
@@ -506,6 +508,8 @@ export interface ModelCatalog extends ModelDestinations {
   options: Array<{
     id: string;
     label: string;
+    /** the open model underneath, when the name is Wink's own */
+    builtOn?: string;
     custom?: boolean;
     loaded?: boolean;
     /** total context window in tokens, when the driver knows it — sizes
@@ -569,12 +573,18 @@ export interface ProviderInstance {
   readonly instanceId: InstanceId;
   readonly driverKind: DriverKind;
   readonly displayName: string | undefined;
+  /** True keeps its row out of every list, unless a bot runs on it. */
+  hidden?(): boolean;
   readonly enabled: boolean;
   readonly models: ModelCatalog;
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
+  /** Its server can change the model's window while Wink runs: asked before each turn is planned. */
+  readonly refreshWindow?: () => Promise<void>;
+  /** A turn found its server gone or back: hidden() and snapshot() already say so. */
+  onServerChanged?(listener: () => void): void;
   /** Qualify a legacy bare slug with its live host. Null means a known host was lost. */
   resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };

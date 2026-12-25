@@ -62,7 +62,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 const runDispatch = evalSlice<any>({}, `${javascript}\nreturn run;`, "runDispatch scope in server/guest-replay.test.ts");
 // The joined room's startTurn and the user row it appends
 const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next, answer) => {", "\n  readOnlyTurns:");
-const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
+const append = section("  let userMessage = opts?.userMessage;", "\n  let sentOver") + section("\n  const turnModel =", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`async function row(scope) { with (scope) {
   const opts = await ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
   ${append}
@@ -70,7 +70,7 @@ const rowJavascript = ts.transpileModule(`async function row(scope) { with (scop
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const joinedRow = new Function(`${rowJavascript}\nreturn row;`)();
 // The task record, the unfinished request and the rows the model context reads
-const recorded = section("  const priorTaskPacket = taskPacketForWrite(threadId);", "\n  // the model context below reads the whole chat");
+const recorded = section("  let sentOver: TaskResumePacket | null | undefined;", "\n  // the accounts and models can take") + section("\n  const priorTaskPacket =", "\n  // the model context below reads the whole chat");
 const rows = section("  const taskRows =", "\n  // a teammate's turn leaves");
 const before = section("  const messagesBeforeSummary =", "\n  holdNotes?.(messagesBeforeSummary);");
 const record = section("  let storedTaskRecord = taskPacketForWrite(threadId);", "\n  const catalogWindow =");

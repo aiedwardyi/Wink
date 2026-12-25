@@ -10,6 +10,7 @@ import { basename, isAbsolute, join, relative } from "node:path";
 
 import { saidWords } from "../shared/github-prompt.ts";
 import { webhookWork } from "../shared/open-question.ts";
+import { pathRows } from "../shared/path-rows.ts";
 import { validateBotCwd, validateBotCwdAsync } from "./bot-cwd.ts";
 import { scoutProject } from "./project-scout.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
@@ -596,6 +597,8 @@ export function projectPathsFromRecords(input: {
   return paths;
 }
 
+const isTypedRow = (row: { role?: string; kind?: string }) => row.role === "user" && row.kind === "text";
+
 /** User chat lines that may name a folder, oldest first, plus the current send.
  *  Lines at or before `since` (Settings Clear) are spent and never re-read. */
 export function userProjectTexts(
@@ -604,8 +607,8 @@ export function userProjectTexts(
   opts: { since?: number } = {},
 ): string[] {
   const spent = (at?: number) => opts.since !== undefined && at !== undefined && at <= opts.since;
-  const texts = messages.flatMap((message) =>
-    message.role === "user" && message.kind === "text" && !webhookWork(message) && message.text?.trim() && !spent(message.at)
+  const texts = pathRows(messages, isTypedRow).flatMap((message) =>
+    !webhookWork(message) && message.text?.trim() && !spent(message.at)
       ? [saidWords(message.text)]
       : [],
   );

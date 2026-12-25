@@ -7,6 +7,8 @@ import { request } from "@/lib/api-request";
 import { DEMO_CHIP } from "@/lib/chip-style";
 import { attachmentImageUrl } from "@/lib/composer-attachments";
 import { localeTag, useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
+import { keepUnchanged } from "@/lib/keep-unchanged";
+import { Kept } from "@/lib/kept";
 import { adjacentMedia, type MediaReference, type PreviewImage } from "@/lib/media-viewer";
 import { watchMemorySave } from "@/lib/memory-clean-events";
 import { fileOpen, openFile } from "@/lib/open-file";
@@ -58,10 +60,10 @@ const names = (caption: string, label: string) => {
 };
 
 // A tab switch unmounts the pane, so each replaced pick's fold, the search and the Tries lane's choices live here for the session.
-const folds = new Map<string, boolean>();
-const queries = new Map<string, string>();
-const scopes = new Map<string, Scope>();
-const lanesShown = new Map<string, Lane>();
+const folds = new Kept<boolean>();
+const queries = new Kept<string>();
+const scopes = new Kept<Scope>();
+const lanesShown = new Kept<Lane>();
 type View = { x: number; y: number; scale: number };
 type Day = { day: string; rows: Row[]; problems?: Problem[] };
 /** Set while the bot has tries: the Picks and Tries lanes, side by side, or stacked under tabs on a phone. */
@@ -311,9 +313,9 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement, width: number, height: 
   ink.innerHTML = paths.join("");
 }
 
-type PaneProps = { botId: string; threadId: string; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean; preloading?: boolean };
+type PaneProps = { botId: string; threadId: string; project?: string | null; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean; preloading?: boolean };
 
-export function TimelinePane(props: PaneProps) {
+export const TimelinePane = memo(function TimelinePane(props: PaneProps) {
   const [viewing, setViewing] = useState<PreviewImage | null>(null);
   const [pick, setPick] = useState<MediaReference[]>([]);
   const view = useMemo(() => (path: string, threadId: string, opener: HTMLElement) => {
@@ -334,11 +336,16 @@ export function TimelinePane(props: PaneProps) {
       )}
     </ViewPicture.Provider>
   );
-}
+});
 
-function Picks({ botId, threadId, maximized, closing, profileName, kept, preloading }: PaneProps) {
+/** unread: from the last visit, until the picks are read again. */
+interface Read { entries: Entry[] | null; tried: Tried; unread?: boolean }
+const lastPicks = new Kept<Read>();
+
+function Picks({ botId, threadId, project, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
-  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const chat = [botId, project, threadId].join("\0");
+  const [{ entries, tried, unread }, setRead] = useState<Read>(() => lastPicks.get(chat) ?? { entries: null, tried: NO_TRIES });
   const [failedRead, setFailedRead] = useState<{ save: number; preloaded: boolean } | null>(null);
   const [saves, setSaves] = useState(0);
   const [reloadOnOpen, setReloadOnOpen] = useState(false);
@@ -353,7 +360,6 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
     setTyped(next);
   };
   const phone = useIsPhone();
-  const [tried, setTried] = useState<Tried>(NO_TRIES);
   const [scope, setScoped] = useState<Scope>(() => scopes.get(botId) ?? "all");
   const setScope = (next: Scope) => {
     scopes.set(botId, next);
@@ -371,29 +377,42 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
   useEffect(() => {
     let alive = true;
     const preloaded = isPreloading();
-    request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`).then(
+    const fail = () => {
+      setRead((shown) => (shown.unread ? { entries: null, tried: NO_TRIES } : shown));
+      setFailedRead({ save: saves, preloaded });
+    };
+    const picks = request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`);
+    const tries = readTries(botId, threadId);
+    picks.then(
       (body) => {
         if (!alive) return;
         const parsed = topic.safeParse(body);
-        if (!parsed.success) return setFailedRead({ save: saves, preloaded });
+        if (!parsed.success) return fail();
         // the tries land with the picks, so the lanes never pop in beside a drawn sheet; a bot the picks read did not find has none
-        return readTries(botId, threadId).then((read) => {
+        return tries.then((read) => {
           if (!alive) return;
-          setTried((shown) => (shown.key === read.key ? shown : read));
-          setEntries(parsed.data.entries);
+          setRead((shown) => {
+            const next: Read = { entries: keepUnchanged(shown.entries ?? undefined, parsed.data.entries), tried: shown.tried.key === read.key ? shown.tried : read };
+            lastPicks.set(chat, { ...next, unread: true });
+            return next;
+          });
           setFailedRead(null);
         });
       },
       (error: { status?: number }) => {
         if (!alive) return;
         if (error.status === 404) {
-          setEntries((shown) => shown ?? []);
+          setRead((shown) => {
+            if (shown.entries && !shown.unread) return shown;
+            lastPicks.delete(chat);
+            return { entries: [], tried: NO_TRIES };
+          });
           setFailedRead(null);
-        } else setFailedRead({ save: saves, preloaded });
+        } else fail();
       },
     );
     return () => { alive = false; };
-  }, [botId, saves, reloadOnOpen, threadId]);
+  }, [botId, saves, reloadOnOpen, threadId, chat]);
 
   // a bot with no tries draws the Timeline as it always did
   const lanes = tried.problems.length > 0;
@@ -411,10 +430,12 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
     return stack === "both" ? all : all.map((day) => (stack === "picks" ? { ...day, problems: [] } : { ...day, rows: [] })).filter((day) => day.rows.length + day.problems.length > 0);
   }, [lanes, picked, problems, stack]);
   const you = profileName || t("chrome.you");
+  const { picks, tries } = counts;
+  const sheetLanes = useMemo(() => (lanes ? { phone, lane: stack, scope, picks, tries } : undefined), [lanes, phone, stack, scope, picks, tries]);
 
   if (preloading) return null;
   return (
-    <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} data-tries={lanes || undefined} data-phone={(lanes && phone) || undefined} aria-busy={(!entries && !failed) || undefined} data-sample={sample || undefined}>
+    <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} data-tries={lanes || undefined} data-phone={(lanes && phone) || undefined} aria-busy={(!entries && !failed) || unread} data-sample={sample || undefined}>
       {!entries
         ? <p role="status" className="show-media-empty">{t(failed ? "errors.request" : "show.loading")}</p>
         : sample
@@ -447,7 +468,7 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
               {lanes && phone && <LaneTabs lane={lane} onChange={setLane} {...counts} />}
               {shown.length === 0
                 ? <p className="show-media-empty">{t("find.noResults")}</p>
-                : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} lanes={lanes ? { phone, lane: stack, scope, ...counts } : undefined} />}
+                : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept} lanes={sheetLanes} />}
             </>
           )}
     </div>
@@ -1257,7 +1278,7 @@ function Option({ label, picture, threadId, won = false }: { label: string; pict
     <div className="timeline-option" data-won={won || undefined} data-timeline-out={won ? undefined : ""}>
       {shown
         ? <span className="timeline-pic"><Img path={picture.path} threadId={threadId} onFail={() => setFailed(true)} viewable /></span>
-        : <span className="timeline-pic" data-text>{won ? <span>{label}</span> : <s>{label}</s>}</span>}
+        : <span className="timeline-pic" data-text>{won ? <span className="timeline-words">{label}</span> : <s>{label}</s>}</span>}
       {shown && <span className="timeline-caption">{won ? label : <s>{label}</s>}</span>}
     </div>
   );

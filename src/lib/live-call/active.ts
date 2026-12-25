@@ -3,7 +3,7 @@ import { pauseReading } from "@/lib/tts/reading";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import type { AppState, Bot } from "@/state/store-types";
-import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome } from "../../../shared/live-call";
+import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome, VoiceRefusal } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
 import type { CallState } from "./controller";
 import { holdReloadOpen } from "../reload-hold";
@@ -11,8 +11,8 @@ import { keepScreenOn } from "../screen-lock";
 import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
 
-/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `handoff` the audio and mute of the session it took over from. */
-export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; handoff?: { audio: CallAudio; muted: boolean } };
+/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `tookOver` why OpenAI did not answer, so Gemini does; `handoff` the audio and mute of the session it took over from. */
+export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; tookOver?: VoiceRefusal; handoff?: { audio: CallAudio; muted: boolean } };
 
 let calls = 0;
 let call: ActiveCall | null = null;
@@ -93,16 +93,16 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
 export function switchAnswer(from: ActiveCall, answer: CallAnswer, handoff: NonNullable<ActiveCall["handoff"]>): boolean {
   if (call !== from) return false;
   session = undefined;
-  call = { ...from, id: ++calls, opener: undefined, answer, handoff };
+  call = { ...from, id: ++calls, opener: undefined, tookOver: undefined, answer, handoff };
   notify();
   return true;
 }
 
 /** OpenAI could not start this call, so Gemini answers it on the same tap. */
-export function fallBack(from: ActiveCall, muted: boolean): boolean {
+export function fallBack(from: ActiveCall, muted: boolean, tookOver: VoiceRefusal): boolean {
   if (call !== from) return false;
   session = undefined;
-  call = { ...from, id: ++calls, muted };
+  call = { ...from, id: ++calls, muted, tookOver };
   delete call.openaiTrial;
   notify();
   return true;

@@ -5,7 +5,7 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -125,4 +125,27 @@ it("steers a send into a turn on a chat Map is still loading without reading it 
   const row = shown.messages.find((message: any) => message.id === sent.message.id);
   expect(row).toMatchObject({ id: sent.message.id, steered: true });
   expect(row.reactions ?? []).toEqual([]);
+}, 60_000);
+
+it("answers a send while its chat still loads, once for its retry too, and shows the bot working until the turn", async () => {
+  const bot = await turnWhileLoading();
+  const from = entries().length;
+  const shown = async () => (await api("GET", "/api/bots?messages=200")).body.bots.find((row: any) => row.id === bot.id);
+  const sentAfterId = (await shown()).messages.at(-1).id;
+  const body = { text: "and one more", threadId: bot.threadId, sendId: "send-while-loading", actedAt: Date.now(), sentAfterId };
+  const receipts: any[] = [];
+  const send = () => api("POST", `/api/bots/${bot.id}/messages`, body).then((receipt) => receipts.push(receipt));
+  void send();
+  await vi.waitFor(() => expect(receipts).toMatchObject([{ status: 202, body: { ok: true, message: { text: "and one more" } } }]), 10_000);
+  expect(entries().some((entry) => entry.landed === bot.threadId)).toBe(false);
+  expect(await shown()).toMatchObject({ busy: true, workingThreadId: bot.threadId });
+  void send();
+  await vi.waitFor(() => expect(receipts).toHaveLength(2), 10_000);
+  expect(receipts[1].body.message.id).toBe(receipts[0].body.message.id);
+  writeFileSync(join(gates, bot.threadId), "");
+  await waitFor(() => entries().slice(from).some((entry) => entry.settled === bot.threadId), "the turn to settle");
+  expect(wholeReads(bot.threadId, from)).toEqual([]);
+  const after = await shown();
+  expect(after.messages.filter((row: any) => row.role === "user").map((row: any) => row.text)).toEqual(["hello there", "and one more"]);
+  expect(after.busy).toBe(false);
 }, 60_000);

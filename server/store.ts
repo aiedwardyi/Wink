@@ -18,9 +18,12 @@ import { DATA_DIR } from "./config.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
-import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
+import { pathHolds, syncPathChanged } from "./thread-sync-path.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, pathNow, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
+import { parentPlaces } from "../shared/parent-places.ts";
+import { pathPlaces, pathRows } from "../shared/path-rows.ts";
+import { sendClock } from "../shared/send-clock.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
@@ -43,6 +46,7 @@ import { redactVerifyCard } from "./verify-message.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
 import { deleteGroupLessons, keepLessonsOf } from "./group-lessons.ts";
 import { deleteGroupPlans } from "./group-steps.ts";
+import { backwards } from "./pane-wake.ts";
 import {
   deleteTaskResumePacket,
   readTaskResumePacket,
@@ -294,6 +298,8 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the bots a question went to; a bot that joins later is not one of them. */
+  askedIds?: string[];
   /** group threads: the line the bot's turn that posted this row answers. */
   turnLineId?: string;
   /** Team room rows: an ask's line that ended it without an answer. */
@@ -849,6 +855,9 @@ export function normalizeGroupDefaultResponder(
 const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
   (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || /(?:DONE|FAIL|BLOCKED) /.test(row.text ?? "")));
 
+const isNoteRow = (row: Message) => row.kind === "note";
+const isOptionsRow = (row: Message) => row.kind === "options";
+
 // rows come and go, so a kept place counts only while its row is there
 function rowPlace(rows: readonly Message[], id: string): number | undefined {
   const index = rowPlaces.get(rows);
@@ -872,25 +881,15 @@ function rowPlace(rows: readonly Message[], id: string): number | undefined {
   return undefined;
 }
 
-/** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
- * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
+/** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key). */
 function walkPath(messages: readonly Message[], leafId: string | null): Message[] {
   const path: Message[] = [];
   const events: Message[] = [];
-  let byId: Map<string, Message> | undefined;
-  let at = messages.length;
-  for (let id = leafId; id && path.length < messages.length; ) {
-    let row: Message | undefined;
-    if (!byId) {
-      let index = at - 1;
-      while (index >= 0 && messages[index]!.id !== id) index--;
-      if (index >= 0) row = messages[(at = index)];
-    }
-    row ??= (byId ??= new Map(messages.map((m) => [m.id, m]))).get(id);
-    if (!row) break;
+  const above = parentPlaces(messages);
+  for (let at = messages.findLastIndex((row) => row.id === leafId); at >= 0 && path.length < messages.length; at = above[at]!) {
+    const row = messages[at]!;
     path.push(row);
     if (workerEvent(row)) events.push(row);
-    id = row.parentId ?? null;
   }
   workerEventsByPath.set(path, events.reverse());
   return path.reverse();
@@ -916,6 +915,8 @@ export class Store {
   private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
   private failedTaskReads = new FailedTaskReads();
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  /** Answered lines whose turn has not begun; `marked` while the record on disk says crash for them. */
+  private owed = new Map<string, { lineId: string; botId: string; marked: boolean }>();
   private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
@@ -1399,6 +1400,7 @@ export class Store {
     this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
     this.taskPackets.delete(threadId);
+    this.owed.delete(threadId);
     this.failedTaskReads.forget(threadId);
     this.crashMarks.delete(threadId);
     forgetTaskView(threadId);
@@ -1548,7 +1550,7 @@ export class Store {
   /** Takes a chat read off the server thread, unless a write loaded it first. */
   adopt(threadId: string, read: mdb.ThreadRows & { chars: number }): void {
     if (this.threads.has(threadId)) return;
-    const { state, chars } = this.readState(threadId, this.coldRead(threadId, read));
+    const { state, chars } = this.readCold(threadId, read);
     this.threads.set(threadId, state, chars);
     this.foundOnDisk.delete(threadId);
   }
@@ -1556,17 +1558,19 @@ export class Store {
   /** The active path of a chat read off the server thread, kept only in spare cache room, as warm keeps it. */
   look(threadId: string, read: mdb.ThreadRows & { chars: number }): Message[] {
     if (this.threads.has(threadId)) return this.activePath(threadId);
-    const { state, chars } = this.readState(threadId, this.coldRead(threadId, read));
-    const rows = walkPath(state.messages, state.activeLeafId);
-    Object.freeze(rows);
-    state.path = { leafId: state.activeLeafId, rows };
+    const { state, chars, path } = this.readCold(threadId, read);
     if (this.threads.offer(threadId, state, chars)) this.foundOnDisk.delete(threadId);
-    return rows;
+    return path;
   }
 
-  // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
-  private coldRead(threadId: string, read: mdb.ThreadRows & { chars: number }): mdb.ThreadRows & { chars: number } {
-    return this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read;
+  /** The state of a chat read off the server thread, its active path walked too. */
+  private readCold(threadId: string, read: mdb.ThreadRows & { chars: number }): { state: ThreadState; chars: number; path: Message[] } {
+    // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
+    const { state, chars } = this.readState(threadId, this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read);
+    const path = walkPath(state.messages, state.activeLeafId);
+    Object.freeze(path);
+    state.path = { leafId: state.activeLeafId, rows: path };
+    return { state, chars, path };
   }
 
   private readState(threadId: string, read = mdb.readThread(threadId, messagesFile(threadId))): { state: ThreadState; chars: number } {
@@ -1636,18 +1640,20 @@ export class Store {
   /** Stable projection of replace-on-write rows from the root to the active leaf. */
   activePath(threadId: string): Message[] {
     const t = this.thread(threadId);
-    if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;
-    const leaf = t.messages.at(-1);
-    // a row appended under the last path's leaf extends it: a 237k-row chat's walk held the server ~110 ms per send
-    let path: Message[];
-    if (t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId) {
-      path = [...t.path.rows, leaf];
-      const events = workerEventsByPath.get(t.path.rows)!;
-      workerEventsByPath.set(path, workerEvent(leaf) ? [...events, leaf] : events);
-    } else path = walkPath(t.messages, t.activeLeafId);
-    Object.freeze(path);
-    t.path = { leafId: t.activeLeafId, rows: path };
-    return path;
+    const last = t.path;
+    // rows added and patched since extend the last path: a 237k-row chat's walk held the server ~110 ms per send
+    t.path = last && pathNow(last, t.activeLeafId);
+    if (!t.path) {
+      t.path = { leafId: t.activeLeafId, rows: Object.freeze(walkPath(t.messages, t.activeLeafId)) as Message[] };
+      pathPlaces(t.path.rows, workerEvent);
+    } else if (t.path !== last) workerEventsByPath.set(t.path.rows, pathRows(t.path.rows, workerEvent));
+    return t.path.rows;
+  }
+
+  /** sendClock's newest stamp of a loaded chat, kept as its rows are written. */
+  newestStamp(threadId: string): number {
+    const t = this.thread(threadId);
+    return (t.newest ??= sendClock(t.messages, 0) - 1);
   }
 
   /** Up to `count` lines from `from` up. Most are saved right before the line below them, so each is looked for close to that one first, the first close to `near`. */
@@ -1670,10 +1676,28 @@ export class Store {
   onActivePath(threadId: string, ids: readonly string[], head?: string | null): Set<string> {
     if (!this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
-      return mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
+      return this.nearOnPath(threadId, ids) ?? mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
     }
     const asked = new Set(ids);
-    return new Set(this.activePath(threadId).flatMap((m) => (asked.has(m.id) ? [m.id] : [])));
+    const held = new Set<string>();
+    for (const { id } of backwards(this.activePath(threadId))) {
+      if (!asked.size) break;
+      if (asked.delete(id)) held.add(id);
+    }
+    return held;
+  }
+
+  /** onActivePath for a few ids near the head or on a short side branch; undefined when a row's place takes the whole path. */
+  private nearOnPath(threadId: string, ids: readonly string[]): Set<string> | undefined {
+    const leaf = this.diskHead(threadId);
+    if (!leaf || ids.length > 8 || mdb.hasFlatRow(threadId)) return undefined;
+    const held = new Set<string>();
+    for (const id of ids) {
+      const holds = !!mdb.readMessage(threadId, id) && pathHolds(mdb.messageDatabase(), threadId, leaf, new Set([id]), 2048);
+      if (holds === undefined) return undefined;
+      if (holds) held.add(id);
+    }
+    return held;
   }
 
   /** The head onActivePath walks a chat not loaded from, for a walk off this thread. */
@@ -1707,7 +1731,7 @@ export class Store {
 
   /** activePath newest first, read lazily from disk when the thread is not loaded. */
   activePathBack(threadId: string): Iterable<Message> {
-    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, this.foundOnDisk.get(threadId))) || this.activePath(threadId).toReversed();
+    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, this.foundOnDisk.get(threadId))) || backwards(this.activePath(threadId));
   }
 
   /** messagesFor(threadId).findLast(predicate), read newest first from disk when the thread is not loaded. */
@@ -1715,6 +1739,12 @@ export class Store {
     if (this.threads.has(threadId)) return this.thread(threadId).messages.findLast(predicate);
     for (const message of mdb.rowsBack(threadId)) if (predicate(message)) return message;
     return undefined;
+  }
+
+  /** The newest line a person typed. */
+  lastTypedId(threadId: string): string | undefined {
+    if (!this.threads.has(threadId)) return mdb.lastTypedId(threadId);
+    return this.findLast(threadId, (row) => row.role === "user" && row.kind === "text" && !row.from?.botId)?.id;
   }
 
   /** activePath(threadId).findLast(predicate), walked back from disk when the thread is not loaded. */
@@ -1757,9 +1787,20 @@ export class Store {
     return rows;
   }
 
+  /** messagesFor(threadId) from the first of `ids` on, read from disk when the thread is not loaded. */
+  rowsFrom(threadId: string, ids: ReadonlySet<string>): readonly Message[] {
+    if (this.threads.has(threadId)) {
+      const rows = this.thread(threadId).messages;
+      const from = rows.findIndex((row) => ids.has(row.id));
+      return from < 0 ? [] : rows.slice(from);
+    }
+    const cursors = [...ids].flatMap((id) => mdb.rowCursor(threadId, id) ?? []);
+    return cursors.length ? this.rowsSince(threadId, { after: Math.min(...cursors) - 1 }) : [];
+  }
+
   /** Note rows newest first, read lazily from disk when the thread is not loaded. */
   notesBack(threadId: string): Iterable<Message> {
-    return this.threads.has(threadId) ? this.thread(threadId).messages.filter((m) => m.kind === "note").toReversed() : mdb.notesBack(threadId);
+    return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isNoteRow).reverse() : mdb.notesBack(threadId);
   }
 
   ensureSecretCard(threadId: string, matches: (row: Message) => boolean, create: () => SecretRequestCardData): Message {
@@ -1871,7 +1912,7 @@ export class Store {
   dismissOnboardingCard(threadId: string): Message | null {
     // A hosted room can receive many user lines while loaded. Look for a quiz
     // through the same options index as a cold chat instead of walking the log.
-    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? this.thread(threadId).messages : mdb.optionRows(threadId);
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,
@@ -1933,14 +1974,16 @@ export class Store {
   }
 
   private branchLeaf(t: ThreadState, messageId: string): string | null {
-    if (!t.messages.some((m) => m.id === messageId)) return null;
-    let cur = messageId;
-    for (;;) {
-      const children = t.messages.filter((m) => m.parentId === cur);
-      if (!children.length) break;
-      cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
-    }
-    return cur;
+    const rows = t.messages;
+    let at = rows.findLastIndex((m) => m.id === messageId);
+    if (at < 0) return null;
+    // each row's newest child
+    const below = new Int32Array(rows.length).fill(-1);
+    parentPlaces(rows).forEach((parent, child) => {
+      if (parent >= 0 && (below[parent] === -1 || rows[child]!.at >= rows[below[parent]!]!.at)) below[parent] = child;
+    });
+    while (below[at] !== -1) at = below[at]!;
+    return rows[at]!.id;
   }
 
   branchPath(threadId: string, messageId: string): Message[] {
@@ -1963,7 +2006,7 @@ export class Store {
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null {
     const t = this.thread(threadId);
-    const idx = t.messages.findIndex((m) => m.id === messageId);
+    const idx = t.messages.findLastIndex((m) => m.id === messageId);
     if (idx === -1) return null;
     // Same scrub as appendMessage: a patch is a durable write too, and the
     // hydrate that GET /api/bots serves reads the patched record, not the
@@ -2715,10 +2758,45 @@ export class Store {
     return receipt;
   }
 
+  /** The sender is about to get its receipt: until the turn begins, the record on disk offers Continue should this process end. */
+  oweTurn(threadId: string, lineId: string, botId: string): void {
+    this.owed.set(threadId, { lineId, botId, marked: false });
+  }
+
+  /** The next bot of a group gets the owed line ready. */
+  passOwedTurn(threadId: string, lineId: string | undefined, botId: string): void {
+    const owed = this.owed.get(threadId);
+    const packet = this.taskPackets.get(threadId);
+    if (!owed || owed.lineId !== lineId || !packet || (owed.marked && owed.botId === botId)) return;
+    owed.botId = botId;
+    owed.marked = true;
+    stageTaskResumePacket({ ...packet, botId, flushReason: "crash" });
+  }
+
+  endOwedTurn(threadId: string, lineId?: string): void {
+    const owed = this.owed.get(threadId);
+    if (!owed || (lineId && owed.lineId !== lineId)) return;
+    this.owed.delete(threadId);
+    const packet = this.taskPackets.get(threadId);
+    try {
+      if (owed.marked && packet) this.savePacket(packet);
+    } catch (error) {
+      console.error("task state: owed turn not cleared", error);
+    }
+  }
+
+  owedTurns(): Array<{ threadId: string; botId: string }> {
+    return [...this.owed].map(([threadId, { botId }]) => ({ threadId, botId }));
+  }
+
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
   private savePacket(packet: TaskResumePacket, opts: { staged?: boolean; settle?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket {
     const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : this.readTaskRecord(packet.threadId);
-    const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
+    const owed = this.owed.get(packet.threadId);
+    if (owed && !opts.settle) owed.marked = packet.flushReason === "progress";
+    const kept: TaskResumePacket = owed?.marked ? { ...packet, botId: owed.botId, flushReason: "crash" } : packet;
+    const written = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(kept) : writeTaskResumePacket(kept);
+    const saved = owed?.marked ? { ...written, botId: packet.botId, flushReason: packet.flushReason } : written;
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);
     this.logDoneWork(before, packet, seen);

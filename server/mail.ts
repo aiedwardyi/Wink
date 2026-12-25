@@ -22,7 +22,7 @@ export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFo
   }));
 }
 
-type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
+type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "onActivePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
 export interface MailPart { id: string; text: string; upto: number; part?: number }
 const replyWakeKeys = new Set<string>();
 
@@ -34,15 +34,23 @@ export function unreadMail(store: MailStore, threadId: string, snapshot?: Messag
   const bot = store.botByThread(threadId);
   const task = bot && store.taskByThread(bot.id, threadId);
   if (task && !task.mailUnread?.length) return [];
+  if (task?.mailUnread && !snapshot) {
+    const rows = task.mailUnread.flatMap((id) => store.row(threadId, id) ?? []).filter(unread);
+    const live = rows.length ? store.onActivePath(threadId, rows.map((row) => row.id)) : undefined;
+    return rows.filter((row) => live!.has(row.id));
+  }
   const rows = snapshot ?? store.activePath(threadId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const ids = task?.mailUnread ?? (store.groupByThread(threadId) ? rows.filter((row) => row.comm?.mailKey && row.comm.peer === "reply").map((row) => row.id) : []);
   return ids.flatMap((id) => {
     const row = byId.get(id);
-    if (!row?.comm?.mailKey || row.comm.peer !== "reply" || !row.text || row.comm.read?.state === "handed") return [];
-    if (row.comm.read?.state === "read" && (row.comm.read.upto ?? row.text.length) >= row.text.length) return [];
-    return [row];
+    return row && unread(row) ? [row] : [];
   });
+}
+
+function unread({ comm, text }: Message): boolean {
+  if (!comm?.mailKey || comm.peer !== "reply" || !text || comm.read?.state === "handed") return false;
+  return comm.read?.state !== "read" || (comm.read.upto ?? text.length) < text.length;
 }
 
 const frame = (store: MailStore, row: Message, text: string) => peerMessagePrompt(

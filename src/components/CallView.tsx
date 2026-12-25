@@ -75,7 +75,7 @@ export function CallTargetButton({
   onStart?: () => void;
   helpAbove?: boolean;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["config"]);
   const { capabilities, ready: capabilitiesReady } = useDesktopCapabilities();
   const active = useOnCall() === targetId;
   const supported = capabilities.dictation.available && Boolean(window.ogb?.speechStart);

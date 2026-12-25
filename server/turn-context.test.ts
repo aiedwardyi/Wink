@@ -1287,6 +1287,7 @@ describe("replay engine provenance", () => {
     ["antigravityAgent", "Gemini"],
     ["grokAgent", "Grok"],
     ["museAgent", "Muse"],
+    ["glimmerAgent", "Jennova"],
   ])("tags %s history for inline and native replay", (engine, label) => {
     const driverKind = engine === "museAgent" ? "codex" : "museAgent";
     const message = { role: "assistant" as const, text: "Generated a dog image", engine };

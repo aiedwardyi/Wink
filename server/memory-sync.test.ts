@@ -1322,6 +1322,23 @@ describe("memory sync", () => {
     for (const pc of [both, one]) expect(read(pc)).toBe(full.replaceAll("- extension 2020\n", ""));
   });
 
+  it.each([["once", ["- extension 2020\n"]], ["twice", ["", "- extension 2020\n- extension 2020\n"]]])("keeps a note one PC took out and wrote again when the other wrote it %s more and then took all of it out", (_, more) => {
+    const [back, gone] = pcs();
+    const full = "# Memory\n- desk A\n- extension 2020\n";
+    seed(full, back, gone);
+    for (const text of ["# Memory\n- desk A\n", `${full}- desk B\n`]) {
+      edit(back, text);
+      sync(back);
+    }
+    for (const text of [...more.map((each) => (each ? `${more.length > 1 ? "# Memory\n- desk A\n" : full}${each}` : "# Memory\n- desk A\n")), "# Memory\n- desk A\n"]) {
+      edit(gone, text);
+      sync(gone);
+    }
+    markTalked(back.ledger, "bot-1", 9_000);
+    settle(back, gone);
+    for (const pc of [back, gone]) expect(read(pc)).toBe(`${full}- desk B\n`);
+  });
+
   it("advances its own version without marking a legacy owner when applying a losing tie cut", () => {
     const [a, b] = pcs();
     seed("pnpm\nincorrect deployment\n", a, b);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
+import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, shownWorkers, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const PANE = "5d09c0d0-2844-43b0-982e-88305df70570";
@@ -42,6 +42,26 @@ it.each([["DONE", "done"], ["FAIL", "failed"], [null, "ended"]] as const)("settl
     rows.push(resume("resume", 4, label));
     expect(read(false)).toEqual(["working"]);
   }
+});
+
+describe("rows of another PC", () => {
+  const label = "Check | Astra | high";
+  const away = (message: Message, fields: Partial<Message> = {}): Message => ({ ...message, ...(message.kind === "note" && { workerSessionId: PANE }), remoteWorker: true, ...fields });
+  const states = (rows: Message[], older?: Message[]) => shownWorkers(workerRuns(rows, older), new Set()).map(({ state }) => state);
+  const closed = { workerActivity: { state: "ended", at: 9, open: false } } as const;
+
+  it("ends a row whose pane closed, whatever its last note said", () => {
+    for (const last of [away(note("stall", 5, STALLED, label)), away(note("limit", 5, LIMIT, label)), away(note("ask", 5, "PERMISSION: Review the request in the worker.", label), { workerPermission: "open" })]) {
+      expect.soft(states([away(launch("start", 1, label)), last]), last.id).toEqual(["waiting"]);
+      expect.soft(states([away(launch("start", 1, label), closed), last]), last.id).toEqual(["ended"]);
+      expect.soft(states([last], [away(launch("start", 1, label), closed)]), last.id).toEqual(["ended"]);
+    }
+  });
+
+  it("does not call a helper waiting from a note alone, since the start line of an open pane is always at hand", () => {
+    expect(states([away(note("stall", 5, STALLED, label))])).toEqual(["ended"]);
+    expect(states([away(note("stall", 5, STALLED, label))], [away(launch("start", 1, label), { workerActivity: { state: "waiting", at: 6, open: true } })])).toEqual(["waiting"]);
+  });
 });
 
 describe("Codex permission waits", () => {
@@ -590,6 +610,7 @@ describe("workerProvider", () => {
     ["GPT-6 Astra", "codex"], ["GPT-6.1 Sol", "codex"], ["Astra", "codex"], ["Sol", "codex"], ["Terra", "codex"], ["Luna", "codex"],
     ["Muse 1.3", "museAgent"], ["Argon", "geminiAgent"], ["Flash 3.8", "geminiAgent"], ["gemini-4-argon-high", "geminiAgent"], ["Hydrogen", "geminiAgent"], ["Helium", "geminiAgent"], ["gemini-helium-high", "geminiAgent"], ["Carbon", "geminiAgent"], ["Neon", "geminiAgent"],
     ["Grok 4.7", "grokAgent"], ["Gemini 3.8", "geminiAgent"], ["script", "script"], ["Mystery 2", null],
+    ["Jennova", "glimmerAgent"], ["Jennova 0.1", "glimmerAgent"], ["Muse Glimmer 1.5", "glimmerAgent"], ["Glimmer 1.5", "glimmerAgent"], ["glimmer-1.5", "glimmerAgent"], ["glimmering", null],
     ["solid", null], ["metadata", null], ["lunar", null], ["opuslike", null], ["megagpt6", null], ["geminiature", null],
     ["argonaut", null], ["flashy", null], ["hydrogenated", null], ["heliumlike", null], ["carbonara", null], ["neonatal", null],
     ["embers", null], ["remember", null],

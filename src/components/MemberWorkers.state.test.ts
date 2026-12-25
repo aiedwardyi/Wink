@@ -26,7 +26,7 @@ async function launch(id: string, name: string, script?: boolean, helperId?: str
   const rows: Message[] = [];
   await commitLaunchNote({
     access: { url: "http://fixture", token: "test" }, botId: bot.id, threadId: "room", member: bot, helperId,
-    activePath: () => rows,
+    activeLeaf: () => null,
     appendMessage: (_, text, workerActivity, fields) => {
       const row: Message = { id, at: 1, role: "bot", kind: "launch", text, workerActivity, ...fields };
       rows.push(row);
@@ -125,7 +125,7 @@ it("uses the launch command even when the pane label suggests otherwise", async 
 it("shows a group's reported helper at work until its turn ends", async () => {
   const rows: Message[] = [];
   await commitLaunchNote({
-    access: { url: "http://fixture", token: "test" }, botId: bot.id, threadId: "room", member: bot, activePath: () => rows,
+    access: { url: "http://fixture", token: "test" }, botId: bot.id, threadId: "room", member: bot, activeLeaf: () => null,
     appendMessage: (_, text, workerActivity, fields) => {
       const row: Message = { id: sessionId, at: 1, role: "bot", kind: "launch", text, workerActivity, ...fields };
       rows.push(row);

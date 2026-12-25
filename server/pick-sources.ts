@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 
 import { answerPrefix, answersQuestion, askStates, isAskUserCard } from "../shared/open-question.ts";
+import { parentPlaces } from "../shared/parent-places.ts";
 
 import { LABELED, pickKey, type PickEntry, type Picture } from "./picks.ts";
 import type { Message } from "./store.ts";
@@ -175,28 +176,26 @@ function chatCards(answer: Message, path: QuestionPath | undefined, replaced: re
 export function replyTurns(messages: readonly Message[], ids: string[], attachments: string): Map<string, ReplyPictures> {
   const found = new Map<string, ReplyPictures>();
   if (!ids.length) return found;
-  const byId = new Map<string, number>();
-  let hasQuestions = false;
-  for (let i = 0; i < messages.length; i++) {
-    const row = messages[i]!;
-    byId.set(row.id, i);
-    hasQuestions ||= isAskUserCard(row);
-  }
-  const parent = (i: number, row = messages[i]!) => {
-    const id = row.parentId;
-    const index = id === undefined ? i - 1 : id ? byId.get(id) ?? -1 : -1;
+  // one reply needs no map of a long chat
+  const byId = ids.length > 1 ? new Map(messages.map((row, i) => [row.id, i])) : undefined;
+  const repeated = byId && byId.size < messages.length;
+  const placeOf = (id: string) => byId ? byId.get(id) ?? -1 : messages.findLastIndex(row => row.id === id);
+  const hasQuestions = messages.some(isAskUserCard);
+  const above = repeated ? messages.map(row => row.parentId ? placeOf(row.parentId) : -1) : parentPlaces(messages);
+  const parent = (i: number) => {
+    const index = messages[i]?.parentId === undefined ? i - 1 : above[i]!;
     return index < i ? index : -1;
   };
-  const wanted = [...new Set(ids)].map(id => byId.get(id)).filter(i => i !== undefined).sort((a, b) => b - a);
+  const wanted = [...new Set(ids)].map(placeOf).filter(i => i >= 0).sort((a, b) => b - a);
   const siblings = new Map<number, { index: number; row: Message }[]>();
   for (const i of wanted) siblings.set(parent(i), []);
   const paths: (QuestionPath | undefined)[] = [];
   for (let i = 0; i <= (wanted[0] ?? -1); i++) {
     const row = messages[i]!;
-    if (sentByPerson(row)) siblings.get(parent(i, row))?.push({ index: i, row });
+    if (sentByPerson(row)) siblings.get(parent(i))?.push({ index: i, row });
     if (!hasQuestions) continue;
     // Only cards and possible answers affect askStates, and nothing before the first card does.
-    const previous = paths[parent(i, row)];
+    const previous = paths[parent(i)];
     if (isAskUserCard(row) || (previous && answersQuestion(row))) {
       const previousCard = previous && isQuestionCard(previous.row) ? previous : previous?.previousCard;
       paths.push({ row, previous, previousCard });
@@ -216,9 +215,9 @@ export function replyTurns(messages: readonly Message[], ids: string[], attachme
     while (earlier.length && earlier.at(-1)!.index >= i) earlier.pop();
     const replaced = earlier.map(entry => entry.row);
     const replyTo = (cardId: string | undefined) => {
-      const card = cardId ? byId.get(cardId) : undefined;
-      const answered = card !== undefined && card < i && isQuestionCard(messages[card]!) ? messages[card] : undefined;
-      const { turn, previous } = botTurn(messages, answered ? card! : parent(i), parent);
+      const card = cardId ? placeOf(cardId) : -1;
+      const answered = card >= 0 && card < i && isQuestionCard(messages[card]!) ? messages[card] : undefined;
+      const { turn, previous } = botTurn(messages, answered ? card : parent(i), parent);
       const current = picturesIn(turn, attachments, answered) ?? { questionId: answer.id, pictures: [] };
       const previousAnswer = messages[previous];
       const preview = current.pictures.length > 0 && PREVIEW_REQUEST.test(previousAnswer?.text?.trim() ?? "");
@@ -238,7 +237,7 @@ export function replyTurns(messages: readonly Message[], ids: string[], attachme
       return reply;
     };
     // Repeated rows can put the same card object in the replay twice.
-    const answers = byId.size === messages.length ? inferred : new Map<Message, string | undefined>();
+    const answers = repeated ? new Map<Message, string | undefined>() : inferred;
     const [cardId, ...others] = answer.answersCard ? [answer.answersCard] : chatCards(answer, paths[i], replaced, answers);
     const reply = replyTo(cardId);
     const also = others.map(replyTo).filter(({ cardId }) => cardId);

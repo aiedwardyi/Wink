@@ -216,7 +216,7 @@ export function requestFind(): void {
 }
 
 export function useSearchFindSeed(threadId: string, enabled = true) {
-  const { state } = useStore();
+  const { state } = useStore(["focusMessage"]);
   const [findOpen, setFindOpen] = useState(false);
   const [findSeed, setFindSeed] = useState<{ query: string; messageId: string; nonce: number } | null>(null);
 

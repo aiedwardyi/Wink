@@ -69,7 +69,8 @@ describe("code-fix rules on every engine", () => {
   const dumpDir = (engine: Engine) => join(home, "dumps", engine);
   const received = (engine: Engine) => {
     const dir = dumpDir(engine);
-    return existsSync(dir) ? readdirSync(dir).map((file) => readFileSync(join(dir, file), "utf8")).join("\n") : "";
+    // a .tmp is renamed away once it is whole
+    return existsSync(dir) ? readdirSync(dir).filter((file) => !file.endsWith(".tmp")).map((file) => readFileSync(join(dir, file), "utf8")).join("\n") : "";
   };
   const sendAndRead = async (engine: Engine, path: string, text: string) => {
     removeTestData(dumpDir(engine));

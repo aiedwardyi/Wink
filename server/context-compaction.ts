@@ -17,6 +17,7 @@ import {
 } from "../shared/context-compaction.ts";
 import { VOICE_SAID, VOICE_UNHEARD } from "../shared/live-call.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
+import { isCompactionRow, pathPlaces } from "../shared/path-rows.ts";
 import { parseWorkerLaunch, workerTimeline } from "../src/lib/worker-runs.ts";
 import { workerEventsByPath } from "./thread-cache.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
@@ -596,6 +597,8 @@ export function holdWorkerNotes(messages: Message[], skip: Set<string>, delivere
   }
 }
 
+const isRoutineRow = (row: Message) => row.kind === "routine.run";
+
 /** Routine cards that landed without a turn (missed, cloud results) since the last user turn.
  * A fired chat card stops the walk: its own turn carried everything pending before it.
  * A cloud card sits where it was queued, so one above that turn counts by when it landed. */
@@ -626,9 +629,10 @@ export function routineCardsSinceLastUserTurn(messages: Message[], excludeIds: R
   }
   if (since === undefined) return lines;
   const late: string[] = [];
-  for (let earlier = 0; earlier < index; earlier++) {
+  for (const earlier of pathPlaces(messages, isRoutineRow)) {
+    if (earlier >= index) break;
     const message = messages[earlier]!;
-    const card = message.kind === "routine.run" && !excludeIds.has(message.id) ? message.routineRun : undefined;
+    const card = excludeIds.has(message.id) ? undefined : message.routineRun;
     if (!card || !routineCardLanded(card) || (card.finishedAt ?? 0) <= since) continue;
     const text = routineRunText(card);
     if (text) late.push(text);
@@ -1028,8 +1032,7 @@ function pathCompactions(messages: Message[]): readonly PathCompaction[] {
   const known = compactionsByPath.get(messages);
   if (known) return known;
   const found: PathCompaction[] = [];
-  for (let pathIndex = 0; pathIndex < messages.length; pathIndex++) {
-    if (messages[pathIndex]!.kind !== "compaction") continue;
+  for (const pathIndex of pathPlaces(messages, isCompactionRow)) {
     const row = compactionAt(messages, pathIndex, (id) => indexNear(messages, id, pathIndex));
     if (row) found.push(row);
   }

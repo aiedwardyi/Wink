@@ -18,7 +18,7 @@ import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
-import { ORDER_EXPIRY_MS } from "../../shared/live-call";
+import { ORDER_EXPIRY_MS, type VoiceRefusal } from "../../shared/live-call";
 import { CallIntro, seenIntro } from "./CallIntro";
 import { DismissButton } from "./DismissButton";
 import { Fold } from "./Fold";
@@ -102,6 +102,18 @@ const REASONS: Record<LocaleId, Record<string, string>> = {
   en: {},
   ko: { declined: "거절됨", expired: "시간 초과", replaced: "다른 요청으로 바뀜", "needs a yes": "확인 필요", cancelled: "취소됨", "call ended": "통화 종료" },
 };
+
+const NO_ANSWER = { en: "OpenAI didn't answer. Gemini is.", ko: "OpenAI가 응답이 없어 Gemini가 받았어요." };
+const TOOK_OVER: Record<LocaleId, Record<VoiceRefusal, string>> = {
+  en: { key: "OpenAI turned your key down. Gemini is answering.", credit: "Your OpenAI credit is used up. Gemini is answering.", access: NO_ANSWER.en, other: NO_ANSWER.en },
+  ko: { key: "OpenAI가 키를 거절해서 Gemini가 받았어요.", credit: "OpenAI 크레딧이 떨어져서 Gemini가 받았어요.", access: NO_ANSWER.ko, other: NO_ANSWER.ko },
+};
+
+/** Which voice answers a call that was placed on OpenAI, and why. */
+export function TookOver({ why }: { why?: VoiceRefusal }) {
+  const { locale } = useI18n();
+  return why ? <p data-live-call-took-over={why} role="status" className="px-1 pb-2 text-xs text-ink-secondary">{(TOOK_OVER[locale] ?? TOOK_OVER.en)[why]}</p> : null;
+}
 
 export function noticeText(notice: NonNullable<CallState["notice"]>, locale: LocaleId): string {
   if (notice.kind === "unconfirmed") return locale === "ko"
@@ -275,6 +287,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       opener: active.opener,
       prefs: bot.call,
       room: active.room && { id: active.room.id, kind: active.room.kind },
+      tookOver: active.tookOver,
     });
     if (active.handoff?.muted || active.muted) call.mute(true);
     return { call, audio, level: (mic: boolean) => audio.level(mic) };
@@ -442,7 +455,8 @@ export function LiveCallBar({ bot, failure }: { bot: Bot; failure?: CallNote }) 
 
 function Bar({ bot, live }: { bot: Bot; live: Live }) {
   const dispatch = useStoreDispatch();
-  const room = useActiveCall()?.room;
+  const active = useActiveCall();
+  const room = active?.room;
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   const snap = useSyncExternalStore(live.call.subscribe, live.call.state, live.call.state);
@@ -481,6 +495,7 @@ function Bar({ bot, live }: { bot: Bot; live: Live }) {
         <OrderCard bot={bot} live={live} />
       </Fold>
       {snap.status === "paused" && !snap.noSound && <ResumeButton live={live} />}
+      <TookOver why={active?.tookOver} />
       {note && (
         <p data-live-call-notice={snap.notice?.kind} role={snap.notice ? "status" : undefined} className="px-1 pb-2 text-xs text-ink-secondary">
           {room && snap.status === "needsKey"

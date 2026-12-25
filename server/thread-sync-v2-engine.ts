@@ -223,6 +223,7 @@ export function createSyncEngine(input: SyncOptions) {
   const jsonSchema = z.object({ json: z.string() });
   const writerSeqSchema = z.object({ writer: idSchema, seq: integer });
   const writerSchema = z.object({ writer: idSchema });
+  const originSchema = z.object({ origin: idSchema.nullable() });
   const writerJsonSchema = jsonSchema.extend({ writer: idSchema });
   const seqSchema = z.object({ seq: integer });
   const localPacketSchema = z.object({ seq: integer.positive(), json: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -277,6 +278,12 @@ export function createSyncEngine(input: SyncOptions) {
     return all(writerJsonSchema, "SELECT writer, json FROM sync_v2_frontier WHERE thread = ? AND kind = ? AND row_id = ? ORDER BY writer DESC, seq DESC", scope.threadId, kind, rowId)
       .map((row): SyncVariant => ({ writerId: row.writer, version: previewVersion(JSON.parse(row.json)) }))
       .sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** variants(scope, "row", rowId)[0]'s origin. A single version is read without its message. */
+  function rowOrigin(scope: SyncScope, rowId: string): string | null {
+    const found = all(originSchema, "SELECT json_extract(json, '$.origin') AS origin FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' AND row_id = ? LIMIT 2", scope.threadId, rowId);
+    return (found.length > 1 ? variants(scope, "row", rowId)[0]!.version.origin : found[0]?.origin) ?? null;
   }
 
   function mainHeadFirst(scope: SyncScope, heads: SyncVariant[]): SyncVariant[] {
@@ -1484,5 +1491,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, relay, pull, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, pendingDeletion, seen, variants, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, relay, pull, localPackets, missingPackets, piled, ingestLivePackets, state, deletion, pendingDeletion, seen, variants, rowOrigin, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }

@@ -261,7 +261,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         const clean = parsed.pathname.endsWith("/clean");
         if (req.method !== (clean ? "POST" : "GET")) return json(res, 405, { error: "Method not allowed" });
         try {
-          const report = await (clean ? host.cleanStorage?.() : host.storage?.());
+          const report = await (clean ? host.cleanStorage?.(Number(parsed.searchParams.get("at")) || undefined) : host.storage?.());
           if (report) return json(res, 200, report);
         } catch {}
         return json(res, 503, { error: "Storage is unavailable" });

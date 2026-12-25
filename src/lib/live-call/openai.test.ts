@@ -18,7 +18,7 @@ const settle = () => vi.advanceTimersByTimeAsync(800);
 /** What the voice was given to say about an answer, without the short line that a request went out or got lost. */
 const spoken = (sent: Record<string, string>[]) => sent.filter(e => e.type === "session.commentary.append" && !/^(?:The request was passed on|Delivery not confirmed)/.test(e.content!));
 
-function rig(fallBack?: (muted: boolean) => boolean, measured = false, korean = false) {
+function rig(fallBack?: (muted: boolean, why: string) => boolean, measured = false, korean = false) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", ...(measured ? ["setInterval", "clearInterval", "Date"] as const : [])] });
   const mic = { loud: false, until: -Infinity };
   const sent: Record<string, string>[] = [];
@@ -1435,16 +1435,16 @@ describe("OpenAI team voice trial", () => {
   });
 
   it.each(["refused", "offline", "error", "started"])("hands a call that never got going to the other voice, sound and all (%s)", async why => {
-    const fallBack = vi.fn(() => true);
+    const fallBack = vi.fn((_muted: boolean, _why: string) => true);
     const r = rig(fallBack);
-    if (why === "refused") r.post.mockResolvedValueOnce({ status: 502, data: {} });
+    if (why === "refused") r.post.mockResolvedValueOnce({ status: 502, data: { why: "key" } });
     if (why === "offline") r.post.mockRejectedValueOnce(new Error("offline"));
     r.call.mute(true);
     await r.call.start();
     if (why === "started") r.event("session.started");
     if (why === "error" || why === "started") r.event("session.error");
     r.event("session.error");
-    expect(fallBack.mock.calls).toEqual([[true]]);
+    expect(fallBack.mock.calls).toEqual([[true, why === "refused" ? "key" : "other"]]);
     expect(r.track.stop).toHaveBeenCalledOnce();
     expect(r.rtc.close).toHaveBeenCalledOnce();
     expect(r.ctx.close).not.toHaveBeenCalled();

@@ -113,10 +113,12 @@ it.each([[502, true], [502, false], [409, true]] as const)("a refused OpenAI cal
     close = vi.fn();
   });
   const mountedFetch = globalThis.fetch;
+  let token = "";
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/call/token")) token = String(init?.body);
     if (!String(input).endsWith("/call/openai")) return mountedFetch(input, init);
     posts.push(String(input));
-    return Response.json({ error: "Voice session unavailable" }, { status });
+    return Response.json({ error: "Voice session unavailable", why: "key" }, { status });
   });
   await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured: gemini }, features: { voiceCalls: true }, liveCall: { openaiTrial: true } }), lastEventId: "qa:2" }));
   const button = await vi.waitFor(() => {
@@ -137,6 +139,7 @@ it.each([[502, true], [502, false], [409, true]] as const)("a refused OpenAI cal
     expect(close).not.toHaveBeenCalled();
     await act(async () => start.click());
     await vi.waitFor(() => expect(posts.filter(path => path.includes("/call/")).map(path => path.split("/").at(-1))).toEqual(["openai", "token"]));
+    expect(JSON.parse(token).tookOver).toBe("key");
   } else {
     await vi.waitFor(() => expect(document.body.textContent).toContain("Check the OpenAI voice connection"));
     expect(document.querySelector("[data-call-intro]")).toBeNull();

@@ -66,6 +66,10 @@ const changeListeners = new Set<(threadId: string, id: string, deleted: boolean)
 export const workerReportFilter = "role = 'bot' AND kind = 'note' AND text GLOB '[[]pane *' " +
   "AND (instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED ')) " +
   "AND json_extract(json, '$.workerSessionId') IS NOT NULL";
+/** A launch row whose pane is still open, on this PC or another. */
+const openLaunch = (json: string) => `json_extract(${json}, '$.workerActivity.open') = 1`;
+/** The first eight characters of the session a launch step's text names. */
+export const launchPane = "substr(json, instr(json, '\\nSession: ') + 11, 8)";
 // A Codex turn ending counts as a finished report without a DONE line.
 export const workerTurnEndFilter = "kind = 'note' AND json_extract(json, '$.queuedReport.turnEnded') = 1";
 
@@ -77,6 +81,7 @@ const OPTIONAL_INDEXES = [
   { name: "messages_note_at", on: "at", where: "kind = 'note' AND json_type(json, '$.mailbox.key') = 'text'" },
   { name: "messages_quick_ask", on: "thread_id", where: "role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked'" },
   { name: "messages_quick_answer", on: "thread_id, json_extract(json, '$.quick.askId')", where: "role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL" },
+  { name: "messages_sent", on: "thread_id, json_extract(json, '$.sendId')", where: "role = 'user' AND json_extract(json, '$.sendId') IS NOT NULL" },
   { name: "messages_wake_reply", on: "thread_id", where: "kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1" },
 ];
 /** 16 MB: up to here even a cold disk reads the file in a moment, so open() builds its indexes at once. */
@@ -337,6 +342,21 @@ function open(): MessageDatabase {
       COMMIT;
     `);
   }
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'open_launches'").get()) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE open_launches (thread_id TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (thread_id, position)) WITHOUT ROWID;
+      INSERT INTO open_launches SELECT thread_id, position FROM worker_step_rows WHERE ${openLaunch("json")};
+      CREATE TRIGGER open_launch_insert AFTER INSERT ON worker_step_rows WHEN ${openLaunch("new.json")} BEGIN
+        INSERT INTO open_launches VALUES (new.thread_id, new.position) ON CONFLICT DO NOTHING;
+      END;
+      CREATE TRIGGER open_launch_delete AFTER DELETE ON worker_step_rows WHEN ${openLaunch("old.json")} BEGIN
+        DELETE FROM open_launches WHERE thread_id = old.thread_id AND position = old.position;
+      END;
+      COMMIT;
+    `);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS worker_step_rows_pane ON worker_step_rows(thread_id, ${launchPane}) WHERE json IS NOT NULL`);
   // A bigger file gets them after the first paint (boot-reads-worker.ts). If building fails, open still succeeds and the next open retries.
   if (Number(db.prepare("PRAGMA page_count").get()!.page_count) <= SMALL_FILE_PAGES) {
     try {
@@ -356,6 +376,10 @@ function open(): MessageDatabase {
     const publish = transaction?.publish;
     if (publish) afterMessageCommit(() => publish(notify));
     else notify();
+    return null;
+  });
+  db.function("open_launches_changed", () => {
+    openChats = undefined;
     return null;
   });
   // An insert raises its thread's newest rowid; an insert trigger would slow a 237k-row import from 1.6 to 4.5 s.
@@ -386,6 +410,8 @@ function open(): MessageDatabase {
       SELECT message_changed(new.thread_id, new.id, 0) WHERE new.thread_id IS NOT old.thread_id OR new.id IS NOT old.id;
     END;
     CREATE TEMP TRIGGER message_deleted AFTER DELETE ON main.messages BEGIN SELECT message_changed(old.thread_id, old.id, 1); END;
+    CREATE TEMP TRIGGER open_launch_added AFTER INSERT ON main.open_launches BEGIN SELECT open_launches_changed(); END;
+    CREATE TEMP TRIGGER open_launch_removed AFTER DELETE ON main.open_launches BEGIN SELECT open_launches_changed(); END;
   `);
   opened++;
   return db;
@@ -511,6 +537,18 @@ export function rowsVersion(): string | undefined {
   return `${opened}:${undone}`;
 }
 
+let openChats: { version: string; threads: ReadonlySet<string> } | undefined;
+
+/** Chats with a pane still open, read once for all of them until a launch opens or closes. */
+export function openLaunchChats(): ReadonlySet<string> {
+  const database = db();
+  const version = rowsVersion();
+  if (version && openChats?.version === version) return openChats.threads;
+  const threads = new Set(database.prepare("SELECT DISTINCT thread_id FROM open_launches").all().map((row) => String(row.thread_id)));
+  openChats = version ? { version, threads } : undefined;
+  return threads;
+}
+
 /** Whether a thread has more than `cap` rows; counts at most cap + 1 index entries. */
 export function threadOver(threadId: string, cap: number): boolean {
   // SAFETY: COUNT(*) returns one integer row.
@@ -534,6 +572,15 @@ export function threadTailOn(handle: DatabaseSync, threadId: string, count: numb
     .prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?")
     .get(threadId) as { active_leaf_id: string | null } | undefined;
   return { messages: rows.reverse().map(rowToMessage), options: options.map(rowToMessage), activeLeafId: state?.active_leaf_id ?? null };
+}
+
+/** The newest user text row that no bot sent. */
+export function lastTypedId(threadId: string): string | undefined {
+  // SAFETY: This projection selects the TEXT id column.
+  const row = db()
+    .prepare("SELECT id FROM messages WHERE thread_id = ? AND role = 'user' AND kind = 'text' AND coalesce(json_extract(json, '$.from.botId'), '') = '' ORDER BY rowid DESC LIMIT 1")
+    .get(threadId) as { id: string } | undefined;
+  return row?.id;
 }
 
 /** A stored row's rowid, or undefined when the row is not stored here. */
@@ -800,6 +847,11 @@ export function routineRunRow(threadId: string, runId: string): Message | undefi
   return row && rowToMessage(row);
 }
 
+/** Whether some row names no parent, so the row stored before it is its parent. */
+export function hasFlatRow(threadId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL LIMIT 1").get(threadId));
+}
+
 export function hasCompaction(threadId: string): boolean {
   return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND kind = 'compaction' LIMIT 1").get(threadId));
 }
@@ -839,10 +891,30 @@ function activePathBackOn(database: DatabaseSync, threadId: string, kept?: strin
 function linkedRowOn(database: DatabaseSync, threadId: string): (id: string) => Message | undefined {
   const row = database.prepare("SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND id = ?");
   let previous: StatementSync | undefined;
+  let stored: StatementSync | undefined;
+  let reads = 0;
+  // the stored rows a long walk goes through next, newest first, and the change count they were read at
+  let run: Array<{ id: string; json: string }> = [];
+  let places = new Map<string, number>();
+  let version: number | undefined;
   return (id) => {
+    const at = version === changes.get(threadId) ? places.get(id) : undefined;
+    if (at !== undefined) {
+      const message = rowToMessage(run[at]!);
+      if (message.parentId === undefined) message.parentId = run[at + 1]?.id ?? null;
+      return message;
+    }
     // SAFETY: This projection selects SQLite's rowid and the stored message JSON.
     const found = row.get(threadId, id) as { position: number; json: string } | undefined;
     if (!found) return undefined;
+    if (++reads > 8) {
+      stored ??= database.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 257");
+      // SAFETY: This projection selects the row's id and its stored JSON.
+      run = stored.all(threadId, found.position) as typeof run;
+      // the last of a full run only names the parent of a flat row before it
+      places = new Map(run.slice(0, 256).map((next, index) => [next.id, index]));
+      version = changes.get(threadId);
+    }
     const message = rowToMessage(found);
     if (message.parentId === undefined) {
       previous ??= database.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
@@ -1056,6 +1128,16 @@ export function sendIdsOn(handle: DatabaseSync, threadId: string): SendIdRows {
     "SELECT id, json_extract(json, '$.sendId') AS sendId FROM messages WHERE thread_id = ? AND rowid <= ? AND role = 'user' AND json_extract(json, '$.sendId') IS NOT NULL ORDER BY rowid",
   ).all(threadId, cursor) as SendIdRows["rows"];
   return { cursor, rows };
+}
+
+/** The first user row stored with this sendId, or null when there is none; undefined while the index it needs is not built. */
+export function sentByKey(threadId: string, sendId: string): Message | null | undefined {
+  if (missingIndexes(db()).some(({ name }) => name === "messages_sent")) return undefined;
+  // SAFETY: This projection selects the stored message JSON.
+  const row = db().prepare(
+    "SELECT json FROM messages INDEXED BY messages_sent WHERE thread_id = ? AND role = 'user' AND json_extract(json, '$.sendId') = ? ORDER BY rowid LIMIT 1",
+  ).get(threadId, sendId) as { json: string } | undefined;
+  return row ? rowToMessage(row) : null;
 }
 
 /** The newest stamp a send is clocked past, by sendClock's rule over every stored row: a row's time, or the later acted time of a row that did not wait. */

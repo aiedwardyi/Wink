@@ -650,7 +650,9 @@ describe("useDrawerSwipe", () => {
   it("stays off while a sidebar menu is open and restores focus to the menu button like the Sidebar's own close", () => {
     const app = readFileSync(join(here, "../App.tsx"), "utf8");
     expect(app).toMatch(/const closeDrawer = \(\) => \{\r?\n\s+setDrawerOpen\(false\);\r?\n\s+menuButtonRef\.current\?\.focus\(\);\r?\n\s+\};/);
-    expect(app).toContain("onClose={closeDrawer}");
+    expect(app).toMatch(/latestSidebar\.current = \{\r?\n\s+closeDrawer,/);
+    expect(app).toContain("onClose: () => latestSidebar.current.closeDrawer(),");
+    expect(app).toMatch(/<Sidebar\r?\n[^/]*\{\.\.\.sidebarHandlers\}/);
     expect(app).toContain("useDrawerSwipe(drawerOpen && !sidebarOverlay,");
   });
 });

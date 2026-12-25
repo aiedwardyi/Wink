@@ -34,7 +34,7 @@ function desk(t, overrides = {}) {
       freeMemory: () => 8 * 1024 ** 3, setPriority() {}, stallCheckMs: 5, now: () => f.at, paneRuns: f.runs, notePane: async () => {},
       sessionBridge: () => "http://127.0.0.1:9", mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: "C:/bin" }),
       processes: { list: async () => f.table, tagged: async () => f.tagged, stop() {} },
-      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start() {}, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
+      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start(panes) { f.panes = panes; }, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
       workerLaunch: async (input) => {
         if (input.mode === "pane") return { kind: "pane" };
         const engine = /^\S+/.exec(input.command)[0];
@@ -537,6 +537,22 @@ test("a closed helper whose folder is gone says how to bring it back and stays r
   assert.ok((await send()).sessionId);
 });
 
+test("the folder of a closed helper is held for it until its conversation opens in a new pane", async (t) => {
+  const f = desk(t);
+  const cwd = path.join(f.dir, "work");
+  fs.mkdirSync(cwd);
+  const one = await f.helper({ cwd });
+  const held = () => f.panes().map(({ id, cwd: folder, closed }) => [id, folder, !!closed]);
+  assert.deepEqual(held(), [[one.id, cwd, false]]);
+  await f.pass(0);
+  await f.pass(30 * MINUTE);
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  await f.restart();
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  const { sessionId } = await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "more\r" });
+  assert.deepEqual(held(), [[sessionId, cwd, false]]);
+});
+
 test("a helper stays open when its record cannot be saved", async (t) => {
   const f = desk(t);
   const one = await f.helper();
@@ -558,6 +574,7 @@ test("a closed conversation is kept for 30 days and goes with its bot", async (t
   assert.deepEqual(createPaneRuns(f.file).shelved("bot").map(({ id }) => id), [one.id]);
   fs.writeFileSync(f.closedFile, JSON.stringify([{ ...run, closedAt: Date.now() - 31 * 24 * 60 * MINUTE }]));
   assert.deepEqual(createPaneRuns(f.file).shelved("bot"), []);
+  assert.deepEqual(createPaneRuns(f.file).reopenable(), []);
   assert.deepEqual(f.shelf(), []);
   fs.writeFileSync(f.closedFile, JSON.stringify([run, { ...run, id: "other", botId: "bot-2" }]));
   await f.restart();
@@ -777,6 +794,27 @@ for (const engine of ["claude", "codex"]) {
     await heard("ended");
   });
 }
+
+test("the chat hears that a helper's terminal closed after its turn had ended, and which ones are open", async (t) => {
+  const shared = [];
+  const f = desk(t, { workerLaunch: async (input) => {
+    if (input.mode) { shared.push(input); return { kind: "pane" }; }
+    return { kind: "managed", executable: "claude", args: [], account: { id: "account-3", generation: 3 }, environment: {},
+      session: { engine: "claude", launchGeneration: randomUUID(), nativeId: randomUUID(), model: "fixture", effort: "high", template: { executable: "claude", args: [] } } };
+  } });
+  const one = await f.helper({ report: "" });
+  const two = await f.helper({ label: "TWO", report: "" });
+  const heard = () => shared.filter(({ paneId, activity }) => paneId === one.id && activity).map(({ activity }) => [activity.state, activity.open]);
+  assert.deepEqual(heard(), [["ended", undefined]]);
+  f.at += 1_000;
+  await f.host.closeForBot("bot", one.id);
+  assert.deepEqual(heard(), [["ended", undefined], ["ended", false]]);
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1), { mode: "panes", at: f.at, open: [two.id] });
+  await f.restart();
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1).open, [two.id]);
+});
 
 test("a Claude helper closes with the tool servers Claude started for itself still open", async (t) => {
   const f = desk(t);

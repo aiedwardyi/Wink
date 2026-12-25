@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./quick-ask.ts", async (original) => ({
   ...await original<typeof import("./quick-ask.ts")>(),
@@ -9,17 +9,20 @@ vi.mock("./quick-ask.ts", async (original) => ({
 }));
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
-import { cancelQuickAsks } from "./quick-ask.ts";
+import type { RuntimeEvent } from "./contracts.ts";
+import { syncedRows, withoutTaker } from "./line-taker.ts";
+import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { cancelQuickAsks, quickAnswersTaken } from "./quick-ask.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { drainSteeredMessages, foldQueuedSends, queueMark, _resetSteerQueue } from "./steer-queue.ts";
-import { Store } from "./store.ts";
+import { Store, type Message } from "./store.ts";
 
 const CALL = { id: "c-0123456789ab" };
 afterEach(() => { _resetSteerQueue(); });
 
 type Steer = (threadId: string, prompt: string, taken: (ok: boolean) => void) => Promise<boolean>;
 
-function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; drain?: () => void } = {}) {
+function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; drain?: () => void; engine?: { queueing: boolean; steerConsumed?: boolean } } = {}) {
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({}, { seedMessages: false });
   store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "earlier" });
@@ -27,7 +30,7 @@ function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; d
   const startTurn = vi.fn(async () => ({}));
   const noop = () => {};
   const routes = createBotChatRoutes({
-    cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", { adapter: { capabilities: { queueing: true }, steer, interruptTurn: async () => {} } }]]),
+    cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", { adapter: { capabilities: opts.engine ?? { queueing: true }, steer, interruptTurn: async () => {} } }]]),
     wireBot: () => ({}), wireTask: () => ({}), sendSequencer: new SendSequencer(), startTurn, noteTalked: noop, pullSyncedThread: noop,
     resolveReplyTarget: () => undefined, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(opts.activeTurn || store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: opts.drain ?? noop,
@@ -49,8 +52,8 @@ it("an idle order starts a turn with the call tag and the same text", async () =
   const h = harness();
   await h.send({ text: "fix the login page", call: { ...CALL, order: true } });
   await h.send({ text: "fix the login page" });
-  expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: { ...CALL, order: true } }]);
-  expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined }]);
+  expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: { ...CALL, order: true }, onStored: expect.any(Function) }]);
+  expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined, onStored: expect.any(Function) }]);
 });
 
 it("keeps a reviewed send through queue drain without accepting reply evidence from the caller", async () => {
@@ -172,4 +175,131 @@ it("a call steer taken as the turn ended is recorded, not refused", async () => 
   expect(status).toBe(202);
   expect(data.steered).toBe(true);
   expect(h.last()).toMatchObject({ text: "check the build", steered: true });
+});
+
+describe("spoken words reach the bot once", () => {
+  const CLAUDE = { queueing: true, steerConsumed: true };
+  type Harness = ReturnType<typeof harness>;
+  const say = (h: Harness, text: string, call = CALL) => h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text, call });
+  const rows = (h: Harness) => h.store.activePath(h.bot.threadId);
+  const joined = (h: Harness) => h.steer.mock.calls.map((call) => call[1]);
+  const event = (h: Harness, type: "content.delta" | "turn.completed") => quickAnswersTaken(h.store, { threadId: h.bot.threadId, type } as RuntimeEvent);
+  /** A full turn as startTurn builds it: the typed line's row first, then the lines before it. */
+  function turn(h: Harness, row: Message = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "next" }), ends: "content.delta" | "turn.completed" = "content.delta") {
+    const block = callLinesSinceLastUserTurn(rows(h), new Set([row.id]), undefined, h.bot.threadId).join("\n");
+    event(h, ends);
+    return block;
+  }
+  const reads: Steer = async (_threadId, _prompt, taken) => { taken(true); return true; };
+
+  it.each([
+    ["an engine that says when it read the line", CLAUDE, reads],
+    ["an engine that cannot tell", { queueing: true }, undefined],
+  ])("a typed line joining a running answer brings them, and the next turn does not repeat them (%s)", async (_name, engine, steer) => {
+    const h = harness({ engine, steer });
+    h.busy();
+    say(h, "The blue one, please.");
+    await h.send({ text: "go on" });
+    expect(joined(h)[0]).toContain("Person: The blue one, please.");
+    expect(joined(h)[0]!.endsWith("go on")).toBe(true);
+    expect(turn(h)).toBe("");
+  });
+
+  it("two calls with a typed line between bring each call's words once", async () => {
+    const h = harness({ engine: CLAUDE, steer: reads });
+    h.busy();
+    say(h, "First call.");
+    await h.send({ text: "one" });
+    say(h, "Second call.", { id: "c-ba9876543210" });
+    await h.send({ text: "two" });
+    expect(joined(h)[0]).toContain("First call.");
+    expect(joined(h)[1]).toContain("Second call.");
+    expect(joined(h)[1]).not.toContain("First call.");
+    expect(turn(h)).toBe("");
+  });
+
+  it("words said while a joined line is on its way go with the next one, never lost behind its row", async () => {
+    const taken: Array<(ok: boolean) => void> = [];
+    const h = harness({ engine: CLAUDE, steer: async (_threadId, _prompt, cb) => { taken.push(cb); return true; } });
+    h.busy();
+    say(h, "Before.");
+    await h.send({ text: "one" });
+    say(h, "After.");
+    await h.send({ text: "two" });
+    expect(joined(h)[1]).toContain("After.");
+    expect(joined(h)[1]).not.toContain("Before.");
+    taken.forEach((take) => take(true));
+    expect(turn(h)).toBe("");
+  });
+
+  it("a joined line the engine dropped leaves them for the next turn", async () => {
+    const h = harness({ engine: CLAUDE, steer: async (_threadId, _prompt, taken) => { taken(false); return true; } });
+    h.busy();
+    say(h, "The blue one, please.");
+    expect((await h.send({ text: "go on" })).data.queued).toBe(true);
+    expect(turn(h)).toContain("Person: The blue one, please.");
+  });
+
+  it.each([["Codex behind a queued line", { queueing: true }, { deliver: "after" }], ["Gemini, which takes no line mid-answer", { queueing: false }, {}]])("a call while the typed line waits rides its turn (%s)", async (_name, engine, body) => {
+    const h = harness({ engine });
+    h.busy();
+    expect((await h.send({ text: "go on", ...body })).data.queued).toBe(true);
+    say(h, "The blue one, please.");
+    h.store.setActivity(h.bot.id, "idle");
+    drainSteeredMessages(h.store, vi.fn());
+    expect(turn(h, h.last())).toContain("Person: The blue one, please.");
+    expect(turn(h)).toBe("");
+    expect(h.steer).not.toHaveBeenCalled();
+  });
+
+  it("a turn that died before its first word leaves them for its retry", () => {
+    const h = harness();
+    say(h, "The blue one, please.");
+    const row = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "next" });
+    expect(turn(h, row, "turn.completed")).toContain("The blue one");
+    expect(turn(h, row)).toContain("The blue one");
+  });
+
+  it("a restart between the call and the typed line keeps both the words and what was taken", async () => {
+    const h = harness({ engine: CLAUDE, steer: reads });
+    h.busy();
+    say(h, "First call.");
+    await h.send({ text: "one" });
+    say(h, "Second call.");
+    const saved = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const })).activePath(h.bot.threadId);
+    const block = callLinesSinceLastUserTurn(saved, new Set(), undefined, "after restart").join("\n");
+    expect(block).toContain("Second call.");
+    expect(block).not.toContain("First call.");
+  });
+
+  it("a quick answer in the middle does not hide them", async () => {
+    const h = harness({ engine: CLAUDE, steer: reads });
+    h.busy();
+    say(h, "The blue one, please.");
+    const ask = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "how far?", quick: { state: "asked" } });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Halfway.", quick: { state: "answer", askId: ask.id } });
+    await h.send({ text: "go on" });
+    expect(joined(h)[0]).toContain("Person: The blue one, please.");
+    expect(turn(h)).toBe("");
+  });
+
+  it("a second PC: its copy carries no mark, and an echo of that copy leaves the mark here", async () => {
+    const h = harness({ engine: CLAUDE, steer: reads });
+    h.busy();
+    say(h, "The blue one, please.");
+    await h.send({ text: "go on" });
+    const there = rows(h).map(withoutTaker);
+    expect(callLinesSinceLastUserTurn(there, new Set(), undefined, "other PC").join()).toContain("The blue one");
+    expect(callLinesSinceLastUserTurn(syncedRows(there, rows(h)), new Set(), undefined, "here")).toEqual([]);
+  });
+
+  it("a joined line reads back only to the last turn on a chat of 600,000 rows", () => {
+    const row = (id: number, rest: object = {}) => ({ id: String(id), role: "bot", kind: "text", text: "old", at: id, ...rest }) as Message;
+    const chat = Array.from({ length: 600_000 }, (_, id) => row(id));
+    chat.push(row(600_000, { role: "user", text: "start" }), row(600_001, { role: "user", text: "Blue.", call: CALL }), row(600_002), row(600_003, { role: "user", text: "joined", steered: true }));
+    let read = 0;
+    const counted = new Proxy(chat, { get: (target, key, self) => { if (typeof key === "string" && /^\d+$/.test(key)) read++; return Reflect.get(target, key, self); } });
+    expect(callLinesSinceLastUserTurn(counted, new Set(), undefined, "counted").join()).toContain("Person: Blue.");
+    expect(read).toBe(4);
+  });
 });

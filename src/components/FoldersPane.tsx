@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { FolderEntry, FolderListing, FolderSearch } from "../../shared/folders-pane";
@@ -6,6 +6,8 @@ import { dateText, joinPath, listFolder, nameOf, parentOf, pathText, searchFolde
 import { addFolderFile, endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
 import { closePane } from "@/lib/verify-watch";
 import { useI18n } from "@/lib/i18n";
+import { keepUnchanged } from "@/lib/keep-unchanged";
+import { Kept } from "@/lib/kept";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -19,11 +21,108 @@ interface Row { entry: FolderEntry; path: string; level: number; hint?: string }
 interface Menu { path: string; x: number; y: number; above: number; end: boolean }
 interface Over { to: string; incoming: boolean; move: boolean }
 
-export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }: { botId: string; botName: string; maximized?: boolean; active: boolean; kept?: boolean; binSlot: HTMLElement | null }) {
+interface RowActs {
+  hover(event: DragEvent<HTMLElement>, to: string): void;
+  dropOn(event: DragEvent<HTMLElement>, to: string): void;
+  toggle(path: string): void;
+  open(row: Row): void;
+  drag(event: DragEvent<HTMLElement>, row: Row): void;
+  dragEnd(): void;
+  add(row: Row): void;
+  menu(menu: Menu): void;
+}
+
+const FolderRow = memo(function FolderRow({ entry, path, level, hint, botName, phone, expanded, chosen, marked, target, act }: Row & { botName: string; phone: boolean; expanded: boolean; chosen: boolean; marked: boolean; target: boolean; act: RefObject<RowActs> }) {
   const { t, locale } = useI18n();
+  const row: Row = { entry, path, level, hint };
+  const openMenu = (x: number, y: number, above: number, end: boolean) => act.current.menu({ path, x, y, above, end });
+  return (
+    <div
+      role="listitem"
+      className="folders-entry"
+      data-path={path}
+      data-result={hint !== undefined || undefined}
+      data-chosen={chosen || undefined}
+      data-mark={marked || undefined}
+      data-target={target || undefined}
+      style={{ "--level": level } as CSSProperties}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        openMenu(event.clientX, event.clientY, event.clientY, false);
+      }}
+      {...(entry.dir && !phone ? {
+        onDragOver: (event: DragEvent<HTMLElement>) => act.current.hover(event, path),
+        onDrop: (event: DragEvent<HTMLElement>) => act.current.dropOn(event, path),
+      } : {})}
+      {...holdToOpen((x, y) => openMenu(x, y, y, false))}
+    >
+      <div className="folders-group">
+        {entry.dir && hint === undefined
+          ? <button type="button" className="folders-expander" aria-expanded={expanded} aria-label={t("folders.toggle", { name: entry.name })} onClick={() => act.current.toggle(path)}>{expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}</button>
+          : <span className="folders-expander" />}
+        <button
+          type="button"
+          className="folders-name"
+          draggable={!phone}
+          title={pathText(botName, path)}
+          aria-label={hint === undefined ? entry.name : `${entry.name} ${hint}`}
+          onClick={() => act.current.open(row)}
+          onDragStart={(event) => act.current.drag(event, row)}
+          onDragEnd={() => act.current.dragEnd()}
+        >
+          <EntryIcon name={entry.name} dir={entry.dir} open={expanded} />
+          <span className="folders-clip">
+            {entry.name}
+            {hint !== undefined && <span className="folders-hint folders-clip">{hint}</span>}
+          </span>
+        </button>
+      </div>
+      <span className="folders-date">{dateText(entry.modified, locale)}</span>
+      <span className="folders-size">{entry.dir ? "" : sizeText(entry.size)}</span>
+      {phone && !entry.dir && (
+        <button
+          type="button"
+          className="folders-action folders-add"
+          title={t("folders.addToChat")}
+          aria-label={t("folders.addToChat") + " · " + entry.name}
+          onClick={() => act.current.add(row)}
+        >
+          <MessageSquarePlus size={17} aria-hidden="true" />
+        </button>
+      )}
+      <button
+        type="button"
+        className="folders-action folders-more"
+        aria-haspopup="menu"
+        aria-expanded={marked}
+        title={t("folders.more")}
+        aria-label={t("folders.optionsFor", { name: entry.name })}
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          openMenu(box.right, box.bottom + 3, box.top - 3, true);
+        }}
+      >
+        <MoreHorizontal size={17} aria-hidden="true" />
+      </button>
+    </div>
+  );
+});
+
+/** unread: the folders whose rows are from the last visit, until each is read again. */
+interface Shown { lists: Record<string, FolderListing>; meta: { pin: string | null; bin: number }; unread: readonly string[] }
+const NOTHING: Shown = { lists: {}, meta: { pin: null, bin: 0 }, unread: [] };
+
+// What each project's folders last listed: a reopened pane shows it while the folder is read again.
+const lastShown = new Kept<Shown>();
+
+export const FoldersPane = memo(function FoldersPane({ botId, botName, project, maximized, active, kept, binSlot }: { botId: string; botName: string; project?: string | null; maximized?: boolean; active: boolean; kept?: boolean; binSlot: HTMLElement | null }) {
+  const { t } = useI18n();
   const phone = useIsPhone();
-  const [lists, setLists] = useState<Record<string, FolderListing>>({});
-  const [meta, setMeta] = useState<{ pin: string | null; bin: number }>({ pin: null, bin: 0 });
+  const place = `${botId}\0${project ?? ""}`;
+  const [{ lists, meta, unread }, setShown] = useState<Shown>(() => {
+    const last = lastShown.get(place) ?? NOTHING;
+    return { ...last, unread: Object.keys(last.lists) };
+  });
   const [folder, setFolder] = useState("");
   const [trail, setTrail] = useState<string[]>([]);
   const [failed, setFailed] = useState(false);
@@ -44,14 +143,31 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
   const menuRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
   const blank = useRef<HTMLCanvasElement | null>(null);
+  const asked = useRef(new Map<string, object>());
   const searching = query.trim() !== "";
 
   const load = useCallback(async (path: string) => {
-    const listing = await listFolder(botId, path);
-    setLists((all) => ({ ...all, [path]: listing }));
-    setMeta({ pin: listing.pin, bin: listing.bin });
-  }, [botId]);
+    const ask = {};
+    asked.current.set(path, ask);
+    const change = (to: (all: Shown, unread: string[]) => Shown) => asked.current.get(path) === ask && setShown((all) => {
+      const next = to(all, all.unread.filter((at) => at !== path));
+      lastShown.set(place, next);
+      return next;
+    });
+    try {
+      const listing = await listFolder(botId, path);
+      change((all, unread) => keepUnchanged(all, { lists: { ...all.lists, [path]: listing }, meta: { pin: listing.pin, bin: listing.bin }, unread }));
+    } catch (error) {
+      change((all, unread) => {
+        if (!all.unread.includes(path)) return all;
+        const { [path]: _, ...lists } = all.lists;
+        return { lists, meta: Object.keys(lists).length > unread.length ? all.meta : NOTHING.meta, unread };
+      });
+      throw error;
+    }
+  }, [botId, place]);
 
+  useEffect(() => () => { asked.current = new Map(); }, []);
   useEffect(() => {
     if (!active) return;
     let live = true;
@@ -63,13 +179,8 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
     const words = query.trim();
     if (!words) return;
     const stop = new AbortController();
-    const timer = setTimeout(() => {
-      searchFolder(botId, words, stop.signal).then(setFound, () => {});
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      stop.abort();
-    };
+    searchFolder(botId, words, stop.signal).then((answer) => !stop.signal.aborted && setFound(answer), () => {});
+    return () => stop.abort();
   }, [botId, query]);
 
   const rows = useMemo(() => {
@@ -133,7 +244,11 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
     };
   }, [active, phone]);
 
-  const names = (path: string) => lists[path]?.entries.map((entry) => entry.name);
+  // A row from the last visit may be gone, so nothing starts from it until its folder is read again.
+  const rowAt = (path: string | null) => path !== null && (searching || !unread.includes(parentOf(path))) ? rows.find((row) => row.path === path) : undefined;
+  if (edit && !rowAt(edit.path)) setEdit(null);
+  const takes = (to: string, incoming: boolean) => incoming ? lists[folder] !== undefined && !unread.includes(folder) : rowAt(to) !== undefined;
+  const names = (path: string) => unread.includes(path) ? undefined : lists[path]?.entries.map((entry) => entry.name);
   const refresh = (...more: string[]) => Promise.all([...new Set([folder, ...opened, ...more])].map((path) => load(path).catch(() => {
     setOpened((all) => {
       if (!all.has(path)) return all;
@@ -203,7 +318,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
     if ((event.key !== "F2" && event.key !== "Delete") || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (!(event.target instanceof Element) || event.target.closest("input, textarea")) return;
     const path = event.target.closest<HTMLElement>("[data-path]")?.dataset.path ?? chosen;
-    const row = rows.find((entry) => entry.path === path);
+    const row = rowAt(path);
     if (!row || (event.key === "Delete" && row.entry.dir)) return;
     event.preventDefault();
     manage(event.key === "F2" ? "rename" : "delete", row);
@@ -215,7 +330,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
     if (!files && !event.dataTransfer.types.includes(ROW_TYPE)) return;
     event.preventDefault();
     event.stopPropagation();
-    const ok = to !== null && (files || fits(to));
+    const ok = to !== null && takes(to, incoming) && (files || fits(to));
     event.dataTransfer.dropEffect = ok ? files ? "copy" : "move" : "none";
     setOver(ok ? { to, incoming, move: !files } : null);
     setPointer({ x: event.clientX, y: event.clientY });
@@ -225,6 +340,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
     event.stopPropagation();
     setOver(null);
     setPointer(null);
+    if (!takes(to, incoming)) return;
     if (event.dataTransfer.types.includes("Files")) {
       // The browser forgets the dropped items once this event ends, so they are taken now and read after.
       const take = takeDrop(event.dataTransfer);
@@ -239,6 +355,34 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
   const target = (to: string, incoming = false) => phone ? {} : {
     onDragOver: (event: DragEvent<HTMLElement>) => hover(event, to, incoming),
     onDrop: (event: DragEvent<HTMLElement>) => dropOn(event, to, incoming),
+  };
+
+  const act = useRef<RowActs>(null!);
+  act.current = {
+    hover,
+    dropOn,
+    toggle,
+    open,
+    drag: (event, row) => {
+      if (!rowAt(row.path)) return event.preventDefault();
+      setMenu(null);
+      startRow(event.dataTransfer, botId, row);
+      blank.current ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+      event.dataTransfer.setDragImage(blank.current, 0, 0);
+      setDragged(row);
+    },
+    dragEnd: () => {
+      endRow();
+      setDragged(null);
+      setOver(null);
+      setPointer(null);
+    },
+    add: (row) => {
+      if (!rowAt(row.path)) return;
+      if (addFolderFile(botId, row)) closePane();
+      else setNotice({ key: "folders.failed", ok: false });
+    },
+    menu: (at) => { if (rowAt(at.path)) setMenu(at); },
   };
 
   const route = ["", ...(folder ? folder.split("/").map((_, at, all) => all.slice(0, at + 1).join("/")) : [])];
@@ -257,6 +401,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
       data-phone={phone || undefined}
       data-kept={kept}
       data-maximized={maximized || undefined}
+      aria-busy={[folder, ...opened].some((path) => unread.includes(path)) || undefined}
       onKeyDown={onKeys}
       onDragOver={(event) => hover(event, null)}
       onDragLeave={(event) => {
@@ -338,92 +483,19 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
       </div>
       <div ref={treeRef} className="folders-tree" onScroll={() => setMenu(null)}>
         <div role="list" aria-label={t("folders.files")}>
-          {rows.map((row) => {
-            const { entry, path } = row;
-            const expanded = opened.has(path);
-            const openMenu = (x: number, y: number, above: number, end: boolean) => setMenu({ path, x, y, above, end });
-            return (
-              <div
-                key={path}
-                role="listitem"
-                className="folders-entry"
-                data-path={path}
-                data-result={row.hint !== undefined || undefined}
-                data-chosen={chosen === path || undefined}
-                data-mark={menu?.path === path || undefined}
-                data-target={(over && !over.incoming && over.to === path) || undefined}
-                style={{ "--level": row.level } as CSSProperties}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  openMenu(event.clientX, event.clientY, event.clientY, false);
-                }}
-                {...(entry.dir ? target(path) : {})}
-                {...holdToOpen((x, y) => openMenu(x, y, y, false))}
-              >
-                <div className="folders-group">
-                  {entry.dir && !searching
-                    ? <button type="button" className="folders-expander" aria-expanded={expanded} aria-label={t("folders.toggle", { name: entry.name })} onClick={() => toggle(path)}>{expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}</button>
-                    : <span className="folders-expander" />}
-                  <button
-                    type="button"
-                    className="folders-name"
-                    draggable={!phone}
-                    title={pathText(botName, path)}
-                    onClick={() => open(row)}
-                    onDragStart={(event) => {
-                      setMenu(null);
-                      startRow(event.dataTransfer, botId, row);
-                      blank.current ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
-                      event.dataTransfer.setDragImage(blank.current, 0, 0);
-                      setDragged(row);
-                    }}
-                    onDragEnd={() => {
-                      endRow();
-                      setDragged(null);
-                      setOver(null);
-                      setPointer(null);
-                    }}
-                  >
-                    <EntryIcon name={entry.name} dir={entry.dir} open={expanded} />
-                    <span className="folders-clip">
-                      {entry.name}
-                      {row.hint !== undefined && <span className="folders-hint folders-clip">{row.hint}</span>}
-                    </span>
-                  </button>
-                </div>
-                <span className="folders-date">{dateText(entry.modified, locale)}</span>
-                <span className="folders-size">{entry.dir ? "" : sizeText(entry.size)}</span>
-                {phone && !entry.dir && (
-                  <button
-                    type="button"
-                    className="folders-action folders-add"
-                    title={t("folders.addToChat")}
-                    aria-label={t("folders.addToChat") + " · " + entry.name}
-                    onClick={() => {
-                      if (addFolderFile(botId, row)) closePane();
-                      else setNotice({ key: "folders.failed", ok: false });
-                    }}
-                  >
-                    <MessageSquarePlus size={17} aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="folders-action folders-more"
-                  aria-haspopup="menu"
-                  aria-expanded={menu?.path === path}
-                  title={t("folders.more")}
-                  aria-label={t("folders.optionsFor", { name: entry.name })}
-                  onClick={(event) => {
-                    const box = event.currentTarget.getBoundingClientRect();
-                    openMenu(box.right, box.bottom + 3, box.top - 3, true);
-                  }}
-                >
-                  <MoreHorizontal size={17} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
+          {rows.map((row) => (
+            <FolderRow
+              key={row.path}
+              {...row}
+              botName={botName}
+              phone={phone}
+              expanded={opened.has(row.path)}
+              chosen={chosen === row.path}
+              marked={menu?.path === row.path}
+              target={over !== null && !over.incoming && over.to === row.path}
+              act={act}
+            />
+          ))}
         </div>
         {!rows.length && (searching ? found : listing || failed) && (
           <div className="folders-empty">{searching ? t("folders.noMatch") : failed ? t("folders.unavailable") : t("folders.empty")}</div>
@@ -490,4 +562,4 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
       {binOpen && <BinDialog botId={botId} botName={botName} onRestored={(path) => show(path, "folders.restored")} onCancel={() => setBinOpen(false)} />}
     </section>
   );
-}
+});

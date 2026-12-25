@@ -12,13 +12,14 @@ vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof im
 beforeEach(() => request.mockReset().mockResolvedValue({ enabled: false }));
 afterEach(() => { delete window.ogb; localStorage.setItem("omb-locale", "en"); vi.useRealTimers(); });
 
-it.each([undefined, {}])("renders nothing without the native consent API (%j)", async (bridge) => {
+it.each([undefined, {}])("renders and asks nothing without the native consent API (%j)", async (bridge) => {
   Object.defineProperty(window, "ogb", { value: bridge, configurable: true });
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
     expect(host.innerHTML).toBe("");
+    expect(request).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); }
 });
 

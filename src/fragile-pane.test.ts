@@ -260,11 +260,11 @@ fragile("B7c does not poll an unavailable terminal host in a web chat", async ()
 
 fragile("shows workers in an open web chat after the terminal host registers", async () => {
   let registered = false;
-  let configRead = false;
+  let configReads = 0;
   await walk({ ...chats, selectedId: "b2" }, (url) => {
     if (url === "/api/config") {
-      configRead = true;
-      return Promise.resolve(Response.json({ features: { terminalHost: registered } }));
+      configReads++;
+      return Promise.resolve(Response.json({ features: { terminalHost: false } }));
     }
     if (url === "/api/terminal/pane-counts") {
       return Promise.resolve(registered
@@ -273,14 +273,15 @@ fragile("shows workers in an open web chat after the terminal host registers", a
     }
   });
   const workerStatus = () => document.querySelector('[data-sidebar-row-id="b1"] [data-sidebar-worker-status]')?.textContent ?? null;
-  await until("initial config", () => configRead);
+  await until("initial config", () => configReads);
   expect(workerStatus()).toBeNull();
 
   registered = true;
+  await live({ kind: "config", features: { terminalHost: true } });
   await pick("b1");
   await pick("b2");
-  await act(async () => window.dispatchEvent(new Event("focus")));
   expect(workerStatus()).toBe("1 worker");
+  expect(configReads).toBe(1);
 });
 
 fragile("opens Find in a 1:1 chat", async () => {

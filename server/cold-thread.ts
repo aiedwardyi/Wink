@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
-import { offscreenLimit } from "./chat-tail.ts";
+import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
+import { pathRows } from "../shared/path-rows.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
 import { fullBlocks, searchIndexFile } from "./search-index.ts";
@@ -14,8 +15,6 @@ import { startupTiming } from "./startup-timing.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
 import { workerPage } from "./worker-permissions.ts";
-
-type Tail = ThreadRows & { options: Message[]; lines?: Message[] };
 
 type Read = <R extends TailRead>(request: R) => Promise<TailReply<R>>;
 
@@ -59,16 +58,6 @@ function startReader(): Read {
   return read;
 }
 
-/** The newest `count` rows, chained as Store.thread() chains legacy rows; the oldest stays unchained unless all rows came back. */
-function chained(tail: Tail, count: number): Tail {
-  let previous: string | null | undefined = tail.messages.length < count ? null : undefined;
-  for (const message of tail.messages) {
-    if (message.parentId === undefined && previous !== undefined) message.parentId = previous;
-    previous = message.id;
-  }
-  return tail;
-}
-
 /** A first page with the shown lines it lacks. Its oldest saved row stays first: the next page is asked for from there. */
 export const openedOn = (page: Message[], lines: Message[] = []) => (lines.length ? [page[0]!, ...lines, ...page.slice(1)] : page);
 
@@ -77,7 +66,7 @@ export async function chatListPage(
   store: Pick<Store, "loaded">,
   threadId: string,
   limit: number,
-  offscreen?: { unread?: boolean; readAt?: number },
+  offscreen?: OffscreenChat,
   settle = workerPage,
   flat = false,
 ): Promise<{ messages: Message[]; hasMore: boolean } | null> {
@@ -85,17 +74,15 @@ export async function chatListPage(
   let tail: Tail;
   try {
     // one row past the page: offscreenLimit compares the first page row's parent with it
-    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }) });
+    tail = await (reader ??= startReader())({ threadId, count: limit + 1, ...(!flat && { lines: true }), list: { offscreen } });
   } catch (error) {
     console.error("cold page read failed; the store answers", threadId, error);
     return null;
   }
   // a write during the read loaded the chat, and its newest rows may not be saved yet
-  if (store.loaded(threadId) || !tail.messages.length) return null;
-  const { messages, options, activeLeafId, lines } = chained(tail, limit + 1);
-  const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
-  const start = Math.max(0, messages.length - rows);
-  return { messages: start ? settle(openedOn(messages.slice(start), lines), threadId, activeLeafId) : messages, hasMore: start > 0 };
+  const { messages, activeLeafId, lines, hasMore = false } = tail;
+  if (store.loaded(threadId) || (!messages.length && !hasMore)) return null;
+  return { messages: hasMore ? settle(openedOn(messages, lines), threadId, activeLeafId) : messages, hasMore };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
@@ -405,8 +392,16 @@ export function coldSendIds(store: Pick<Store, "loaded">, threadId: string): voi
   for (const older of sendIdReads.keys()) if (sendIdReads.size > 2) sendIdReads.delete(older);
 }
 
-/** The row a send was first accepted as: the store's when the chat is loaded, else by key from Map's sendId read and the rows stored since, else from the chat once it loads off the server thread. */
+const hasSendId = (row: Message) => row.sendId !== undefined;
+
+/** The row a send was first accepted as: the store's when the chat is loaded, else by key, until that index is built from the chat's sendIds and the rows stored since, else from the chat once it loads off the server thread. */
 export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesFor" | "row">, threadId: string, sendId: string): Promise<Message | undefined> {
+  if (!store.loaded(threadId)) {
+    // no clock or line bounds the search: a synced line can be stamped ahead, and a send goes again under a newer one
+    const stored = sentByKey(threadId, sendId);
+    if (stored !== undefined) return stored ?? undefined;
+    coldSendIds(store, threadId);
+  }
   const read = store.loaded(threadId) ? undefined : sendIdReads.get(threadId);
   const known = await read?.ids;
   if (known && !read!.stale && !store.loaded(threadId)) {
@@ -418,7 +413,7 @@ export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesF
     if (since.messages.length < 1024) return since.messages.find((message) => message.sendId === sendId);
   }
   if (!store.loaded(threadId)) await coldLoad(store, threadId);
-  return store.messagesFor(threadId).find((message) => message.sendId === sendId);
+  return pathRows(store.messagesFor(threadId), hasSendId).find((message) => message.sendId === sendId);
 }
 
 /** sendClock's newest stamp of an unloaded chat, read on the reader; undefined when the store holds the chat and answers itself. */

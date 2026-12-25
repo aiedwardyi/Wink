@@ -43,7 +43,9 @@
 .folders-heading button > svg { color: var(--folders-blue); }
 .folders-heading [data-order="size"] { justify-self: end; }
 .folders-tree { flex: 1; min-height: 0; margin: 4px 8px 0; padding: 0 6px; overflow: auto; }
-.folders-entry { position: relative; height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.folders-entry { position: relative; height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; contain: strict; }
+/* On the buttons, not the row: a button inside skipped content is missing for a screen reader. */
+.folders-name, .folders-action { content-visibility: auto; }
 @media (hover: hover) and (pointer: fine) { .folders-entry:hover { background: var(--color-raised); } }
 .folders-entry[data-mark] { background: var(--folders-mark); }
 .folders-entry[data-chosen] { border-color: color-mix(in oklab, var(--color-accent) 32%, transparent); background: var(--folders-mark); }

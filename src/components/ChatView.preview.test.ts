@@ -63,6 +63,7 @@ beforeEach(() => {
   requests = [];
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     requests.push(String(url));
+    if (String(url).startsWith("/api/bots?")) return Promise.reject(new TypeError("offline"));
     return new Promise<Response>(() => {});
   }));
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });

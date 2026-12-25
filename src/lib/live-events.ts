@@ -58,8 +58,9 @@ export interface LiveEventsHandlers {
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
    * after this succeeds; false/rejection closes the stream and retries from
-   * the last known-good boundary. */
-  onSnapshotRequired: (cursor?: string) => Promise<boolean>;
+   * the last known-good boundary. A cursor: the snapshot ends there, before
+   * the hello, and the stream opens again from it. */
+  onSnapshotRequired: (cursor?: string) => Promise<boolean | string>;
   /** `lost`: the link was really down since it last opened, also when `onError` kept quiet about it. */
   onOpen?: (lost: boolean) => void;
   onError?: () => void;
@@ -359,7 +360,7 @@ export function openLiveEvents(
             newestFrameCursor: null,
           };
           void (async () => {
-            let loaded = false;
+            let loaded: boolean | string = false;
             try {
               loaded = await handlers.onSnapshotRequired(frame.cursor);
             } catch {
@@ -377,6 +378,12 @@ export function openLiveEvents(
             if (!loaded) {
               pendingSnapshot = null;
               connectionLost(current);
+              return;
+            }
+            if (loaded !== true) {
+              cursor = loaded;
+              closeSource();
+              connect();
               return;
             }
             // The consumer resolved only after applying every frame it held

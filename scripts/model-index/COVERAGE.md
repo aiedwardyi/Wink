@@ -1,3 +1,14 @@
+# Jennova and Model Index refresh, 2026-12-25 04:45 UTC
+
+Mapped `glimmer-1.5`, the AI that runs on the user's own PC. Its scores are those of the full-size [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) it is built on. No bill comes for it, so its run cost is 0, not what the sources say renting it costs.
+
+- [Intelligence Index](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index) 5.1 -> 5.1.1: Jennova has XHigh (30.96). The other 61 rows are the same, 23 with a new score (all up, 0.27 on average, 0.96 at most) and 29 with a new run cost (Grok 4.7 High moved most, $11.31 -> $13.13).
+- [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1): Jennova has XHigh (34.85%). The other 93 rows are the same, 13 with a new score (all up, 1.01 at most) and 19 with a new run cost (Grok 4.7 High moved most, $11.36 -> $18.47).
+- [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0): Jennova has XHigh (26.22%). No other change.
+- [Legal Research Bench v2](https://www.vals.ai/benchmarks/legal_research) (2026-12-22): Jennova has 50.962%. No other change.
+- GDPval-AA, Rams Index, CyberBench and list prices: no row for Jennova, no change.
+- `node scripts/model-index/refresh.mjs --aa-public` ran against all live sources.
+
 # Model Index refresh, 2026-12-22 15:41 UTC
 
 - [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa): the same 67 rows, 65 with a new Elo (about 3 points up on average, 8.9 at most). No model was added or dropped.
