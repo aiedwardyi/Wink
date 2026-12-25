@@ -78,6 +78,17 @@ afterEach(async () => {
 });
 
 describe("leaving the Forum on desktop", () => {
+  it("shows the same chat again, not a new one", async () => {
+    const box = await until(() => document.querySelector<HTMLElement>("[data-orbit-composer]"));
+    expect(box).toBeTruthy();
+    await openForum();
+    expect(box!.closest<HTMLElement>('[style*="display: none"]')).toBeTruthy();
+    await esc();
+    expect(selected()).toBe("b2");
+    expect(document.querySelector("[data-orbit-composer]")).toBe(box);
+    expect(box!.closest('[style*="display: none"]')).toBeNull();
+  });
+
   it.each([["Esc, Esc", ["esc", "esc"]], ["the button, then Esc", ["button", "esc"]], ["Esc, then the button", ["esc", "button"]]] as const)("%s during the slide-out ends on the same chat with the Forum closed", async (_name, presses) => {
     await openForum();
     for (const press of presses) await (press === "esc" ? esc() : forumButton());

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Activity, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import { fileText } from "../../shared/file-text";
@@ -33,8 +33,9 @@ import "./ShowPane.css";
 import "./PaneTray.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
-const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
+const CodePane = lazyView(() => import("./CodePane").then((m) => ({ default: m.CodePane })));
 const FoldersSlot = lazyView(() => import("./FoldersPane").then((m) => ({ default: m.FoldersPane })));
+export const warmPaneTools = () => Promise.all([CodePane.preload(), FoldersSlot.preload()]);
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
 const TAB_FADE = 24;
@@ -86,7 +87,7 @@ function endHeldEscape() {
   window.addEventListener("keyup", take, true);
 }
 
-export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
+export const ShowPane = memo(function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, folder, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [maximized, setMaximized] = useState(false);
@@ -337,7 +338,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {tab === "tools" && !covered && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {!people && keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={`${botId}:${folder ?? ""}`} botId={botId} botName={botName} threadId={threadId} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} viewSlot={viewSlot} /></Suspense>}
+      {keep.includes("map") && botId && <CodePane key={`${botId}:${folder ?? ""}`} botId={botId} botName={botName} threadId={threadId} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} viewSlot={viewSlot} />}
       {keep.includes("folders") && botId && <FoldersSlot key={`folders:${botId}`} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
@@ -362,7 +363,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => box.remove();
   }, [phone, box]);
   return <><div ref={place} className="contents" />{createPortal(pane, box)}</>;
-}
+});
 
 // On desktop a worker row opens its pane in the Terminal tab, so the pane stays.
 const stay = () => {};
@@ -527,7 +528,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
 }
 
 /** A linked folder through the Media list: pictures step with the arrows, a page or PDF shows here, the rest download. */
-function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
+const ShowFolder = memo(function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
   const { t } = useI18n();
   const [listing, setListing] = useState<FolderListing | null>(() => takeFolder(item.threadId, item.path));
   const [failed, setFailed] = useState(false);
@@ -565,4 +566,4 @@ function ShowFolder({ item, maximized, kept }: { item: ShowItem; maximized: bool
         </MediaFiles>}
     </div>
   );
-}
+});

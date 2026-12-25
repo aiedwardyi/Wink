@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
+import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, shownWorkers, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const PANE = "5d09c0d0-2844-43b0-982e-88305df70570";
@@ -42,6 +42,26 @@ it.each([["DONE", "done"], ["FAIL", "failed"], [null, "ended"]] as const)("settl
     rows.push(resume("resume", 4, label));
     expect(read(false)).toEqual(["working"]);
   }
+});
+
+describe("rows of another PC", () => {
+  const label = "Check | Astra | high";
+  const away = (message: Message, fields: Partial<Message> = {}): Message => ({ ...message, ...(message.kind === "note" && { workerSessionId: PANE }), remoteWorker: true, ...fields });
+  const states = (rows: Message[], older?: Message[]) => shownWorkers(workerRuns(rows, older), new Set()).map(({ state }) => state);
+  const closed = { workerActivity: { state: "ended", at: 9, open: false } } as const;
+
+  it("ends a row whose pane closed, whatever its last note said", () => {
+    for (const last of [away(note("stall", 5, STALLED, label)), away(note("limit", 5, LIMIT, label)), away(note("ask", 5, "PERMISSION: Review the request in the worker.", label), { workerPermission: "open" })]) {
+      expect.soft(states([away(launch("start", 1, label)), last]), last.id).toEqual(["waiting"]);
+      expect.soft(states([away(launch("start", 1, label), closed), last]), last.id).toEqual(["ended"]);
+      expect.soft(states([last], [away(launch("start", 1, label), closed)]), last.id).toEqual(["ended"]);
+    }
+  });
+
+  it("does not call a helper waiting from a note alone, since the start line of an open pane is always at hand", () => {
+    expect(states([away(note("stall", 5, STALLED, label))])).toEqual(["ended"]);
+    expect(states([away(note("stall", 5, STALLED, label))], [away(launch("start", 1, label), { workerActivity: { state: "waiting", at: 6, open: true } })])).toEqual(["waiting"]);
+  });
 });
 
 describe("Codex permission waits", () => {

@@ -1,20 +1,30 @@
 // One source for "which model does this bot run": the sidebar row and every room bot list read it.
 import { useI18n } from "@/lib/i18n";
 import { modelChipText, modelFamilyAccent } from "@/lib/model-chip";
-import { shownModelSelection, useStore, type Bot } from "@/state/store";
+import { shownModelSelection, useStore, type AppState, type Bot } from "@/state/store";
 
 export function compactSidebarModelLabel(label: string): string {
   return label.replace(/\s+Contributor$/i, " Cont.");
 }
 
-export function useBotModel(bot: Pick<Bot, "modelSelection" | "pendingModelSelection">) {
-  const { t } = useI18n();
-  const { state } = useStore();
+type ModelBot = Pick<Bot, "modelSelection" | "pendingModelSelection">;
+
+export function botEngine(bot: ModelBot, instances: AppState["instances"]) {
+  const shown = bot.modelSelection && shownModelSelection(bot);
+  return shown ? instances.find((instance) => instance.instanceId === shown.instanceId) : undefined;
+}
+
+export function botModel(bot: ModelBot, engine: ReturnType<typeof botEngine>, t: ReturnType<typeof useI18n>["t"]) {
   const shown = bot.modelSelection && shownModelSelection(bot);
   if (!shown) return null;
-  const engine = state.instances.find((instance) => instance.instanceId === shown.instanceId);
   const label = engine ? modelChipText({ instance: engine, model: shown.model, effort: shown.effort }, t) : null;
   return { label, text: label && compactSidebarModelLabel(label), accent: modelFamilyAccent(engine?.driverKind) };
+}
+
+export function useBotModel(bot: ModelBot) {
+  const { t } = useI18n();
+  const { state } = useStore();
+  return botModel(bot, botEngine(bot, state.instances), t);
 }
 
 export function BotModelLine({ bot }: { bot: Pick<Bot, "modelSelection" | "pendingModelSelection"> }) {

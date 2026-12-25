@@ -462,6 +462,36 @@ describe("loading a chat off the server thread", () => {
     expect(store.activePath(threadId)).toEqual(read.activePath(threadId));
   });
 
+  it("walks the shown path once, while it loads, without a second index of every row", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    // two PCs' lines in one chat: each block's parents are stored after it
+    const order = Array.from({ length: 3_000 }, (_, i) => `m${i}`);
+    const stored = Array.from({ length: 30 }, (_, block) => order.slice(block * 100, block * 100 + 100)).toReversed().flat();
+    applySyncedRows(threadId, stored.map((id): Message => ({ id, at: 1, role: "bot", kind: "text", text: id, parentId: order[order.indexOf(id) - 1] ?? null })));
+    const saver = fresh();
+    saver.setActiveLeaf(threadId, "m2999");
+    let indexed = 0;
+    vi.stubGlobal("Map", class<K, V> extends Map<K, V> {
+      constructor(entries?: Iterable<readonly [K, V]> | null) {
+        super(entries);
+        if (this.size === stored.length) indexed++;
+      }
+    });
+    const store = fresh();
+    try {
+      await coldLoad(store, threadId);
+      let read = 0;
+      for (const row of store.messagesFor(threadId)) {
+        const { parentId } = row;
+        Object.defineProperty(row, "parentId", { enumerable: true, get: () => (read++, parentId) });
+      }
+      expect(store.activePath(threadId).map((row) => row.id)).toEqual(order);
+      expect({ read, indexed }).toEqual({ read: 0, indexed: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps each moved row's newest copy when the pages it moved to are read again", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n): Message => ({ id: `pad-${n}`, at: n, role: "user", kind: "text", text: "filler" })));
@@ -524,6 +554,24 @@ describe("loading a chat off the server thread", () => {
     const after = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent after", sendId: "sent-after-map-open" });
     expect(await sentRow(store, bot.threadId, "sent-after-map-open")).toEqual(after);
     expect(await sentRow(store, bot.threadId, "never-sent-anywhere")).toBeUndefined();
+    expect(store.loaded(bot.threadId)).toBe(false);
+  });
+
+  it("finds a send among the rows since its press and the line it was sent under, whichever clock runs ahead", async () => {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    const at = Date.now();
+    setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "long ago", sendId: "sent-long-ago", at: at - 90_000 });
+    const under = setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "the line on the screen", at: at - 60_000 });
+    const sent = setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-under-it", at });
+    const ahead = setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "from a clock ahead", at: at + 60_000 });
+    const store = fresh();
+    const find = (sendId: string, anchor: string, actedAt: number) => sentRow(store, bot.threadId, sendId, anchor, actedAt);
+    expect(await find("sent-under-it", under.id, at + 30_000)).toEqual(sent);
+    expect(await find("sent-under-it", ahead.id, at - 10)).toEqual(sent);
+    expect(await find("sent-under-it", `stream:turn-1:${under.id}`, at - 10)).toEqual(sent);
+    expect(await find("sent-long-ago", under.id, at)).toBeUndefined();
+    expect(await find("sent-long-ago", "a row of nobody's", at)).toMatchObject({ text: "long ago" });
     expect(store.loaded(bot.threadId)).toBe(false);
   });
 

@@ -92,6 +92,7 @@ vi.mock("@/state/store", async (importOriginal) => {
     },
     useStore: () => ({
       state: {
+        hydrated: true,
         bots,
         groups,
         createdSections: [],

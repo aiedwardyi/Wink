@@ -42,7 +42,7 @@ it("keeps sibling answers, room members and identical IDs in different threads s
   const frames = [alert("first"), alert("first", "other"), alert("second"), alert("missing"), alert("first")];
   const messagesFor = vi.fn((thread: string) => thread === "room" ? rows : [ask("first"), answer("first")]);
   const settled = settledReplayQuestions([...frames, {}, { question: { threadId: "legacy" } }], messagesFor);
-  expect(messagesFor.mock.calls).toEqual([["room"], ["other"]]);
+  expect(messagesFor.mock.calls.map(([thread]) => thread)).toEqual(["room", "other"]);
   const shown = frames.filter(({ question: q }) => !settled.get(q.threadId)?.has(q.cardId));
   expect(shown).toEqual([alert("first"), alert("missing"), alert("first")]);
   expect(shown).toEqual(frames.filter(({ question: q }) => !settledAsk(messagesFor(q.threadId), q.cardId)));

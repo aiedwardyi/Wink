@@ -89,7 +89,7 @@ function useNear(ref: RefObject<HTMLElement | null>, root: RefObject<HTMLElement
   return near;
 }
 
-function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { file: MapFile; url: string; cacheKey: string; active: boolean; root: RefObject<HTMLElement | null>; top: boolean }) {
+const Diff = memo(function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { file: MapFile; url: string; cacheKey: string; active: boolean; root: RefObject<HTMLElement | null>; top: boolean }) {
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const filled = useRef<{ height: number; first: boolean } | undefined>(undefined);
@@ -145,7 +145,7 @@ function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { fil
       )}
     </div>
   );
-}
+});
 
 export interface StreamFile { file: MapFile; url: string; cacheKey: string; also?: string }
 

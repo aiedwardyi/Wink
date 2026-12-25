@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -90,6 +92,9 @@ export async function checkoutProof(git, paths, base, norm, directory, absent, d
   if (await norm(path.resolve(gitdir, pointer)) !== await norm(path.join(target, ".git")) ||
       !(await fsp.lstat(path.join(target, ".git"))).isFile()) return { reason: "unregistered" };
   for (const item of await fsp.readdir(gitdir, { withFileTypes: true })) {
+    // Git leaves these behind; an open conflict also shows in the index, as MERGE_RR text or as a *_HEAD file.
+    if (item.isFile() && (item.name === "AUTO_MERGE" || item.name === "MERGE_RR" && !(await fsp.lstat(path.join(gitdir, item.name))).size)) continue;
+    if (item.name === "locked") return { reason: "locked" };
     if (!localFiles.has(item.name) || (item.isSymbolicLink() && item.name !== "HEAD")) return { reason: "in progress" };
     if (item.isDirectory()) {
       if (!["logs", "refs"].includes(item.name)) return { reason: "in progress" };
@@ -124,15 +129,54 @@ export async function verifiedRemoval(git, operation, norm, absent) {
 }
 
 const PRIVATE = /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.pypirc|\.ssh|\.aws|credentials.*|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:db|sqlite3?|db3|mdb)(?:-.*)?|.*\.(?:pem|key|pfx|p12|kdbx|sql|local)(?:\..*)?)$/i;
-const OUTPUT = /\.(?:[cm]?js|css|map|html|wasm|pyc|tsbuildinfo|d\.ts|woff2?|png|svg|webp|jpe?g|ico)$/i;
+// Compilers and bundlers write these from source.
+const COMPILED = /\.(?:[cm]?js|css|map|wasm|pyc|tsbuildinfo|d\.[cm]?ts)$/i;
+// What a package manager writes in node_modules beside the packages.
+const INSTALLED = /^(?:\.bin\/[^/]+|\.package-lock\.json|\.modules\.yaml|\.yarn-integrity|\.yarn-state\.yml|\.pnpm\/lock\.yaml|\.pnpm-workspace-state(?:-v\d+)?\.json)$/;
 
-export function ignoredFile(relative, stat) {
-  const name = path.basename(relative);
-  if (PRIVATE.test(name)) return true;
-  if (stat.isDirectory() || stat.isSymbolicLink()) return false;
-  if (!stat.isFile()) return true;
-  return !relative.split(path.sep).includes("node_modules") && !OUTPUT.test(name);
+// A copy into build output keeps its bytes, so only a file git holds byte for byte is one.
+async function blob(file, size, algorithm) {
+  const hash = crypto.createHash(algorithm).update(`blob ${size}\0`);
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
 }
+
+/** Tells whether an ignored file may be the only copy: no folder name says what is in it, so every file answers for itself. */
+export function ignoredFile(git, target, index, absent) {
+  const pages = new Set(index.listed.map((file) => path.posix.basename(file)).filter((name) => /\.html$/i.test(name)));
+  const packages = new Map();
+  let sizes = null;
+  const tracked = async () => {
+    const rows = (await git(target, ["ls-tree", "-r", "-l", "-z", "HEAD"])).split("\0").filter(Boolean);
+    const found = new Map();
+    for (const row of rows) {
+      const [, oid, size] = /^\d+ blob ([0-9a-f]+) +(\d+)\t/.exec(row) ?? [];
+      if (oid) found.set(+size, (found.get(+size) ?? new Set()).add(oid));
+    }
+    return found;
+  };
+  const installed = async (file, parts) => {
+    const at = parts.lastIndexOf("node_modules");
+    if (at < 0) return false;
+    if (INSTALLED.test(parts.slice(at + 1).join("/"))) return true;
+    const depth = at + (parts[at + 1].startsWith("@") ? 3 : 2);
+    if (parts[at + 1].startsWith(".") || parts.length <= depth) return false;
+    const root = path.join(file, ...parts.slice(depth).map(() => ".."));
+    if (!packages.has(root)) packages.set(root, !await absent(path.join(root, "package.json")));
+    return packages.get(root);
+  };
+  return async (file, relative, stat) => {
+    const name = path.basename(relative);
+    if (PRIVATE.test(name)) return true;
+    if (stat.isDirectory() || stat.isSymbolicLink()) return false;
+    if (!stat.isFile()) return true;
+    if (COMPILED.test(name) || pages.has(name) || await installed(file, relative.split(path.sep))) return false;
+    const same = (await (sizes ??= tracked())).get(stat.size);
+    return !same || !same.has(await blob(file, stat.size, [...same][0].length === 64 ? "sha256" : "sha1"));
+  };
+}
+
+export const ignoredFiles = (git, target) => git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"]);
 
 export async function indexState(git, target) {
   if (await git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])) return { reason: "dirty" };

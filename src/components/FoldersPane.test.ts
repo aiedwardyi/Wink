@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import { useFileDrop } from "@/lib/use-file-drop";
 import { folderRowDrop } from "@/lib/folder-row-drop";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
+import * as folders from "@/lib/folders-pane";
 import * as pane from "@/lib/verify-watch";
 import { FoldersPane } from "./FoldersPane";
 
@@ -136,6 +138,55 @@ describe("Folders tab", () => {
       close.mockRestore();
       applyLocale("en");
     }
+  });
+
+  it("reopens on what it listed last and draws only the row that changed, none when it closes", async () => {
+    const at = (active: boolean) => act(async () => root.render(createElement(FoldersPane, { botId: "again", botName: "도담", active, binSlot: active ? slot : null })));
+    await at(true);
+    await flush();
+    const drawn = vi.spyOn(folders, "dateText");
+    await at(false);
+    expect(drawn).toHaveBeenCalledTimes(0);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => { answer = done; })));
+    await at(true);
+    expect(paths()).toHaveLength(TOP.length);
+    expect(slot.textContent).toContain("2");
+    drawn.mockClear();
+    await act(async () => answer(Response.json({ entries: TOP.map((each) => each.name === "Brief.pdf" ? { ...each, size: 9 } : each), more: false, pin, bin: 2 })));
+    await flush();
+    expect(drawn).toHaveBeenCalledTimes(1);
+    drawn.mockRestore();
+  });
+
+  it("lays out only the rows in view", () => {
+    expect(readFileSync("src/components/FoldersPane.css", "utf8")).toMatch(/^\.folders-entry \{[^}]*content-visibility: auto;/m);
+  });
+
+  it("makes one date tool for all rows", async () => {
+    const Real = Intl.DateTimeFormat;
+    const made = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (...args) { return new Real(...args); });
+    for (let day = 1; day < 29; day++) folders.dateText(Date.UTC(2019, 1, day), "fr");
+    expect(made).toHaveBeenCalledTimes(1);
+    made.mockRestore();
+  });
+
+  it("searches on each letter and drops an answer that comes late", async () => {
+    await show();
+    const answers: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => answers.push(done))));
+    const box = part<HTMLInputElement>(host, ".folders-search input");
+    await type(box, "a");
+    await type(box, "ab");
+    expect(answers).toHaveLength(2);
+    const found = (name: string) => Response.json({ results: [{ ...entry(name, false), path: name }], more: false });
+    await act(async () => answers[1](found("ab.txt")));
+    await flush();
+    await act(async () => answers[0](found("a.txt")));
+    await flush();
+    expect(paths()).toEqual(["ab.txt"]);
   });
 
   it("keeps drag and the original options button on desktop", async () => {

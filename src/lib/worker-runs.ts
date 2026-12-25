@@ -240,6 +240,7 @@ export function shownState(run: WorkerRun, livePanes: Set<string> | null, activi
     const id = run.state === "done" && listedSessionId(run, livePanes, lookup);
     return id && liveTurn(activities?.get(id), run.activity) || run.state;
   }
+  if (run.activity?.open === false) return "ended";
   if (run.remote && (!run.sessionId || !livePanes?.has(run.sessionId))) {
     const activity = run.activity;
     if (!activity || activity.at < (run.activitySince ?? 0)) return run.state;
@@ -252,11 +253,13 @@ export function shownState(run: WorkerRun, livePanes: Set<string> | null, activi
   if (!live) return "ended";
   if (run.permission) return "waiting";
   const sessionId = run.sessionId ?? (run.pane8 && lookup(run.pane8));
-  const activity = sessionId ? activities?.get(sessionId) : undefined;
+  const activity = (sessionId ? activities?.get(sessionId) : undefined) ?? run.activity;
   return activity && activity.at >= (run.activitySince ?? 0) ? activity.state : run.state;
 }
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
+  const away = runs.flatMap((run) => run.remote && run.activity?.open && run.sessionId ? [run.sessionId] : []);
+  if (livePanes && away.length) livePanes = new Set([...livePanes, ...away]);
   const lookup = livePanes ? panePrefixes(livePanes) : undefined;
   // A pane's live turn belongs to its newest job.
   const newest = new Map<string, WorkerRun>();
@@ -446,6 +449,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
   const rows: WorkerRow[] = [];
   const panes = new Map<string, WorkerRow[]>();
   const completions = new Map<string, Map<string, number>>();
+  const closed = new Set<string>();
   const unique = new Map<string, string | null>();
   const byName = new Map<string, string | null>();
   const latest = new Map<string, Launch>();
@@ -492,6 +496,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
       times.set(sessionId, Math.max(times.get(sessionId) ?? 0, row.at));
       completions.set(pane, times);
     }
+    if (sessionId && message.workerActivity?.open === false) closed.add(sessionId);
     // A cached report can be the only full ID left for a following plain
     // note. The permission resolver above uses only launches and requests.
     if (sessionId && (launch || message.workerPermission || note?.status)) {
@@ -513,6 +518,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     if (message.workerPermission === "open" && message.workerSessionId && message.workerSessionMatch !== "inferred" && (completions.get(pane)?.get(message.workerSessionId) ?? 0) > row.at) {
       row.settled = "superseded";
     }
+    if (message.workerPermission === "open" && row.sessionId && closed.has(row.sessionId)) row.settled = "superseded";
     if (!message.workerPermission && row.sessionId === undefined) row.sessionId = unique.get(pane);
     if (row.sessionId) {
       row.pane = `${row.member}:${row.sessionId}`;
@@ -584,6 +590,7 @@ export function workerProjection(messages: readonly WorkerMessage[], older?: rea
       }
       continue;
     }
+    if (message.workerActivity?.open) open.push(message);
     if (launch?.resumedAt === undefined && !note?.status) continue;
     // A tied event later in the transcript wins, as it does in workerRuns.
     if ((latest.get(pane)?.at ?? -1) <= row.at) latest.set(pane, row);
@@ -621,7 +628,9 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     if (seed.pane8 && (paneRun.get(pane)?.latest.at ?? -1) <= seed.at) paneRun.set(pane, run);
     return run;
   };
-  projectedTimeline(messages, older, pending).forEach(({ message, member, index, at, pane, sessionId, launch, note, label, settled }) => {
+  const timeline = projectedTimeline(messages, older, pending);
+  const started = new Set(timeline.filter((row) => row.launch).map((row) => row.pane));
+  timeline.forEach(({ message, member, index, at, pane, sessionId, launch, note, label, settled }) => {
     const botId = member || null;
     if (launch) {
       const { label, sessionId, pane8, folder, resumedAt } = launch;
@@ -663,7 +672,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     run.helperId ??= previous?.helperId;
     if (waiting) run.permission = true;
     if (message.remoteWorker && sessionId) run.remote = true;
-    else if (!previous?.remote) run.activity ??= previous?.activity;
+    run.activity ??= previous?.activity;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);
     run.notes.push({ id: message.id, at, note });
@@ -692,6 +701,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     run.state = currentEvent.state;
     if (currentEvent.resume || currentEvent.state === "waiting") run.activitySince = currentEvent.at;
     if (run.permission) run.state = "waiting";
+    // An open pane's launch is always at hand, so a note from another PC without one says nothing of now.
+    else if (run.remote && !finishedWorker(run.state) && !started.has(paneByRun.get(run)!)) run.state = "ended";
   }
   return [...runs.values()];
 }

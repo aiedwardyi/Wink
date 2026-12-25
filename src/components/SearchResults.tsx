@@ -16,46 +16,42 @@ import { serverWords } from "@/lib/server-error-text";
 import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
-const DEBOUNCE_MS = 250;
 
 export function SearchResults({ query, onLanded }: { query: string; onLanded: () => void }) {
   const { t, locale } = useI18n();
   const { state, dispatch } = useStore();
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [found, setFound] = useState<{ query: string; hits: SearchHit[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const q = query.trim();
 
   useEffect(() => {
     if (q.length < MIN_QUERY) {
-      setHits(null);
+      setFound(null);
       setError(null);
       return;
     }
-    // Do not leave the previous query's hits clickable while the debounced
-    // request for this query is still in flight.
-    setHits(null);
     setError(null);
     let alive = true;
     const request = new AbortController();
-    const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
-        .then((r: { hits: SearchHit[] }) => alive && (setHits(r.hits), setError(null)))
-        .catch((e: unknown) => alive && setError(serverWords(e)));
-    }, DEBOUNCE_MS);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
+      .then((r: { hits: SearchHit[] }) => alive && setFound({ query: q, hits: r.hits }))
+      .catch((e: unknown) => alive && (setFound(null), setError(serverWords(e))));
     return () => {
       alive = false;
-      clearTimeout(timer);
       request.abort();
     };
   }, [q]);
 
   if (q.length < MIN_QUERY) return null;
 
+  const hits = found?.hits;
+  // The hits on screen may still be the last words': they land and mark by the words they were found with.
+  const words = found?.query ?? q;
   const shown = hits && listedSearchHits(hits, state.groups);
 
   const land = async (hit: SearchHit) => {
     try {
-      if (await landOnSearchHit(hit, state, dispatch, q)) onLanded();
+      if (await landOnSearchHit(hit, state, dispatch, words)) onLanded();
     } catch (e) {
       dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }
@@ -74,7 +70,7 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
           <ErrorDetails raw={error} />
         </div>
       )}
-      {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
+      {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: words })}</div>}
       {shown?.map((hit) => {
         const bot = hit.botId ? state.bots.find((b) => b.id === hit.botId) : undefined;
         return (
@@ -91,13 +87,13 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 text-[12px] text-ink-secondary">
                 {/* with a task, the cap leaves room for the time and a bit of it */}
-                <span className={cn("truncate font-medium text-ink", hit.task && "max-w-[65%] shrink-0")}><Highlighted text={hit.from ?? hit.name} query={q} /></span>
-                {hit.task ? <span className="truncate">· <Highlighted text={hit.task} query={q} /></span> : null}
+                <span className={cn("truncate font-medium text-ink", hit.task && "max-w-[65%] shrink-0")}><Highlighted text={hit.from ?? hit.name} query={words} /></span>
+                {hit.task ? <span className="truncate">· <Highlighted text={hit.task} query={words} /></span> : null}
                 <span className="ml-auto shrink-0 tabular-nums">{formatTime(hit.at, localeTag(locale))}</span>
               </span>
               <span className={cn("mt-0.5 line-clamp-2 text-[12.5px] leading-snug", hit.role === "user" ? "text-ink" : "text-ink-secondary")}>
                 {hit.kind === "activity" && <Wrench size={11} className="mr-1 inline text-ink-secondary" />}
-                <Highlighted text={hit.snippet} query={q} />
+                <Highlighted text={hit.snippet} query={words} />
               </span>
               {!hit.onActivePath && (
                 <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-secondary">

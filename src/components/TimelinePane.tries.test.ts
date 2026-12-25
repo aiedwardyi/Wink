@@ -70,6 +70,24 @@ afterEach(() => {
 });
 
 describe("Timeline tries, look B", () => {
+  it("asks for picks and tries side by side and reopens on what it drew last", async () => {
+    const held: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", (url: string) => { urls.push(url); return new Promise<Response>((done) => held.push(done)); });
+    const at = () => act(async () => root.render(createElement(I18nProvider, null, createElement(TimelinePane, { botId: "bot-again", threadId: "t1", maximized: false, closing: false }))));
+    await at();
+    expect(urls).toHaveLength(2);
+    await act(async () => { held[0](Response.json({ entries: picks })); held[1](Response.json({ project: HERE, problems })); });
+    const cards = all("[data-try-card]").length;
+    expect(cards).toBeGreaterThan(0);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await at();
+    expect(all("[data-try-card]")).toHaveLength(cards);
+    expect(urls).toHaveLength(4);
+    await act(async () => { held[2](new Response("{}", { status: 404 })); held[3](Response.json({ project: HERE, problems })); });
+    expect(all("[data-try-card]")).toHaveLength(0);
+  });
+
   it("reads the tries route once on open and draws a Tries lane beside Picks with HIT, MISS and NO READING chips", async () => {
     await open();
     expect(urls).toEqual(["GET /api/bots/bot-1/memory/topics/decisions.md", "GET /api/bots/bot-1/tries?chat=t1"]);

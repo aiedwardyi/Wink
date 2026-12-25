@@ -370,7 +370,7 @@ export function listedFor({ runs, livePanes = null, paneLabels, activities, wait
   for (const { run } of runs) if (run.remote && run.sessionId && !livePanes.has(run.sessionId)) remote.add(run.sessionId);
   const panes = remote.size ? new Set([...livePanes, ...remote]) : livePanes;
   const listed = listedRuns(runs, panes, paneLabels, undefined, activities);
-  return remote.size ? listed.filter(({ run, state }) => !run.sessionId || !remote.has(run.sessionId) || activeWorker(state)) : listed;
+  return remote.size ? listed.filter(({ run, state }) => !run.sessionId || !remote.has(run.sessionId) || run.activity?.open || activeWorker(state)) : listed;
 }
 
 export function workerList(source: WorkerSource) {

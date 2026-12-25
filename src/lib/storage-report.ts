@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Leftover bot folder sizes and the last Clean up, as the desktop reports them. */
+/** What Clean up would free now, by bot, and the last Clean up, as the desktop reports them. */
 export const storageReportSchema = z.object({
   measuring: z.boolean(),
   cleaning: z.boolean(),

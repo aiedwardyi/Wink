@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { sameName } from "../../shared/folders-pane";
@@ -8,6 +8,7 @@ import { agoText } from "@/lib/ago";
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import { mapClashes } from "@/lib/map-tree";
 import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -31,7 +32,7 @@ const TREE_ROW = 26;
 const TREE_OVERSCAN = 20;
 const FLOW_POLL = 30_000;
 
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+const byName = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 
 function fileTree(paths: readonly string[]): Dir {
   const top: Dir = { name: "", path: "", dirs: [], files: [] };
@@ -76,8 +77,11 @@ async function readsAsText(src: string) {
   } catch { return false; }
 }
 
+// The last snapshot per chat: a reopened Code shows it while its stream starts.
+const snapshots = new Map<string, MapSnapshot>();
+
 function useSnapshot(url: string, active: boolean) {
-  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(() => snapshots.get(url) ?? null);
   const [failed, setFailed] = useState(false);
   const [live, setLive] = useState<string | null>(null);
   const [link, setLink] = useState(0);
@@ -89,7 +93,8 @@ function useSnapshot(url: string, active: boolean) {
       stream = new EventSource(url);
       stream.onmessage = event => {
         try {
-          const data: MapSnapshot = JSON.parse(event.data);
+          const data: MapSnapshot = keepUnchanged(snapshots.get(url), JSON.parse(event.data));
+          if (!data.error) snapshots.set(url, data);
           setSnapshot(data);
           setFailed(Boolean(data.error));
           setLive(url);
@@ -109,6 +114,8 @@ function useSnapshot(url: string, active: boolean) {
   return { snapshot, failed, live: live === url, retry: () => setLink(link + 1) };
 }
 
+const flows = new Map<string, MapFlow | null>();
+
 function useFlow(base: string, worker: string, active: boolean) {
   const [flow, setFlow] = useState<{ worker: string; flow: MapFlow | null }>();
   useEffect(() => {
@@ -117,13 +124,13 @@ function useFlow(base: string, worker: string, active: boolean) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = (cached?: boolean) => request(`${base}/flow?${new URLSearchParams({ worker, ...cached && { cached: "1" } })}`, { signal: controller.signal }).then((data: MapFlow | null) => {
       if (controller.signal.aborted) return;
-      if (data || !cached) setFlow({ worker, flow: data });
+      if (data || !cached) { flows.set(`${base}\0${worker}`, data); setFlow({ worker, flow: data }); }
       if (!cached && data?.pr?.state !== "merged" && data?.pr?.state !== "closed") timer = setTimeout(read, FLOW_POLL);
     }, () => { if (!cached && !controller.signal.aborted) timer = setTimeout(read, FLOW_POLL); });
     void read(true).then(() => read());
     return () => { controller.abort(); clearTimeout(timer); };
   }, [base, worker, active]);
-  return flow?.worker === worker ? flow.flow : undefined;
+  return flow?.worker === worker ? flow.flow : flows.get(`${base}\0${worker}`);
 }
 
 function useRead<T>(url: string | null, active: boolean, revision?: string) {
@@ -141,7 +148,7 @@ function useRead<T>(url: string | null, active: boolean, revision?: string) {
   return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
 }
 
-export function CodePane({ botId, threadId, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean; viewSlot?: HTMLElement | null }) {
+export const CodePane = memo(function CodePane({ botId, threadId, maximized, active = true, kept, viewSlot = null, botName = "" }: { botId: string; botName?: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean; viewSlot?: HTMLElement | null }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const base = `/api/bots/${encodeURIComponent(botId)}/map`;
@@ -301,7 +308,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept, view
       {failed && <div className="verify-watch-pill" role="status">{t("code.failed")} <button type="button" className="ml-1 underline" onClick={retry}>{t("code.retry")}</button></div>}
     </>,
   );
-}
+});
 
 function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; onCommit: (sha: string | null) => void }) {
   const { t } = useI18n();

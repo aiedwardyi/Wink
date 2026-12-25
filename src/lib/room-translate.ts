@@ -7,6 +7,7 @@ import { useStore } from "@/state/store";
 import { request } from "./api-request";
 import { captureTranscriptAnchor, restoreTranscriptAnchor } from "./bottom-follow";
 import { useChatPreview } from "./chat-preview";
+import { afterFirstList } from "./first-list";
 import type { LocaleId } from "./i18n";
 
 export { alreadyInLanguage } from "../../shared/message-language";
@@ -82,7 +83,7 @@ const presses = new Map<string, number>();
 /** What the PC was asked before a press, or while it saved one, says nothing about the switch. */
 async function readStatus(base: string, current = () => true): Promise<void> {
   const asked = saving.has(base) ? null : presses.get(base);
-  const body = await request(`${base}/translate`);
+  const body = await afterFirstList(() => request(`${base}/translate`));
   if (!current()) return;
   const known = asked === presses.get(base);
   if (known) onPc.set(base, body.auto === true);

@@ -53,12 +53,13 @@ import { markUnreadReadAt } from "@/lib/unread";
 import { groupPresencePrediction, withGroupResponder } from "@/lib/group-routing";
 import { mainRows, mainSpeakerId } from "@/lib/group-speakers";
 import { joinedRoomIdOf, roomFileRefusal, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
-import { noteJoinedFrame, readJoinedRoom } from "@/lib/joined-rooms";
+import { askJoinedAgain, joinedRoomToKeep, noteJoinedFrame, readJoinedRoom, restoreJoinedRoom } from "@/lib/joined-rooms";
+import { firstListAsked } from "@/lib/first-list";
 import { BOARD_CHANGED_EVENT, isForumSelection } from "@/lib/board";
 import { closeGroupArchive, groupTaskTicket, showGroupTask } from "@/lib/group-archive";
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
 import { noteDispatch, reportChatSwitch } from "@/lib/chat-switch-diag";
-import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents } from "@/lib/live-events";
+import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
 import { statsSwitchMoved, trackReplyText, trackStream } from "@/lib/usage-stats";
@@ -121,7 +122,7 @@ import {
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { needsPointFlush } from "@/lib/point-stream";
 import { placedRow, settledRows, withOlderRows } from "./row-places";
-import { shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer } from "./store-transforms";
+import { shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -359,9 +360,13 @@ function withWorkerProjection<T extends Bot | Group>(chat: T, replacement?: Mess
   const branch = leaf ? walkVisible(tail, leaf, true) : tail;
   if (!replacement && !branch.length) return chat;
   const older = replacement
-    ? chat.workerPermissions?.map(m => m.id === replacement.id ? replacement : m)
+    ? [...(chat.workerPermissions ?? []).filter(m => m.id !== replacement.id), replacement]
     : chat.workerPermissions;
-  return { ...chat, workerPermissions: workerProjection(branch, older) };
+  const settled = new Set<string>();
+  const next = { ...chat, workerPermissions: workerProjection(branch, older, settled) };
+  // The page keeps a request that a launch above it has settled.
+  if (replacement?.workerActivity?.open === false) next.messages = chat.messages.map(m => settled.has(m.id) ? { ...m, workerPermissionSettled: true } : m);
+  return next;
 }
 
 // A long chat's worker status can follow the chat list; until then the chat keeps what it showed.
@@ -375,7 +380,9 @@ function patchMessage<T extends Bot | Group>(chat: T, message: Message): T {
   const messages = chat.messages.map(m => m.id === message.id ? message : m);
   const projected = chat.workerPermissions?.some(m => m.id === message.id);
   const next = { ...chat, messages };
-  if (projected) return withWorkerProjection(next, message);
+  // The page starts after this launch, and its pane opened or closed.
+  const above = message.kind === "launch" && !messages.some(m => m.id === message.id);
+  if (projected || above) return withWorkerProjection(next, message);
   return workerEvent(message) ? withWorkerProjection(next) : next;
 }
 
@@ -1256,6 +1263,7 @@ function saveSnapshotCache(state: AppState): void {
     // preserveRateLimits would keep a stale usage window past the live fetch.
     instances: state.instances.map(({ rateLimits: _rateLimits, ...instance }) => instance),
     profile: state.config ? state.config.profile : state.cachedProfile,
+    joinedRoom: joinedRoomToKeep(CACHED_TAIL_MESSAGES),
   });
 }
 
@@ -1263,7 +1271,8 @@ function withCachedSnapshot(state: AppState): AppState {
   const cached = readSnapshotCache();
   noteCacheLoaded(cached !== null);
   if (!cached) return state;
-  const { profile, ...snapshot } = cached;
+  const { profile, joinedRoom, ...snapshot } = cached;
+  restoreJoinedRoom(joinedRoom);
   return { ...state, ...snapshot, cachedProfile: profile };
 }
 
@@ -1438,6 +1447,34 @@ export function useStreamSelect<T>(select: (stream: TurnStreamState) => T, equal
   });
 }
 
+type StateSource = { get: () => AppState; subscribe: (listener: () => void) => () => void };
+const StateSourceContext = createContext<StateSource | null>(null);
+
+/** Re-renders only when `select` gives a new value by `equal`; useStore re-renders on every state change. */
+export function useStoreSelect<T>(select: (state: AppState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useStoreSelect outside provider");
+  const last = useRef<{ value: T } | null>(null);
+  return useSyncExternalStore(source.subscribe, () => {
+    const value = select(source.get());
+    if (last.current && equal(last.current.value, value)) return last.current.value;
+    last.current = { value };
+    return value;
+  });
+}
+
+/** `equal` for a selector that picks several values into one flat object. */
+export function sameFields<T extends object>(a: T, b: T) {
+  return (Object.keys(a) as (keyof T)[]).every((key) => Object.is(a[key], b[key]));
+}
+
+/** The state at the moment of a click, for a handler whose component must not re-render with the store. */
+export function useStoreRead() {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useStoreRead outside provider");
+  return source.get;
+}
+
 const DispatchContext = createContext<React.Dispatch<Action> | null>(null);
 
 /** What an engine check came back with: the current rows, or why there are none. */
@@ -1469,8 +1506,14 @@ function tracedReducer(state: AppState, action: Action): AppState {
   return next;
 }
 
+// Other chats come back as a short tail; ChatView pages the rest in when one opens.
+const chatList = async (open: string, signal?: AbortSignal) =>
+  api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": open, "x-worker-status": "later", ...firstBotsHeader() } });
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [confirmed, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  // Asked before the first drawing, which takes longer than the ask on a cold start.
+  const [firstList] = useState(() => canPrefetchChat(window.location) ? firstListAsked(chatList(confirmed.selectedId).catch(() => null)) : undefined);
   // Keep receiving changes behind a pending deletion. A refusal reveals the latest
   // row in its own place, unless another window already deleted it.
   const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
@@ -1491,6 +1534,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   if (stateRef.current !== state) sendStamps.current.times.clear();
   const viewedReplies = useRef(createViewedReplies());
   stateRef.current = state;
+  const stateListeners = useRef(new Set<() => void>());
+  const stateSource = useMemo<StateSource>(() => ({
+    get: () => stateRef.current,
+    subscribe: (listener) => {
+      stateListeners.current.add(listener);
+      return () => stateListeners.current.delete(listener);
+    },
+  }), []);
+  useLayoutEffect(() => {
+    for (const listener of stateListeners.current) listener();
+  }, [state]);
   useMascotMotionExpiry(state.mascotMotion?.nonce, rawDispatch);
   const cancelledSendsRef = useRef(new Set<string>());
   const cardAnswerGate = useRef(createCardAnswerGate());
@@ -3005,14 +3059,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [abandonedSends, state.hydrated, state.connected, opened]);
 
   // ── initial load + SSE fold ──────────────────────────────────────────
-  useEffect(() => {
+  // A layout effect: the list and the stream take their connections before any view asks for its own.
+  useLayoutEffect(() => {
     let alive = true;
     const prefetchAbort = new AbortController();
-    // Other chats come back as a short tail; ChatView pages the rest in when one opens.
-    const chatSnapshot = (signal?: AbortSignal) =>
-      api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": stateRef.current.selectedId, "x-worker-status": "later", ...firstBotsHeader() } });
-    const snapshots = createChatSnapshotLoad(() => chatSnapshot(prefetchAbort.signal), () => alive);
-    let prefetchStarted = false;
+    const snapshots = createChatSnapshotLoad(() => chatList(stateRef.current.selectedId, prefetchAbort.signal), () => alive, firstList);
+    let prefetchStarted = Boolean(firstList);
     let snapshotBoundary: string | undefined;
     let appliedSnapshot: Pick<AppState, "bots" | "groups"> & { cursor?: string } = { bots: [], groups: [] };
     type PeripheralKey = "instances" | "config" | "routines" | "workerStatus";
@@ -3203,6 +3255,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let snapshotBoundaries = 0;
     let handleFrame: (frame: any) => void;
     const receivedAt = new WeakMap<object, number>();
+    const olderList = () => snapshotBoundary && appliedSnapshot.cursor && !snapshotCoversHello(appliedSnapshot.cursor, snapshotBoundary) ? appliedSnapshot.cursor : undefined;
     const hydrate = (cursor?: string): Promise<boolean> => {
       snapshotBoundary = cursor;
       if (hydrationPromise) {
@@ -3219,8 +3272,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } while (alive && rehydrateRequested);
         if (!alive || !loaded) return false;
         hydrated = true;
+        const older = olderList();
         const covered: any[] = [];
         for (const frame of pendingFrames.splice(0)) {
+          // the stream sends it again once it opens from the older list
+          if (older && frame.seq !== undefined) continue;
           if (chatFrameAfterSnapshot(frame, appliedSnapshot.cursor)) handleFrame(frame);
           else { covered.push(frame); reconcileCoveredChatFrame(frame, clearStream, clearReasoning, botPatchQueue.cancel); }
         }
@@ -3571,6 +3627,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         setOpened((count) => count + 1);
         pictureLanded();
+        askJoinedAgain(lost);
         usageBoardReconnected();
         if (!prefetchStarted && !hydrated && !hydrationPromise) snapshots.prefetch();
         prefetchStarted = true;
@@ -3600,7 +3657,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (snapshotBoundaries++ > 0 && instances) {
           void loadPeripheral(instances).catch((error) => schedulePeripheralRetry(instances, error));
         }
-        return hydrate(cursor);
+        return hydrate(cursor).then((ready) => ready && (olderList() ?? true));
       },
       onFrame: (frame) => {
         receivedAt.set(frame, Date.now());
@@ -3625,10 +3682,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     reconnectLiveRef.current = stopLive.reconnect;
     loseLiveRef.current = stopLive.lost;
-    if (canPrefetchChat(window.location)) {
-      prefetchStarted = true;
-      snapshots.prefetch();
-    }
     // rAF never fires while hidden, so text streamed meanwhile would miss the
     // restored window's first frame, and a reply waiting on its tail would never settle.
     const flushOnVisibility = () => {
@@ -3840,7 +3893,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         <StreamSourceContext.Provider value={streamSource}>
           <StreamContext.Provider value={peerPreviews.shown}>
             <ReconnectingCueProvider connected={state.connected} hasConnected={state.hasConnected} chatOpen={Boolean(shownChat) || (chatOnScreen && joinedRoomIdOf(state.selectedId) !== null)}>
-              {children}
+              <StateSourceContext.Provider value={stateSource}>{children}</StateSourceContext.Provider>
             </ReconnectingCueProvider>
           </StreamContext.Provider>
         </StreamSourceContext.Provider>

@@ -23,9 +23,12 @@ const LIST_POLL = 60_000;
 const RUN_POLL = 30_000;
 const COUNT_POLL = 300_000;
 
+const lists = new Map<string, { prs: MapPrs | null; threadId?: string }>();
+
 /** The open pull requests of the project the pane looks at: the last list at once, then GitHub's answer. Null without a GitHub project. */
 export function usePrs(base: string, threadId: string | undefined, worker: string, active: boolean, listed: boolean) {
-  const [got, setGot] = useState<{ prs: MapPrs | null; threadId?: string }>({ prs: null });
+  const key = `${base}\0${threadId ?? ""}`;
+  const [got, setGot] = useState<{ prs: MapPrs | null; threadId?: string }>(() => lists.get(key) ?? { prs: null });
   const left = Boolean(got.prs?.away) && got.threadId !== threadId;
   const [tries, setTries] = useState(0);
   const shown = useRef<string>(undefined);
@@ -53,6 +56,7 @@ export function usePrs(base: string, threadId: string | undefined, worker: strin
         }
         const data = await ask();
         if (controller.signal.aborted) return;
+        lists.set(key, { threadId, prs: data });
         setGot({ threadId, prs: data });
         if (listed && data?.rows.some(row => row.run)) wait = RUN_POLL;
       } catch { /* the list on screen stays */ }

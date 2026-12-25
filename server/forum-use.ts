@@ -13,6 +13,7 @@ import {
   boardPostContentRevision,
   errorSig,
   fromRoom,
+  isSystemError,
   type Board,
   type BoardPost,
   type VotelessBoard,
@@ -75,6 +76,15 @@ export function isRealErrorText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || !errorSig(trimmed)) return false;
   return ERROR_CODE.test(trimmed) || ERROR_STATUS.test(trimmed) || SAFE_ERROR_CATEGORY.test(trimmed) || ERROR_WORD.test(trimmed);
+}
+
+const TYPED_CODE = /\b(?:ERR_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+|WinError\s+\d+|(?:TS|CS)\d{4,5}|[A-Z][a-zA-Z]*(?:Error|Exception))\b/;
+const PASTED_ERROR = /^\s*(?:traceback \(most recent call last\)|(?:[\w.-]+:\s*)*(?:error|fatal|panic)(?:\s*\[[^\]\n]*\])?:\s*\S|p?npm (?:err!|error)\s|at \S+ \(.+:\d+:\d+\))/im;
+
+/** True when a typed message holds an error itself: pasted output, a code or an exception. A sentence that says "failed" does not. */
+export function holdsRealError(text: string): boolean {
+  if (!errorSig(text)) return false;
+  return TYPED_CODE.test(text) || ERROR_STATUS.test(text) || PASTED_ERROR.test(text) || (text.match(/\bE[A-Z0-9]{3,}\b/g) ?? []).some(isSystemError);
 }
 
 /** Transient network/provider hiccups that can clear on their own without proving a recalled fix worked. */

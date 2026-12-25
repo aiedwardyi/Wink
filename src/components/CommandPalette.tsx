@@ -85,7 +85,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
 
   const q = query.trim().toLowerCase();
 
-  // Same debounce pattern as the sidebar search: names answer instantly
+  // Same pattern as the sidebar search: names answer instantly
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
   useEffect(() => {
@@ -95,24 +95,21 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       return;
     }
     // Results for the previous query must not remain clickable while the
-    // debounce and request for this query are pending.
+    // request for this query is pending.
     setMessageHits(null);
     setSearchError(null);
     setMoreHits(false);
     let alive = true;
     const request = new AbortController();
-    const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
-        .then((result: { hits?: SearchHit[]; more?: boolean }) => {
-          if (!alive) return;
-          setMessageHits(result.hits ?? []);
-          setMoreHits(Boolean(result.more));
-        })
-        .catch((error) => alive && setSearchError(serverWords(error)));
-    }, 150);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
+      .then((result: { hits?: SearchHit[]; more?: boolean }) => {
+        if (!alive) return;
+        setMessageHits(result.hits ?? []);
+        setMoreHits(Boolean(result.more));
+      })
+      .catch((error) => alive && setSearchError(serverWords(error)));
     return () => {
       alive = false;
-      clearTimeout(timer);
       request.abort();
     };
   }, [open, q]);

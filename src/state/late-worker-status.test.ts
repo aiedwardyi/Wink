@@ -55,6 +55,18 @@ describe("late worker status", () => {
     expect(shown(next.bots[1]!)).toEqual(shown(full.bots[1]!));
   });
 
+  it("ends a wait on the page once the pane of a launch above the page closes", () => {
+    const chat = bot("open", []);
+    chat.messages.push({ ...waiting, id: "wait", at: 1300, parentId: chat.activeLeafId!, remoteWorker: true });
+    chat.activeLeafId = "wait";
+    const start: Message = { ...launch(7, null), remoteWorker: true };
+    const patch = (state: AppState, open: boolean) => reducer(state, { type: "messagePatched", threadId: chat.threadId, message: { ...start, workerActivity: { state: open ? "waiting" : "ended", at: 1301, open } } });
+    let state = patch(hydrate(initialState, [chat], []), true);
+    expect(shown(state.bots[0]!)).toContainEqual([session(7), "waiting"]);
+    state = patch(state, false);
+    expect(shown(state.bots[0]!)).toContainEqual([session(7), "ended"]);
+  });
+
   it("opens a chat before its status lands and shows the wait when it does", () => {
     let state = hydrate(initialState, [bot("open", server), bot("other")], []);
     state = reducer(state, { type: "select", id: "other" });

@@ -185,10 +185,10 @@ import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./wo
 import { ComputerControl } from "./computer-control.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
-import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, replayUnits, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, replayUnits, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { modelWindows, orderedLogins, permitted } from "./limit-rotation.ts";
-import { accountKey, chooseHandoff, recoverAccount, showSignOutSwitch, signedOutLogin, subscriptionLogin, subscriptionLabel } from "./limit-handoff.ts";
+import { accountKey, chooseHandoff, recoverAccount, recoverySelection, showSignOutSwitch, signedOutLogin, subscriptionLogin, subscriptionLabel } from "./limit-handoff.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
@@ -398,7 +398,7 @@ import { recoverHandedMail } from "./mail-index.ts";
 import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
-import { endsNoteWindow, heldPaneNoteWaiting, isForeignReport, isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler, REPORT_WAKE_PROMPT, reportWake } from "./pane-wake.ts";
+import { endsNoteWindow, heldPaneNoteWaiting, isForeignReport, isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler, REPORT_WAKE_PROMPT, reportWake, wakeNoteWaiting } from "./pane-wake.ts";
 import { createReactionWake, REACTION_WAKE_PROMPT, wakesOnThumbsDown } from "./reaction-wake.ts";
 import { paneWebReadRoute, paneWebReadServes, writeWebJob } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
@@ -1947,6 +1947,8 @@ const limitWaits = new LimitWaits({
 });
 
 const dispatchKeys = new Map<string, string>();
+/** Bots whose send was answered while its turn is still prepared: clients see them busy, bot.busy waits for the dispatch. */
+const preparingSends = new Map<string, string>();
 const wireBot = (bot: BotRecord & PendingModelBot) => {
   const workspace = workspaceDir(bot.id);
   const {
@@ -1962,6 +1964,7 @@ const wireBot = (bot: BotRecord & PendingModelBot) => {
     tasks,
     ...rest
   } = bot;
+  const workingThreadId = activeThreadId ?? preparingSends.get(bot.id);
   return {
     ...rest,
     ...botClears(bot),
@@ -1972,12 +1975,12 @@ const wireBot = (bot: BotRecord & PendingModelBot) => {
     // honest answer holds the message and the settle drains it. Asked by
     // bot, not just by thread — the bot is what owns one process, and Stop
     // has already cleared the thread it was working on.
-    busy: Boolean(rest.busy) || botHasLiveTurn(bot.id, activeThreadId ?? rest.threadId),
+    busy: Boolean(rest.busy) || preparingSends.has(bot.id) || botHasLiveTurn(bot.id, activeThreadId ?? rest.threadId),
     // Presence is per-thread. startTurn sets activeThreadId; without it a
     // busy snapshot must not invent a wait on bot.threadId (routines and
     // channels run elsewhere).
-    workingThreadId: activeThreadId ?? null,
-    dispatchKey: activeThreadId ? dispatchKeys.get(activeThreadId) : null,
+    workingThreadId: workingThreadId ?? null,
+    dispatchKey: workingThreadId ? dispatchKeys.get(workingThreadId) : null,
     keepGoing: keepGoing.view(bot.id),
     // null, not omitted: an applied pick must clear the client's copy
     pendingModelSelection: rest.pendingModelSelection ? botAccounts.normalizeEffort(rest.pendingModelSelection) : null,
@@ -3109,7 +3112,7 @@ function initializeThreadSyncV2() {
     },
     rooms: roomThreads,
     bootReads,
-    painted: () => syncPainted,
+    painted: () => Promise.all([syncPainted, startupTiming.waitFor("models")]),
   });
   return threadSyncV2;
 }
@@ -3580,6 +3583,16 @@ function slimMessage(message: Message): Message | Record<string, unknown> {
 function chatRow<T>(threadId: string, project: (message: Message) => T) {
   return workerRows(threadId, project, profileSyncSettings.deviceId, DATA_DIR, threadSyncGate.enabled
     ? id => threadSyncV2?.messageWriter(threadId, id) ?? null : undefined);
+}
+
+/** The launch row of a pane, in the group it works for or else in `threadId`. */
+function noteLaunch(botId: string, sessionId: string, resumed: boolean, threadId: string, sent?: { helperId?: unknown; submittedAgo?: number }) {
+  const room = paneRoom(botId, sessionId, botInRoom);
+  return commitLaunchNote({
+    access: terminalBridgeAccess, botId, threadId: room ?? threadId, member: room ? store.bot(botId) ?? undefined : undefined, ...sent,
+    activePath: (id) => store.activePath(id),
+    appendMessage: (id, text, workerActivity, fields) => store.appendMessage(id, { role: "bot", kind: "launch", text, ...fields, workerActivity, origin: profileSyncSettings.deviceId }),
+  }, sessionId, resumed);
 }
 
 function permissionSnapshot(threadId: string, leaf: string | null) {
@@ -4350,7 +4363,7 @@ const projectNotesCheck = createProjectNotesCheck({
   notesPath: (botId) => store.bot(botId)?.projectNotes,
   reportTimes: (botId) => {
     const bot = store.bot(botId);
-    return bot ? workerReportTimes(store.messagesFor(bot.threadId)) : [];
+    return bot ? workerReportTimes([...store.notesBack(bot.threadId)]) : [];
   },
 });
 for (const bot of store.bots) if (bot.projectNotes) void projectNotesCheck.refresh(bot.id);
@@ -4411,7 +4424,7 @@ startupTiming.afterPaint("unlanded", async () => {
   const boot = new Map((await bootReads()).reports.map((row) => [row.threadId, row.notes]));
   for (const bot of store.bots) await unlandedWork.refresh(bot.id, bot.threadId, store.loaded(bot.threadId) ? undefined : boot.get(bot.threadId));
   for (const bot of store.bots) await knownRepos.cite(bot.id, store.loaded(bot.threadId) ? undefined : boot.get(bot.threadId));
-});
+}, "lookup");
 const forumTurnAccess = (threadId: string, botId?: string) => {
   const ownerId = botId ?? store.botByThread(threadId)?.id;
   const live = turnRegistry.current(threadId, ownerId);
@@ -4785,6 +4798,8 @@ const paneOwners = createPaneOwners({
   asked: (botId, slot) => Boolean(callerSnapshot(botId, slot)?.rootId) && !turnRegistry.current(slot, botId)?.limited,
   asOwner: (botId, slot) => turnRegistry.current(slot, botId)?.asOwner === true,
   room: slot => roomReplies.room(slot),
+  launchedHere: threadId => { const shown = chatRow(threadId, row => row); return row => { const it = shown(row); return "remoteWorker" in it && it.remoteWorker === false; }; },
+  launched: (botId, threadId, sessionId) => noteLaunch(botId, sessionId, true, threadId),
 });
 const playbookGate = createPlaybookGate(undefined, undefined, {
   reverts: revertIndex,
@@ -6650,9 +6665,7 @@ bus.subscribe((event: RuntimeEvent) => {
 });
 
 function paneNotesPending(threadId: string): boolean {
-  const bot = store.botByThread(threadId);
-  const task = bot && store.taskByThread(bot.id, threadId);
-  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;
+  return hasUnreadReplyWake(store, threadId) || wakeNoteWaiting(store, store.botByThread(threadId)?.id, threadId);
 }
 
 /** A read-only turn needs an engine that has one, and closes the live CLI with the work it left running. */
@@ -6681,7 +6694,7 @@ const paneWake = new PaneWakeScheduler({
   },
   // The note stays undelivered for the next user turn; the marker only keeps a restart from waking for it.
   skipped: (botId, threadId) => {
-    const newest = store.activePath(threadId).findLast(isWakeNote);
+    const newest = store.findLastOnPath(threadId, isWakeNote);
     if (newest) store.markPaneNotesSkipped(botId, threadId, newest.id);
   },
   wake: (botId, threadId, admission) => {
@@ -6691,15 +6704,15 @@ const paneWake = new PaneWakeScheduler({
       return;
     }
     if (joinedRoomThreads.has(threadId)) {
-      const note = store.activePath(threadId).findLast(isWakeNote);
+      const note = store.findLastOnPath(threadId, isWakeNote);
       const ask = note?.roomWorker?.ask ?? (note?.workerSessionId && paneAsk(botId, note.workerSessionId));
       if (ask) myRoomBotTurns.wake(botId, threadId, ask, () => paneNotesPending(threadId));
       return;
     }
     const replyRoot = admission.reply ? { commsRoot: admission.rootId } : {};
-    const webhook = admission.reply ? !!admission.webhook : webhookWake(store.activePath(threadId), store.taskByThread(botId, threadId));
+    const webhook = admission.reply ? !!admission.webhook : webhookWake(store.activePathBack(threadId), store.taskByThread(botId, threadId));
     const report = !admission.reply && reportWake(store, botId, threadId);
-    return startTurn(botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT, { threadId, webhook, cardContinuation: true, paneNoteWake: true, ...(report ? { webReader: true } : { asOwner: !admission.reply }), onDispatchError: message => paneWake.dispatchFailed(botId, threadId, message), rootStart: paneWakeStart(store.activePath(threadId)), ...replyRoot }).then(started => {
+    return startTurn(botId, report ? REPORT_WAKE_PROMPT : PANE_WAKE_PROMPT, { threadId, webhook, cardContinuation: true, paneNoteWake: true, ...(report ? { webReader: true } : { asOwner: !admission.reply }), onDispatchError: message => paneWake.dispatchFailed(botId, threadId, message), rootStart: paneWakeStart(store.activePathBack(threadId)), ...replyRoot }).then(started => {
       if (started?.cancelled) paneWake.completed(botId, threadId, { ok: false }, true);
     }).catch((err) => {
       if (isBusyRejection(err)) paneWake.defer(botId, threadId);
@@ -6990,6 +7003,8 @@ type StartTurnOptions = {
   sentAfterId?: string | null;
   waited?: boolean;
   onDispatchError?: (message: string) => void;
+  /** Called once the user's line is stored; the rest of the start no longer holds the sender. */
+  onStored?: (message: Message) => void;
   /** ask_bot's turn: it has onDispatchError too, but keeps the ask turn limit. */
   commsAsk?: boolean;
   peerTaskId?: string;
@@ -7366,21 +7381,34 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
   const bot = store.bot(botId);
   const spokenThread = opts?.threadId ?? bot?.threadId;
   const spokenRefused = () => { if (spokenThread) voiceRequests.refused(spokenThread, opts?.userMessage?.sendId ?? opts?.sendId); };
+  let stored: Message | undefined;
+  const onStored = opts?.onStored && ((message: Message) => {
+    if (stored) return;
+    stored = message;
+    preparingSends.set(botId, spokenThread!);
+    broadcast({ kind: "bot", bot: wireBot(bot!) });
+    opts.onStored!(message);
+  });
   try {
     const selection = opts?.queuedModel;
     if (bot && !bot.busy && selection && !sameModelSelection(selection, bot.modelSelection)) {
       store.patchBot(botId, { modelSelection: selection, pendingModelSelection: bot.pendingModelSelection ?? bot.modelSelection });
     }
-    const started = await traceClaimedTurn(() => ({ botId, threadId: opts?.threadId, sendId: opts?.sendId ?? opts?.userMessage?.sendId }), () => startClaimedTurn(botId, text, opts));
+    const started = await traceClaimedTurn(() => ({ botId, threadId: opts?.threadId, sendId: opts?.sendId ?? opts?.userMessage?.sendId }), () => startClaimedTurn(botId, text, onStored ? { ...opts, onStored } : opts));
     if (started.cancelled || started.dispatchFailed) spokenRefused();
     return started;
   } catch (error) {
     if (!isBusyRejection(error)) spokenRefused();
-    throw error;
+    if (!stored) throw error;
+    // the sender has its receipt, so the chat says why nothing came
+    const message = error instanceof Error ? error.message : String(error);
+    appendDispatchError(botId, spokenThread!, false, message);
+    return startedTurn(stored, { dispatchFailed: true, error: message });
   } finally {
     takeStartingHold(botId)();
     turnStartClaims.delete(botId);
     if (bot && applyPendingModel(bot)) store.patchBot(botId, { modelSelection: bot.modelSelection });
+    if (preparingSends.delete(botId) && bot && store.bot(botId)) broadcast({ kind: "bot", bot: wireBot(bot) });
     // Preparation can fail before a provider turn exists, so no
     // turn.completed event will arrive to wake the next queued send.
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, () => {
@@ -7448,6 +7476,21 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
   return cursor ? { resume: { ...launch, resumeCursor: cursor } } : { fresh: launch };
 }
 
+let enginesReady = false;
+/** The start's wait for one bot: its own engine's model list and sign-in. A bot that must look for another login waits for every account. */
+function engineReady(bot: BotRecord, threadId = bot.threadId, own = true): Promise<unknown> | undefined {
+  if (enginesReady) return;
+  const every = () => Promise.all([startupTiming.waitFor("accounts"), startupTiming.waitFor("models")]);
+  const choice = recoverySelection(bot, threadId, registry);
+  if (!own || (choice.mode === "automatic" && !bot.tasks?.some((task) => task.lastInstanceId))) return every();
+  return (async () => {
+    await registry.get(botAccounts.catalogInstanceId(choice))?.modelsReady?.catch(() => {});
+    await Promise.race([accountRuntime.sorted, startupTiming.waitFor("accounts")]);
+    await (accountRuntime.restoredFor(choice.instanceId) ?? startupTiming.waitFor("accounts"));
+    if (!registry.accountAvailable(botAccounts.catalogInstanceId(choice))) await every();
+  })();
+}
+
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions, lane = false) {
   const initialText = text;
   const trace = currentTurnTrace();
@@ -7464,14 +7507,44 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (!task) throw Object.assign(new Error("no such task"), { status: 404 });
   const latencySendId = opts?.sendId ?? opts?.userMessage?.sendId;
   const queueId = opts?.userMessage?.queueId;
-  let leaf = store.activeLeaf(threadId);
+  const webhook = opts?.automationSource === "webhook" || opts?.webhook === true;
+  // an edit hands us its already-branched user message; a plain send appends
+  let userMessage = opts?.userMessage;
+  const storeLine = (turnModel?: ModelSelection) => store.appendMessage(threadId, {
+    role: "user",
+    kind: "text",
+    text: opts?.transcriptText ?? text,
+    ...(webhook && { webhook: true }),
+    turnModel: turnStartedByUser(opts) ? turnModel : undefined,
+    replyToId: opts?.replyTo?.id,
+    sendId: opts?.sendId,
+    pasted: opts?.pasted,
+    call: opts?.call,
+    answersCard: opts?.answersCard,
+    actedAt: opts?.actedAt,
+    sendSeq: opts?.sendSeq,
+    sentAfterId: opts?.sentAfterId,
+    waited: opts?.waited,
+    guest: opts?.guest,
+    repliedTo: opts?.repliedTo,
+    from: opts?.peerSender,
+    comm: opts?.peerComm,
+    origin: opts?.automationSource ? profileSyncSettings.deviceId : undefined,
+  });
+  // the accounts and models can take seconds after a start, and a send is saved and answered without them
+  if (opts?.onStored && startupTiming.starting("accounts", "models") && !bot.busy && !botHasLiveTurn(botId, threadId)) {
+    taskPacketForWrite(threadId);
+    userMessage = storeLine();
+    opts.onStored(userMessage);
+    if (!store.loaded(threadId)) void coldLoad(store, threadId);
+  }
+  let leaf = userMessage && !opts?.userMessage ? userMessage.id : store.activeLeaf(threadId);
   const ownsSend = () => (!opts?.peerTaskId || findDelegationReceipt(opts.peerTaskId)?.state !== "dropped" || peerUserJoined(threadId)) &&
     currentTurnEpoch(turnKey) === epoch && !isSendCancelled(latencySendId) && !isSendCancelled(queueId) &&
     store.taskByThread(botId, threadId) === task &&
     (!leaf || store.activeLeaf(threadId) === leaf || !!store.findLastOnPath(threadId, row => row.id === leaf));
-  await startupTiming.waitFor("accounts").catch(() => {});
-  await startupTiming.waitFor("models");
-  if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+  await engineReady(bot, threadId, turnStartedByUser(opts) && !opts?.retryAccount && !opts?.limitWaitId && opts?.runOn !== "cloud");
+  if (!ownsSend()) return startedTurn(userMessage, { cancelled: true });
   if (!lane && !opts?.limitWaitId && turnStartedByUser(opts)) limitWaits.cancel(botId, undefined, false, isPrivateWait);
   if (!lane && !opts?.limitWaitId && (opts?.keepGoingWake || opts?.paneNoteWake) && limitWaits.held(botId)) throw busyRejection("waiting for usage reset");
   if (bot.busy && !lane) throw busyRejection("the bot is already working — interrupt it first");
@@ -7492,7 +7565,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     leaf = store.activeLeaf(threadId);
     if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
   }
-  const webhook = opts?.automationSource === "webhook" || opts?.webhook === true;
   if (turnStartedByUser(opts) && !webhook) wokenTurns.delete(`${botId} ${threadId}`);
   // a usage reset resumes the owner's message; only that wait names its row
   else if (!opts?.limitWaitId || !opts.userMessageId) wokenTurns.add(`${botId} ${threadId}`);
@@ -7529,18 +7601,18 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   let switched = false;
   if (recovery) {
     switched = await recovery;
-    if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+    if (!ownsSend()) return startedTurn(userMessage, { cancelled: true });
   }
   const selection = opts?.retryAccount ? botAccounts.forRetry(bot.modelSelection, opts.retryAccount)
     : opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId || switched
     ? waitClaim?.selection ?? botAccounts.resolve(bot, automaticRequirements(bot))
     : await resolvedBotSelection(bot, task, lane && beside ? "room" : "send", ownsSend);
-  if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+  if (!ownsSend()) return startedTurn(userMessage, { cancelled: true });
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
   if (opts?.runOn !== "cloud" && !commsDepth) {
     await providerReload.wait(selection.instanceId);
-    if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+    if (!ownsSend()) return startedTurn(userMessage, { cancelled: true });
   }
   const instance = opts?.runOn === "cloud"
     ? registry.instances().find((candidate) => candidate.driverKind === "boxAgent") ?? null
@@ -7580,8 +7652,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     );
   }
 
-  // an edit hands us its already-branched user message; a plain send appends
-  let userMessage = opts?.userMessage;
   const turnModel = botAccounts.messageModel({ instanceId, model, effort });
   const existing = userMessage ?? (opts?.userMessageId && store.row(threadId, opts.userMessageId));
   if (!opts?.limitWaitId && existing && existing.role === "user" && (!existing.turnModel || !sameModelSelection(existing.turnModel, turnModel))) {
@@ -7591,27 +7661,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (!userMessage) {
     userMessage = opts?.cardContinuation
       ? { id: `card-${randomUUID()}`, at: Date.now(), role: "user", kind: "text", text }
-      : store.appendMessage(threadId, {
-          role: "user",
-          kind: "text",
-          text: opts?.transcriptText ?? text,
-          ...(webhook && { webhook: true }),
-          turnModel: turnStartedByUser(opts) ? turnModel : undefined,
-          replyToId: opts?.replyTo?.id,
-          sendId: opts?.sendId,
-          pasted: opts?.pasted,
-          call: opts?.call,
-          answersCard: opts?.answersCard,
-          actedAt: opts?.actedAt,
-          sendSeq: opts?.sendSeq,
-          sentAfterId: opts?.sentAfterId,
-          waited: opts?.waited,
-          guest: opts?.guest,
-          repliedTo: opts?.repliedTo,
-          from: opts?.peerSender,
-          comm: opts?.peerComm,
-          origin: opts?.automationSource ? profileSyncSettings.deviceId : undefined,
-        });
+      : storeLine(turnModel);
   }
   let rootId = rootForStart(threadId, turnStartedByUser(opts)
     ? { kind: "human", messageKey: userMessage.sendId ?? userMessage.id }
@@ -7662,6 +7712,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     }
     return startedTurn(userMessage, { cancelled: true });
   };
+
+  opts?.onStored?.(userMessage);
 
   // the model context below reads the whole chat: an unloaded one loads off the server thread, joining a load Map started
   if (!store.loaded(threadId)) await coldLoad(store, threadId);
@@ -8218,6 +8270,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     return startedTurn(userMessage, { cancelled: true });
   }
   if (!lane) {
+    preparingSends.delete(bot.id);
     store.setActivity(bot.id, "working", threadId);
     dispatchedThreads.set(bot.id, threadId);
     markSendRunning(bot.id, latencySendId, queueId);
@@ -9817,7 +9870,7 @@ if (store.groupsFile !== "unreadable") sweepRoomFiles(store.groups);
 clearLinkCopies();
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },
-  webhookWake: (botId, threadId) => webhookWake(store.activePath(threadId), store.taskByThread(botId, threadId)),
+  webhookWake: (botId, threadId) => webhookWake(store.activePathBack(threadId), store.taskByThread(botId, threadId)),
   takesLinks: (roomId) => guestClient.takesLinks(roomId),
   linksLanded: (roomId, entryId) => guestClient.linksLanded(roomId, entryId),
   shareLinks: ({ roomId, botId }, threadId, text) => memberFiles(roomId, botId, threadId, text),
@@ -9841,10 +9894,10 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     if (!readOnly) warmLinks();
     if (guest) joinedGuestThreads.add(threadId);
     else joinedGuestThreads.delete(threadId);
-    if (workerWake) return startTurn(botId, PANE_WAKE_PROMPT, { threadId, webhook: webhookWake(store.activePath(threadId), store.taskByThread(botId, threadId)), guest, asOwner: !guest, groupReply: true, onDispatchError: message => {
+    if (workerWake) return startTurn(botId, PANE_WAKE_PROMPT, { threadId, webhook: webhookWake(store.activePathBack(threadId), store.taskByThread(botId, threadId)), guest, asOwner: !guest, groupReply: true, onDispatchError: message => {
       paneWake.dispatchFailed(botId, threadId, message);
       failed();
-    }, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)) }).catch(error => {
+    }, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePathBack(threadId)) }).catch(error => {
       if (!isBusyRejection(error)) paneWake.completed(botId, threadId, { ok: false });
       throw error;
     });
@@ -10217,7 +10270,7 @@ async function runClaimedGroupMemberTurn(
   let owedEcho = continuation?.owedEcho;
   try {
   let selection: ModelSelection;
-  await startupTiming.waitFor("models");
+  await engineReady(bot, threadId, !limitClaim);
   try {
     selection = limitClaim ? limitClaim.selection : await resolvedBotSelection(bot);
   } catch (error) {
@@ -11064,6 +11117,7 @@ function accountReady(bot: BotRecord, instance: ProviderInstance | null | undefi
 }
 
 async function councilInstance(bot: BotRecord) {
+  await engineReady(bot);
   const saved = bot.modelSelection;
   const { instanceId, model } = saved;
   const selection = await resolvedBotSelection(bot, undefined, "room");
@@ -11712,6 +11766,7 @@ startupTiming.afterPaint("geminiChatAuth", async () => {
   }
 });
 if (accounts.snapshot.length || Object.keys(accounts.drains).length || accounts.hasPendingCleanup || codexCreditFor()) startupTiming.afterPaint("accounts", () => restoreStartupAccounts(accounts.snapshot.length || codexCreditFor() ? terminalBridgeAccess : null, () => accountRuntime.restore()));
+void Promise.all([startupTiming.waitFor("accounts"), startupTiming.waitFor("models")]).then(() => { enginesReady = true; });
 
 startupTiming.mark("boot.routes");
 // ── HTTP plumbing ─────────────────────────────────────────────────────
@@ -11960,6 +12015,7 @@ const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),
+  engineReady,
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn, waitId ? undefined : isPrivateWait),
   cfg,
   threadSyncGate,
@@ -11986,6 +12042,7 @@ const botChatRoutes = createBotChatRoutes({
   onSendNow: holdDelegationsForSend,
   onStop: (botId, threadId) => {
     voiceRequests.stopped(botId);
+    preparingSends.delete(botId);
     stopHandoffs(threadId);
   },
   dispatchKey: (threadId) => dispatchKeys.get(threadId),
@@ -12190,6 +12247,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 400, { error: "terminal bridge must be a loopback HTTP endpoint" });
         }
         terminalBridgeAccess = { url, token };
+        broadcast({ kind: "config", ...configStatus() });
         if (accounts.snapshot.length || codexCreditFor()) await enableWorkerAccounts(terminalBridgeAccess);
         return json(res, 200, { ok: true });
       }
@@ -12343,15 +12401,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = await readBody(req);
         const from = store.bot(String(body.fromBotId ?? ""));
         if (!from) return json(res, 403, { error: "unknown sender" });
-        const room = paneRoom(from.id, String(body.sessionId ?? ""), botInRoom);
-        const note = await commitLaunchNote({
-          access: terminalBridgeAccess,
-          botId: from.id,
-          threadId: room ?? from.threadId, member: room ? from : undefined, helperId: body.helperId,
-          activePath: (threadId) => store.activePath(threadId),
-          appendMessage: (threadId, text, workerActivity, fields) => store.appendMessage(threadId, { role: "bot", kind: "launch", text, ...fields, workerActivity, origin: profileSyncSettings.deviceId }),
-          submittedAgo: submittedAgo.parse(body.submittedAgo),
-        }, String(body.sessionId ?? ""), body.resumed === true);
+        const note = await noteLaunch(from.id, String(body.sessionId ?? ""), body.resumed === true, from.threadId, { helperId: body.helperId, submittedAgo: submittedAgo.parse(body.submittedAgo) });
         if ("error" in note) {
           if (note.error === "main terminal") return json(res, 400, { error: "main terminal" });
           return json(res, 404, { error: "Unknown terminal" });
@@ -12426,7 +12476,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/worker-launch") {
         await startupTiming.waitFor("accounts");
         const launch = await readBody(req);
-        const result = await workerLaunchResponse(terminalBridgeAccess, req.headers["x-orbit-terminal-host"], launch, workerLaunch, paneOwners.claim);
+        const result = await workerLaunchResponse(terminalBridgeAccess, req.headers["x-orbit-terminal-host"], launch, workerLaunch, paneOwners.claim, paneOwners.started);
         if ("launch" in result.body && launch?.mode !== "pane") {
           usageStats.workerStarted(launch?.environment?.ORBIT_PANE, result.body.launch);
           const worker = result.body.launch;
@@ -12597,7 +12647,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       );
       if (resumed) {
         const missed = replayBuffer.filter(slot => slot.seq > since && slot.frame && wants(client, slot.kind));
-        const settled = settledReplayQuestions(missed, threadId => store.messagesFor(threadId));
+        const settled = settledReplayQuestions(missed, (threadId, ids) => store.rowsFrom(threadId, ids));
         for (const { frame, question } of missed) {
           if (question?.cardId && settled.get(question.threadId)?.has(question.cardId)) continue;
           res.write(frame!);
@@ -12692,7 +12742,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
-      const result = await storageResponse(terminalBridgeAccess, method === "POST");
+      const at = method === "POST" ? (await readBody(req))?.at : undefined;
+      const result = await storageResponse(terminalBridgeAccess, method === "POST", Number.isSafeInteger(at) ? at : undefined);
       return json(res, result.status, result.body);
     }
     if (method === "GET" && path === "/api/analytics") {

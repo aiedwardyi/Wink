@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
-import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
+import { api, sameFields, terminalAttentionForBot, useStore, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
@@ -11,7 +11,7 @@ import { groupPictureBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
 import { stateForBot } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { useBotModel } from "./BotModelLine";
+import { botEngine, botModel } from "./BotModelLine";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import { isShownMessage } from "@/lib/shown-message";
 import { RenameTitle } from "./RenameTitle";
@@ -289,7 +289,7 @@ type SidebarRowDrag = {
   onMove?: (direction: -1 | 1) => void;
 };
 
-function BotListItem({
+const BotListItem = memo(function BotListItem({
   bot,
   density: listDensity,
   onMenu,
@@ -309,11 +309,26 @@ function BotListItem({
   hotkey?: number;
 }) {
   const { t, locale } = useI18n();
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
+  // Only what this row shows: a change anywhere else in the store leaves the row as it is.
+  const state = useStoreSelect((store) => {
+    const selected = store.selectedId === bot.id;
+    return {
+      selected,
+      mascotMotion: selected && store.mascotMotion?.botId === bot.id ? store.mascotMotion : null,
+      engine: botEngine(bot, store.instances),
+      terminalAttention: store.terminalAttention,
+      threads: Boolean(store.terminalThreads),
+      panes: store.terminalThreads?.[bot.threadId],
+      labels: store.terminalThreads ? undefined : store.terminalPanes[bot.id],
+      groups: store.groups,
+      routineRuns: store.routineRuns,
+    };
+  }, sameFields);
   const [renaming, setRenaming] = useState(false);
   const density: SidebarDensity = listDensity === "comfortable" && !sidebarPriorityFor(bot) ? "compact" : listDensity;
-  const selected = state.selectedId === bot.id;
-  const mascotMotion = selected && state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
+  const { selected, mascotMotion } = state;
   const iconOnly = density === "icons";
   useEffect(() => {
     if (iconOnly) setRenaming(false);
@@ -322,12 +337,12 @@ function BotListItem({
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
   const last = visible.filter(isShownMessage).at(-1);
-  const model = useBotModel(bot);
+  const model = botModel(bot, state.engine, t);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.terminalPanes[bot.id];
+  const paneLabels = state.threads ? state.panes?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.labels;
   const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
@@ -569,7 +584,7 @@ function BotListItem({
           select();
           focusComposerOnActivation({
             activatedElement: event.currentTarget,
-            settingsOpen: state.settingsOpen || state.appSettingsOpen,
+            settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
           });
         }}
         onKeyDown={(event) => {
@@ -583,7 +598,7 @@ function BotListItem({
             select();
             focusComposerOnActivation({
               activatedElement: event.currentTarget,
-              settingsOpen: state.settingsOpen || state.appSettingsOpen,
+              settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
             });
           }
         }}
@@ -594,7 +609,7 @@ function BotListItem({
       </div>
     </div>
   );
-}
+});
 
 function ArchivedBotsPanel({
   bots,

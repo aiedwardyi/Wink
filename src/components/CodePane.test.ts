@@ -689,3 +689,20 @@ it("lets Back close the helper picker without closing the pane", async () => {
 it("keeps diff stat counts in the mono font", () => {
   expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
 });
+
+it("reopens on the helper shown last, and asks for files only once its stream has answered", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "reopen", threadId: "t1" })));
+  await at();
+  await emit();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  vi.mocked(fetch).mockClear();
+  await at();
+  await settle();
+  expect(host.querySelectorAll(".code-stream-file")).toHaveLength(2);
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(asked()).toEqual([]);
+  await emit();
+  expect(asked().filter(url => url.includes("/file?"))).toEqual([]);
+  expect(asked().filter(url => url.includes("/flow?"))).toHaveLength(2);
+});

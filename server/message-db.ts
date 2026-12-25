@@ -66,6 +66,8 @@ const changeListeners = new Set<(threadId: string, id: string, deleted: boolean)
 export const workerReportFilter = "role = 'bot' AND kind = 'note' AND text GLOB '[[]pane *' " +
   "AND (instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED ')) " +
   "AND json_extract(json, '$.workerSessionId') IS NOT NULL";
+/** A launch row whose pane is still open, on this PC or another. */
+export const openLaunchFilter = "json_extract(json, '$.workerActivity.open') = 1";
 // A Codex turn ending counts as a finished report without a DONE line.
 export const workerTurnEndFilter = "kind = 'note' AND json_extract(json, '$.queuedReport.turnEnded') = 1";
 
@@ -337,6 +339,7 @@ function open(): MessageDatabase {
       COMMIT;
     `);
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS worker_step_rows_open ON worker_step_rows(thread_id, position) WHERE ${openLaunchFilter}`);
   // A bigger file gets them after the first paint (boot-reads-worker.ts). If building fails, open still succeeds and the next open retries.
   if (Number(db.prepare("PRAGMA page_count").get()!.page_count) <= SMALL_FILE_PAGES) {
     try {
@@ -800,6 +803,11 @@ export function routineRunRow(threadId: string, runId: string): Message | undefi
   return row && rowToMessage(row);
 }
 
+/** Whether some row names no parent, so the row stored before it is its parent. */
+export function hasFlatRow(threadId: string): boolean {
+  return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL LIMIT 1").get(threadId));
+}
+
 export function hasCompaction(threadId: string): boolean {
   return Boolean(db().prepare("SELECT 1 FROM messages WHERE thread_id = ? AND kind = 'compaction' LIMIT 1").get(threadId));
 }
@@ -839,10 +847,30 @@ function activePathBackOn(database: DatabaseSync, threadId: string, kept?: strin
 function linkedRowOn(database: DatabaseSync, threadId: string): (id: string) => Message | undefined {
   const row = database.prepare("SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND id = ?");
   let previous: StatementSync | undefined;
+  let stored: StatementSync | undefined;
+  let reads = 0;
+  // the stored rows a long walk goes through next, newest first, and the change count they were read at
+  let run: Array<{ id: string; json: string }> = [];
+  let places = new Map<string, number>();
+  let version: number | undefined;
   return (id) => {
+    const at = version === changes.get(threadId) ? places.get(id) : undefined;
+    if (at !== undefined) {
+      const message = rowToMessage(run[at]!);
+      if (message.parentId === undefined) message.parentId = run[at + 1]?.id ?? null;
+      return message;
+    }
     // SAFETY: This projection selects SQLite's rowid and the stored message JSON.
     const found = row.get(threadId, id) as { position: number; json: string } | undefined;
     if (!found) return undefined;
+    if (++reads > 8) {
+      stored ??= database.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 257");
+      // SAFETY: This projection selects the row's id and its stored JSON.
+      run = stored.all(threadId, found.position) as typeof run;
+      // the last of a full run only names the parent of a flat row before it
+      places = new Map(run.slice(0, 256).map((next, index) => [next.id, index]));
+      version = changes.get(threadId);
+    }
     const message = rowToMessage(found);
     if (message.parentId === undefined) {
       previous ??= database.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
@@ -1056,6 +1084,15 @@ export function sendIdsOn(handle: DatabaseSync, threadId: string): SendIdRows {
     "SELECT id, json_extract(json, '$.sendId') AS sendId FROM messages WHERE thread_id = ? AND rowid <= ? AND role = 'user' AND json_extract(json, '$.sendId') IS NOT NULL ORDER BY rowid",
   ).all(threadId, cursor) as SendIdRows["rows"];
   return { cursor, rows };
+}
+
+/** The first user row with this sendId among a thread's rows stamped `since` or later. */
+export function sentSince(threadId: string, sendId: string, since: number): Message | undefined {
+  // SAFETY: This projection selects the stored message JSON.
+  const row = db().prepare(
+    "SELECT json FROM messages INDEXED BY messages_thread_at WHERE thread_id = ? AND at >= ? AND role = 'user' AND json_extract(json, '$.sendId') = ? ORDER BY at LIMIT 1",
+  ).get(threadId, since, sendId) as { json: string } | undefined;
+  return row && rowToMessage(row);
 }
 
 /** The newest stamp a send is clocked past, by sendClock's rule over every stored row: a row's time, or the later acted time of a row that did not wait. */

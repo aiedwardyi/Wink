@@ -1,6 +1,7 @@
-import { parseWorkerLaunch, workerProjection, WORKER_STATUS_LIMIT } from "../src/lib/worker-runs.ts";
+import { parseWorkerLaunch, workerProjection, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { finishedWorker } from "../src/lib/worker-state.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
-import { messageDatabase, missingIndexes, onMessageChange, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
+import { messageDatabase, missingIndexes, onMessageChange, openLaunchFilter, rowCursor, rowsVersion, rowToMessage, stepParent, storedHead, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
@@ -208,7 +209,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     }
     if (!stretch.step || seen.has(stretch.step)) break;
     seen.add(stretch.step);
-    yield stretch.event;
+    if (!sessionId || stretch.event?.kind !== "launch" || stretch.event.text?.includes(sessionId)) yield stretch.event;
     cursor = stretch.next;
     if (stretch.missing) missing?.(stretch.missing);
   }
@@ -225,6 +226,30 @@ export function paneLaunch(threadId: string, leaf: string | null, sessionId: str
   for (const message of workerHistory(threadId, leaf, "queued", sessionId)) {
     if (message?.kind === "launch" && parseWorkerLaunch(message).sessionId === sessionId) return message;
   }
+}
+
+/** Launch rows of panes still open in one chat, or in every chat. */
+export function openLaunches(threadId?: string) {
+  const rows = messageDatabase().prepare(`SELECT thread_id, json FROM worker_step_rows INDEXED BY worker_step_rows_open WHERE ${openLaunchFilter}${threadId === undefined ? "" : " AND thread_id = ? ORDER BY position"}`)
+    .all(...(threadId === undefined ? [] : [threadId]));
+  return rows.map((row) => ({ threadId: String(row.thread_id), message: rowToMessage({ json: String(row.json) }) }));
+}
+
+/** Sessions of a chat whose helper its rows still show at work or waiting, each with its newest launch. */
+export function unfinishedLaunches(threadId: string): Message[] {
+  const rows = messageDatabase().prepare("SELECT position, json FROM worker_step_rows WHERE thread_id = ? AND json IS NOT NULL UNION " +
+    `SELECT rowid, json FROM messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND ${workerReportFilter} ORDER BY 1`).all(threadId, threadId)
+    .map((row) => rowToMessage({ json: String(row.json) }));
+  const newest = new Map<string, WorkerRun>();
+  for (const run of workerRuns(rows)) {
+    if (run.sessionId && (newest.get(run.sessionId)?.latest.at ?? -1) <= run.latest.at) newest.set(run.sessionId, run);
+  }
+  const launches = new Map<string, Message>();
+  for (const row of rows) {
+    const session = row.kind === "launch" && parseWorkerLaunch(row).sessionId;
+    if (session && !finishedWorker(newest.get(session)?.state ?? "ended")) launches.set(session, row);
+  }
+  return [...launches.values()];
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. `own`: its row, when it was taken in before. */
@@ -260,12 +285,11 @@ function retained(threadId: string, { last }: Kept, leaf: string, cursor: number
   return last;
 }
 
-/** Whether the chat holds a request, a report or a Codex turn end. Without one, no step can show or settle a status. */
+/** Whether the chat holds a report or a Codex turn end. Without one, and without a request, no step can show or settle a status. */
 function hasStatus(threadId: string) {
   const db = messageDatabase();
   const missing = new Set(missingIndexes(db).map(({ name }) => name));
   return [
-    `messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open'`,
     `messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND ${workerReportFilter}`,
     !missing.has("messages_turn_end") ? `messages INDEXED BY messages_turn_end WHERE thread_id = ? AND ${workerTurnEndFilter}`
       // every turn end is a worker step too: matching the two indexes reads none of the chat's other notes
@@ -281,9 +305,10 @@ function* permissionSteps(threadId: string, leaf: string | null): Generator<unde
   const cursor = rowCursor(threadId, leaf);
   const last = held && cursor !== undefined ? retained(threadId, held, leaf, cursor) : undefined;
   if (last) return last;
-  if (!hasStatus(threadId)) return { snapshot: [], settled };
-  const db = messageDatabase();
-  const permissions = !!db.prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
+  // An open pane is on every PC's list, however far back or on whatever branch it was launched.
+  const open = openLaunches(threadId).map(({ message }) => message);
+  const permissions = !!messageDatabase().prepare("SELECT 1 FROM messages INDEXED BY messages_wait WHERE thread_id = ? AND kind = 'note' AND json_extract(json, '$.workerPermission') = 'open' LIMIT 1").get(threadId);
+  if (!permissions && !hasStatus(threadId)) return { snapshot: open, settled };
   const events: Message[] = [];
   let missing: string | undefined;
   for (const message of workerHistory(threadId, leaf, permissions ? "permissions" : "reports", undefined, (id) => { missing = id; })) {
@@ -296,7 +321,7 @@ function* permissionSteps(threadId: string, leaf: string | null): Generator<unde
       events.push(message);
     }
   }
-  const snapshot = workerProjection(events.reverse(), undefined, settled);
+  const snapshot = [...workerProjection(events.reverse(), undefined, settled).filter((row) => row.kind !== "launch"), ...open];
   if (held && cursor !== undefined) held.last = { leaf, cursor, snapshot, settled, missing };
   return { snapshot, settled };
 }
@@ -320,7 +345,7 @@ export function workerPermissionsJob(threadId: string, leaf: string | null): (de
   };
 }
 
-/** Outstanding requests and the latest report header per session for a clipped branch. */
+/** Outstanding requests, launches of open panes and the latest report header per session for a clipped branch. */
 export function workerPermissions(threadId: string, leaf: string | null, settledIds?: Set<string>): Message[] {
   const { snapshot, settled } = permissionHistory(threadId, leaf);
   if (settledIds) for (const id of settled) settledIds.add(id);

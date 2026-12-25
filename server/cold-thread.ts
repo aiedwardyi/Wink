@@ -5,8 +5,9 @@ import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
 import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { lastCursor, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, sentSince, stampSearchBlock, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
+import { pathRows } from "../shared/path-rows.ts";
 import type { GroupRead } from "./group-lines.ts";
 import { joinedDbFile } from "./rooms/joined.ts";
 import { fullBlocks, searchIndexFile } from "./search-index.ts";
@@ -405,8 +406,16 @@ export function coldSendIds(store: Pick<Store, "loaded">, threadId: string): voi
   for (const older of sendIdReads.keys()) if (sendIdReads.size > 2) sendIdReads.delete(older);
 }
 
-/** The row a send was first accepted as: the store's when the chat is loaded, else by key from Map's sendId read and the rows stored since, else from the chat once it loads off the server thread. */
-export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesFor" | "row">, threadId: string, sendId: string): Promise<Message | undefined> {
+const hasSendId = (row: Message) => row.sendId !== undefined;
+
+/** The row a send was first accepted as: the store's when the chat is loaded, else among the rows since the press and the line it was sent under, else by key from the chat's sendIds and the rows stored since, else from the chat once it loads off the server thread. */
+export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesFor" | "row">, threadId: string, sendId: string, sentAfterId?: string | null, actedAt?: number): Promise<Message | undefined> {
+  if (!store.loaded(threadId)) {
+    // the press alone is not enough: a sender's clock can run ahead
+    const under = sentAfterId && actedAt !== undefined ? store.row(threadId, sentAfterId.slice(sentAfterId.lastIndexOf(":") + 1)) : undefined;
+    if (under) return sentSince(threadId, sendId, Math.min(under.at, actedAt!));
+    coldSendIds(store, threadId);
+  }
   const read = store.loaded(threadId) ? undefined : sendIdReads.get(threadId);
   const known = await read?.ids;
   if (known && !read!.stale && !store.loaded(threadId)) {
@@ -418,7 +427,7 @@ export async function sentRow(store: Pick<Store, "adopt" | "loaded" | "messagesF
     if (since.messages.length < 1024) return since.messages.find((message) => message.sendId === sendId);
   }
   if (!store.loaded(threadId)) await coldLoad(store, threadId);
-  return store.messagesFor(threadId).find((message) => message.sendId === sendId);
+  return pathRows(store.messagesFor(threadId), hasSendId).find((message) => message.sendId === sendId);
 }
 
 /** sendClock's newest stamp of an unloaded chat, read on the reader; undefined when the store holds the chat and answers itself. */

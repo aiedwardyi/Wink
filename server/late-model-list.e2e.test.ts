@@ -19,15 +19,19 @@ let child: ChildProcess;
 let stderr = "";
 let synced = "";
 let switched = "";
+let ready = "";
+let held = "";
 
 function seed(): void {
   mkdirSync(home, { recursive: true });
   const cli = join(root, "server", "testing", "fake-codex-app-server.ts");
   chmodSync(cli, 0o755);
-  writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: { codex: { driver: "codex", environment: { FAKE_CODEX_MODELS_AFTER: listed }, config: { cli, fullAuto: true } } } }));
+  writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: { codex: { driver: "codex", environment: { FAKE_CODEX_MODELS_AFTER: listed }, config: { cli, fullAuto: true } }, quick: { driver: "codex", config: { cli, fullAuto: true } } } }));
   const store = new Store(() => ({ instanceId: "codex", model: "gpt-fake-default" }));
   synced = store.createBot({ name: "Synced" }, { seedMessages: false }).id;
   switched = store.createBot({ name: "Switched" }, { seedMessages: false }).id;
+  ready = store.createBot({ name: "Ready", modelSelection: { instanceId: "quick", model: "gpt-fake-default" } }, { seedMessages: false }).id;
+  held = store.createBot({ name: "Held" }, { seedMessages: false }).id;
   store.flushSaves();
   // Another PC moved the synced bot to a model that only the live list has.
   const folder = join(home, "drive");
@@ -43,7 +47,7 @@ function seed(): void {
 
 type BotEdit = { name?: string; modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean };
 type Paint = { desktop: boolean; label: string; chatPaint: number; displayMode: string; visibility: string; userAgent: string };
-const call = async (method: string, path: string, body?: BotEdit | Paint): Promise<{ status: number; body: any }> => {
+const call = async (method: string, path: string, body?: BotEdit | Paint | { text: string }): Promise<{ status: number; body: any }> => {
   const res = await harnessFetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 };
@@ -85,7 +89,15 @@ it("answers before Codex has listed its models, and nothing that needs the list 
   expect(await modelOf(switched)).toBe("gpt-fake-default");
   expect(done).toEqual([]);
 
+  // a message waits for its own bot's engine only, and nothing else the page posts holds one of its connections
+  expect((await call("POST", `/api/bots/${ready}/messages`, { text: "Hello" })).status).toBe(202);
+  const waiting = pending("send", call("POST", `/api/bots/${held}/messages`, { text: "Hello" }));
+  expect((await call("POST", `/api/bots/${held}/prewarm`)).body).toMatchObject({ ok: true, prepared: false });
+  expect((await call("POST", "/api/team/active")).status).toBe(200);
+  expect(done).toEqual([]);
+
   writeFileSync(listed, "");
+  expect((await waiting).status).toBe(202);
   expect(await created).toMatchObject({ status: 201, body: { bot: { modelSelection: { model: LIVE_ONLY } } } });
   expect(await moved).toMatchObject({ status: 200, body: { bot: { modelSelection: { model: LIVE_ONLY } } } });
   const codex = (await picker).body.instances.find((row: { instanceId: string }) => row.instanceId === "codex");

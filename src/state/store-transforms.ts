@@ -273,7 +273,7 @@ function keepNewestScreenFrames(messages: Message[]): Message[] {
 }
 
 /** Messages per conversation a reload paints before the live snapshot lands. */
-const CACHED_TAIL_MESSAGES = 50;
+export const CACHED_TAIL_MESSAGES = 50;
 
 function cachedTail(messages: Message[]): Message[] {
   return messages.slice(-CACHED_TAIL_MESSAGES).map((m) => (m.png ? { ...m, png: undefined } : m));

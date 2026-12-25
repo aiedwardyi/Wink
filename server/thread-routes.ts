@@ -158,7 +158,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(m[1]) && !group) {
         return json(res, 404, { error: "no such conversation" });
       }
-      const message = store.messagesFor(m[1]).find((msg) => msg.id === m![2]);
+      const message = store.row(m[1]!, m[2]!);
       if (message?.kind === "screen" && message.roomFiles) {
         const file = message.roomFiles.find((each) => !each.deleted && each.type.startsWith("image/"));
         if (file && group?.hosted && await serveRoomFile(req, res, group.hosted.roomId, file.id, true)) return;

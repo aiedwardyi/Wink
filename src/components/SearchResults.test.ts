@@ -154,6 +154,43 @@ describe("SearchResults", () => {
     }
   });
 
+  it("asks on each letter, keeps the last hits until the next land, and never shows a late answer", async () => {
+    const answers = new Map<string, (response: Response) => void>();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/api/bots?messages=200") return Response.json({ bots: [], groups: [] });
+      if (path.startsWith("/api/search")) return new Promise<Response>((resolve) => answers.set(new URL(path, "http://x").searchParams.get("q")!, resolve));
+      return Response.json({ error: "not in this test" }, { status: 404 });
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const type = (query: string) => act(async () => root.render(createElement(StoreProvider, null, createElement(SearchResults, { query, onLanded: () => {} }))));
+    const answer = (query: string) => act(async () => answers.get(query)!(Response.json({ hits: [{
+      threadId: "t", messageId: query, name: "Scout", role: "bot", kind: "text", at: 1, snippet: `found by ${query}`, matchStart: 0, matchLength: 1, onActivePath: true,
+    }] })));
+    const row = () => host.querySelector("[data-search-results] button .line-clamp-2")?.textContent;
+    try {
+      for (const word of ["ne", "nee", "need"]) {
+        await type(word);
+        expect([...answers.keys()].at(-1)).toBe(word);
+      }
+      await answer("ne");
+      expect(row()).toBeUndefined();
+      await answer("need");
+      expect(row()).toBe("found by need");
+      await type("needl");
+      expect(row()).toBe("found by need");
+      await answer("nee");
+      expect(row()).toBe("found by need");
+      await answer("needl");
+      expect(row()).toBe("found by needl");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("drops hits inside a hidden bot-to-bot channel and keeps the rest", async () => {
     const mirrored = { id: "m1", role: "bot", kind: "text", at: 1, text: "hi", from: { botId: "wink", name: "Wink", color: "blue" } };
     const sent = { id: "m2", role: "user", kind: "text", at: 2, text: "hello" };

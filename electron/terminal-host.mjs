@@ -760,7 +760,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   let openingEngines = [];
   let disposed = false;
   let disposal = null;
-  paneCleanup?.start(() => [...sessions.values()].filter((session) => !session.retired));
+  paneCleanup?.start(() => [...[...sessions.values()].filter((session) => !session.retired), ...(paneRuns?.reopenable?.() ?? []).map(({ id, label, cwd }) => ({ id, label, cwd, closed: true }))]);
   // conpty.node edits one unlocked process-wide pty list on every shell exit, so panes stop one at a time.
   let stopTail = null;
   const stopInTurn = (stop) => {
@@ -1200,6 +1200,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.stallPosts += 1;
         session.stallRepeatAt = now() + STALL_REPEAT_MS * 2 ** (session.stallPosts - 1);
         session.stallNotes.push(now());
+        session.shareActivity?.({ state: "waiting", at: now() });
         if (session.stallPosts > STALL_REPEATS) session.stallSnagAt = now() + SNAG_AFTER_MS;
       };
       // If the permission post lost its reply, share its mailbox receipt.
@@ -1251,8 +1252,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   const closeFinished = () => {
     const at = now();
     for (const session of sessions.values()) {
-      // Chats learn from this read when a reported helper's turn ends or another begins.
-      if (session.doneReported && livePane(session)) workerActivity(session);
+      // Chats learn from this read when a reported or stuck helper's turn ends or another begins.
+      if ((session.doneReported || session.noteAt) && livePane(session)) workerActivity(session);
       if (!closesFinished) continue;
       const screen = finishedScreen(session);
       if (screen === null || screen !== session.finishedScreen) {
@@ -1321,7 +1322,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (session.replacement) stopReplacement(session.replacement);
     }
     session.retired = true;
-    if (!wasRetired) session.shareActivity?.({ state: "ended", at: now() });
+    if (!wasRetired) session.shareActivity?.({ state: "ended", at: now(), open: false });
     clearActivityTimer(session);
     clearTimeout(session.claudeTrustTimer);
     if (active.get(session.key) === session.id) active.delete(session.key);
@@ -1505,7 +1506,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (session.exitCode === null) {
       session.exitCode = exitCode;
       session.exitedAt = now();
-      session.shareActivity?.({ state: "ended", at: session.exitedAt });
+      session.shareActivity?.({ state: "ended", at: session.exitedAt, open: false });
       paneCleanup?.exited?.(session);
       if (session.botPane && session.mail && (exitCode !== 0 || session.worker) && !session.autoNote && !session.finished.length
         && !(session.reportAt && session.reportAt >= session.stallArmedAt)) {
@@ -1865,9 +1866,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (botPane) watchNotes();
     session.generation = moved?.generation ?? (generations.get(key) ?? 0) + 1;
     if (botPane && workerLaunch) {
-      let shared = { state: "working" };
+      let shared = { state: "working", at: 0 };
       session.shareActivity = (activity) => {
-        if ((shared.state === activity.state && (shared.recorded || !activity.recorded)) || session.adopting) return;
+        // The end of a turn was already shared, so its pane's close has to pass as the same state.
+        if (shared.open === false || activity.at < shared.at || (activity.open !== false && shared.state === activity.state && (shared.recorded || !activity.recorded)) || session.adopting) return;
         shared = activity;
         void workerLaunch({ mode: "pane", paneId: id, botId: session.botId, activity }).catch(() => {});
       };
@@ -2379,7 +2381,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       return workerResumeStatus(sessions.get(id));
     },
     storage: () => paneCleanup?.storage?.() ?? null,
-    cleanStorage: () => paneCleanup?.clean?.() ?? null,
+    cleanStorage: (at) => paneCleanup?.clean?.(at) ?? null,
     paneLabels(sessionsByBot, scripts) {
       const labels = {};
       for (const session of sessions.values()) {
@@ -2389,6 +2391,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (sessionsByBot) (sessionsByBot[session.botId] ??= []).push(session.id);
       }
       return labels;
+    },
+    /** Names the panes that may still run, so the server can end the rows of every other one. */
+    async shareOpen() {
+      const open = [...sessions.values()].filter(livePane).map((session) => session.id);
+      await workerLaunch?.({ mode: "panes", at: now(), open: [...open, ...(paneRuns?.unsettled() ?? [])] }).catch(() => {});
     },
     closingScript() {
       return [...sessions.values()].some(session => session.script && livePane(session) && !carriesOver(session));

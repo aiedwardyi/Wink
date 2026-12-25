@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Activity, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -36,6 +36,7 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
+import { afterFirstList } from "@/lib/first-list";
 import { useHostBotPhotos, useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
 import { useRoomModels } from "@/lib/room-models";
 import { StorageHeadsUp } from "@/components/StorageHeadsUp";
@@ -391,8 +392,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen && !terminalBack ? hopTab(watchChat.threadId, paneThreads.filter((thread) => thread !== terminalThread), checking, Boolean(bot), canWatch(paneCard)) : undefined;
   const showing = show && watchChat && show.threadId === watchChat.threadId ? show : typeof hop === "object" ? hop : undefined;
   const mediaOn = Boolean(watchChat && media === watchChat.threadId) || hop === "media";
-  const source = watchChat && { threadId: watchChat.threadId, messages: chatMessages, hasMore: watchChat.hasMore, roomId: room?.hosted.roomId, hostedRoomId: room ? undefined : group?.hosted?.roomId, ...(joinedChat ? { joined: true as const } : {}) };
-  const paneWatch = watch && watchChat && watchCard ? { card: watchCard, threadId: watchChat.threadId, live: watch.live } : undefined;
+  const sourceThread = watchChat?.threadId;
+  const sourceMore = watchChat?.hasMore;
+  const roomId = room?.hosted.roomId;
+  const hostedRoomId = room ? undefined : group?.hosted?.roomId;
+  // The pane is memoized: a store change that leaves this chat alone hands it the same objects.
+  const source = useMemo(() => sourceThread === undefined ? undefined : { threadId: sourceThread, messages: chatMessages, hasMore: sourceMore, roomId, hostedRoomId, ...(joinedChat ? { joined: true as const } : {}) }, [sourceThread, chatMessages, sourceMore, roomId, hostedRoomId, joinedChat]);
+  const watchLive = watch?.live;
+  const paneWatch = useMemo(() => watchLive !== undefined && sourceThread !== undefined && watchCard ? { card: watchCard, threadId: sourceThread, live: watchLive } : undefined, [watchLive, sourceThread, watchCard]);
   const mapOn = Boolean(watchChat && mapping === watchChat.threadId) || hop === "map";
   const workersOn = Boolean(watchChat && crewThread === watchChat.threadId) || hop === "workers";
   const timelineOn = Boolean(watchChat && timelineThread === watchChat.threadId) || hop === "timeline";
@@ -658,7 +665,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const sweep = () => {
       if (document.visibilityState !== "visible") return;
       void closeReadAlerts(async () => {
-        const { bots, groups } = await api("/api/bots?messages=0");
+        const { bots, groups } = await afterFirstList(() => api("/api/bots?messages=0"));
         return [...bots, ...groups, ...joinedReadState(latestJoined.current)];
       }).catch(() => {});
     };
@@ -748,6 +755,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useStaleBuildReload(state.connected, secondaryViewOpen);
 
   const swipeChatId = joinedId ? state.selectedId : (group ?? bot)?.id;
+  const lastChatId = useRef(swipeChatId);
+  if (!forum) lastChatId.current = swipeChatId;
+  // The Forum covers the chat, which stays built under it: leaving the Forum shows it again instead of building it anew.
+  const builtChatId = forum ? lastChatId.current : swipeChatId;
   const selectSwipe = useCallback((id: string) => {
     dispatch({ type: "select", id });
   }, [dispatch]);
@@ -972,9 +983,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           <div className="text-[14px] text-ink">{t("chrome.botsUnreadable")}</div>
           <div className="text-[12px]">{t("chrome.botsUnreadableHint")}</div>
         </main>
-      ) : forum ? null : swipeChatId ? (
+      ) : builtChatId ? (
+        <Activity mode={forum ? "hidden" : "visible"}>
         <div ref={conversationRef} className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip md:flex-row ${watchDock}`}>
-          <PhoneChatPages id={swipeChatId} enabled={!terminalCovers && !nativeViewOverlayOpen} menuVisible={phoneMenuVisible} hidden={terminalCovers} rider={menuButtonRef} order={swipeOrder} onSelect={selectSwipe}>
+          <PhoneChatPages id={builtChatId} enabled={!terminalCovers && !nativeViewOverlayOpen} menuVisible={phoneMenuVisible} hidden={terminalCovers} rider={menuButtonRef} order={swipeOrder} onSelect={selectSwipe}>
             {(id, preview) => {
               const roomId = joinedRoomIdOf(id);
               const pageGroup = state.groups.find((candidate) => candidate.id === id);
@@ -1013,7 +1025,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           )}
           {withWatch && watchPanel(terminalCovers || nativeViewOverlayOpen)}
         </div>
-      ) : (
+        </Activity>
+      ) : forum ? null : (
         <BootFallback
           label={state.connected && state.hydrated ? t("chrome.noBots") : t("chrome.connecting")}
           hint={

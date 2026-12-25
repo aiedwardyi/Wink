@@ -53,9 +53,9 @@ const time = z.number().int().nonnegative().max(8.64e15);
 const rankSchema = z.object({ device: z.string().regex(DEVICE), talkedAt: time });
 type Rank = z.infer<typeof rankSchema>;
 
-// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut; tie: cuts taken over from the copy that lost; hand: the cuts no night made, true for all of them
-const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()), tie: z.boolean().optional(), hand: z.union([z.boolean(), z.array(z.string())]).optional() })).optional() };
-type Edit = { from: string; cut: string[]; tie?: boolean; hand?: boolean | string[] };
+// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut; twice: the copies it wrote of a line that then stood there more than once; tie: cuts taken over from the copy that lost; hand: the cuts no night made, true for all of them
+const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()), twice: z.array(z.string()).optional(), tie: z.boolean().optional(), hand: z.union([z.boolean(), z.array(z.string())]).optional() })).optional() };
+type Edit = { from: string; cut: string[]; twice?: string[]; tie?: boolean; hand?: boolean | string[] };
 type Lineage = { joined?: string[]; edits?: Edit[] };
 
 // an older PC may publish a name this build cannot hold (aux.md on a Mac); only that entry is skipped, not the whole snapshot
@@ -486,6 +486,7 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage,
     const j = theirs.findIndex((edit) => edit.from === ours[i]!.from);
     if (j < 0) continue;
     const removed = counts(theirs.slice(j).flatMap((edit) => edit.cut));
+    const twice = counts(theirs.slice(j).flatMap((edit) => edit.twice ?? []));
     const here = counts(ours.slice(i).flatMap((edit) => edit.cut));
     const remaining = counts(linesOf(other));
     const cut: string[] = [];
@@ -493,7 +494,8 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage,
       if (stays(line)) continue;
       const missing = n - (remaining.get(line) ?? 0);
       const own = here.get(line) ?? 0;
-      const extra = own ? mostAtOnce(theirs.slice(j), line) - own : removed.get(line) ?? 0;
+      const shared = (removed.get(line) ?? 0) - (twice.get(line) ?? 0);
+      const extra = own ? Math.min(mostAtOnce(theirs.slice(j), line), shared) - own : shared;
       for (let k = 0; k < Math.min(missing, extra); k++) cut.push(line);
     }
     return without(text, cut);
@@ -844,8 +846,10 @@ export function syncBotMemory(
       const before = own?.files[file]?.text;
       const from = !state || before === undefined || hash(before) !== state.hash ? undefined : before ?? (file === MEMORY_FILE ? "" : undefined);
       const cut = from === undefined ? [] : cutLines(from, text ?? "");
+      const held = counts(linesOf(text ?? ""));
+      const twice = from === undefined ? [] : cutLines(text ?? "", from).filter((line) => held.get(line)! > 1);
       const hand = file === MEMORY_FILE && !tidied ? markHand(cut, (line) => noteOn(ownLists, line)?.back !== false) : {};
-      const edits = from === undefined || (text === null && file !== MEMORY_FILE) ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut, ...hand }]);
+      const edits = from === undefined || (text === null && file !== MEMORY_FILE) ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut, ...(twice.length ? { twice } : {}), ...hand }]);
       // only lines of an earlier text came back: an Undo a stop kept from saying so
       const undone = state?.tidied && text !== null && from !== undefined && ancestors(state).includes(short(text)) && !cutLines(from, text).length ? state.tidied : undefined;
       const next: FileState = { vv, hash: localHash, at: editedAt(path, now), by: legacyCopy ? { device: me, talkedAt: 0 } : undefined, tidied: tidied ?? undone };

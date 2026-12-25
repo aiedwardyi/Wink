@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import * as runs from "../src/lib/worker-runs.ts";
 import { listedRuns, listedSessionId, rosterChip, workerProjection, workerRuns } from "../src/lib/worker-runs.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
@@ -15,7 +16,7 @@ import { planPaneDelivery } from "./pane-delivery.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { Store, type Message } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
-import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
+import { paneLaunch, supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -81,6 +82,24 @@ it("answers a chat of launches without reports or requests without walking it, a
     const { result, steps } = walked(() => read(name));
     expect.soft(result, name).toEqual(whole);
     expect.soft(steps, name).toBeGreaterThan(0);
+  }
+});
+
+it("parses only possible launches for a pane and its queued report", () => {
+  const session = sessionOf(1);
+  launchChat("queued", {
+    1: { ...launched(1), text: `Resumed Job1\nSession:  ${session}  \nSubmitted: 42` },
+    598: { ...launched(598), text: `Resumed Job598\nSession: ${session}-other` },
+  });
+  const leaf = storedHead("queued")!;
+  const parse = vi.spyOn(runs, "parseWorkerLaunch");
+  try {
+    expect(supersededReport("queued", leaf, session, 42)).toBe(false);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(supersededReport("queued", leaf, session, 41)).toBe(true);
+    expect(paneLaunch("queued", leaf, session)?.id).toBe("launch1");
+  } finally {
+    parse.mockRestore();
   }
 });
 

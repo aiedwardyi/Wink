@@ -1054,8 +1054,8 @@ export function Sidebar({
   }, []);
   // a delete here or on another PC changes the bot list, and the menu shows the newest count
   useEffect(() => {
-    refreshTrash();
-  }, [refreshTrash, state.bots.length, plusOpen]);
+    if (state.hydrated) refreshTrash();
+  }, [refreshTrash, state.hydrated, state.bots.length, plusOpen]);
 
   const undoTrash = async (botId: string) => {
     setTeamFeedback(null);
@@ -1627,6 +1627,29 @@ export function Sidebar({
   const pendingRestore = toast.value?.restoreBotId;
   // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
   let botNumber = 0;
+  // A bot row is memo'd: it keeps one drag handle until its drop edge changes, and the handle asks the newest render.
+  const rowLatest = useRef({ rowDrag, itemByKey, onClose, onTerminalAttention });
+  rowLatest.current = { rowDrag, itemByKey, onClose, onTerminalAttention };
+  const rowHandles = useRef(new Map<string, SidebarRowDrag>());
+  const heldRowDrag = (item: SidebarItem): SidebarRowDrag => {
+    const { edge } = rowDrag(item);
+    const held = rowHandles.current.get(item.key);
+    if (held?.edge === edge) return held;
+    const now = () => rowLatest.current.rowDrag(rowLatest.current.itemByKey.get(item.key) ?? item);
+    const next: SidebarRowDrag = {
+      edge,
+      onStart: () => now().onStart(),
+      onOver: () => now().onOver(),
+      onLeave: () => now().onLeave(),
+      onDrop: () => now().onDrop(),
+      onEnd: () => now().onEnd(),
+      onMove: (direction) => now().onMove?.(direction),
+    };
+    rowHandles.current.set(item.key, next);
+    return next;
+  };
+  const reselect = useCallback(() => rowLatest.current.onClose(), []);
+  const openAttention = useCallback((attention: TerminalAttention) => rowLatest.current.onTerminalAttention?.(attention), []);
   const renderItem = (item: SidebarItem) => item.kind === "group" ? (
     <GroupListItem
       key={item.key}
@@ -1642,9 +1665,9 @@ export function Sidebar({
       bot={item.bot!}
       density={density}
       onMenu={setMenu}
-      drag={rowsReorderable ? rowDrag(item) : undefined}
-      onTerminalAttention={onTerminalAttention}
-      onReselect={open ? onClose : undefined}
+      drag={rowsReorderable ? heldRowDrag(item) : undefined}
+      onTerminalAttention={onTerminalAttention ? openAttention : undefined}
+      onReselect={open ? reselect : undefined}
       hotkey={!phone && ++botNumber <= 9 ? botNumber : undefined}
     />
   );

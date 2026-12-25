@@ -54,12 +54,13 @@ export async function launchNoteFor(
     `Session: ${resolved}`,
   ].join("\n");
   const note: LaunchNote = { text: redactSecretsInText(text), sessionId: resolved };
-  if (snapshot.body.exited === true) note.activity = { state: "ended", at: Date.now() };
+  const exited = snapshot.body.exited === true;
+  note.activity = { state: exited ? "ended" : "working", at: Date.now(), open: !exited };
   if (Array.isArray(snapshot.body.panes)) {
     const pane = snapshot.body.panes.find(entry => entry?.sessionId === resolved);
     if (pane?.script === true || pane?.script === false) note.script = pane.script;
     const activity = paneActivity.safeParse(pane?.workerActivity);
-    if (!note.activity && activity.success) note.activity = pane?.workerRecorded === true ? { ...activity.data, recorded: true } : activity.data;
+    if (!exited && activity.success) note.activity = { ...activity.data, open: true, ...(pane?.workerRecorded === true && { recorded: true }) };
   }
   return note;
 }

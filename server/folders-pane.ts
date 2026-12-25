@@ -135,14 +135,14 @@ async function* walk(folder: Folder) {
   }
 }
 
-async function search(folder: Folder, query: string) {
+async function search(folder: Folder, query: string, left: () => boolean) {
   const want = sameName(query.trim());
   const results: FolderFound[] = [];
   if (!want) return { results, more: false };
   const until = Date.now() + WALK_MS;
   let seen = 0;
   for await (const item of walk(folder)) {
-    if (++seen > WALK_CAP || Date.now() > until) return { results, more: true };
+    if (++seen > WALK_CAP || Date.now() > until || left()) return { results, more: true };
     if (!sameName(item.name).includes(want)) continue;
     if (results.length === FOUND_CAP) return { results, more: true };
     const found = await entryOf(folder, item.abs, item.name);
@@ -433,7 +433,7 @@ export function createFoldersPane(folderOf: (botId: string) => string | null | u
         const query = (name: string) => url.searchParams.get(name) ?? "";
         if (req.method === "GET") {
           if (route === "list") return json(res, 200, { ...(await list(folder, query("path"))), pin: await pinned(folder, botId), bin: (await loadBin(botId)).length });
-          if (route === "search") return json(res, 200, await search(folder, query("q")));
+          if (route === "search") return json(res, 200, await search(folder, query("q"), () => res.destroyed));
           if (route === "tree") return json(res, 200, await tree(folder));
           if (route === "bin") return json(res, 200, { items: await binList(folder, botId) });
         } else if (req.method === "POST") {

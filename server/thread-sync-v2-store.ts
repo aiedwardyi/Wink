@@ -114,7 +114,7 @@ export interface SyncStoreHost {
   rooms?: RoomThreads;
   /** Boot's notice finders, run off the main thread (boot-reads.ts); a saved task publishes only after its cleanup lands. */
   bootReads(): Promise<Pick<BootRows, "migration" | "conflicts">>;
-  /** Settles once the first page has painted; the first poll waits for it. */
+  /** Settles once the first page has painted and the model lists are in; every poll waits for it outside the queue. */
   painted?(): Promise<unknown>;
   /** Fires after a local transaction commits new packets for an eligible direct chat. */
   onLocalCommit?(commit: LocalCommitNotice): void;
@@ -1152,13 +1152,15 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
   }
 
   /** The queue's work on one chat. */
-  async function queueChat<T>(threadId: string, work: () => Promise<T>): Promise<T> {
-    queuedChat = threadId;
-    try {
-      return await inChat(threadId, work);
-    } finally {
-      queuedChat = undefined;
-    }
+  function queueChat<T>(threadId: string, work: () => Promise<T>): Promise<T> {
+    return inChat(threadId, async () => {
+      queuedChat = threadId;
+      try {
+        return await work();
+      } finally {
+        queuedChat = undefined;
+      }
+    });
   }
 
   async function flush(threadId: string): Promise<"running" | "written" | "skipped"> {
@@ -1967,12 +1969,13 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
     },
     start(): void {
       const moved = followBotIds();
-      void Promise.resolve(host.painted?.()).then(() => serial(poll)).catch(() => {});
+      const painted = Promise.resolve(host.painted?.());
+      void painted.then(() => serial(poll)).catch(() => {});
       if (!pollTimer) {
         const tick = wakeClock(THREAD_SYNC_POLL_MS);
         pollTimer = setInterval(() => {
           tick();
-          void serial(poll).catch(() => {});
+          void painted.then(() => serial(poll)).catch(() => {});
         }, THREAD_SYNC_POLL_MS);
         pollTimer.unref?.();
       }
