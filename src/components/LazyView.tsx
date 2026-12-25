@@ -1,6 +1,7 @@
 // A lazy view that still fails after lazyView's reload shows a Reload button
 // in its own spot; without this boundary React unmounts the whole app.
 import { Component, Suspense, useEffect, type ReactNode } from "react";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { LazyFallback } from "@/lib/stale-build";
 
@@ -10,7 +11,7 @@ function ViewFailed({ overlay }: { overlay: boolean }) {
     <button
       type="button"
       onClick={() => location.reload()}
-      className="rounded-full bg-accent px-3.5 py-1.5 text-[13px] font-medium text-accent-ink"
+      className={`${CARD_BUTTON} bg-accent px-3.5 py-1.5 text-[13px] font-medium text-accent-ink`}
     >
       {t("chrome.reload")}
     </button>

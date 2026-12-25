@@ -27,19 +27,13 @@ export function panesFromPayload(body: PaneCountPayload) {
 export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen: boolean, terminalHost: boolean): void {
   useEffect(() => {
     const terminal = window.ogb?.terminal;
-    if (window.ogb && !terminal) return;
-    let hostAvailable = terminalHost;
+    if (window.ogb ? !terminal : !terminalHost) return;
     let alive = true;
     let latest = 0;
     const refresh = async () => {
       if (!terminal && document.visibilityState === "hidden") return;
       const call = ++latest;
       try {
-        if (!terminal && !hostAvailable) {
-          const config = await api("/api/config", { cache: "no-store" });
-          if (!alive || call !== latest || document.hidden || config?.features?.terminalHost !== true) return;
-          hostAvailable = true;
-        }
         const parsed = payloadSchema.safeParse(await api("/api/terminal/pane-counts"));
         // an older read resolving late must not overwrite a newer count
         if (!alive || call !== latest || !parsed.success) return;

@@ -4,9 +4,9 @@ import type { ModelSelection } from "@/state/store";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import { pickerColumn, pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerCell, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
 import { chipEffortLabel, chipEffortShortLabel, engineBadgeText, modelFamilyAccent } from "@/lib/model-chip";
-import { dialPrice, dialScore, dialScoreNote, dialTier } from "@/lib/model-dial";
+import { dialPrice, dialRated, dialScore, dialScoreNote, dialTier } from "@/lib/model-dial";
 import { effortHeat } from "@/lib/effort-heat";
-import { pickerPrice } from "@/lib/model-index";
+import { pickerPrice, runsFree } from "@/lib/model-index";
 import { isLightPickerLook, pickerLookSkin, type PickerLook } from "@/lib/picker-look";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { cn } from "@/lib/cn";
@@ -39,6 +39,7 @@ const LAB_SHORT_NAMES = new Map<string, string>([
   ["antigravityAgent", "Gemini"],
   ["geminiAgent", "Gemini"],
   ["museAgent", "Muse"],
+  ["glimmerAgent", "Jennova"],
 ]);
 const APEX_SPARKS = [
   { dx: -52, dy: -36, bright: false },
@@ -84,6 +85,7 @@ function cellDisplayName(cell: PickerCell) {
     name: contrib ? first.label.replace(/\s+contributor$/i, "") : cell.label,
     contrib,
     full: contrib ? first.label : cell.label,
+    builtOn: first.builtOn,
   };
 }
 
@@ -121,11 +123,11 @@ function segmentOpacity(idx: number, litCount: number, isMaxFlow: boolean): numb
   return Number((0.58 + 0.32 * ((idx + 1) / Math.max(litCount, 1))).toFixed(2));
 }
 
-function placeQuickPopover(anchor: HTMLElement | null): Spot {
+function placeQuickPopover(anchor: HTMLElement | null, labs: number): Spot {
   const winW = globalThis.window?.innerWidth ?? 1440;
   const winH = globalThis.window?.innerHeight ?? 900;
   const margin = winW <= 420 ? 8 : 12;
-  const width = Math.min(416, Math.max(280, winW - margin * 2));
+  const width = Math.min(labs > 5 ? 508 : 416, Math.max(280, winW - margin * 2));
   const rect = anchor?.getBoundingClientRect();
   const hasRect = Boolean(rect && (rect.width > 0 || rect.height > 0));
   const top = hasRect && rect ? Math.max(8, Math.round(rect.bottom + 8)) : 56;
@@ -244,7 +246,7 @@ export function QuickModelPicker({
   const barsRef = useRef<Array<HTMLSpanElement | null>>([]);
   const sparksRef = useRef<Array<HTMLSpanElement | null>>([]);
   const activeAnimsRef = useRef<Animation[]>([]);
-  const [spot, setSpot] = useState<Spot>(() => placeQuickPopover(triggerRef.current));
+  const [spot, setSpot] = useState<Spot>(() => placeQuickPopover(triggerRef.current, rows.length));
 
   const light = isLightPickerLook(look);
   const borrowedSkin = pickerLookSkin(skin, look);
@@ -309,8 +311,8 @@ export function QuickModelPicker({
   }, []);
   useEffect(() => () => cancelBursts(), [cancelBursts]);
 
+  useLayoutEffect(() => setSpot(placeQuickPopover(triggerRef.current, rows.length)), [rows.length, triggerRef]);
   useLayoutEffect(() => {
-    setSpot(placeQuickPopover(triggerRef.current));
     const el = cardRef.current;
     if (!el || reducedMotion()) return;
     const anim = el.animate?.(
@@ -319,20 +321,22 @@ export function QuickModelPicker({
     );
     anim?.finished?.catch(() => {});
     return () => anim?.cancel();
-  }, [cardRef, triggerRef]);
+  }, [cardRef]);
 
   useEffect(() => {
     if (closing) return;
     cardRef.current?.focus({ preventScroll: true });
     // After the entrance, so its first frames are not shared with the refresh.
     const timer = window.setTimeout(() => void refreshInstances(), QUICK_OPEN_MS);
-    const update = () => setSpot(placeQuickPopover(triggerRef.current));
+    return () => clearTimeout(timer);
+  }, [cardRef, closing, refreshInstances]);
+
+  useEffect(() => {
+    if (closing) return;
+    const update = () => setSpot(placeQuickPopover(triggerRef.current, rows.length));
     window.addEventListener("resize", update);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("resize", update);
-    };
-  }, [cardRef, closing, refreshInstances, triggerRef]);
+    return () => window.removeEventListener("resize", update);
+  }, [closing, rows.length, triggerRef]);
 
   useBackLayer(!closing && styleOpen, onCloseStyle);
   useBackLayer(!closing && !styleOpen, () => onClose("trigger"));
@@ -484,6 +488,7 @@ export function QuickModelPicker({
   const readoutText = activeEffort ? t("model.effortChip", { level: chipEffortLabel(activeEffort.label, t) }) : "";
   const activeNote = effortNote(activeEffort?.label, isTopNonMax, t);
   const badge = viewedRow && engineBadge(viewedRow.instance);
+  const rated = viewedRow && dialRated(viewedRow);
   const viewedBlocked = badge !== "ready";
 
 
@@ -537,7 +542,7 @@ export function QuickModelPicker({
 
       <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
       <div className="quick-labs-wrap">
-        <div className="quick-labs" role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
+        <div className="quick-labs" data-tight={rows.length > 5 || undefined} role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
           <div aria-hidden="true" className="quick-lab-thumb" />
           {rows.map((row) => {
             const viewed = row.instance.instanceId === viewedRow?.instance.instanceId;
@@ -557,7 +562,7 @@ export function QuickModelPicker({
               >
                 <ProviderBrandMark driverKind={row.instance.driverKind} size={13} />
                 <span className="quick-lab-name">{labShortName(row)}</span>
-                {isLocked && <Lock size={9} aria-hidden="true" />}
+                {isLocked && <Lock size={9} aria-hidden="true" className="quick-lab-lock" />}
                 {currentLab && !viewed && <span aria-hidden="true" className="quick-lab-live" style={cssVars({ "--quick-dot": modelFamilyAccent(row.instance.driverKind) })} />}
               </button>
             );
@@ -566,7 +571,7 @@ export function QuickModelPicker({
       </div>
 
       <div className="quick-models-scroll">
-        {viewedRow && (
+        {rated && (
           <div className="quick-models-head">
             <span aria-hidden="true" />
             <span className="quick-model-meta">
@@ -596,7 +601,7 @@ export function QuickModelPicker({
             {viewedRow.cells.map((cell, idx) => {
               const selected = viewedRow.instance.instanceId === selection.instanceId && cell.options.some((opt) => opt.id === selection.model);
               const stats = selected ? selection : nextSelectionForCell(viewedRow, cell, selection, selectedRow);
-              const { name, contrib, full } = cellDisplayName(cell);
+              const { name, contrib, full, builtOn } = cellDisplayName(cell);
               const score = intelligence(stats.model, stats.effort);
               const price = dialPrice(stats.model);
               return (
@@ -608,7 +613,7 @@ export function QuickModelPicker({
                   disabled={viewedBlocked && !selected}
                   data-quick-model={cell.options[0]!.id}
                   className="quick-model-row"
-                  title={contrib ? full : undefined}
+                  title={contrib ? full : builtOn && t("model.builtOn", { name: builtOn })}
                   onMouseEnter={() => setHoverIdx(idx)}
                   onFocus={() => setHoverIdx(idx)}
                   onClick={() => pickModel(viewedRow, cell)}
@@ -619,8 +624,10 @@ export function QuickModelPicker({
                     {cell.offList && <span className="quick-model-badge">{t("model.offList")}</span>}
                   </span>
                   <span className="quick-model-meta">
-                    <span className="quick-model-score">{score ?? "-"}</span>
-                    <span className="quick-model-tier">{price ? dialTier(price.blend) : "-"}</span>
+                    {rated && <>
+                      <span className="quick-model-score">{score ?? "-"}</span>
+                      <span className="quick-model-tier">{price ? dialTier(price.blend) : runsFree(stats.model) ? t("model.free") : "-"}</span>
+                    </>}
                   </span>
                   <span className="quick-model-check" aria-hidden="true"><Check size={14} strokeWidth={2.4} /></span>
                 </button>

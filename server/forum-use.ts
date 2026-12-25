@@ -13,8 +13,10 @@ import {
   boardPostContentRevision,
   errorSig,
   fromRoom,
+  isSystemError,
   type Board,
   type BoardPost,
+  type VotelessBoard,
 } from "./board.ts";
 import { writeBoardPost } from "./board-routes.ts";
 import { solvedFix } from "./forum-hold.ts";
@@ -26,7 +28,7 @@ export const FORUM_OUTCOMES_FILE = "forum-outcomes.ndjson";
 /** Small local store of unfinished recall windows so restarts continue or expire them cleanly (ids/hashes only). */
 const FORUM_OUTCOMES_ACTIVE_FILE = "forum-outcomes-active.json";
 const OUTCOME_LOG_MAX_BYTES = 4 * 1024 * 1024;
-/** That turn + the next two turns without the same error returning -> helped (when tried). */
+/** That turn + the next two turns without the same error returning end the watch unscored. */
 const OUTCOME_CLEAN_TURNS = 3;
 const ACTIVE_RECALL_MAX_AGE_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_PER_THREAD = 16;
@@ -74,6 +76,15 @@ export function isRealErrorText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || !errorSig(trimmed)) return false;
   return ERROR_CODE.test(trimmed) || ERROR_STATUS.test(trimmed) || SAFE_ERROR_CATEGORY.test(trimmed) || ERROR_WORD.test(trimmed);
+}
+
+const TYPED_CODE = /\b(?:ERR_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+|WinError\s+\d+|(?:TS|CS)\d{4,5}|[A-Z][a-zA-Z]*(?:Error|Exception))\b/;
+const PASTED_ERROR = /^\s*(?:traceback \(most recent call last\)|(?:[\w.-]+:\s*)*(?:error|fatal|panic)(?:\s*\[[^\]\n]*\])?:\s*\S|p?npm (?:err!|error)\s|at \S+ \(.+:\d+:\d+\))/im;
+
+/** True when a typed message holds an error itself: pasted output, a code or an exception. A sentence that says "failed" does not. */
+export function holdsRealError(text: string): boolean {
+  if (!errorSig(text)) return false;
+  return TYPED_CODE.test(text) || ERROR_STATUS.test(text) || PASTED_ERROR.test(text) || (text.match(/\bE[A-Z0-9]{3,}\b/g) ?? []).some(isSystemError);
 }
 
 /** Transient network/provider hiccups that can clear on their own without proving a recalled fix worked. */
@@ -131,6 +142,7 @@ function sanitizeLine(text: string): string {
 
 export interface ForumOutcomeRow {
   at: number;
+  /** "helped" is only in rows written up to 1.0.354: three quiet turns, no proof. */
   kind: "recall" | "helped" | "missed" | "expired";
   id: string;
   botId: string;
@@ -141,7 +153,7 @@ export interface ForumOutcomeRow {
 
 export interface ForumOutcomesDeps {
   dir: string;
-  board: Pick<Board, "get" | "helped">;
+  board: Pick<Board, "get">;
   now?: () => number;
   on?: () => boolean;
 }
@@ -162,11 +174,6 @@ interface ActiveRecall {
   failingCommands: Set<string>;
   failingTokens: Set<string>;
   at: number;
-}
-
-interface PostOutcomeStat {
-  helped: number;
-  missed: number;
 }
 
 const outcomeRowSchema = z.object({
@@ -455,7 +462,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
   const file = join(deps.dir, FORUM_OUTCOMES_FILE);
   const activeFile = join(deps.dir, FORUM_OUTCOMES_ACTIVE_FILE);
   const active = new Map<string, ActiveRecall[]>();
-  const stats = new Map<string, PostOutcomeStat>();
+  const misses = new Map<string, number>();
   /** Recall IDs already counted in-memory before background hydration finishes, so hydration never double-counts them. */
   const liveResolvedIds = new Set<string>();
   let hydrated = false;
@@ -463,7 +470,6 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
   // Coalesced async write queue so hot send/completion paths never wait on synchronous disk I/O or file locks.
   let pendingLogLines: string[] = [];
   let activeSnapshot: string | null = null;
-  let pendingHelped: Array<{ postIds: string[]; botId: string }> = [];
   let flushHandle: NodeJS.Immediate | null = null;
   let flushWaiters: Array<() => void> = [];
 
@@ -473,8 +479,6 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     pendingLogLines = [];
     const snapshot = activeSnapshot;
     activeSnapshot = null;
-    const helpedJobs = pendingHelped;
-    pendingHelped = [];
     const waiters = flushWaiters;
     flushWaiters = [];
     if (lines.length) {
@@ -493,13 +497,6 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
         console.warn(`forum outcomes active save: ${cause}`);
       }
     }
-    for (const job of helpedJobs) {
-      try {
-        deps.board.helped(job.postIds, job.botId);
-      } catch (cause) {
-        console.warn(`forum outcomes helped: ${cause}`);
-      }
-    }
     for (const resolveWaiter of waiters) resolveWaiter();
   };
 
@@ -509,7 +506,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
 
   // Build historical scores asynchronously in chunks so the first send after restart stays < 20 ms.
   const hydratePromise = (async () => {
-    const hydratedStats = new Map<string, PostOutcomeStat>();
+    const hydratedMisses = new Map<string, number>();
     const recallRevs = new Map<string, Record<string, string>>();
     const CHUNK_LINES = 2_000;
     for (const path of [`${file}.1`, file]) {
@@ -525,16 +522,13 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
         if (row) {
           if (row.kind === "recall") {
             if (row.postRevs) recallRevs.set(row.id, row.postRevs);
-          } else if ((row.kind === "helped" || row.kind === "missed") && !liveResolvedIds.has(row.id)) {
+          } else if (row.kind === "missed" && !liveResolvedIds.has(row.id)) {
             const revs = row.postRevs ?? recallRevs.get(row.id);
             for (const postId of row.postIds) {
               const rev = revs?.[postId];
               if (!rev) continue;
               const key = statKey(postId, rev);
-              const entry = hydratedStats.get(key) ?? { helped: 0, missed: 0 };
-              if (row.kind === "helped") entry.helped++;
-              else entry.missed++;
-              hydratedStats.set(key, entry);
+              hydratedMisses.set(key, (hydratedMisses.get(key) ?? 0) + 1);
             }
           }
         }
@@ -543,15 +537,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
         }
       }
     }
-    for (const [key, hist] of hydratedStats) {
-      const live = stats.get(key);
-      if (live) {
-        live.helped += hist.helped;
-        live.missed += hist.missed;
-      } else {
-        stats.set(key, { ...hist });
-      }
-    }
+    for (const [key, hist] of hydratedMisses) misses.set(key, (misses.get(key) ?? 0) + hist);
     hydrated = true;
     liveResolvedIds.clear();
   })();
@@ -582,16 +568,13 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     scheduleWrite();
   };
 
-  const bumpStat = (postIds: readonly string[], postRevs: Record<string, string>, outcome: "helped" | "missed") => {
+  const countMiss = (postIds: readonly string[], postRevs: Record<string, string>) => {
     for (const postId of postIds) {
       const post = deps.board.get(postId);
       const rev = postRevs[postId] ?? (post ? boardPostContentRevision(post) : "");
       if (!rev) continue;
       const key = statKey(postId, rev);
-      const entry = stats.get(key) ?? { helped: 0, missed: 0 };
-      if (outcome === "helped") entry.helped++;
-      else entry.missed++;
-      stats.set(key, entry);
+      misses.set(key, (misses.get(key) ?? 0) + 1);
     }
   };
 
@@ -604,12 +587,12 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     return out;
   };
 
-  const resolve = (item: ActiveRecall, outcome: "helped" | "missed" | "expired", targetPostIds: readonly string[] = item.postIds) => {
+  const resolve = (item: ActiveRecall, outcome: "missed" | "expired", targetPostIds: readonly string[] = item.postIds) => {
     const ids = [...new Set(targetPostIds)];
     const revs = subsetRevs(ids, item.postRevs);
-    if (outcome === "helped" || outcome === "missed") {
+    if (outcome === "missed") {
       if (!hydrated) liveResolvedIds.add(item.id);
-      bumpStat(ids, revs, outcome);
+      countMiss(ids, revs);
     }
     append({
       at: now(),
@@ -620,10 +603,6 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
       errorSig: item.errorSig,
       ...(Object.keys(revs).length ? { postRevs: revs } : {}),
     });
-    if (outcome === "helped" && ids.length) {
-      pendingHelped.push({ postIds: ids, botId: item.botId });
-      scheduleWrite();
-    }
   };
 
   // Restore unfinished active windows across restart (or explicitly expire stale ones).
@@ -661,9 +640,9 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     ready(): Promise<void> {
       return hydratePromise;
     },
-    /** Resolves once all queued outcome log, active-state, and helped-mark writes have landed. */
+    /** Resolves once all queued outcome log and active-state writes have landed. */
     flush(): Promise<void> {
-      if (!flushHandle && !pendingLogLines.length && activeSnapshot === null && !pendingHelped.length) {
+      if (!flushHandle && !pendingLogLines.length && activeSnapshot === null) {
         return Promise.resolve();
       }
       return new Promise<void>((resolveWaiter) => {
@@ -890,15 +869,8 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
       const kept: ActiveRecall[] = [];
       for (const item of list) {
         item.cleanTurnsLeft--;
-        if (item.cleanTurnsLeft <= 0) {
-          if (!item.fromError || item.transient || item.ambiguous || item.triedPostIds.size === 0) {
-            resolve(item, "expired");
-          } else {
-            resolve(item, "helped", [...item.triedPostIds]);
-          }
-        } else {
-          kept.push(item);
-        }
+        if (item.cleanTurnsLeft <= 0) resolve(item, "expired");
+        else kept.push(item);
       }
       if (kept.length) active.set(threadId, kept);
       else active.delete(threadId);
@@ -906,8 +878,7 @@ export function createForumOutcomes(deps: ForumOutcomesDeps) {
     },
     score(post: BoardPost): number {
       if (!enabled() || !solvedFix(post) || fromRoom(post)) return 0;
-      const entry = stats.get(statKey(post.id, boardPostContentRevision(post)));
-      return entry ? entry.helped - entry.missed : 0;
+      return 0 - (misses.get(statKey(post.id, boardPostContentRevision(post))) ?? 0);
     },
   };
 }
@@ -943,7 +914,7 @@ export interface ShareableAutoFix {
 }
 
 export interface ForumTurnWatcherDeps {
-  board: Board;
+  board: VotelessBoard;
   recall: ForumRecallBridge;
   outcomes: ForumOutcomes;
   projectOf(threadId: string): string;
@@ -1074,7 +1045,7 @@ function sameRemedy(left: string, right: string): boolean {
   return shared >= 4 && shared / minSize >= 0.7;
 }
 
-function hasNearIdenticalFix(board: Board, sig: string, title: string, fix: string): boolean {
+function hasNearIdenticalFix(board: VotelessBoard, sig: string, title: string, fix: string): boolean {
   const solvedPrivate = board.list().filter((post) => solvedFix(post) && !fromRoom(post));
   for (const post of solvedPrivate) {
     if (sig && post.error_sig === sig && sameRemedy(post.fix, fix)) return true;

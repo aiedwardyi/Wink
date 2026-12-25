@@ -49,7 +49,7 @@ export function buildReviewPrompt(request: ReviewRequest): string {
   const payload = JSON.stringify({
     bot: bounded(request.persona),
     tool: bounded(request.tool),
-    action: bounded(request.summary),
+    action: request.summary,
   });
 
   return [

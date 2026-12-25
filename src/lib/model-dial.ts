@@ -53,6 +53,9 @@ export function dialPrice(model: string, today = modelIndexToday()) {
   return { input: now.input, output: now.output, blend: blendedPrice(now) };
 }
 
+/** False for an engine nobody has measured: it shows no score or price, and no dash in their place. */
+export const dialRated = (row: PickerRow) => row.cells.some((cell) => cell.options.some(({ id }) => dialPrice(id) || dialScore(id, undefined, "intelligence")));
+
 export const dialTier = (blend: number) => blend < 0.1 ? "$" : blend < 1 ? "$$" : blend < 5 ? "$$$" : "$$$$";
 
 export const dialSource = (index: DialStat) => Object.values(MODEL_INDEX_SOURCES)

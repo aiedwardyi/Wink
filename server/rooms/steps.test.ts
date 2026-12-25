@@ -77,3 +77,22 @@ it("keeps every running turn's step for a window that opens mid-turn, in a room 
   expect(at("turn.retrying")).toMatchObject({ at: 135_000, writing: false });
   expect(at("turn.completed")).toBeUndefined();
 });
+
+it("follows two bots of one group apart: neither's step nor end moves the other's", () => {
+  const tell = vi.fn();
+  const steps = new RoomSteps(tell);
+  const seats = new Map([["main", "a"], ["room-reply-1", "b"]]);
+  const hear = followTurnSteps({ seat: (threadId) => ({ steps, roomId: "r", id: seats.get(threadId)! }), stale: () => false });
+  const on = (threadId: string, type: RuntimeEvent["type"], more?: Parameters<typeof event>[2]) => hear({ ...event(type, `turn-${threadId}`, more), threadId });
+  on("main", "turn.started");
+  vi.advanceTimersByTime(5000);
+  on("room-reply-1", "turn.started");
+  vi.advanceTimersByTime(5000);
+  on("main", "item.started", { itemType: "tool" });
+  expect([steps.at("r", "a"), steps.at("r", "b")]).toEqual([110_000, 105_000]);
+  on("room-reply-1", "turn.completed");
+  expect([steps.at("r", "a"), steps.at("r", "b")]).toEqual([110_000, undefined]);
+  on("main", "turn.completed");
+  expect(steps.ages("r")).toEqual([]);
+  expect(tell.mock.calls.filter(([, , at]) => at === null)).toEqual([["r", "b", null], ["r", "a", null]]);
+});

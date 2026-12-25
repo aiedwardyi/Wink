@@ -19,7 +19,7 @@ async function boot() {
 }
 
 function savedQueue() {
-  return JSON.parse(readFileSync(join(dir, "queued-sends.json"), "utf8"));
+  return JSON.parse(readFileSync(join(dir, "queued-sends.json"), "utf8")).filter((entry: { items: unknown[] }) => entry.items.length);
 }
 
 beforeEach(() => {
@@ -248,6 +248,19 @@ describe("waiting sends across restart", () => {
     const restarted = await boot();
     expect(restarted.queue._queuedCount(bot.threadId)).toBe(0);
     expect(savedQueue()).toEqual([]);
+  });
+
+  it.each(["queueId", "sendId", "sendId before it arrived"])("refuses a send cancelled by %s when its window sends it again after a restart", async (identity) => {
+    const { queue, store } = await boot();
+    const bot = store.createBot();
+    const sendId = "restart-send-000006";
+    const id = identity === "sendId before it arrived" ? sendId : queue.queueSteeredMessage(bot.id, bot.threadId, "cancel", { sendId }).id;
+    expect(queue.cancelSteeredMessage(bot.id, identity === "queueId" ? id : sendId)).toMatchObject({ cancelled: true });
+    await boot();
+    const restarted = await boot();
+    expect(restarted.queue.isSendCancelled(sendId)).toBe(true);
+    expect(restarted.queue.queueSteeredMessage(bot.id, bot.threadId, "cancel", { sendId })).toMatchObject({ skipped: true, cancelled: true });
+    expect(restarted.queue._queuedCount(bot.threadId)).toBe(0);
   });
 
   it("does not restore a send marked cancelled", async () => {

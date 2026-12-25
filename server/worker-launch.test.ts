@@ -15,6 +15,7 @@ import { createSpawnUsage } from "./spawn-usage.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
+import { createStartupTiming } from "./startup-timing.ts";
 import { Store } from "./store.ts";
 import { parseAgyModelsOutput } from "./drivers/antigravity.ts";
 import { callTool, workerReportText } from "./drivers/terminal-proxy.ts";
@@ -1022,7 +1023,7 @@ describe("trusted worker accounts", () => {
     const statement = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "restoreStartupAccounts") as ts.FunctionDeclaration;
     const error = vi.fn();
     await expect(runInNewContext(`(async () => { ${ts.transpile(statement.body!.getText(source), { target: ts.ScriptTarget.ES2022 })} })()`, {
-      access: null, restore: async () => {}, startupTiming: { track: (_name: string, work: () => Promise<void>) => work() },
+      access: null, restore: async () => {}, startupTiming: createStartupTiming({ write: () => {} }),
       enableWorkerAccounts: async () => { throw new Error("offline fixture"); }, console: { error },
     })).resolves.toBeUndefined();
     expect(error).toHaveBeenCalledOnce();

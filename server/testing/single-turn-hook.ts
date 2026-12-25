@@ -59,6 +59,7 @@ EventBus.prototype.attach = function (instances) {
         this.publish({ ...asked("out"), action: out });
         this.publish({ ...asked("ps"), tool: "PowerShell", action: `command\nRemove-Item -Recurse "${outside}"` });
         this.publish({ ...asked("big"), actionRefused: "too-large" });
+        this.publish({ ...asked("keys"), summary: "cat ~/.ssh/id_rsa", action: "command\ncat ~/.ssh/id_rsa" });
         this.publish({ ...asked("in"), action: "command\nrm guard-keep.txt" });
         this.publish({ ...asked("clean"), action: "command\ngit clean -fdx" });
         this.publish({ ...asked("helper"), action: out, background: true, unattended: !input.attended, webhook: input.webhook });

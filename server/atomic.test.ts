@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const renamePlan = vi.hoisted(() => ({ calls: 0, codes: [] as string[] }));
+const renamePlan = vi.hoisted(() => ({ calls: 0, codes: [] as string[], locked: undefined as (() => void) | undefined }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -13,7 +13,10 @@ vi.mock("node:fs", async (importOriginal) => {
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       renamePlan.calls += 1;
       const code = renamePlan.codes.shift();
-      if (code) throw Object.assign(new Error(code), { code });
+      if (code) {
+        renamePlan.locked?.();
+        throw Object.assign(new Error(code), { code });
+      }
       return actual.renameSync(...args);
     },
   };
@@ -30,6 +33,7 @@ describe("writeFileAtomic", () => {
     dir = mkdtempSync(join(tmpdir(), "omb-atomic-"));
     renamePlan.calls = 0;
     renamePlan.codes = [];
+    renamePlan.locked = undefined;
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
@@ -89,6 +93,19 @@ describe("writeFileAtomic", () => {
     expect(readFileSync(p, "utf8")).toBe("new");
     expect(readdirSync(dir)).toEqual(["x.json"]);
     expect(renamePlan.calls).toBe(3);
+  });
+
+  it("keeps the file it replaced, also one saved while a lock held the rename back", () => {
+    const p = join(dir, "x.md");
+    writeFileAtomic(p, "old");
+    renamePlan.locked = () => {
+      renamePlan.locked = undefined;
+      writeFileAtomic(p, "saved meanwhile");
+    };
+    renamePlan.codes = ["EPERM"];
+    writeFileAtomic(p, "new", { keep: join(dir, "held") });
+    expect(readFileSync(p, "utf8")).toBe("new");
+    expect(readFileSync(join(dir, "held"), "utf8")).toBe("saved meanwhile");
   });
 
   it("throws EPERM after six renames when the lock never clears", () => {

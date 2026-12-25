@@ -73,51 +73,84 @@ export function keptNoteText({ running = [], finished = [], unreachable = [] }) 
   return lines.join("\n");
 }
 
+const adoptions = new WeakMap();
+
 /**
  * Takes back the panes a worker host kept through a quit, an update or a crash, then lets `recover` restart only the ones really gone.
  * A host this app cannot reach blocks both: its panes are neither stopped nor started a second time.
  */
-export async function adoptWorkers({ client, runs, host, mailbox = async () => null, botNames = async () => null, recover = async () => {}, warn = () => {}, pacer = createReplayPacer(), wait = sleep, retryMs = RETRY_MS, unknownBotMs = UNKNOWN_BOT_MS, replayMs = REPLAY_MS }) {
+export function adoptWorkers(options) {
+  const { runs, detached } = options;
+  const active = adoptions.get(runs);
+  if (active) {
+    for (const run of detached ?? []) active.pending.set(run.id, run);
+    return active.done;
+  }
+  const pending = new Map();
+  const done = Promise.resolve().then(async () => {
+    try {
+      await takeWorkers(options, pending);
+      // A disconnect can also arrive while the last report is being delivered.
+      while (pending.size && !runs.fenced) await takeWorkers({ ...options, detached: [] }, pending);
+    } finally {
+      adoptions.delete(runs);
+    }
+  });
+  adoptions.set(runs, { pending, done });
+  return done;
+}
+
+async function takeWorkers({ client, runs, host, detached, mailbox = async () => null, botNames = async () => null, recover = async () => {}, warn = () => {}, pacer = createReplayPacer(), wait = sleep, retryMs = RETRY_MS, unknownBotMs = UNKNOWN_BOT_MS, replayMs = REPLAY_MS }, pending) {
+  if (runs.load?.() === false) {
+    warn("worker pane records unreadable: panes left alone");
+    do {
+      if (runs.fenced) return;
+      await wait(retryMs);
+    } while (!runs.load());
+  }
   const records = new Map();
-  for (const run of runs.left()) {
+  for (const run of detached ?? runs.left()) {
     // A pane that ran in the app ended with it: no worker host can hand it back, so it never waits for one.
     if (!run.local) records.set(run.id, run);
     else if (run.state !== "running") runs.closed(run.id);
   }
-  const groups = new Map();
-  const group = (run) => {
-    if (!groups.has(run.botId)) groups.set(run.botId, { pane: run, running: [], finished: [], unreachable: [], close: [] });
-    return groups.get(run.botId);
-  };
-  const report = async () => {
-    const kept = new Map([...groups].map(([botId, { pane, close, ...lists }]) => [botId, {
-      pane,
-      text: keptNoteText({ ...lists, running: lists.running.sort((a, b) => a.spawnedAt - b.spawnedAt), finished: lists.finished.sort((a, b) => a.run.spawnedAt - b.run.spawnedAt) }),
-      delivered: () => { for (const id of close) void Promise.resolve().then(() => host.closeForBot(botId, id)).catch(() => {}); },
-    }]));
-    groups.clear();
-    await recover(kept);
+  const notices = new Map();
+  const notice = (pane, lists, delivered) => notices.set(pane.id, {
+    pane, delivered, finished: lists.finished?.[0],
+    get text() { return keptNoteText(lists); },
+  });
+  const report = () => {
+    const kept = new Map(notices);
+    notices.clear();
+    return recover(kept);
   };
   // Listeners go on in the same tick as `attach()`: the host sends the old output right behind its reply.
   const take = (run, pane, mail) => {
+    if (runs.live?.(run.id)) return null;
     const attached = client.attach(pane.id, 0);
     const outcome = attached && host.adoptPane(run, pane, pacer.wrap(attached), mail);
     if (!outcome) {
       attached?.pty.detach();
       runs.held(run.id);
+      records.set(run.id, run);
       warn(`worker host pane ${run.id.slice(0, 8)} not taken back`);
       return null;
     }
     return Promise.race([outcome, wait(replayMs).then(() => "late")]).then((result) => {
       if (result === "late" || !result) {
+        if (runs.live?.(run.id)) return;
+        if (result === "late") attached.pty.detach(new Error("Worker replay timed out"));
         runs.held(run.id);
+        records.set(run.id, run);
         return warn(`worker host pane ${run.id.slice(0, 8)} did not finish its replay`);
       }
       // A quiet screen after a report is not an end: only the command's own end closes the pane.
       const finished = result.exitCode !== null || !result.running;
-      if (!finished) return group(run).running.push(run);
-      group(run).finished.push({ run, reported: result.reported, exitCode: result.exitCode });
-      if (result.reported) group(run).close.push(run.id);
+      if (!finished) return notice(run, { running: [run] });
+      const end = { run, reported: result.reported, exitCode: result.exitCode };
+      notice(run, { finished: [end] }, () => {
+        if (end.reported) void Promise.resolve().then(() => result.stillFinished?.() && host.closeForBot(run.botId, run.id)).catch(warn);
+      });
     });
   };
   const adopt = async (panes) => {
@@ -127,9 +160,17 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
     for (const pane of panes) {
       const run = records.get(pane.id);
       records.delete(pane.id);
-      // A pane with no record, or one its bot closed while the host was out of reach, belongs to nobody: it never becomes a row.
-      if (!run || !runs.has(run.id)) client.drop(pane.id);
-      else if (names && !Object.hasOwn(names, run.botId)) {
+      if (!run) {
+        if (!detached && !runs.has(pane.id)) warn(`worker host pane ${pane.id.slice(0, 8)} has no verified owner`);
+        continue;
+      }
+      if (pane.tag && pane.tag !== run.botId) {
+        runs.held(run.id);
+        warn(`worker host pane ${run.id.slice(0, 8)} has a different owner`);
+      } else if (!runs.has(run.id) || run.closing) {
+        runs.held(run.id);
+        client.drop(pane.id, () => runs.closed(run.id));
+      } else if (names && !Object.hasOwn(names, run.botId)) {
         runs.held(run.id);
         strangers.push([run, pane]);
       } else taken.push(take(run, pane, mail));
@@ -139,43 +180,73 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
     if (strangers.length) void wait(unknownBotMs).then(async () => {
       const [mail, names] = await Promise.all([Promise.resolve().then(mailbox).catch(() => null), Promise.resolve().then(botNames).catch(() => null)]);
       await Promise.all(strangers.map(([run, pane]) => {
-        if (!runs.has(run.id)) return client.drop(pane.id);
+        if (!runs.has(run.id) || run.closing) return client.drop(pane.id);
         if (!names || Object.hasOwn(names, run.botId)) return take(run, pane, mail);
         client.drop(run.id);
         return runs.closed(run.id);
       }));
-      if (groups.size) await report();
+      if (notices.size) await report();
     }).catch(warn);
   };
-  for (let told = false; ; await wait(retryMs)) {
+  for (let told = false; !runs.fenced; pending.size || await wait(retryMs)) {
+    for (const [id, run] of pending) records.set(id, run);
+    pending.clear();
     const left = client.left();
     const panes = left === "none" ? [] : left === "kept" && await client.prewarm() ? await client.panes().catch(() => null) : null;
+    if (runs.fenced) return;
+    for (const id of records.keys()) if (runs.live?.(id)) records.delete(id);
     if (!panes && records.size) {
       // No adopt, no stop and no restart while the host cannot be asked.
       for (const run of records.values()) runs.held(run.id);
       if (told) continue;
       told = true;
       warn(`worker host unreachable (${client.state().fault?.detail ?? left}): its panes are left alone`);
-      for (const run of records.values()) group(run).unreachable.push(run);
+      for (const run of records.values()) notice(run, { unreachable: [run] });
       // Local rows resume in this report: the next pass must not release or recover rows while it runs.
       await report().catch(warn);
       continue;
     }
     if (!panes) return report();
-    // A host that went after its last pane ended saved each exit; read before a new host takes the slot.
-    const ended = left === "none" ? client.ended() : new Map();
+    // The host that saw a job end may be gone, even when another one runs by now.
+    const lists = new Set(panes.map((pane) => pane.id));
+    let ended = left === "none" || [...records.keys()].some((id) => !lists.has(id)) ? client.ended([...records.keys()]) : new Map();
     if (left === "none") void client.prewarm();
     await adopt(panes);
     // What no host holds any more takes the restart path, or is over if its run had ended.
-    for (const run of records.values()) {
-      if (ended.has(run.id)) {
-        group(run).finished.push({ run, reported: run.state === "reported", exitCode: ended.get(run.id), gone: true });
-        runs.closed(run.id);
-        continue;
+    for (let before = Infinity; ; ended = client.ended([...records.keys()])) {
+      for (const run of records.values()) {
+        if (lists.has(run.id)) continue;
+        // It may have finished or been cut off: neither note nor restart until its end can be read.
+        if (ended.get(run.id) === "unknown") {
+          runs.held(run.id);
+          continue;
+        }
+        records.delete(run.id);
+        // Its bot closed it while it was held.
+        if (!runs.has(run.id)) continue;
+        if (run.closing) { runs.closed(run.id); continue; }
+        if (ended.has(run.id)) {
+          runs.held(run.id);
+          notice(run, { finished: [{ run, reported: run.state === "reported", exitCode: ended.get(run.id), gone: true }] }, () => {
+            if (runs.closed(run.id)) client.clearEnded(run.id);
+          });
+          continue;
+        }
+        runs.released(run.id);
+        if (run.state !== "running") runs.closed(run.id);
       }
-      runs.released(run.id);
-      if (run.state !== "running") runs.closed(run.id);
+      if (!records.size) return report();
+      if (pending.size || [...records.keys()].some(id => lists.has(id))) {
+        if (notices.size) await report().catch(warn);
+        break;
+      }
+      if (records.size < before) {
+        warn(`worker host ends unreadable: ${records.size} pane(s) left alone`);
+        await report().catch(warn);
+      }
+      before = records.size;
+      if (!pending.size) await wait(retryMs);
+      if (pending.size || runs.fenced) break;
     }
-    return report();
   }
 }

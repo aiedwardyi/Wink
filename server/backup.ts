@@ -4,11 +4,11 @@
 // backup, attachments hard links to Wink's own copy, so a quiet day costs nothing.
 import { createHash } from "node:crypto";
 import {
-  copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync,
+  chmodSync, copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync,
   type Stats,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
@@ -90,6 +90,11 @@ export function backupFailure(error: unknown): string {
   if (code === "EACCES" || code === "EPERM" || code === "EROFS") return "Wink may not write to the backup folder";
   if (code === "ENOENT") return "the backup folder is not there";
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether this folder is one backup, wherever it was moved. */
+export function isBackup(dir: string): boolean {
+  return NAME.test(basename(dir)) && [SUMMARY, "bots.json"].some((name) => existsSync(join(dir, name)));
 }
 
 /** Complete backups, newest first. */
@@ -203,6 +208,18 @@ const readJson = (file: string): unknown => {
   }
 };
 
+/** Only this account may open a backup. Links in it are never followed; a disk without owners keeps its own rule. */
+function keepPrivate(path: string, inside = true): void {
+  const stat = lstatSync(path);
+  if (process.platform === "win32" || stat.isSymbolicLink()) return;
+  try {
+    chmodSync(path, stat.isDirectory() ? 0o700 : 0o600);
+  } catch {
+    return;
+  }
+  if (inside && stat.isDirectory()) for (const name of readdirSync(path)) keepPrivate(join(path, name));
+}
+
 // fs.rmSync empties a junction's target under Electron; the promise rm does not.
 const remove = (path: string) => rm(path, { recursive: true, force: true });
 
@@ -210,25 +227,31 @@ export async function writeBackup(options: BackupOptions): Promise<BackupSummary
   const { dataDir, dir, now = Date.now(), pauseMs = 5 } = options;
   const refused = backupPlaceError(dir, dataDir, options.syncFolders);
   if (refused) throw new Error(refused);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const open = process.platform === "win32" ? [] : listBackups(dir).filter(({ path }) => statSync(path).mode & 0o077);
+  if (open.length) keepPrivate(dir, false);
+  for (const { path } of open) keepPrivate(path);
   const readme = join(dir, "README.txt");
-  if (options.note && !existsSync(readme)) writeFileSync(readme, options.note);
-  const previous = latestBackup(dir);
-  if (previous && now - previous.summary.at < (options.minAgeMs ?? 0)) return null;
+  if (options.note && !existsSync(readme)) writeFileSync(readme, options.note, { mode: 0o600 });
+  // a copy dated ahead of now was made while the clock was wrong and says nothing about its age
+  const recent = listBackups(dir).find((entry) => entry.summary.at <= now);
+  if (recent && now - recent.summary.at < (options.minAgeMs ?? 0)) return null;
+  const previous = recent ?? latestBackup(dir);
   for (const name of readdirSync(dir)) {
     if (NAME.test(name) && !existsSync(join(dir, name, SUMMARY))) await remove(join(dir, name));
   }
   const target = join(dir, folderName(dir, now));
-  mkdirSync(target);
+  mkdirSync(target, { mode: 0o700 });
   let summary: BackupSummary;
   try {
     summary = await fill(target, previous?.path ?? null, { dataDir, now, pauseMs });
     writeFileAtomic(join(target, SUMMARY), JSON.stringify(summary, null, 2));
+    keepPrivate(target);
   } catch (error) {
     await remove(target);
     throw error;
   }
-  await prune(dir, options.maxBytes);
+  await prune(dir, options.maxBytes, now);
   return summary;
 }
 
@@ -312,14 +335,14 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
     }
   };
 
-  for (const name of ["bots.json", "groups.json", "routines.json"]) {
+  for (const name of ["bots.json", "groups.json", "routines.json", "routines-github.json"]) {
     const from = join(dataDir, name);
     if (existsSync(from)) put(from, statSync(from), join(target, name), previous && join(previous, name), false);
   }
   const length = (value: unknown) => (Array.isArray(value) ? value.length : 0);
   summary.bots = length(readJson(join(dataDir, "bots.json")));
   summary.rooms = length(readJson(join(dataDir, "groups.json")));
-  summary.routines = length((readJson(join(dataDir, "routines.json")) as { routines?: unknown } | undefined)?.routines);
+  for (const name of ["routines.json", "routines-github.json"]) summary.routines += length((readJson(join(dataDir, name)) as { routines?: unknown } | undefined)?.routines);
   const config = readJson(join(dataDir, "config.json"));
   if (config && typeof config === "object") {
     const kept = Object.fromEntries(Object.entries(config).filter(([key]) => SETTINGS_KEPT.includes(key)));
@@ -373,12 +396,21 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
   return summary;
 }
 
-async function prune(dir: string, maxBytes: number): Promise<void> {
-  const entries = listBackups(dir);
+async function prune(dir: string, maxBytes: number, now: number): Promise<void> {
+  const all = listBackups(dir);
+  const entries = all.filter((entry) => entry.summary.at <= now);
   const kept = keptBackups(entries.map((entry) => entry.summary.at));
-  for (const [index, entry] of entries.entries()) if (!kept.has(index)) await remove(entry.path);
-  const left = entries.filter((_, index) => kept.has(index));
-  while (left.length > 1 && backupBytes(left) > maxBytes) await remove(left.pop()!.path);
+  const gone = new Set(entries.filter((_, index) => !kept.has(index)));
+  for (const entry of gone) await remove(entry.path);
+  const newest = entries[0]!.summary;
+  // a copy that holds more than the newest one may be the last from before a loss
+  const spare = entries.filter(({ summary }, index) => index > 1 && kept.has(index) &&
+    summary.rows <= newest.rows && summary.bots <= newest.bots && summary.files <= newest.files);
+  while (spare.length && backupBytes(all.filter((entry) => !gone.has(entry))) > maxBytes) {
+    const oldest = spare.pop()!;
+    await remove(oldest.path);
+    gone.add(oldest);
+  }
 }
 
 export function runBackupWorker(options: BackupOptions): { done: Promise<BackupSummary | null>; stop: () => Promise<number> } {

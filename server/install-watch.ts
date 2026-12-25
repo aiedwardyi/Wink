@@ -1,12 +1,14 @@
 // Reads what an AI's installer is doing from outside, since none of them says: the size of the file it writes
 // against the size its maker publishes, and whether anything still moves.
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { readdirSync, rmSync, statSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
-import type { UpdateFailure, UpdateProgress } from "../shared/provider-update.ts";
+import type { FirstInstall, UpdateFailure, UpdateProgress } from "../shared/provider-update.ts";
+import { killCliTree } from "./kill-cli-tree.ts";
 
 const SAMPLE_MS = 1000;
 const TREE_MS = 60_000;
@@ -14,6 +16,7 @@ const SIZE_RETRY_MS = 15_000;
 /** Less than this in a minute is idle chatter, not a download. */
 const MOVED_BYTES = 64 * 1024;
 const MOVED_CPU_MS = 20;
+const MB = 1024 * 1024;
 const LOW_SPACE = 50 * 1024 * 1024;
 /** A file not written for this long is a leftover, not a download still running. */
 const REST_MS = 5000;
@@ -55,43 +58,117 @@ const run = (command: string, args: string[]) => new Promise<string>((resolve) =
   execFile(command, args, { windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? "" : stdout));
 });
 
-const TREE_COMMAND = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([uint64]$_.ReadTransferCount + [uint64]$_.WriteTransferCount + [uint64]$_.OtherTransferCount)" }';
+const TREE_COMMAND = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) $([uint64]$_.ReadTransferCount + [uint64]$_.WriteTransferCount + [uint64]$_.OtherTransferCount)" }';
 const cpuMs = (time: string) => time.split(/[-:]/).reduce((total, part) => total * 60 + Number(part), 0) * 1000;
 
-/** Work done so far by each process the installer started: bytes moved on Windows, processor time elsewhere. */
-export async function installerWork(pid: number): Promise<Map<number, number>> {
-  const windows = process.platform === "win32";
-  const table = windows
-    ? await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", TREE_COMMAND])
-    : await run("ps", ["-axo", "pid=,pgid=,time="]);
-  const rows = table.split("\n").map((line) => line.trim().split(/\s+/)).filter((row) => row.length === 3);
-  const work = new Map<number, number>();
+/** `work`: bytes moved on Windows, processor time elsewhere. */
+interface Running { id: number; parent: number; born: number; work: number }
+
+/** Every process on this Windows PC, by its number. */
+export async function windowsProcesses(): Promise<Map<number, Running>> {
+  const table = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", TREE_COMMAND]);
+  const rows = new Map(table.split("\n").map((line) => line.trim().split(/\s+/).map(Number)).filter((row) => row.length === 4)
+    .map(([id, parent, born, work]) => [id!, { id: id!, parent: parent!, born: born!, work: work! }]));
+  if (!rows.size) throw new Error("No process list");
+  return rows;
+}
+
+/** The processes of an installer that run now. `seen` keeps when each started, so the children of one that ended still count, up to when it `ended`. */
+async function installerProcesses(pid: number, seen = new Map([[pid, 0]]), alive = () => true, ended = new Map<number, number>()): Promise<Running[]> {
   // The installer leads its own process group off Windows.
-  if (!windows) {
-    for (const [id, group, time] of rows) if (Number(group) === pid) work.set(Number(id), cpuMs(time!));
-    return work;
+  if (process.platform !== "win32") {
+    const table = await run("ps", ["-axo", "pid=,pgid=,time="]);
+    if (!table) throw new Error("No process list");
+    return table.split("\n").map((line) => line.trim().split(/\s+/)).filter(([, group]) => Number(group) === pid)
+      .map(([id, , time]) => ({ id: Number(id), parent: pid, born: 0, work: cpuMs(time!) }));
   }
-  const tree = new Set([pid]);
-  for (let size = 0; size !== tree.size;) {
-    size = tree.size;
-    for (const [id, parent] of rows) if (tree.has(Number(parent))) tree.add(Number(id));
+  const rows = await windowsProcesses();
+  const found = new Set<Running>();
+  // Windows gives an ended process's number to a stranger, so when each started decides whose child it is.
+  const belongs = (row: Running) => {
+    if (row.id === pid) return alive();
+    if (seen.get(row.id) === row.born) return true;
+    const began = seen.get(row.parent);
+    const parent = rows.get(row.parent);
+    if (began === undefined || row.born < began) return false;
+    if (parent && found.has(parent)) return true;
+    return row.born <= (ended.get(row.parent) ?? Infinity) && (!parent || row.born < parent.born);
+  };
+  for (let size = -1; size !== found.size;) {
+    size = found.size;
+    for (const row of rows.values()) if (!found.has(row) && belongs(row)) {
+      found.add(row);
+      seen.set(row.id, row.born);
+    }
   }
-  for (const [id, , bytes] of rows) if (tree.has(Number(id))) work.set(Number(id), Number(bytes));
-  return work;
+  return [...found];
+}
+
+/** Work done so far by each process the installer started. */
+export async function installerWork(pid: number): Promise<Map<number, number>> {
+  return new Map((await installerProcesses(pid)).map(({ id, work }) => [id, work]));
+}
+
+/** Whether the installer itself writes this file, since another program can download the same AI beside it.
+ * Undefined where nobody can tell: Windows says how much a program wrote, not where. */
+async function installerWrites(pid: number, file: string): Promise<boolean | undefined> {
+  if (process.platform === "win32") return undefined;
+  return Boolean(await run("lsof", ["-a", "-g", String(pid), "-t", "--", file]));
+}
+
+/** Ends an installer with everything it started, and resolves once none of it runs. */
+export async function endInstaller(child: ChildProcess, began: number, closed: Promise<unknown>): Promise<void> {
+  const pid = child.pid;
+  if (!pid) return;
+  const seen = new Map([[pid, began]]);
+  const ended = new Map<number, number>();
+  const alive = () => child.exitCode === null && child.signalCode === null;
+  for (;;) {
+    if (!alive() && !ended.has(pid)) ended.set(pid, Date.now());
+    let left: Running[];
+    try {
+      left = await installerProcesses(pid, seen, alive, ended);
+    } catch {
+      killCliTree(child);
+      await closed;
+      return;
+    }
+    if (!left.length) return;
+    for (const { id } of left) {
+      try {
+        process.kill(id, "SIGKILL");
+      } catch (error) {
+        // Not allowed: it still runs, and may start more. Any other error: already gone.
+        if (error instanceof Error && "code" in error && error.code === "EPERM") continue;
+      }
+      ended.set(id, Date.now());
+    }
+  }
 }
 
 export interface InstallWatch {
   /** Calls `moved` whenever the installer got further. */
   start(pid: number | undefined, moved: () => void): () => void;
   progress(): UpdateProgress;
+  /** Takes everything the installer printed so far. */
+  printed(output: string): void;
+  /** What a first install shows: how far it is and its own last lines. */
+  shown(): Omit<FirstInstall, "status">;
   /** Bytes the download still needed when last seen, where its size is known. */
   missing(): number | null;
-  /** Removes the part of a download this install left behind; the next one starts from zero anyway. */
+  /** Removes the part of a download this install is known to have written; the next one starts from zero anyway. */
   clean(): void;
 }
 
-export function watchInstall(kind: string, deps: { home?: string; size?: typeof claudeSize; work?: typeof installerWork } = {}): InstallWatch {
-  const { home = homedir(), size = claudeSize, work = installerWork } = deps;
+/** An installer's last lines as a terminal would show them: no colors, and a line it rewrites only as it stands. */
+export const shownLines = (output: string) => stripVTControlCharacters(output).split(/\r?\n/)
+  .map((line) => line.split("\r").findLast((part) => part.trim())?.trimEnd() ?? "")
+  .filter((line) => line && !line.startsWith("wink-error")).slice(-12);
+
+export function watchInstall(kind: string, deps: {
+  home?: string; size?: typeof claudeSize; work?: typeof installerWork; writes?: typeof installerWrites;
+} = {}): InstallWatch {
+  const { home = homedir(), size = claudeSize, work = installerWork, writes = installerWrites } = deps;
   const claude = kind === "claudeAgent";
   const downloads = join(home, ".claude", "downloads");
   const staging = join(home, ".cache", "claude", "staging");
@@ -99,10 +176,12 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
   const before = claude ? files(downloads) : new Map<string, FoundFile>();
   const began = Date.now();
   const sizes = new Map<string, KnownSize>();
-  /** The one file this install writes. `kept`: it was there before, so it stays. */
-  let own: { name: string; id: string; kept: boolean } | null = null;
+  /** The one file this install seems to write. `proven`: its own processes write it, and it was not there before; null while nobody asked. */
+  let own: { name: string; id: string; proven: boolean | null } | null = null;
   let progress: UpdateProgress = claude ? { stage: "download" } : {};
   let left: number | null = null;
+  let download: FirstInstall["download"];
+  let output = "";
 
   const sizeOf = (name: string, [, version, platform, packed]: RegExpExecArray) => {
     const known = sizes.get(name);
@@ -127,8 +206,11 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
       return name !== own?.name && CLAUDE_FILE.test(name) && (!old || entry.size < old.size || (began - old.at >= REST_MS && entry.mark !== old.mark));
     });
     // Two at once: nobody can tell which one is this install's. One that is not is never looked at again: no size is under 0.
-    if (!own && started.length === 1) own = { name: started[0]![0], id: started[0]![1].id, kept: before.has(started[0]![0]) };
-    else for (const [name, entry] of started) before.set(name, { ...entry, size: 0, at: Infinity });
+    if (!own && started.length === 1) own = { name: started[0]![0], id: started[0]![1].id, proven: before.has(started[0]![0]) ? false : null };
+    else for (const [name, entry] of started) {
+      before.set(name, { ...entry, size: 0, at: Infinity });
+      if (own) own.proven ??= false;
+    }
     for (const [name, entry] of seen) {
       const match = CLAUDE_FILE.exec(name);
       if (!match || name !== own?.name) {
@@ -138,6 +220,8 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
       const total = sizeOf(name, match);
       if (!total || progress.stage !== "download") continue;
       left = Math.max(0, total - entry.size);
+      const done = Math.max(download?.done ?? 0, Math.floor(entry.size / MB));
+      download = left ? { version: match[1]!, done, total: Math.round(total / MB) } : undefined;
       if (left) progress = { stage: "download", percent: Math.max(progress.percent ?? 0, Math.floor(entry.size / total * 100)) };
       else progress = { stage: "install" };
     }
@@ -146,6 +230,16 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
     const dirs = [seen, files(join(home, ".local", "share", "claude", "versions")), bin,
       ...[...files(staging).keys()].map((name) => files(join(staging, name)))];
     return JSON.stringify(dirs.map((dir) => [...dir].map(([name, { mark }]) => [name, mark])));
+  };
+
+  let asking = false;
+  const prove = (pid: number | undefined) => {
+    const asked = own;
+    const entry = asked?.proven === null && files(downloads).get(asked.name);
+    if (!pid || asking || !entry) return;
+    asking = true;
+    void writes(pid, join(downloads, asked.name)).catch(() => false)
+      .then((answer) => { asked.proven ??= answer ?? null; }).finally(() => { asking = false; });
   };
 
   return {
@@ -161,6 +255,7 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
             last = now;
             sampledAt = Date.now();
             previous = undefined;
+            prove(pid);
             return moved();
           }
           // Off Windows only its files count: its installer keeps the processor a little busy even when stuck.
@@ -184,9 +279,17 @@ export function watchInstall(kind: string, deps: { home?: string; size?: typeof 
       return () => clearInterval(timer);
     },
     progress: () => ({ ...progress }),
+    printed(text) {
+      output = text;
+      // Grok's Windows installer prints its own percent; the smaller downloads after the first one count from zero again.
+      if (kind !== "grokAgent" || progress.stage === "install") return;
+      const percent = Math.max(progress.percent ?? 0, ...[...text.matchAll(/Downloading\.\.\..*?\((\d{1,3})%\)/g)].map((match) => Number(match[1])));
+      if (percent) progress = percent < 100 ? { stage: "download", percent } : { stage: "install" };
+    },
+    shown: () => ({ ...progress, ...(download && { download }), lines: shownLines(output) }),
     missing: () => left,
     clean() {
-      if (!own || own.kept || files(downloads).get(own.name)?.id !== own.id) return;
+      if (!own?.proven || files(downloads).get(own.name)?.id !== own.id) return;
       try { rmSync(join(downloads, own.name), { force: true }); } catch { /* still open: the next install writes over it */ }
     },
   };

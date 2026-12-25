@@ -46,3 +46,38 @@ export function fitComposerHeight(
   el.style.height = `${Math.min(el.scrollHeight, line * 6)}px`;
   if (frame) frame.style.height = held;
 }
+
+function showCaret(el: HTMLTextAreaElement) {
+  const probe = el.cloneNode() as HTMLTextAreaElement;
+  probe.value = el.value.slice(0, el.selectionEnd);
+  probe.style.cssText = `position:absolute;visibility:hidden;width:${el.offsetWidth}px;height:0;min-height:0`;
+  el.after(probe);
+  const foot = probe.scrollHeight;
+  probe.remove();
+  el.scrollTop = Math.min(Math.max(el.scrollTop, foot - el.clientHeight), foot - (parseFloat(getComputedStyle(el).lineHeight) || 24));
+}
+
+/** While the box is written in, keeps the caret's line in sight when a question or a keyboard makes the box shorter. */
+export function followCaret(el: HTMLTextAreaElement) {
+  let height = 0;
+  let watch: ResizeObserver | undefined;
+  const stop = () => watch?.disconnect();
+  const start = () => {
+    if (typeof ResizeObserver === "undefined") return;
+    stop();
+    height = el.clientHeight;
+    watch = new ResizeObserver(() => {
+      if (el.clientHeight < height) showCaret(el);
+      height = el.clientHeight;
+    });
+    watch.observe(el);
+  };
+  if (document.activeElement === el) start();
+  el.addEventListener("focus", start);
+  el.addEventListener("blur", stop);
+  return () => {
+    stop();
+    el.removeEventListener("focus", start);
+    el.removeEventListener("blur", stop);
+  };
+}

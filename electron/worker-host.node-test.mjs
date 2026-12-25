@@ -9,7 +9,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { terminalEnvironment } from "./terminal-host.mjs";
+import { createPaneRuns } from "./pane-runs.mjs";
+import { adoptWorkers, createReplayPacer } from "./worker-host-adopt.mjs";
+import { createTerminalHost, terminalEnvironment } from "./terminal-host.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { holdWorkerHostLock, workerHostLock, workerHostRecord, writeWorkerHostRecord } from "./worker-host-identity.mjs";
 import { WORKER_HOST_PROTOCOL, keepRing, workerHostPeer, workerHostProof } from "./worker-host-protocol.mjs";
@@ -156,6 +158,254 @@ function raw(f, pipe) {
   return caller;
 }
 
+const HASH = `${"A".repeat(43)}=`;
+const marked = (id, kind, value) => `[Console]::Write("$([char]27)]133;${kind};${id};${value}$([char]7)")`;
+const ended = (client) => [...client.ended()];
+
+// A pane an app left behind; `act` types into it before the app goes.
+async function leftPane(f, id, act, leaving = act === exits) {
+  const app = f.make({ adopt: true });
+  assert.equal(await app.prewarm(), true);
+  const { pid } = app.state().host;
+  const pane = app.spawn(f.pane(id), noLocal);
+  await pane.ready;
+  const sent = act(pane, app);
+  // Let go first, so the app never hears of an end that follows.
+  if (leaving) pane.detach();
+  await sent;
+  pane.detach();
+  app.close();
+  return { pid, gone: () => until(() => !alive(pid) && workerHostLock(path.join(f.slot, "host.lock")) === "dead") };
+}
+const exits = (pane) => pane.write("exit 3\r");
+const types = (pane, app, id, kind, value) => pane.write(`${marked(id, kind, value)}\r`).then(() => until(async () => (await app.panes())[0]?.mark?.value === `${id};${value}`));
+// What a host of an earlier version does to the slot: it saves its own panes and knows no other record.
+const olderHost = (f, panes = []) => writeWorkerHostRecord(path.join(f.slot, "panes.json"), { host: 1, nonce: "older", panes });
+
+test("an ended pane stays ended when an older host takes the slot over", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+  olderHost(f, [{ id: "two", exit: null }]);
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+});
+
+test("an end an older host saved outlives the next host of the slot", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.slot, { recursive: true });
+  olderHost(f, [{ id: "one", exit: 3 }, { id: "two", exit: null }]);
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  const pane = app.spawn(f.pane("later"), noLocal);
+  await pane.ready;
+  assert.deepEqual(ended(app), [["one", 3]]);
+});
+
+test("an ended pane stays ended when Windows holds the pane record", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async () => {});
+  f.hold(path.join(f.slot, "panes.json"));
+  const app = await greet(f, { capabilities: ["adopt"] });
+  await app.peer.write("one", "exit 3\r");
+  await app.peer.request("detach");
+  await held.gone();
+  for (const step of f.undo.splice(0)) step();
+  assert.deepEqual(ended(f.make()), [["one", 3]]);
+});
+
+test("a command that ended in an open shell stays ended when its host dies", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async (pane, app) => {
+    // The first prompt ends nothing.
+    await types(pane, app, "one", "D", "0");
+    assert.deepEqual(ended(app), []);
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+  });
+  process.kill(held.pid);
+  await held.gone();
+  assert.deepEqual(ended(f.make()), [["one", null]]);
+  // An app before this record reads only the exit in panes.json.
+  assert.equal(workerHostRecord(path.join(f.slot, "panes.json")).panes[0].exit, 0);
+});
+
+test("a pane at work when its host dies has not ended, whatever ran in it before", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", async (pane, app) => {
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+    // The save that takes the end back may be refused.
+    f.hold(path.join(f.slot, "panes.json"));
+    const seen = watch(pane);
+    await pane.write(marked("other", "C", HASH) + "\r");
+    await until(() => seen.text.includes("]133;C;other;"));
+    assert.equal((await app.panes())[0].mark.value, "one;1");
+    await types(pane, app, "one", "C", HASH);
+    await pane.write(marked("other", "D", "2") + "\r");
+    await until(() => seen.text.includes("]133;D;other;"));
+    assert.equal((await app.panes())[0].mark.value, "one;" + HASH);
+  });
+  process.kill(held.pid);
+  await held.gone();
+  for (const step of f.undo.splice(0)) step();
+  assert.deepEqual(ended(f.make()), []);
+});
+
+const release = (f) => { for (const step of f.undo.splice(0)) step(); };
+const endFile = (f, id) => path.join(f.slot, "ended", id);
+
+// Windows may hold the file of an end while its pane goes back to work.
+const AGAIN = {
+  "runs a second command": async (f, pane, app) => {
+    await types(pane, app, "one", "C", HASH);
+    await types(pane, app, "one", "D", "1");
+    f.hold(endFile(f, "one"));
+    await types(pane, app, "one", "C", HASH);
+  },
+  "starts again under its id": async (f, pane, app) => {
+    const sent = exits(pane);
+    pane.detach();
+    await sent;
+    await until(async () => (await app.panes())[0]?.exit === 3);
+    f.hold(endFile(f, "one"));
+    app.drop("one");
+    await until(async () => !(await app.panes()).length);
+    const second = app.spawn(f.pane("one"), noLocal);
+    await second.ready;
+    await types(second, app, "one", "C", HASH);
+    second.detach();
+  },
+};
+for (const [name, act] of Object.entries(AGAIN)) {
+  test(`a pane that ${name} has not ended when the file of its first end could not be removed`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const held = await leftPane(f, "one", (pane, app) => act(f, pane, app));
+    process.kill(held.pid);
+    await held.gone();
+    release(f);
+    assert.deepEqual(ended(f.make()), []);
+    // The next host replaces the pane record that tells the old end from a new one.
+    const app = f.make();
+    assert.equal(await app.prewarm(), true);
+    await app.spawn(f.pane("later"), noLocal).ready;
+    assert.deepEqual(ended(app), []);
+  });
+}
+
+// An exclusive handle on the folder: nobody can list it, but a file in it still opens by its name.
+const holdFolder = (f) => {
+  const folder = path.join(f.slot, "ended");
+  const lock = fs.openSync(folder, fs.constants.O_RDONLY | 0x10000000);
+  f.undo.push(() => fs.closeSync(lock));
+  assert.throws(() => fs.readdirSync(folder), { code: "EBUSY" });
+};
+
+test("an end is found by its name, or is not known, while Windows holds the folder of ends", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  const app = f.make();
+  const asked = () => [...app.ended(["one", "cut-off"])];
+  olderHost(f);
+  holdFolder(f);
+  assert.deepEqual(asked(), [["one", 3]]);
+  f.hold(endFile(f, "one"));
+  assert.deepEqual(asked(), [["one", "unknown"]]);
+  release(f);
+  assert.deepEqual(asked(), [["one", 3]]);
+});
+
+test("a pane back at work has not ended when a new host starts while Windows holds the file of its first end", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const held = await leftPane(f, "one", (pane, app) => AGAIN["runs a second command"](f, pane, app));
+  process.kill(held.pid);
+  await held.gone();
+  const app = f.make();
+  assert.deepEqual(ended(app), [["one", "unknown"]]);
+  assert.equal(await app.prewarm(), true);
+  await app.spawn(f.pane("later"), noLocal).ready;
+  assert.deepEqual(ended(app), [["one", "unknown"]]);
+  release(f);
+  assert.deepEqual(ended(app), []);
+});
+
+// An app before the end files reads only the exit in panes.json.
+const savedExit = (f) => workerHostRecord(path.join(f.slot, "panes.json")).panes[0].exit;
+for (const [name, next] of [
+  ["the app asks for anything", (pane, app) => app.panes()],
+  ["the pane prints", (pane) => pane.write("\r")],
+  ["the app leaves", () => {}],
+]) {
+  test(`a pane record Windows refused is saved with the newest state once ${name}`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const held = await leftPane(f, "one", async (pane, app) => {
+      await types(pane, app, "one", "C", HASH);
+      await types(pane, app, "one", "D", "1");
+      f.hold(path.join(f.slot, "panes.json"));
+      await types(pane, app, "one", "C", HASH);
+      release(f);
+      assert.equal(savedExit(f), 0);
+      await next(pane, app);
+      if (name !== "the app leaves") await until(() => savedExit(f) === null, 5_000);
+    });
+    await until(() => savedExit(f) === null, 5_000);
+    process.kill(held.pid);
+    await held.gone();
+  });
+}
+
+for (const [name, act, exit] of [
+  ["a shell that exited", exits, 3],
+  ["a command that ended in an open shell", (pane, app) => types(pane, app, "one", "C", HASH).then(() => types(pane, app, "one", "D", "1")), null],
+]) {
+  test(`${name} stays ended when only the pane record could be written`, { ...windows, timeout: 60_000 }, async (t) => {
+    const f = fixture(t);
+    const block = () => {
+      fs.rmSync(path.join(f.slot, "ended"), { recursive: true, force: true });
+      fs.writeFileSync(path.join(f.slot, "ended"), "");
+    };
+    const held = await leftPane(f, "one", (pane, app) => { block(); return act(pane, app); }, act === exits);
+    if (act !== exits) process.kill(held.pid);
+    await held.gone();
+    assert.deepEqual(ended(f.make()), [["one", exit]]);
+  });
+}
+
+test("an app clears the end it is done with and no other", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  await (await leftPane(f, "one", exits)).gone();
+  fs.writeFileSync(endFile(f, "two"), JSON.stringify({ exit: "bad" }));
+  const app = f.make();
+  assert.deepEqual(ended(app), [["one", 3], ["two", null]]);
+  app.clearEnded("one");
+  assert.deepEqual(ended(app), [["two", null]]);
+});
+
+test("a host that starts drops the ends nobody asked about for 30 days", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.slot, "ended"), { recursive: true });
+  for (const [id, days] of [["old", 31], ["new", 29]]) {
+    fs.writeFileSync(endFile(f, id), JSON.stringify({ exit: 3 }));
+    const at = new Date(Date.now() - days * 24 * 60 * 60_000);
+    fs.utimesSync(endFile(f, id), at, at);
+  }
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  assert.deepEqual(ended(app), [["new", 3]]);
+});
+
+test("an end file that is gone when a host starts does not keep the others", { ...windows, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.slot, "ended"), { recursive: true });
+  // Listed first, but there is nothing behind it.
+  fs.symlinkSync(path.join(f.root, "no", "thing"), endFile(f, "a"), "junction");
+  fs.writeFileSync(endFile(f, "old"), JSON.stringify({ exit: 3 }));
+  const at = new Date(Date.now() - 31 * 24 * 60 * 60_000);
+  fs.utimesSync(endFile(f, "old"), at, at);
+  const app = f.make();
+  assert.equal(await app.prewarm(), true);
+  assert.equal(fs.existsSync(endFile(f, "old")), false);
+});
+
 test("a pane's ring holds only the output it still counts", () => {
   const pane = { seq: 0, ring: [], head: 0, bytes: 0 };
   for (let index = 0; index < 1024; index++) keepRing(pane, Buffer.alloc(64 * 1024), 256 * 1024);
@@ -176,7 +426,7 @@ test("a real shell runs in the host: output, input once, resize, mark and exit c
   assert.equal(alive(pane.pid), true);
   assert.equal(client.state().panes, 1);
   const saved = workerHostRecord(path.join(f.slot, "panes.json"));
-  assert.deepEqual(Object.keys(saved.panes[0]), ["id", "pid", "start", "ready", "exit", "tag"]);
+  assert.deepEqual(Object.keys(saved.panes[0]), ["id", "pid", "start", "ready", "exit", "open", "turn", "filed", "tag"]);
   assert.deepEqual([saved.host, saved.panes[0].id, saved.panes[0].pid, saved.panes[0].exit, saved.panes[0].tag], [f.hosts[0], "pane-1", pane.pid, null, "bot-1"]);
   assert.ok(!fs.readFileSync(path.join(f.slot, "panes.json"), "utf8").includes("canary-value"));
   await pane.resize(123, 30);
@@ -184,7 +434,7 @@ test("a real shell runs in the host: output, input once, resize, mark and exit c
   await until(() => seen.text.includes("WIDE=123"));
   await pane.write('Write-Output ("SUM=" + (40 + 2) + "; canary " + $env:WINK_TEST_CANARY)\r');
   await until(() => seen.text.includes("SUM=42; canary canary-value"));
-  await pane.write('[Console]::Write("$([char]27)]133;D;abc;7$([char]7)"); Write-Output ("DONE=" + (1 + 1))\r');
+  await pane.write('[Console]::Write("$([char]27)]133;C;pane-1;$([char]7)$([char]27)]133;D;abc;7$([char]7)"); Write-Output ("DONE=" + (1 + 1))\r');
   await until(() => seen.text.includes("DONE=2"));
   assert.equal(seen.text.match(/SUM=42/g).length, 1);
   const [listed] = await until(async () => {
@@ -192,7 +442,7 @@ test("a real shell runs in the host: output, input once, resize, mark and exit c
     return panes[0]?.mark ? panes : null;
   });
   assert.deepEqual([listed.id, listed.pid, listed.cols, listed.rows, listed.tag, listed.exit], ["pane-1", pane.pid, 123, 30, "bot-1", null]);
-  assert.deepEqual([listed.mark.kind, listed.mark.value], ["D", "abc;7"]);
+  assert.deepEqual([listed.mark.kind, listed.mark.value], ["C", "pane-1;"]);
   assert.ok(listed.input >= listed.start && listed.output >= listed.start && listed.seq > 0);
   await pane.write("exit 7\r");
   assert.deepEqual(await exit, { exitCode: 7 });
@@ -370,17 +620,67 @@ test("a second controller fences the first", { ...windows, timeout: 120_000 }, a
   await held.replay;
   const errors = [];
   held.pty.onError((error) => errors.push(error.message));
-  const exit = new Promise((resolve) => held.pty.onExit(resolve));
+  const detach = new Promise((resolve) => held.pty.onDetach(resolve));
   const last = await greet(f);
   assert.deepEqual(last.welcome.panes, []);
-  assert.deepEqual(await exit, { exitCode: 1 });
-  assert.match(errors[0], /another Wink took over/);
+  assert.match((await detach).message, /another Wink took over/);
+  assert.deepEqual(errors, []);
   assert.equal(held.pty.released(), true);
   assert.equal(app.state().connected, false);
   assert.equal(await app.prewarm(), false);
   assert.equal(app.spawn(f.pane("late"), noLocal), null);
-  assert.equal(f.lines.filter((line) => line === "worker host missing (another Wink took over the worker host): panes open locally").length, 1);
+  assert.equal(f.lines.filter((line) => line === "worker host missing (another Wink took over the worker host): hosted panes unavailable").length, 1);
   await until(() => !alive(pane.pid));
+});
+
+for (const gone of [true, false]) {
+  test(`a busy host lock ${gone ? "does not keep a dead host's panes running" : "keeps a live host's panes for adoption"}`, windows, async t => {
+    const f = fixture(t, { adopt: true });
+    let pid = process.pid;
+    if (gone) {
+      const child = spawn(process.execPath, ["--version"], { windowsHide: true, stdio: "ignore" });
+      await once(child, "exit");
+      pid = child.pid;
+    }
+    let disconnect;
+    await fakeHost(f, {
+      auth: () => ({ epoch: 1, host: pid, capabilities: ["adopt"], panes: [] }),
+      spawn({ id }, peer) {
+        disconnect = () => peer.close();
+        queueMicrotask(() => peer.emit("ready", { id, pid: 4242 }));
+        return true;
+      },
+    });
+    const client = f.make();
+    const pane = await client.open(f.pane("work"));
+    await pane.ready;
+    const events = [];
+    pane.onExit(({ exitCode }) => events.push(exitCode));
+    pane.onDetach(() => events.push("detached"));
+    client.onDisconnect((ids) => events.push(ids));
+    disconnect();
+    await pane.exited;
+    assert.deepEqual(events, gone ? [1] : ["detached", ["work"]]);
+  });
+}
+
+test("a durable launch connects before spawning and never substitutes an in-app shell", windows, async t => {
+  const f = fixture(t, { adopt: true });
+  const fake = await fakeHost(f, {
+    spawn({ id }, peer) {
+      if (id === "full") throw new Error("Worker host is full");
+      queueMicrotask(() => peer.emit("ready", { id, pid: 4242 }));
+      return true;
+    },
+    kill: () => true,
+  });
+  const client = f.make();
+  const pane = await client.open(f.pane("early"));
+  await pane.ready;
+  assert.equal(pane.hosted(), true);
+  assert.ok(fake.seen.some(([method, id]) => method === "spawn" && id === "early"));
+  const refused = await client.open(f.pane("full"));
+  await assert.rejects(refused.ready, /unavailable|full/);
 });
 
 test("a host that cannot start leaves panes local and says so once", windows, async (t) => {
@@ -604,6 +904,102 @@ test("the pane cap and a failed start both open the pane locally", windows, asyn
   assert.equal(client.spawn(f.pane("pane-64"), noLocal), null);
   assert.equal(client.state().panes, 64);
   assert.equal(f.lines.length, 3);
+});
+
+for (const locked of [false, true]) {
+  test(`a finished helper stays with the host until its replay and end are saved (locked: ${locked})`, windows, async (t) => {
+    const f = fixture(t);
+    const file = path.join(f.root, "pane-runs.json");
+    const run = { id: "finished", botId: "bot", cwd: f.root, spawnedAt: Date.now(), worker: { shell: "pwsh" } };
+    createPaneRuns(file).started(run);
+    const runs = createPaneRuns(file);
+    const [prior] = runs.left();
+    const pane = { pid: 4242, seq: 1, exit: 0, start: run.spawnedAt, cols: 80, rows: 24 };
+    const { seen } = await fakeHost(f, {
+      list: () => [],
+      attach({ id }, peer) {
+        setImmediate(() => {
+          peer.data(id, 1, Buffer.from("X".repeat(48_000)));
+          peer.emit("exit", { id, exitCode: 0 });
+          peer.emit("gone", { id });
+        });
+        return pane;
+      },
+      forget: () => true,
+    });
+    const client = f.make({ adopt: true });
+    assert.equal(await client.prewarm(), true);
+    const owner = { id: 7, send() {} };
+    const host = createTerminalHost({ owner: () => owner, paneRuns: runs });
+    const queued = [];
+    const pacer = createReplayPacer({ defer: (run) => queued.push(run) });
+    const attached = client.attach(run.id);
+    const adopted = host.adoptPane(prior, pane, pacer.wrap(attached));
+    await attached.pty.exited;
+    await client.panes();
+    const forgotten = () => seen.filter(([method]) => method === "forget");
+    assert.deepEqual(forgotten(), []);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))[0].state, "running");
+    if (locked) f.hold(file);
+    while (queued.length) queued.shift()();
+    assert.equal((await adopted).exitCode, 0);
+    await client.panes();
+    assert.deepEqual(forgotten(), locked ? [] : [["forget", run.id]]);
+    if (!locked) assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))[0].state, "ended");
+    await host.dispose();
+  });
+}
+
+test("a silent pane that already exited hands on its end before replay completes", windows, async (t) => {
+  const f = fixture(t);
+  await fakeHost(f, {
+    attach({ id }, peer) {
+      setImmediate(() => {
+        peer.emit("exit", { id, exitCode: 1 });
+        peer.emit("gone", { id });
+      });
+      return { pid: 4242, seq: 0, first: 1, exit: 1, cols: 80, rows: 24 };
+    },
+  });
+  const client = f.make({ adopt: true });
+  assert.equal(await client.prewarm(), true);
+  const { pty, replayed } = client.attach("silent");
+  const exits = [];
+  pty.onExit(({ exitCode }) => exits.push(exitCode));
+  await replayed;
+  assert.deepEqual(exits, [1]);
+});
+
+test("a timed out replay lets the next attach take the pane back", windows, async (t) => {
+  const f = fixture(t);
+  const file = path.join(f.root, "pane-runs.json");
+  const pane = { id: "late", pid: 42, seq: 1, exit: null, start: Date.now(), cols: 80, rows: 24 };
+  createPaneRuns(file).started({ id: pane.id, botId: "bot", cwd: f.root, spawnedAt: pane.start, worker: { shell: "pwsh" } });
+  const runs = createPaneRuns(file);
+  let attempts = 0;
+  await fakeHost(f, {
+    list: () => [pane],
+    attach({ id }, peer) {
+      if (++attempts === 2) setImmediate(() => peer.data(id, 1, Buffer.from("ready")));
+      return pane;
+    },
+  });
+  const client = f.make({ adopt: true });
+  const owner = { id: 7, send() {} };
+  const host = createTerminalHost({ owner: () => owner, paneRuns: runs });
+  const notes = [];
+  let retries = 0;
+  await adoptWorkers({ client, runs, host, recover: async kept => notes.push(...kept.values()),
+    wait: async ms => {
+      if (ms === 60_000) return retries ? new Promise(() => {}) : client.panes();
+      assert.equal(++retries, 1);
+      assert.equal(client.state().panes, 0);
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /KEPT RUNNING/);
+  await host.dispose();
 });
 
 test("an end the host told before an attach does not cut off that attach's replay", windows, async (t) => {

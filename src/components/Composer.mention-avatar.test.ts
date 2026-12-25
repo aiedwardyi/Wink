@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({ bots: [] as Bot[], dispatch: vi.fn() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   api: vi.fn(async () => ({})),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: h.bots }),
   useStore: () => ({
     state: { bots: h.bots, acceptedSends: {}, instances: [], pendingQueued: {} },
     dispatch: h.dispatch,

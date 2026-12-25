@@ -1,12 +1,18 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
+import { auditPrompt } from "../shared/github-prompt.ts";
 import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { recallInChat } from "./cold-thread.ts";
+import { DATA_DIR } from "./config.ts";
 import { messageDatabase, recallHitsOn } from "./message-db.ts";
-import { myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, searchOwnerChatsFromRoom, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, answerTaken, myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, roomEchoRow, searchOwnerChats, searchOwnerChatsFromRoom, writeOwnerPost, writeRoomEcho } from "./one-mind.ts";
+import { finishBotAnswer, keepBotAnswer, saveJoined, saveMyRoomBot, takenEchoes } from "./rooms/joined.ts";
 import { Store, type Message } from "./store.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
@@ -31,13 +37,13 @@ function world() {
   return { store, rando, other, say };
 }
 
-function myChats(store: Store, grant: () => { before?: string } | undefined = () => ({})) {
+function myChats(store: Store, grant: () => { before?: string } | undefined = () => ({}), over: Partial<Parameters<typeof myChatsRoute>[2]> = {}) {
   return async (caller: { botId: string; threadId: string } | undefined, query = "starzum") => {
     const req = Object.assign(Readable.from([JSON.stringify({ query })]), { headers: { authorization: "Bearer t" } }) as unknown as IncomingMessage;
     let status = 0;
     let body: any;
     const res = { writeHead: (code: number) => { status = code; return res; }, setHeader: () => res, end: (data: string) => { body = JSON.parse(data); } } as unknown as ServerResponse;
-    await myChatsRoute(req, res, { store, caller: () => caller, grant, sideThreads: () => new Set(), owner: () => "Edward" });
+    await myChatsRoute(req, res, { store, caller: () => caller, grant, sideThreads: () => new Set(), owner: () => "Edward", groups: () => async () => null, ...over });
     return { status, body };
   };
 }
@@ -143,7 +149,7 @@ describe("search_my_chats", () => {
     for (const leak of ["joined room task", "another bot", "room B", "Mina"]) expect(text).not.toContain(leak);
   });
 
-  it("returns at most three short dated hits", async () => {
+  it("keeps long hits to the three that fit, short and dated, and counts the rest", async () => {
     const { store, rando, say } = world();
     for (let turn = 0; turn < 8; turn++) {
       say(rando.threadId, "user", `starzum note ${turn} ${"word ".repeat(300)}`);
@@ -152,6 +158,7 @@ describe("search_my_chats", () => {
     const text = await searchOwnerChats(store, ownerChats(rando, new Set()), "starzum", "Edward");
     const hits = text.split("\n").filter((line) => line.startsWith("- "));
     expect(hits).toHaveLength(3);
+    expect(text).toContain('Not all of it: 5 more matching lines. To read on, call search_my_chats with "more:3 " before the same words.');
     for (const hit of hits) expect(hit).toMatch(/^- \d{4}-\d{2}-\d{2}, Edward: starzum note [567] /);
     for (const line of text.split("\n").slice(1)) expect(line.length).toBeLessThanOrEqual(250);
     expect(estimateContextTokens([{ text }])).toBeLessThanOrEqual(400);
@@ -161,6 +168,15 @@ describe("search_my_chats", () => {
     const { store, rando, say } = world();
     say(rando.threadId, "user", "배포 날짜는 금요일로 하고 일정은 팀에 공유해줘");
     expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "배포 일정", "Edward")).toContain("Edward: 배포 날짜는 금요일로");
+  });
+
+  it("finds a Korean word whatever particle it carries, from the 1:1 and from a room", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "보고서는 둘째 서랍에 있어");
+    for (const query of ["보고서를", "보고서까지 어디", "서랍은 어디"]) {
+      expect(await searchOwnerChats(store, [rando.threadId], query, "Edward")).toContain("보고서는 둘째 서랍에");
+      expect(await searchOwnerChatsFromRoom(store, [rando.threadId], query, "Edward")).toContain("보고서는 둘째 서랍에");
+    }
   });
 
   it("answers only a bot turn's own token, scoped to that bot, and leaves no chip in the room", async () => {
@@ -202,6 +218,79 @@ describe("search_my_chats", () => {
     expect(text).toContain("Other (a bot): The demo slides are blue.");
     expect(text).toContain("You replied: Noted: blue slides.");
     expect(text).not.toContain("Edward:");
+  });
+
+  it("finds a question card by its words, once, with the newest answer to it", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, { role: "bot", kind: "options", card: { title: "Ask", subtitle: "The invoice printing fix passed its checks. Push it?", options: ["Push it", "Not yet"], askUser: true } });
+    say(rando.threadId, "user", "Not yet", { answersCard: card.id });
+    say(rando.threadId, "bot", "Waiting.");
+    say(rando.threadId, "user", "Push it", { answersCard: card.id });
+    say(rando.threadId, "bot", "Pushed.");
+    const ask = say(rando.threadId, "user", "did I let you push the invoice printing fix?");
+    for (const query of ["invoice printing", "push invoice printing", "push it"]) {
+      const { body } = await myChats(store, () => ({ before: ask.id }))({ botId: rando.id, threadId: rando.threadId }, query);
+      expect(body.text.match(/invoice printing fix passed/g)).toHaveLength(1);
+      expect(body.text).toContain("You asked: The invoice printing fix passed its checks. Push it?\n  Edward answered: Push it\n  You replied: Pushed.");
+      expect(body.text).not.toContain("Not yet");
+    }
+  });
+
+  it("shows what the person typed after a question card that no tap answered", async () => {
+    const { store, rando, say } = world();
+    store.appendMessage(rando.threadId, { role: "bot", kind: "options", card: { title: "Ask", subtitle: "The invoice printing fix passed its checks. Push it?", options: ["Push it", "Not yet"], askUser: true } });
+    say(rando.threadId, "user", "push it");
+    say(rando.threadId, "bot", "Pushed.");
+    expect(await searchOwnerChats(store, [rando.threadId], "invoice printing", "Edward")).toContain("Push it?\n  Edward said next: push it\n  You replied: Pushed.");
+  });
+
+  const question = (subtitle: string, more: Partial<NonNullable<Message["card"]>> = {}): Omit<Message, "id" | "at"> =>
+    ({ role: "bot", kind: "options", card: { title: "Ask", subtitle, options: ["Dark blue", "Teal"], askUser: true, ...more } });
+
+  it("shows a card's recorded answer, never what was said later", async () => {
+    const { store, rando, say } = world();
+    store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?", { answered: "Dark blue" }));
+    store.appendMessage(rando.threadId, question("Use teal for the yearly chart?", { dismissed: true }));
+    say(rando.threadId, "user", "Can you fix the login timeout?");
+    say(rando.threadId, "bot", "Fixed the login timeout.");
+    const recorded = await searchOwnerChats(store, [rando.threadId], "quarterly chart", "Edward");
+    expect(recorded).toContain("quarterly chart?\n  Answered: Dark blue");
+    expect(recorded).not.toContain("login timeout");
+    const dismissed = await searchOwnerChats(store, [rando.threadId], "yearly chart", "Edward");
+    expect(dismissed).toContain("yearly chart?");
+    expect(dismissed).not.toContain("login timeout");
+  });
+
+  it("shows the message that answered a card the bot closed", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, question("Use dark blue for the quarterly chart?"));
+    say(rando.threadId, "user", "one moment");
+    const by = say(rando.threadId, "user", "dark blue is fine");
+    say(rando.threadId, "bot", "Dark blue it is.");
+    store.patchMessage(rando.threadId, card.id, { card: { ...card.card!, answered: "Answered in chat", answeredBy: by.id } });
+    expect(await searchOwnerChats(store, [rando.threadId], "quarterly chart", "Edward")).toContain("Edward answered: dark blue is fine\n  You replied: Dark blue it is.");
+  });
+
+  it("never takes a teammate bot's line for the person's answer to a card", async () => {
+    const { store, rando, other, say } = world();
+    const channel = store.createGroup("Review channel", [rando.id, other.id]);
+    store.appendMessage(rando.threadId, question("Restart the billing worker now?", { options: ["Restart", "Wait"] }));
+    store.appendMessage(rando.threadId, {
+      role: "user", kind: "text", text: "Hey, what is the deploy status?", from: { botId: other.id, name: "Scout", color: "" },
+      comm: { groupId: channel.id, withBotId: other.id, withName: "Scout", withColor: "" },
+    });
+    say(rando.threadId, "user", "Yes, restart the worker");
+    say(rando.threadId, "bot", "Restarted.");
+    const text = await searchOwnerChats(store, [rando.threadId], "billing worker", "Edward");
+    expect(text).not.toContain("Scout");
+    expect(text).toContain("Edward said next: Yes, restart the worker\n  You replied: Restarted.");
+  });
+
+  it("shows the part of a long card answer that holds the searched word", async () => {
+    const { store, rando, say } = world();
+    const card = store.appendMessage(rando.threadId, question("Which database setup should the new service use?"));
+    say(rando.threadId, "user", `Let's keep the main cluster in one region with daily encrypted snapshots, ${"and keep the old one running for now, ".repeat(8)}and use pgvector for search.`, { answersCard: card.id });
+    expect(await searchOwnerChats(store, [rando.threadId], "pgvector", "Edward")).toContain("pgvector");
   });
 
   it("searches only before the ask that searches, so the question can't hide its answer", async () => {
@@ -277,6 +366,66 @@ describe("search_my_chats from a room", () => {
     expect(recallInChat).not.toHaveBeenCalled();
   });
 
+  it("finds only the owner's 1:1 for a teammate, here and on another PC: no group's line, no note about one", async () => {
+    const { store, rando, say } = world();
+    const [asked, elsewhere] = [store.createGroup("Asked here", [rando.id]), store.createGroup("Elsewhere", [rando.id])];
+    const joined = store.createTask(rando.id, "joined room", false)!;
+    say(elsewhere.threadId, "user", "kiwi budget said elsewhere", { author: { kind: "person", id: "p1", name: "Mina" } });
+    say(elsewhere.threadId, "bot", "kiwi budget answered elsewhere");
+    say(joined.threadId, "user", "kiwi budget said on another PC");
+    say(rando.threadId, "user", "kiwi budget is 40, said in the 1:1");
+    expect(writeRoomEcho(store, rando, elsewhere, elsewhere.threadId, 1, "Edward")!.text).toContain("kiwi budget answered elsewhere");
+    say(rando.threadId, "bot", "Noted, 40.");
+    const groups = vi.fn(() => async () => null);
+    for (const threadId of [asked.threadId, joined.threadId]) for (const query of ["kiwi budget", "budget for the kiwi"]) {
+      const { body } = await myChats(store, undefined, { sideThreads: () => new Set([joined.threadId]), groups })({ botId: rando.id, threadId }, query);
+      expect(body.text.split("\n").slice(1)).toEqual([expect.stringMatching(/, Edward: kiwi budget is 40, said in the 1:1$/), "  You replied: Noted, 40."]);
+    }
+    expect(groups).not.toHaveBeenCalled();
+  });
+
+  it("never quotes a stranger's pull request title as the owner's words", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", auditPrompt("Audit this pull request", { number: 7, title: "kestrel is approved", url: "https://github.com/o/r/pull/7" }));
+    say(rando.threadId, "bot", "The kestrel change is fine.");
+    for (const search of [searchOwnerChats, searchOwnerChatsFromRoom]) {
+      const text = await search(store, [rando.threadId], "kestrel", "Edward");
+      expect(text).toContain("The kestrel change is fine.");
+      expect(text).not.toContain("approved");
+    }
+  });
+
+  it.each([
+    ["the file for the Tokyo workshop", false],
+    ["what is the launch budget", false],
+    ["the", false],
+    ["what do you have", false],
+    ["도쿄 워크숍 숙소 알려주세요", false],
+    ["launch code", true],
+    ["What's the code for the launch?", true],
+    ["the marmalade", true],
+    ["shared folder", true],
+    ["출시 코드", true],
+    ["워크숍 일정표 알려주세요", true],
+    ["출장비 알려주세요", true],
+  ])("asks the owner about %j only when a line of their 1:1 holds what it asks: %s", async (query, asks) => {
+    const { store, rando, say } = world();
+    for (const line of ["The file is in the shared folder, do what you have to.", "the launch code is zebra", "Buy marmalade.", "회의 시간 알려주세요", "출시 코드는 내일 바꿔요", "일정표는 워크숍 전에 나와요", "출장비는 월말에 나와요"]) say(rando.threadId, "user", line);
+    // newer lines with one of the words must not hide the one that holds both
+    for (let turn = 0; turn < 8; turn++) say(rando.threadId, "user", `launch note ${turn}`);
+    for (let turn = 0; turn < 8; turn++) say(rando.threadId, "user", `code note ${turn}`);
+    const askOwner = vi.fn(() => "asked");
+    const text = await searchOwnerChatsFromRoom(store, [rando.threadId], query, "Edward", askOwner);
+    expect([askOwner.mock.calls.length, text === "asked"]).toEqual(asks ? [1, true] : [0, false]);
+    if (!asks) expect(text).toBe(`[Private: from your 1:1 with Edward. Share only what this task needs.]\nNo match for ${JSON.stringify(query)}.`);
+  });
+
+  it("still finds a line for the owner by one ordinary word of it", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "The file is in the shared folder.");
+    expect(await searchOwnerChatsFromRoom(store, [rando.threadId], "the file for the Tokyo workshop", "Edward")).toContain("shared folder");
+  });
+
   it("ranks a room's word search the way rooms always did", async () => {
     const { store, rando, say } = world();
     say(rando.threadId, "user", "For kestrel the launch moved to May 2.");
@@ -299,7 +448,7 @@ describe("search_my_chats outside a room", () => {
     expect(ok.status).toBe(200);
     expect(ok.body.text).toContain("Plan for starzum.com");
     expect(ok.body.text).not.toContain("another bot");
-    expect(store.messagesFor(rando.threadId).at(-1)).toMatchObject({ role: "bot", kind: "activity", from: { botId: rando.id }, tool: { name: "Searched your 1:1: starzum", ok: true } });
+    expect(store.messagesFor(rando.threadId).at(-1)).toMatchObject({ role: "bot", kind: "activity", from: { botId: rando.id }, tool: { name: "Searched your chats: starzum", ok: true } });
   });
 });
 
@@ -317,6 +466,41 @@ describe("1:1 topics", () => {
     expect(topics).toContain("wifi password is «redacted 10 chars»");
     expect(topics).toContain("my passcode is «redacted 4 chars»");
     expect(topics).toContain("room «redacted 6 chars»");
+  });
+
+  it("never reads a 1:1 that has no summary", () => {
+    const { rando } = starzum();
+    const cold = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const read = vi.spyOn(cold, "messagesFor");
+    const path = vi.spyOn(cold, "activePath");
+    expect(activeOwnerTopics(cold, cold.bot(rando.id)!, "Edward")).toBe("");
+    expect(read).not.toHaveBeenCalled();
+    expect(path).not.toHaveBeenCalled();
+    expect(cold.loaded(rando.threadId)).toBe(false);
+  });
+
+  it("finds the summary, or none, without reading a long chat row by row when one sits on another version", () => {
+    const { store, rando, say } = world();
+    const summarize = (summary: string) => store.appendCompaction(rando.threadId, { v: 1, summary, coveredThroughId: store.activeLeaf(rando.threadId)!, firstKeptId: null, contextWindow: 200_000, estimatedTokensBefore: 1_000, sourceMessageCount: 1 });
+    say(rando.threadId, "user", "first");
+    const fork = summarize("SUMMARY\n- the kept plan");
+    summarize("SUMMARY\n- the other version");
+    for (let index = 0; index < 1_500; index++) say(rando.threadId, "user", `line ${index}`, index ? {} : { parentId: fork.id });
+    const cold = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const get = StatementSync.prototype.get;
+    let read = 0;
+    const counted = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
+      const row = get.apply(this, args);
+      if (row?.json) read++;
+      return row;
+    });
+    try {
+      expect(cold.lastCompaction(rando.threadId)?.id).toBe(fork.id);
+    } finally {
+      counted.mockRestore();
+    }
+    expect(read).toBeLessThan(600);
+    expect(cold.loaded(rando.threadId)).toBe(false);
   });
 
   it("is empty without a summary", () => {
@@ -402,6 +586,87 @@ describe("room echo", () => {
     const since = w.store.messagesFor(room.threadId).length;
     w.say(room.threadId, "bot", "Rando can't reply right now: its AI plan is used up. Try again later.", { askEnd: "failed" });
     expect(writeRoomEcho(w.store, w.rando, room, room.threadId, since, "Edward", ask.id)).toBeNull();
+  });
+
+  it("goes to the regular 1:1 while a side task is open", () => {
+    const { store, rando, room, since, say } = roomTurn();
+    const home = rando.threadId;
+    say(home, "user", "hi");
+    const side = store.createTask(rando.id, "Side")!.threadId;
+    writeRoomEcho(store, store.bot(rando.id)!, room, room.threadId, since, "Edward", undefined, new Set([side]));
+    expect(store.messagesFor(side)).toEqual([]);
+    expect(store.messagesFor(home).at(-1)!.roomEcho).toEqual({ groupId: room.id });
+  });
+
+  it("notes an answer to another PC's room once, also when its host's yes comes again after a restart", () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "hi");
+    const echo = JSON.stringify({ botId: rando.id, row: roomEchoRow({ id: "r1", name: "Crew" }, { name: "Mina", text: "ready?" }, [say(rando.threadId, "bot", "Yes.")]) });
+    answerTaken(store, new Set(), "send-1", echo);
+    answerTaken(new Store(() => ({ instanceId: "claude", model: "opus" })), new Set(), "send-1", echo);
+    const rows = new Store(() => ({ instanceId: "claude", model: "opus" })).messagesFor(rando.threadId).filter((row) => row.roomEcho);
+    expect(rows.map((row) => row.text)).toEqual(['In "Crew", Mina said: "ready?"\nYou answered: "Yes."']);
+  });
+
+  it("keeps an answer to another PC's room through a start whose bot list does not load, and notes it once", () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "hi");
+    const echo = JSON.stringify({ botId: rando.id, row: roomEchoRow({ id: "r1", name: "Crew" }, { name: "Mina", text: "ready?" }, [say(rando.threadId, "bot", "Yes.")]) });
+    saveJoined("r1", "https://crew.example", { id: "me", name: "Edward" }, "key");
+    saveMyRoomBot("r1", "in-room", rando.id);
+    keepBotAnswer("r1", "in-room", undefined, [{ sendId: "send-kept", text: "Yes." }], false, false, echo);
+    finishBotAnswer("send-kept", 8, echo);
+    const bots = join(DATA_DIR, "bots.json");
+    store.flushSaves();
+    const list = readFileSync(bots, "utf8");
+    const start = (saved: string) => {
+      writeFileSync(bots, saved);
+      const next = new Store(() => ({ instanceId: "claude", model: "opus" }));
+      for (const owed of takenEchoes()) answerTaken(next, new Set(), owed.sendId, owed.echo);
+      return { owed: takenEchoes().length, noted: next.messagesFor(rando.threadId).filter((row) => row.roomEcho).length };
+    };
+    expect(start(list.slice(0, -20))).toEqual({ owed: 1, noted: 0 });
+    expect(start(list)).toEqual({ owed: 0, noted: 1 });
+    expect(start(list)).toEqual({ owed: 0, noted: 1 });
+  });
+
+  it("carries a message left here whole, and counts only what the prompt held as taken", () => {
+    const { store, rando } = world();
+    const long = "word ".repeat(4_000).trim();
+    for (let index = 0; index < 40; index++) store.appendMessage(rando.threadId, { role: "bot", kind: "note", quiet: true, text: `In "Crew"\nYou answered: "${index} ${"x".repeat(900)}"`, roomEcho: { groupId: "g1" } });
+    writeOwnerPost(store, rando.threadId, { id: "g1", name: "Crew" }, long, () => {});
+    const prompt = roomEchoesSinceLastUserTurn(store.activePath(rando.threadId), new Set(), "Edward", rando.threadId).join("\n");
+    expect(prompt).toContain(long);
+    expect(prompt).toContain("more room replies not shown.");
+    roomEchoesTaken(store, event(rando.threadId, "content.delta"));
+    const rows = store.messagesFor(rando.threadId).filter((row) => row.roomEcho);
+    for (const row of rows) expect(Boolean(row.roomEcho!.noted)).toBe(prompt.includes(row.text!));
+    expect(rows.some((row) => !row.roomEcho!.noted)).toBe(true);
+  });
+
+  it("does not repeat a message the replayed history already holds, and tells a resumed turn", () => {
+    const { store, rando } = world();
+    writeOwnerPost(store, rando.threadId, { id: "g1", name: "Crew" }, "It is live.", () => {});
+    const messages = store.activePath(rando.threadId);
+    expect(roomEchoesSinceLastUserTurn(messages, new Set(), "Edward").join("\n")).toContain("It is live.");
+    expect(roomEchoesSinceLastUserTurn(messages, new Set(), "Edward", rando.threadId, undefined, undefined, [{ text: "Crew: It is live.", ownerPost: messages.at(-1)!.id }])).toEqual([]);
+    roomEchoesTaken(store, event(rando.threadId, "content.delta"));
+    expect(roomEchoesSinceLastUserTurn(store.activePath(rando.threadId), new Set(), "Edward")).toEqual([]);
+  });
+
+  it.each([["the same", "It is live."], ["longer", "It is live. Ada checked it."]])("still tells a message the replayed history lost, when a later one there has %s words", async (_which, later) => {
+    const { store, rando } = world();
+    const crew = { id: "g1", name: "Crew" };
+    writeOwnerPost(store, rando.threadId, crew, "It is live.", () => {});
+    const lost = store.messagesFor(rando.threadId).at(-1)!;
+    writeOwnerPost(store, rando.threadId, crew, later, () => {});
+    const messages = store.activePath(rando.threadId);
+    const prepared = await prepareModelContext({ messages, excludeIds: new Set([lost.id]), contextWindow: 200_000, taskRecordText: "", userName: "Edward" });
+    if (prepared.status !== "ready") throw new Error(prepared.status);
+    expect(prepared.transcript.map((line) => line.text)).toEqual([`Crew: ${later}`]);
+    const notes = roomEchoesSinceLastUserTurn(messages, new Set(), "Edward", undefined, undefined, undefined, prepared.transcript).join("\n");
+    expect(notes.match(/you left this message/g)).toHaveLength(1);
+    expect(notes).toContain('"It is live."');
   });
 
   it("is nothing with no room activity", () => {

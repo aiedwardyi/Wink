@@ -7,6 +7,7 @@ import { estimateContextTokens, nativeReplayBudget, planCompaction } from "./con
 import { redactSecretsInText } from "./redact.ts";
 import type { Message } from "./store.ts";
 import { handoffContext, handoffReferences, packHandoff } from "./switch-context.ts";
+import { tidyNote } from "./tidy-note.ts";
 import { buildResumeFallback, buildTurnContext, replayMessageText, REPLY_MARKER } from "./turn-context.ts";
 
 const now = 10_000_000;
@@ -49,6 +50,23 @@ it("recovers a saved clipped prefix at the time boundary with only authorized fi
   expect(text.indexOf("Keep this instruction.")).toBeLessThan(text.indexOf("Corrected wording."));
   for (const value of ["Expired text", "Guest text", "Held note", "Excluded target", "elsewhere.png", secret, current.text!]) expect(text).not.toContain(value);
   expect(summary.compaction).toEqual(saved(rows.at(-1)!).compaction);
+});
+
+it.each([1, 10_000])("keeps a switch quote but leaves it out of a shortening without its source (%i words)", (words) => {
+  const order = user("order", "Send the folder.", { at: boundary - 1 });
+  const reply = user("reply", 'Which? <attached-image path="gone.png" />' + " paper".repeat(words), { replyToId: order.id });
+  const pack = (rows: Message[]) => packHandoff({ ...input(rows, 12_000), driverKind: "claudeAgent" }).transcript;
+  const back = (transcript: ReturnType<typeof pack>) => tidyNote({ transcript, room: 10_000, summarized: false, driverKind: "claudeAgent", model: "test" }).join("\n");
+  const quote = "[replying to User: “Send the folder.”]";
+  const covered = pack([order, saved(order, "Cancelled."), reply]);
+  expect(covered.at(-1)?.text).toContain(`${quote}\nWhich? [image]`);
+  const text = back(covered);
+  expect(text).toContain("[replying to an older line of User, left out here]\n  Which? [image]");
+  expect(text).not.toContain("Send the folder.");
+  expect(text.includes("Wink omitted reply")).toBe(words > 1);
+  const visible = pack([{ ...order, at: now - 200 }, reply]);
+  expect(visible.some((row) => row.text === order.text)).toBe(true);
+  expect(back(visible)).toContain(quote);
 });
 
 it("orders an old question by answer time and links a posted answer exactly once", () => {
@@ -155,6 +173,21 @@ it("shares one projection across inline, native, unsupported injection and faile
   for (const text of [inline.turnText, buildResumeFallback(base), [...transcript.map((item) => replayMessageText(item, "other")), direct.turnText].join("\n")]) {
     for (const phrase of [row.text!, current.text!]) expect(text.split(phrase)).toHaveLength(2);
   }
+});
+
+it("gives an engine with only its own tools the newest rows before an old summary", () => {
+  const rows = Array.from({ length: 400 }, (_, day) => [
+    user(`q${day}`, `There were ${day} crates on pier 4.`, { at: boundary - 1 }),
+    user(`a${day}`, `Day ${day} is noted.`, { role: "bot", at: boundary - 1 }),
+  ]).flat();
+  const data = input([rows[0]!, saved(rows[0]!, "Earlier decision. ".repeat(1_600)), ...rows.slice(1)], 8_192);
+  const { transcript, compactionId } = packHandoff({ ...data, ownTools: true });
+  const texts = transcript.map((row) => row.text);
+  for (const text of ["There were 380 crates on pier 4.", "Day 398 is noted."]) expect(texts).toContain(text);
+  expect(texts[0]).toContain("Earlier decision.");
+  // The cut summary still belongs to the session, or each message would start another one.
+  expect(compactionId).toBe("saved");
+  expect(estimateContextTokens([...transcript, { text: data.system }, { text: data.request }])).toBeLessThan(data.window / 2);
 });
 
 it("never certifies an omitted summary and never bypasses a newer unsupported format", () => {

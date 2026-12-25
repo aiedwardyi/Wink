@@ -20,6 +20,35 @@ export function clientId(): string {
   return client;
 }
 
+const reads = new Set<AbortController>();
+
+/** A read from before the page slept may never answer, and a phone page has only six connections. Asking again frees the one it holds. */
+export function askReadsAgain(): void {
+  for (const read of reads) read.abort();
+}
+
+/** `ask` with a signal that askReadsAgain cuts; the caller only sees the answer of the last try. Writes go out once. */
+export async function repeatRead<T>(init: RequestInit | undefined, ask: (init?: RequestInit) => Promise<T>): Promise<T> {
+  if ((init?.method ?? "GET") !== "GET") return ask(init);
+  const read = new AbortController();
+  const stopped = init?.signal;
+  const stop = () => read.abort(stopped?.reason);
+  if (stopped?.aborted) stop();
+  stopped?.addEventListener("abort", stop);
+  reads.add(read);
+  const cut = () => read.signal.aborted && !stopped?.aborted;
+  try {
+    const answer = await ask({ ...init, signal: read.signal });
+    if (!cut()) return answer;
+  } catch (error) {
+    if (!cut()) throw error;
+  } finally {
+    reads.delete(read);
+    stopped?.removeEventListener("abort", stop);
+  }
+  return repeatRead(init, ask);
+}
+
 export async function fetchResponse(path: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(path, { headers: { "content-type": "application/json", "x-wink-client": clientId() }, ...init });
@@ -39,7 +68,11 @@ export async function responseBody(res: Response): Promise<any> {
 }
 
 /** onResponse runs once the headers are in, while the body may still be arriving. */
-export async function request(path: string, init?: RequestInit, onResponse?: () => void): Promise<any> {
+export function request(path: string, init?: RequestInit, onResponse?: () => void): Promise<any> {
+  return repeatRead(init, (each) => requestOnce(path, each, onResponse));
+}
+
+async function requestOnce(path: string, init?: RequestInit, onResponse?: () => void): Promise<any> {
   const res = await fetchResponse(path, init);
   onResponse?.();
   const body = await responseBody(res);

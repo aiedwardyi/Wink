@@ -12,6 +12,7 @@ import { createPaneRuns } from "./pane-runs.mjs";
 import { createServerRevival } from "./server-revival.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { createWorkerSession } from "./worker-session.mjs";
+import { recoverWorkers } from "./worker-resume.mjs";
 import { adoptWorkers } from "./worker-host-adopt.mjs";
 import { installOrbitMsg } from "./terminal-mailbox.mjs";
 import { Store } from "../server/store.ts";
@@ -122,20 +123,69 @@ it.skipIf(process.platform !== "win32")("still tries a known published URL when 
 async function startup(overrides = {}) {
   const source = await fs.readFile(new URL("./main.mjs", import.meta.url), "utf8");
   const block = source.slice(source.indexOf("    const mailboxUrl = `http://127.0.0.1:${app.isPackaged"), source.indexOf("  // The companion the user left on"));
-  const body = block.slice(0, block.lastIndexOf("\n  }")).replace("void adoptWorkers(", "return adoptWorkers(");
+  const body = block.slice(0, block.lastIndexOf("\n  }")).replace("void takeWorkers();", "return takeWorkers();");
   const calls = [];
-  const deps = { app: { isPackaged: true, getPath: () => "profile" }, SERVER_PORT: 8799, serverReady: true, terminalBridgeAccess: null, publishTerminalDiscovery() {}, deliverMailboxOutbox: async () => { calls.push("drain"); return { reports: [], pendingReports: [] }; }, paneRuns: { restarted: () => new Map() }, recoverWorkers: async () => { calls.push("recover"); }, adoptWorkers: async ({ recover }) => recover(new Map()), workerHost: {}, paneBotNames() {}, terminalHost: {}, paneMailbox() {}, postPaneNote() {}, slog(error) { throw error; }, ...overrides };
+  const deps = { app: { isPackaged: true, getPath: () => "profile" }, SERVER_PORT: 8799, serverReady: true, terminalBridgeAccess: null, publishTerminalDiscovery() {}, deliverMailboxOutbox: async () => { calls.push("drain"); return { reports: [], pendingReports: [] }; }, paneRuns: { restarted: () => new Map(), heldBy: () => [] }, recoverWorkers: async () => { calls.push("recover"); }, adoptWorkers: async ({ recover }) => recover(new Map()), workerHost: {}, paneBotNames() {}, terminalHost: {}, paneMailbox() {}, postPaneNote() {}, slog(error) { throw error; }, ...overrides };
+  deps.workerHost.onDisconnect = () => {};
+  deps.terminalHost.shareOpen = async () => { calls.push("share"); };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   await new AsyncFunction(...Object.keys(deps), body)(...Object.values(deps));
   return calls;
 }
 
+for (const gone of [false, true]) {
+  it(`counts the queued report delivered before the finished notice (gone: ${gone})`, async () => {
+    const f = await fixture();
+    const ledger = path.join(f.profile, "pane-runs.json");
+    await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running" }]));
+    await f.write(Date.now());
+    const runs = createPaneRuns(ledger);
+    const notes = [];
+    const closed = [];
+    const client = {
+      left: () => "kept", prewarm: async () => true, panes: async () => gone ? [] : [{ id: "pane" }],
+      attach: () => ({ pty: {}, replayed: Promise.resolve() }),
+      ended: () => new Map([["pane", 0]]), clearEnded: id => closed.push(id),
+    };
+    const host = {
+      async adoptPane(run) {
+        runs.adopted(run.id);
+        runs.ended(run.id);
+        return { exitCode: 0, reported: false, stillFinished: () => true };
+      },
+      closeForBot: (_bot, id) => closed.push(id),
+    };
+    await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port),
+      deliverMailboxOutbox, adoptWorkers, recoverWorkers, workerHost: client, terminalHost: host, paneRuns: runs,
+      paneMailbox: async () => ({}), postPaneNote: async (_mail, _scope, text) => notes.push(text) });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("reported (report above)");
+    expect(closed).toEqual(["pane"]);
+  });
+}
+
+it("never starts a finished helper again when its host could not be asked and is gone a moment later", async () => {
+  const f = await fixture();
+  const ledger = path.join(f.profile, "pane-runs.json");
+  await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running", kept: true }]));
+  await f.write(Date.now());
+  const runs = createPaneRuns(ledger);
+  let left = "kept";
+  const client = { left: () => left, prewarm: async () => true, panes: async () => { left = "none"; throw new Error("pipe busy"); }, ended: () => new Map(), clearEnded() {}, state: () => ({}) };
+  const again = [];
+  await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox, workerHost: client, terminalHost: {}, paneRuns: runs,
+    paneMailbox: async () => null, postPaneNote: async () => {}, slog() {}, adoptWorkers: options => adoptWorkers({ ...options, wait: async () => {} }),
+    recoverWorkers: async ({ runs: recovering }) => { again.push(...[...recovering.restarted().values()].flat().map(run => run.id)); } });
+  expect(again).toEqual([]);
+  expect(createPaneRuns(ledger).left()).toEqual([]);
+});
+
 it("drains once more after recovery writes a report beyond the first snapshot", async () => {
   const f = await fixture();
   const calls = await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox, recoverWorkers: async () => { await f.write(); } });
-  expect(calls).toEqual([]);
+  expect(calls).toEqual(["share"]);
   expect(await fs.readdir(f.dir)).toEqual([]);
-  expect(await startup()).toEqual(["drain", "recover", "drain"]);
+  expect(await startup()).toEqual(["drain", "recover", "drain", "share"]);
 });
 
 it("holds unfinished report panes during recovery and retries them in the follow-up pass", async () => {
@@ -169,10 +219,10 @@ it("adopts what the worker host kept and restarts only panes that are gone with 
   const adopted = [];
   const dropped = [];
   const restarted = [];
-  const workerHost = { left: () => "kept", prewarm: async () => true, panes: async () => [{ id: "kept" }], attach: () => ({ pty: { detach() {}, onData() {}, onExit() {}, onError() {} }, replayed: Promise.resolve() }), drop: id => dropped.push(id), state: () => ({}) };
+  const workerHost = { left: () => "kept", ended: () => new Map(), prewarm: async () => true, panes: async () => [{ id: "kept" }], attach: () => ({ pty: { detach() {}, onData() {}, onExit() {}, onError() {} }, replayed: Promise.resolve() }), drop: id => dropped.push(id), state: () => ({}) };
   const terminalHost = { adoptPane: run => { adopted.push(run.id); runs.adopted(run.id); return Promise.resolve({ running: true, exitCode: null, reported: false }); }, closeForBot: async () => {} };
   await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox, adoptWorkers, workerHost, terminalHost, paneRuns: runs, paneMailbox: async () => null, paneBotNames: async () => null, recoverWorkers: async ({ runs: recovering, kept }) => {
-    expect([...kept.keys()]).toEqual(["bot"]);
+    expect([...kept.keys()]).toEqual(["kept"]);
     restarted.push(ids(recovering.restarted()));
     recovering.forget("bot");
     status = 200;
@@ -187,7 +237,7 @@ it.each([undefined, { pendingReports: [], unreadable: true }])("holds prior pane
   const held = new Set();
   const calls = await startup({ paneRuns: { restarted: excluded => new Map(excluded?.has("pane") ? [] : [["bot", [{ id: "pane", botId: "bot" }]]]) }, deliverMailboxOutbox: async () => result, recoverWorkers: async ({ runs }) => { for (const panes of runs.restarted().values()) for (const pane of panes) held.add(pane.id); } });
   expect(held.size).toBe(0);
-  expect(calls).toEqual([]);
+  expect(calls).toEqual(["share"]);
 });
 
 it.skipIf(process.platform !== "win32")("does not send an authentication rejection to fallback ports without a new published URL", async () => {
@@ -212,24 +262,35 @@ async function revival(overrides = {}) {
   const start = source.indexOf("const reviveServer = createServerRevival({");
   // A Windows checkout ends lines with CRLF, so the end marker cannot include the trailing newline.
   const block = source.slice(start, source.indexOf("\n});", start) + "\n});".length);
-  const deps = { createServerRevival, quitting: false, verifyProbe: false, childEnvCredentials: null, absorbPackagedPlaintextSecrets() {}, secureCredentials: {}, startServerPackaged: async () => true, slog() {}, serverReady: false, serverKeptStopping: false, packagedBootPhase: null, BOOT_CONNECTING: 0, BOOT_READY: 1, BOOT_FAILED: 2, pushGoogleSession: async () => {}, livePackagedWindow: () => null, connectingPageHref() {}, packagedWindowHref() {}, app: { getPath: () => "profile" }, SERVER_PORT: 8799, terminalBridgeAccess: null, publishTerminalDiscovery: async () => {}, deliverMailboxOutbox: async () => ({}), paneRuns: { restarted: () => new Map() }, ...overrides };
+  const deps = { createServerRevival, quitting: false, verifyProbe: false, childEnvCredentials: null, absorbPackagedPlaintextSecrets() {}, secureCredentials: {}, startServerPackaged: async () => true, slog() {}, serverReady: false, serverKeptStopping: false, packagedBootPhase: null, BOOT_CONNECTING: 0, BOOT_READY: 1, BOOT_FAILED: 2, pushGoogleSession: async () => {}, livePackagedWindow: () => null, connectingPageHref() {}, packagedWindowHref() {}, app: { getPath: () => "profile" }, SERVER_PORT: 8799, terminalBridgeAccess: null, publishTerminalDiscovery: async () => {}, deliverMailboxOutbox: async () => ({}), terminalHost: { shareOpen: async () => {} }, paneRuns: { restarted: () => new Map(), heldBy: () => [] }, ...overrides };
   return new Function(...Object.keys(deps), `${block}return reviveServer;`)(...Object.values(deps));
 }
 
-it("delivers reports queued while the server was down once it revives", async () => {
+it("delivers reports queued while the server was down once it revives, then says which panes are open", async () => {
   const f = await fixture();
   await f.write();
   const drains = [];
-  const revive = await revival({ app: { getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox: (...args) => { const drain = deliverMailboxOutbox(...args); drains.push(drain); return drain; } });
+  const shareOpen = vi.fn(async () => {});
+  const revive = await revival({ terminalHost: { shareOpen }, app: { getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox: (...args) => { const drain = deliverMailboxOutbox(...args); drains.push(drain); return drain; } });
   expect(await revive()).toBe(true);
   await Promise.all(drains);
   expect(drains).toHaveLength(1);
+  await vi.waitFor(() => expect(shareOpen).toHaveBeenCalledTimes(1));
   expect(await fs.readdir(f.dir)).toEqual([]);
 });
 
 it("does not run a follow-up drain when the server is unavailable", async () => {
   const calls = await startup({ serverReady: false });
-  expect(calls).toEqual(["recover"]);
+  expect(calls).toEqual(["recover", "share"]);
+});
+
+it("the real terminal host has every call the app makes on it", async () => {
+  const source = await fs.readFile(new URL("./main.mjs", import.meta.url), "utf8");
+  const used = new Set([...source.matchAll(/\bterminalHost\??\.(\w+)/g)].map(([, name]) => name));
+  expect(used).toContain("shareOpen");
+  const host = createTerminalHost({ authorize() {}, resolveCwd: async () => testHome() });
+  try { expect([...used].filter(name => typeof host[name] !== "function")).toEqual([]); }
+  finally { host.dispose(); }
 });
 
 it("a fresh terminal host authenticates a surviving pane against its saved launch", async () => {
@@ -247,6 +308,29 @@ it("a fresh terminal host authenticates a surviving pane against its saved launc
     expect(host.captureWorkerSession(`Bearer ${capture.auth}`, { ...input, launchGeneration: "wrong" })).toBe(false);
     expect(host.captureWorkerSession(`Bearer ${capture.auth}`, input)).toBe(true);
     expect(createPaneRuns(file).restarted().get("bot")[0].session.nativeId).toBe(input.session_id);
+  } finally { host.dispose(); }
+});
+
+it.each(["claude", "codex"])("records a late %s start while its pane waits for the host", async engine => {
+  const f = await fixture();
+  const file = path.join(f.profile, "pane-runs.json");
+  const worker = { kind: "managed", args: [], account: { id: "account", generation: 1 }, session: { engine, launchGeneration: randomUUID(), nativeId: null } };
+  const capture = createWorkerSession(worker, "pane", f.profile, f.url);
+  const runs = createPaneRuns(file);
+  runs.started({ id: "pane", botId: "bot", cwd: f.profile, session: capture.run });
+  runs.held("pane");
+  const host = createTerminalHost({ authorize() {}, resolveCwd: async () => f.profile, paneRuns: runs });
+  const input = { pane: "pane", launchGeneration: capture.run.launchGeneration, session_id: randomUUID(), transcript_path: null, cwd: f.profile, source: "startup" };
+  const auth = `Bearer ${capture.auth}`;
+  try {
+    expect(host.captureWorkerSession("Bearer wrong", input)).toBe(false);
+    expect(host.captureWorkerSession(auth, { ...input, launchGeneration: "wrong" })).toBe(false);
+    expect(host.captureWorkerSession(auth, input)).toBe(true);
+    expect(runs.restarted().size).toBe(0);
+    expect(runs.heldBy("bot")[0].session).toMatchObject({ nativeId: input.session_id, source: "startup" });
+    expect(createPaneRuns(file).session("pane")).toMatchObject({ nativeId: input.session_id, source: "startup" });
+    runs.requestClose("pane");
+    expect(host.captureWorkerSession(auth, input)).toBe(false);
   } finally { host.dispose(); }
 });
 

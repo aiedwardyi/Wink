@@ -35,7 +35,7 @@ export function NoEngines({ allowProviders = false }: { allowProviders?: boolean
         <p className="mt-1.5 break-keep text-center text-[13.5px] leading-relaxed text-ink-secondary">
           {phone ? t("noEngines.phoneBody") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
         </p>
-        {!phone && <div className="mt-7 w-full max-w-[376px]"><EngineConnect instances={state.instances} onRefresh={() => refreshInstances("passive")} /></div>}
+        {!phone && <div className="mt-7 w-full max-w-[376px]"><EngineConnect instances={state.instances} onRefresh={(mode) => refreshInstances(mode ?? "passive")} /></div>}
         {choices.some((choice) => choice.kind === "configured") && <button type="button" onClick={() => dispatch({ type: "newBot", providerKind: "configured" })} className="mt-4 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-control hover:text-ink">
           {t("model.useConfiguredCodex")}
         </button>}

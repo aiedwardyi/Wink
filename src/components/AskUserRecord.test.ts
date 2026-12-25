@@ -38,6 +38,14 @@ describe("AskUserRecord", () => {
     expect(render(question, [question, ask("q2")])).toContain("Superseded by a newer question");
   });
 
+  it("shows an older waiting question without an options field", () => {
+    const older = ask("q1", { staysOpen: true, options: undefined });
+    const newer = ask("q2", { staysOpen: true, subtitle: "Which branch?" });
+    const markup = renderToStaticMarkup(createElement(AskUserRecord, { message: older, transcript: [older, newer], onPick: () => {} }));
+    expect(markup).toContain("Waiting for your answer<");
+    expect(markup).not.toContain("<button");
+  });
+
   it("keeps an older waiting question's choices live, and closes it once asked again", () => {
     const older = ask("q1", { staysOpen: true });
     const newer = ask("q2", { staysOpen: true, subtitle: "Which branch?" });

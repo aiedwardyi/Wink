@@ -11,6 +11,7 @@ const store = vi.hoisted((): TestStore => ({ config: {}, placed: [] }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- The store's network and streams are not what these tests check.
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
   useStore: () => ({ state: { bots: [], config: store.config }, dispatch: () => {} }),
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Only watches what the Call button asks for; the real call is placed.
@@ -102,7 +103,7 @@ it.each([true, false])("closing the tab ends the call here and at OpenAI, said a
   const requests: { path: string; init?: RequestInit }[] = [];
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     requests.push({ path, init });
-    if (!network && requests.filter(request => request.path.endsWith("/end")).length === 1) throw new TypeError("offline");
+    if (!network && path.endsWith("/call/openai/end") && requests.filter(request => request.path === path).length === 1) throw new TypeError("offline");
     return Response.json({ sdp: "answer" });
   });
   const active = placeCall(bot, callAudio(), undefined, undefined, undefined, true);

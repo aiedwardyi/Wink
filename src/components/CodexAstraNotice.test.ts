@@ -10,9 +10,10 @@ import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-ast
 let mockState = { bots: [] as Bot[], instances: [] as InstanceInfo[] };
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
-  return { ...actual, useStore: () => ({ state: mockState, dispatch: () => {}, refreshInstances: () => {} }) };
+  return { ...actual, useStore: () => ({ state: mockState, dispatch: () => {}, refreshInstances: async () => {} }) };
 });
 
+import { AI_PROGRESS_MS, resetAiUpdates } from "@/lib/ai-updates";
 import { I18nProvider, translate } from "@/lib/i18n";
 import { ErrorRow } from "./ChatView";
 import { RoomToolChip } from "./GroupView";
@@ -37,6 +38,8 @@ afterEach(async () => {
   host = undefined;
   delete (window as { ogb?: unknown }).ogb;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  resetAiUpdates();
   localStorage.clear();
 });
 
@@ -59,22 +62,61 @@ it.each(["en", "ko"] as const)("shows the update notice as the chat guide with U
   expect(el.querySelector("a, .underline")).toBeNull();
 });
 
-it("calls the install bridge once, keeps Update disabled with the install state, then the ready line", async () => {
+/** The PC's own update route; `answer` is what the hidden update ends with. */
+function updates(answer: "updated" | "failed", offer: object | null = { installed: "0.177.0", latest: "0.177.3", status: "available" }) {
+  const posts: string[] = [];
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json({ update: offer });
+    posts.push(url);
+    await done;
+    return Response.json({ update: { installed: answer === "updated" ? "0.177.3" : "0.177.0", latest: "0.177.3", status: answer } });
+  });
   const openEngineInstall = vi.fn(async () => "running" as const);
   Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
-  mockState = { bots: [], instances: [codex("0.177.0")] };
-  const el = await render(notice(CODEX_ASTRA_UPDATE));
+  return { posts, openEngineInstall, finish: () => act(async () => finish()) };
+}
+
+it.each(["codex", "work"])("updates Codex once, hidden, from the notice of %s, then shows the ready line", async (id) => {
+  const pc = updates("updated");
+  const rows = (version: string) => [codex(version), { ...codex(version), instanceId: "work", accountOf: "codex" }];
+  mockState = { bots: [], instances: rows("0.177.0") };
+  const message = { ...notice(CODEX_ASTRA_UPDATE), tool: { name: CODEX_ASTRA_UPDATE, updateInstanceId: id } };
+  const el = await render(message);
   const button = el.querySelector("button")!;
   await act(async () => { button.click(); button.click(); });
-  expect(openEngineInstall).toHaveBeenCalledTimes(1);
-  expect(openEngineInstall).toHaveBeenCalledWith("codex", true);
+  expect(pc.posts).toEqual(["/api/instances/codex/update"]);
   expect(button.disabled).toBe(true);
-  expect(button.textContent).toBe(translate("en", "engine.terminalOpened"));
-  mockState = { bots: [], instances: [codex("0.177.3")] };
-  await render(notice(CODEX_ASTRA_UPDATE));
+  expect(button.textContent).toBe(translate("en", "engines.updating"));
+  await pc.finish();
+  mockState = { bots: [], instances: rows("0.177.3") };
+  await render({ ...message });
   expect(el.textContent).toContain("Codex is ready");
   expect(el.querySelector("button")).toBeNull();
-  expect(openEngineInstall).toHaveBeenCalledTimes(1);
+  expect(pc.openEngineInstall).not.toHaveBeenCalled();
+});
+
+it("frees Update when the update has ended but its own answer never comes", async () => {
+  vi.useFakeTimers();
+  try {
+    let update = { installed: "0.177.0", latest: "0.177.3", status: "available" };
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => init?.method === "POST" ? new Promise(() => {}) : Response.json({ update }));
+    Object.assign(window, { ogb: { platform: "win32" } });
+    mockState = { bots: [], instances: [codex("0.177.0")] };
+    const el = await render(notice(CODEX_ASTRA_UPDATE));
+    const button = el.querySelector("button")!;
+    await act(async () => button.click());
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(AI_PROGRESS_MS); });
+    await tick();
+    expect(button.disabled).toBe(true);
+    update = { installed: "0.177.3", latest: "0.177.3", status: "updated" };
+    await tick();
+    expect(button.disabled).toBe(false);
+    expect(el.textContent).not.toContain(translate("en", "engines.didntFinish"));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["en", "ko"] as const)("shows no ready line or Update while the updated Codex is signed out, then one ready line once signed in in %s", async (locale) => {
@@ -90,18 +132,16 @@ it.each(["en", "ko"] as const)("shows no ready line or Update while the updated 
   expect(el.textContent!.split(ready)).toHaveLength(2);
 });
 
-it("shows one plain line and Update again when the install fails", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const openEngineInstall = vi.fn(async () => { throw new Error("install failed"); });
-  Object.assign(window, { ogb: { platform: "win32", openEngineInstall, openInstallTerminal: async () => { throw new Error("no terminal"); } } });
-  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("blocked"));
+it.each(["the update fails", "no update can be read"])("shows one plain line and Update again when %s", async (why) => {
+  const pc = updates("failed", why === "the update fails" ? undefined : null);
   mockState = { bots: [], instances: [codex("0.177.0")] };
   const el = await render(notice(CODEX_ASTRA_UPDATE));
   await act(async () => el.querySelector("button")!.click());
-  expect(openEngineInstall).toHaveBeenCalledTimes(1);
+  await pc.finish();
   expect(el.querySelectorAll("button")).toHaveLength(1);
   expect(el.querySelector("button")!.textContent?.trim()).toBe("Update");
   expect(el.querySelector("[aria-live] > span")!.textContent).toBe(translate("en", "engines.didntFinish"));
+  expect(pc.openEngineInstall).not.toHaveBeenCalled();
 });
 
 it.each(["en", "ko"] as const)("shows the rollout fallback in the same guide as the update notice and the model error in %s", async (locale) => {

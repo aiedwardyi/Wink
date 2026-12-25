@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useStore } from "@/state/store";
-import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { isHandPickedEngineKind, isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
@@ -12,16 +12,36 @@ import { PcLinkSignIn } from "./PcLinkSignIn";
 import { useI18n } from "@/lib/i18n";
 import { trackButton, trackOnboard } from "@/lib/usage-stats";
 
-export function Onboarding({ onDone }: { onDone: () => void }) {
+/** The space behind the card: ">." signs in the theme's colors. Drawn once, nothing moves. */
+function Behind() {
+  return (
+    <div aria-hidden="true" data-setup-behind="" className="pointer-events-none absolute inset-0 hidden overflow-hidden md:block">
+      <svg className="absolute inset-0 size-full" fontFamily='"JetBrains Mono", "Cascadia Mono", Consolas, monospace' fontWeight={700} fontSize={7.84}>
+        <defs>
+          <pattern id="setup-cell" width={14} height={14} patternUnits="userSpaceOnUse"><text x="2 6.7" y={10} fill="#fff">{">."}</text></pattern>
+          <mask id="setup-cells"><rect width="100%" height="100%" fill="url(#setup-cell)" /></mask>
+          <linearGradient id="setup-ink" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="var(--setup-a)" /><stop offset="0.5" stopColor="var(--setup-b)" /><stop offset="1" stopColor="var(--setup-c)" />
+          </linearGradient>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#setup-ink)" mask="url(#setup-cells)" />
+      </svg>
+    </div>
+  );
+}
+
+/** `refused`: setup was finished here once, but the PC no longer knows this browser, so only its sign-in screen shows. */
+export function Onboarding({ onDone, refused = false }: { onDone: () => void; refused?: boolean }) {
   const { locale, setPreference, t } = useI18n();
   const [step, setStep] = useState(0);
   const [connectSession, setConnectSession] = useState(false);
   const { state, refreshInstances, instancesVersion } = useStore();
-  const [checked, setChecked] = useState(false);
+  const [checks, setChecks] = useState(0);
   // The app's own rows, shown once setup's first check has answered.
-  const instances = checked ? state.instances : null;
+  const instances = checks ? state.instances : null;
   const [instancesError, setInstancesError] = useState(false);
-  const [signedOut, setSignedOut] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const signedOut = refused || unknown;
   const browser = !window.ogb;
   const checkRef = useRef<(mode: false | "passive") => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -30,7 +50,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const welcomed = useRef(false);
   const claudeInstall = useClaudeInstall(instances);
   const hasReadyEngine = instances?.map(claudeInstall.check).some((row) =>
-    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
+    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && !isHandPickedEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
     engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
   useEffect(() => {
@@ -44,10 +64,10 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           if (!active) return;
           if (answer === "failed") throw new Error("engine check failed");
           // A browser without this PC's cookie, not a broken engine check.
-          let refused = answer === "signedOut";
-          if (!refused && browser) {
+          let unpaired = answer === "signedOut";
+          if (!unpaired && browser) {
             const response = await fetch("/api/bots?messages=0");
-            if (response.status === 401) refused = true;
+            if (response.status === 401) unpaired = true;
             else {
               if (!response.ok) throw new Error(`setup check failed with ${response.status}`);
               const { bots } = await response.json();
@@ -56,12 +76,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             }
           }
           if (!active) return;
-          setSignedOut(refused);
-          if (!refused) setChecked(true);
+          setUnknown(unpaired);
+          if (!unpaired) setChecks((count) => count + 1);
         })
         .catch(() => {
           if (!active) return;
-          setSignedOut(false);
+          setUnknown(false);
           if (pending === asked && version === verifiedVersion.current) setInstancesError(true);
         }).finally(() => { if (pending === asked) pending = undefined; });
       return pending = asked;
@@ -76,12 +96,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     };
   }, [refreshInstances]);
 
-  // Ask again until every first check lands.
+  // Ask again until every first check lands; an answer without news keeps the same rows, so `checks` counts it.
   useEffect(() => {
     if (!instances?.some((row) => row.snapshot.state === "checking")) return;
     const recheck = setTimeout(() => void checkRef.current(false), 500);
     return () => clearTimeout(recheck);
-  }, [instances]);
+  }, [instances, checks]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -113,15 +133,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     };
     dialog.addEventListener("keydown", onKey);
     return () => dialog.removeEventListener("keydown", onKey);
-  }, [step, instances, instancesError, signedOut, hasReadyEngine]);
+  }, [step, instances, checks, instancesError, signedOut, hasReadyEngine]);
 
   const hidden = browser && instances === null && !signedOut && !instancesError;
   // A browser on a PC that already has bots closes setup before showing it.
   useEffect(() => {
-    if (hidden || welcomed.current) return;
+    if (hidden || refused || welcomed.current) return;
     welcomed.current = true;
     trackOnboard("welcome");
-  }, [hidden]);
+  }, [hidden, refused]);
 
   if (hidden) return null;
 
@@ -163,14 +183,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
-    <div className={`fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
+    <div className={`orbit-inset-aware fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh] md:pb-4 md:pt-[max(16px,calc(8vh-44px))]" : "items-center"}`}>
+      <Behind />
       <div
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/30 ${
+        className={`relative flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/30 ${
           step === 1 ? "max-w-[460px]" : "max-w-[560px]"
         }`}
       >
@@ -219,19 +240,19 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             </button>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-col p-7">
+          <div className="flex min-h-0 flex-col p-7 md:pb-3 short:pt-5 short:pb-2">
             <div className="flex flex-col items-center text-center">
-              <OrbitMark size={48} shadow="tight" />
-              <h1 id="onboarding-title" className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
+              <span className="mb-4 flex short:hidden"><OrbitMark size={48} shadow="tight" /></span>
+              <h1 id="onboarding-title" className="text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">
                 {!emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
               </p>
             </div>
-            <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
+            <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 short:mt-3 [scrollbar-width:thin]">
               {checkError}
               {instances ? (
                 <>
-                  <EngineConnect instances={instances} claudeInstall={claudeInstall} onRefresh={retryInstances} onVerified={updateVerified} recheckOnFocus={false} tiles
+                  <EngineConnect instances={instances} claudeInstall={claudeInstall} onRefresh={(mode) => checkRef.current(mode ?? "passive")} onVerified={updateVerified} recheckOnFocus={false} tiles
                     footer={{ back, open: () => { trackButton("setup-continue", "engine", "ok"); finish(); }, label: "onboarding.continue", skip: hasReadyEngine ? undefined : skip }} />
                   {!emptyConnect && <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>}
                 </>

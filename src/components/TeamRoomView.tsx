@@ -112,9 +112,10 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     peopleTarget,
     onMention: missing ? undefined : onMention,
   }), [group.name, readJobs, helperRows, face, readRoster, rosterIdentity, peopleTarget, missing, onMention]);
+  const working = Boolean(group.busyBotId || group.botChain);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={Boolean(group.busyBotId || group.botChain)} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
         <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
         {!missing && (
@@ -126,7 +127,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       <PlayBar />
       <AppErrorBanner />
       <ReconnectingCue />
-      <TeamRoomTranscript threadId={group.threadId} key={base} jumpRef={jumpRef} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+      <TeamRoomTranscript threadId={group.threadId} key={base} jumpRef={jumpRef} working={working && !hidden} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
         reactionNames={names}
         onReact={(message, emoji) => dispatch({ type: "toggleReaction", threadId: group.threadId, messageId: message.id, emoji, message })}
         notice={{ entryId: noticeEntry, text: roomNoticeText(group), canUnpin: true, set: (entryId) => void setHostNotice(group.id, entryId).catch(() => {}) }}

@@ -229,6 +229,12 @@ describe("resolveAutomaticSelection", () => {
     ).toMatchObject({ instanceId: "browser" });
   });
 
+  it("never resolves to Glimmer by itself", () => {
+    const glimmer = candidate("glimmer", { driverKind: "glimmerAgent" });
+    expect(resolveAutomaticSelection({ candidates: [glimmer, candidate("codex", { driverKind: "codex" })] })).toMatchObject({ instanceId: "codex" });
+    expect(resolveAutomaticSelection({ candidates: [glimmer] })).toBeNull();
+  });
+
   it.each(RETIRED_KINDS)("never resolves to a retired %s engine a cached probe calls available", (driverKind) => {
     const retired = candidate("old", { driverKind });
     expect(resolveAutomaticSelection({

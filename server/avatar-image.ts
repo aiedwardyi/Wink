@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { BotRecord } from "./store.ts";
 
 const AVATAR_DIRECTION_MAX_CHARS = 400;
-export const AVATAR_IMAGE_TIMEOUT_MS = 120_000;
+// Below the 300 s at which AI apps cut a tool call and fetch gives up on a silent reply, so the bot reads our error.
+export const AVATAR_IMAGE_TIMEOUT_MS = 280_000;
 const MAX_UPSTREAM_RESPONSE_BYTES = 15 * 1024 * 1024;
 
 export const avatarGenerationRequestSchema = z.object({
@@ -112,7 +113,9 @@ export async function generateAvatarImage(
   return { bytes, mime: "image/webp" };
 }
 
-/** One GPT Image 2 generation; errors carry `status` and, for provider rejections, `upstreamStatus`. */
+const IMAGE_MODEL = "gpt-image-2.6-sunburst";
+
+/** One image generation; errors carry `status` and, for provider rejections, `upstreamStatus`. */
 export async function requestOpenAiImage(
   apiKey: string,
   request: { prompt: string; size: string; quality: string; output_format: string },
@@ -130,7 +133,7 @@ export async function requestOpenAiImage(
         authorization: `Bearer ${apiKey.trim()}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ model: "gpt-image-2", ...request }),
+      body: JSON.stringify({ model: IMAGE_MODEL, ...request }),
       signal: timeoutSignal,
     });
   } catch (error) {

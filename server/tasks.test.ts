@@ -7,6 +7,7 @@
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { auditPrompt } from "../shared/github-prompt.ts";
 
 import { removeTestData, testHome } from "./testing/test-home.ts";
 
@@ -97,6 +98,7 @@ describe("tasks", () => {
     store.titleTaskFromFirstMessage(bot.id, "something else entirely");
     expect(store.activeTask(bot.id)!.title).toBe("Audit the payroll spreadsheet");
     expect(titleFromMessage("x".repeat(80))).toHaveLength(48);
+    expect(titleFromMessage(auditPrompt("Audit this pull request", { number: 7, title: "Keep the cart", url: "https://github.com/o/r/pull/7" }))).toBe("Audit this pull request");
   });
 
   it("deletes a task with its transcript, but never the last one", async () => {

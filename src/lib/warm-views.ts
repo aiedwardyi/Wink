@@ -22,6 +22,7 @@ const EXTRAS: Load[] = [
   ...faceWarms,
   () => import("@/components/ChatMarkdown").then((m) => m.warmMarkdown()),
   () => import("@/components/MemoryMap"),
+  () => import("@/components/ShowPane").then((m) => m.warmPaneTools()),
   () => import("@/components/ActivityCard").then((m) => m.warmActivity()),
   () => import("@/components/PhoneAccessSettings").then((m) => m.warmRelay()),
 ];

@@ -85,12 +85,15 @@ afterAll(async () => {
 describe("terminal read log line", () => {
   it("carries the bot, route, arrival, answer time, bytes and status, and none of the terminal's text", async () => {
     const address = z.object({ port: z.number() }).parse(bridge.address());
+    const events = await fetch(`http://127.0.0.1:${port}/api/events`);
     const put = await fetch(`http://127.0.0.1:${port}/api/internal/terminal-bridge`, {
       method: "PUT",
       headers: { authorization: `Bearer ${COMMS_TOKEN}`, "content-type": "application/json" },
       body: JSON.stringify({ url: `http://127.0.0.1:${address.port}`, token: BRIDGE_TOKEN }),
     });
     expect(put.status).toBe(200);
+    let frames = "";
+    for await (const chunk of events.body!.pipeThrough(new TextDecoderStream())) if ((frames += chunk).includes('"terminalHost":true')) break;
     const read = await fetch(`http://127.0.0.1:${port}/api/bots/${BOT_ID}/terminal`);
     expect(read.status).toBe(200);
     expect(await read.text()).toContain(SCREEN);

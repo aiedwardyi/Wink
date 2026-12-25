@@ -4,6 +4,7 @@ import { DATA_DIR } from "./config.ts";
 import { readThread, replaceThread } from "./message-db.ts";
 import { paneWakeChats } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
+import { rowPlaces } from "./thread-cache.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -23,6 +24,22 @@ function chats(count: number, rows: number, text = (index: number) => `row ${ind
 
 describe("thread cache", () => {
   beforeEach(() => removeTestData(DATA_DIR));
+
+  it("drops the old row index when a shorter transcript replaces the same array", () => {
+    const store = new Store(selection);
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const task = { threadId, title: "Chat", createdAt: 1 };
+    const rows = Array.from({ length: 200 }, (_, i): Message => ({ id: `r${i}`, role: "bot", kind: "text", at: i }));
+    store.adoptSyncedTask(id, task, rows, "r199");
+    const loaded = store.messagesFor(threadId);
+    store.linesUp(threadId, "r100", 1, loaded.length);
+    expect(rowPlaces.get(loaded)?.places.size).toBe(1);
+    store.linesUp(threadId, "r0", 1, loaded.length);
+    expect(rowPlaces.has(loaded)).toBe(true);
+    store.adoptSyncedTask(id, task, rows.slice(0, 1), "r0");
+    expect(store.messagesFor(threadId)).toBe(loaded);
+    expect(rowPlaces.has(loaded)).toBe(false);
+  });
 
   it("refreshes the projection after appends, forks, head changes and sync imports", () => {
     const store = new Store(selection);

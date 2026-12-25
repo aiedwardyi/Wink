@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +7,13 @@ import { I18nProvider } from "@/lib/i18n";
 import { noteMemorySnapshot } from "@/lib/memory-clean-events";
 
 import { TimelinePane } from "./TimelinePane";
+
+const link = vi.hoisted(() => {
+  let up = true;
+  const all = new Set<() => void>();
+  return { get: () => up, set: (next: boolean) => { up = next; for (const each of all) each(); }, watch: (each: () => void) => { all.add(each); return () => void all.delete(each); } };
+});
+vi.mock("@/state/store", async (original) => ({ ...await original<object>(), useConnected: () => useSyncExternalStore(link.watch, link.get) }));
 
 let landed = false;
 const pick = { id: "2026-11-19 10:00", key: "name", picked: "Wink", over: ["Nova"], overPictures: [], files: [], tweaks: [] };
@@ -47,6 +54,36 @@ describe("TimelinePane demo to first pick", () => {
     expect(host.querySelector("[data-timeline-pick]")).toBeTruthy();
 
     expect(() => callbacks.slice(0, demo).forEach((cb) => cb())).not.toThrow();
+  });
+
+  it.each(["link", "window", "pane"])("asks again for picks one failed read took away once the %s is back", async (back) => {
+    const render = (kept?: boolean) => act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(TimelinePane, { botId: `back-${back}`, threadId: "t1", maximized: false, closing: false, kept })));
+    });
+    const comeBack = async () => {
+      if (back === "link") for (const up of [false, true]) await act(async () => link.set(up));
+      else if (back === "window") await act(async () => { window.dispatchEvent(new Event("focus")); });
+      else for (const kept of [true, undefined]) await render(kept);
+    };
+    let picked = "Amber", up = true, reads = 0;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (!url.includes("/memory/topics/")) return Response.json({ problems: [] });
+      reads++;
+      return up ? Response.json({ entries: [{ ...pick, picked }] }) : Response.json({ error: "down" }, { status: 503 });
+    });
+    await render();
+    expect(host.textContent).toContain("Amber");
+    await comeBack();
+    expect(reads, "nothing failed, nothing is asked").toBe(1);
+    up = false;
+    await act(async () => { noteMemorySnapshot(); });
+    expect(reads).toBe(2);
+    expect(host.querySelector('[role="status"]')).toBeTruthy();
+    up = true;
+    picked = "Blue";
+    await comeBack();
+    expect(reads).toBe(3);
+    expect(host.textContent).toContain("Blue");
   });
 
   it("skips ink layout while kept and draws changed picks when shown", async () => {

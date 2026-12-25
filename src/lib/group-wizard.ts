@@ -1,7 +1,7 @@
 // Pure step logic for the New group wizard: engine suggestions, local bot
 // naming, and the create payloads. No React, no I/O — unit-tested below.
 import type { InstanceInfo } from "@/state/store";
-import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { isHandPickedEngineKind, isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { pickerInstances } from "./cross-model-picker";
 
@@ -75,7 +75,7 @@ export function suggestEngine(
   preferKinds: readonly string[],
   excludeInstanceIds?: ReadonlySet<string>,
 ): EnginePick | null {
-  const open = pickerInstances(instances).filter((i) => isEngineConnected(i) && !isRetiredEngineKind(i.driverKind) && !excludeInstanceIds?.has(i.instanceId));
+  const open = pickerInstances(instances).filter((i) => isEngineConnected(i) && !isRetiredEngineKind(i.driverKind) && !isHandPickedEngineKind(i.driverKind) && !excludeInstanceIds?.has(i.instanceId));
   for (const kind of preferKinds) {
     const hit = open.find((i) => i.driverKind === kind);
     if (hit) return { instance: hit, substituted: false };

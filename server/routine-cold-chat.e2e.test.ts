@@ -1,6 +1,6 @@
 // A routine run rings in its chat by key: a whole read of a long chat that is not loaded stalls the server, and a call's token waits behind it.
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -99,21 +99,27 @@ it("rings a routine run in a long chat that is not loaded while a call token ans
   expect(shown.messages.some((row: any) => row.kind === "routine.run" && row.routineRun?.routineId === routine.id)).toBe(true);
 }, 120_000);
 
-function wakeProfile(at: number, sourceThreadId = "source", queued = false) {
+type WakeOptions = { prompt?: string; reply?: unknown[]; workSteps?: boolean };
+
+function wakeProfile(at: number, sourceThreadId = "source", queued = false, { prompt = "Say hello", reply, workSteps }: WakeOptions = {}) {
   const dir = home = createFixtureHome("omb-wake-chats-");
   const data = join(dir, ".orbit");
   mkdirSync(data, { recursive: true });
   const bot = {
     id: "bot", name: "Bot", threadId: "open", color: "white", createdAt: 1,
-    notifications: false, computer: "off", resumeCursors: {},
+    notifications: Boolean(reply), computer: "off", resumeCursors: {},
     tasks: ["open", "source", "other"].map((threadId) => ({ threadId, title: threadId, createdAt: 1, resumeCursors: {} })),
     modelSelection: { instanceId: "claude", model: "claude-sonnet-5", mode: "pinned" },
   };
   writeFileSync(join(data, "bots.json"), JSON.stringify([bot]));
-  writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {
-    claude: { driver: "claudeAgent", config: { cli: CLI, fullAuto: true }, environment: { FAKE_CLAUDE_HOLD_DIR: dir, FAKE_CLAUDE_PROMPT_LOG: join(dir, "inputs.jsonl") } },
+  if (reply) writeFileSync(join(dir, "reply.json"), JSON.stringify(reply));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ ...(workSteps ? { features: { showToolCalls: true } } : {}), instances: {
+    claude: { driver: "claudeAgent", config: { cli: CLI, fullAuto: true }, environment: {
+      FAKE_CLAUDE_HOLD_DIR: dir, FAKE_CLAUDE_PROMPT_LOG: join(dir, "inputs.jsonl"),
+      ...(reply ? { FAKE_CLAUDE_HOLD_TOOL: "1", FAKE_CLAUDE_REPLY_FIXTURE: join(dir, "reply.json") } : {}),
+    } },
   } }));
-  const wake = { name: "Wake", wake: true, prompt: "Say hello", botId: bot.id, runOn: "maus", sourceThreadId, durationMinutes: 30 };
+  const wake = { name: "Wake", wake: true, prompt, botId: bot.id, runOn: "maus", sourceThreadId, durationMinutes: 30 };
   const routines = queued ? [] : [{ ...wake, id: "timer", enabled: true, schedule: { type: "once", at }, nextRunAt: at, createdAt: at - 1000, updatedAt: at - 1000 }];
   const runs = queued ? [{ ...wake, id: "queued", routineId: "timer", routineName: "Wake", status: "queued", manual: false, scheduledFor: at, createdAt: at }] : [];
   writeFileSync(join(data, "routines.json"), JSON.stringify({ version: 1, routines, runs }));
@@ -241,3 +247,60 @@ it.each(["hosted room", "joined room", "deleted chat"])("keeps the open chat whe
   expect(await openChat(api)).toMatchObject({ threadId: "open" });
   expect((await api("POST", "/api/routine-runs/queued/open", {})).status).toBe(404);
 }, 25_000);
+
+const step = (id: string, name: string, failed = false) => [
+  { type: "assistant", message: { content: [{ type: "tool_use", id, name, input: {} }] } },
+  { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: failed ? "exit 1" : "ok", is_error: failed }] } },
+];
+const said = (text: string) => [
+  ...(text ? [{ type: "assistant", message: { id: "said", content: [{ type: "text", text }] } }] : []),
+  { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0 },
+];
+const QUIET = step("quiet", "mcp__agents__no_reply_needed");
+
+async function heldWake(options: WakeOptions) {
+  const dir = wakeProfile(Date.now(), "open", false, { prompt: "hold:wake", ...options });
+  const clock = join(dir, "clock");
+  const api = await boot(dir, clock);
+  const events = await api.events();
+  await expect.poll(() => existsSync(join(dir, "wake.argv")), { timeout: 15_000 }).toBe(true);
+  return { dir, clock, api, events };
+}
+
+it.each([
+  ["says nothing", [...step("task", "mcp__agents__update_task_state"), ...QUIET, ...said("")], false, null],
+  ["has one failed command", [...step("command", "Bash", true), ...QUIET, ...said("")], false, null],
+  ["has one failed command with Work Steps on", [...step("command", "Bash", true), ...QUIET, ...said("")], true, null],
+  ["says something", [...step("task", "mcp__agents__update_task_state"), ...said("The report is ready.")], false, "The report is ready."],
+] as const)("after 45 minutes, a wake that %s marks the chat and pops up only for what it shows", async (_name, reply, workSteps, words) => {
+  const { dir, clock, api, events } = await heldWake({ reply: [...reply], workSteps });
+  try {
+    await expect.poll(async () => JSON.stringify((await openChat(api)).messages), { timeout: 15_000 }).toContain("Read");
+    mkdirSync(join(dir, ".orbit", "workspaces", "bot"), { recursive: true });
+    writeFileSync(join(dir, ".orbit", "workspaces", "bot", "MEMORY.md"), "- The owner likes short reports.\n");
+    writeFileSync(clock, "+" + 45 * 60_000);
+    writeFileSync(join(dir, "wake"), "");
+    await expect.poll(() => wakeRun(api), { timeout: 15_000 }).toMatchObject({ status: "completed" });
+    const run = await wakeRun(api);
+    expect(run.finishedAt - run.startedAt).toBeGreaterThanOrEqual(45 * 60_000);
+    await expect.poll(async () => (await openChat(api)).busy).toBe(false);
+    const bot = await openChat(api);
+    const steps = bot.messages.flatMap((row: any) => row.tool?.name ?? []);
+    expect(steps).toContain("memory.save");
+    expect(Boolean(bot.unread)).toBe(words !== null || workSteps);
+    const popups = events.frames.filter((frame) => frame.kind === "notify").map((frame) => frame.notification.body);
+    if (words) expect(popups).toEqual([words]);
+    else expect(popups).toHaveLength(workSteps ? 1 : 0);
+  } finally {
+    events.close();
+  }
+}, 40_000);
+
+it("leaves the chat read when a restart cuts a wake that showed nothing", async () => {
+  const { dir, clock, events } = await heldWake({ reply: said("") });
+  events.close();
+  await stopHarness(child);
+  const api = await boot(dir, clock);
+  expect(await wakeRun(api)).toMatchObject({ status: "failed" });
+  expect(Boolean((await openChat(api)).unread)).toBe(false);
+}, 60_000);

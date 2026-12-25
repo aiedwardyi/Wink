@@ -13,7 +13,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -24,7 +24,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -35,7 +35,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -46,7 +46,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -57,7 +57,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -68,7 +68,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -79,18 +79,18 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "medium",
-      "value": 54.5454545454545,
-      "cost_per_task": 5.251012275091596,
+      "value": 55.5555555555556,
+      "cost_per_task": 4.884515565941513,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -101,29 +101,29 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "xhigh",
-      "value": 61.6161616161616,
+      "value": 62.1212121212121,
       "cost_per_task": 20.8121385936618,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "max",
-      "value": 61.6161616161616,
-      "cost_per_task": 31.589769302212897,
+      "value": 62.1212121212121,
+      "cost_per_task": 31.905407967662843,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -134,7 +134,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -145,7 +145,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -156,7 +156,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -167,18 +167,18 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-6",
       "effort": "max",
-      "value": 73.2323232323232,
-      "cost_per_task": 10.31031617292213,
+      "value": 73.7373737373737,
+      "cost_per_task": 10.331197612730334,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -189,7 +189,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -200,7 +200,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -211,7 +211,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -222,7 +222,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -233,7 +233,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -244,7 +244,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -255,7 +255,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -266,7 +266,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -277,51 +277,51 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "claude-haiku-5-5",
       "effort": "max",
-      "value": 33.3333333333333,
-      "cost_per_task": 2.9904753002136037,
+      "value": 34.3434343434343,
+      "cost_per_task": 2.9351466781769107,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "low",
       "value": 62.1212121212121,
-      "cost_per_task": 8.56627842224004,
+      "cost_per_task": 8.600207090952853,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "medium",
       "value": 61.6161616161616,
-      "cost_per_task": 8.820361115926918,
+      "cost_per_task": 8.784892675865702,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "high",
-      "value": 66.1616161616162,
-      "cost_per_task": 10.05298420599429,
+      "value": 66.6666666666667,
+      "cost_per_task": 10.035631825683602,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -332,7 +332,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -343,7 +343,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -354,7 +354,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -365,7 +365,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -376,7 +376,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -387,29 +387,29 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-helium",
       "effort": "high",
-      "value": 58.0808080808081,
-      "cost_per_task": 2.444981110509091,
+      "value": 58.5858585858586,
+      "cost_per_task": 2.417864392737501,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-helium",
       "effort": "xhigh",
-      "value": 61.6161616161616,
-      "cost_per_task": 3.84748488150682,
+      "value": 62.1212121212121,
+      "cost_per_task": 3.8332695232306815,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -420,7 +420,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -431,7 +431,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -442,40 +442,40 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "medium",
-      "value": 28.2828282828283,
-      "cost_per_task": 1.5814724424738635,
+      "value": 28.7878787878788,
+      "cost_per_task": 1.5893341936215912,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "high",
       "value": 56.0606060606061,
-      "cost_per_task": 2.7986649858863646,
+      "cost_per_task": 2.816735683443182,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "xhigh",
-      "value": 55.050505050505,
-      "cost_per_task": 3.657172764611365,
+      "value": 56.0606060606061,
+      "cost_per_task": 3.705660326851136,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -486,7 +486,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -497,7 +497,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -508,7 +508,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -519,7 +519,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -530,7 +530,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -541,7 +541,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -552,7 +552,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -563,7 +563,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -574,7 +574,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -585,7 +585,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -596,7 +596,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -607,7 +607,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -618,7 +618,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -629,18 +629,18 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "max",
       "value": 66.1616161616162,
-      "cost_per_task": 5.302634579886165,
+      "cost_per_task": 5.667070737453616,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -651,7 +651,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -662,7 +662,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -673,7 +673,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -684,7 +684,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -695,7 +695,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -706,7 +706,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -717,7 +717,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -728,7 +728,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -739,7 +739,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -750,7 +750,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -761,7 +761,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -772,7 +772,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -783,7 +783,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -794,7 +794,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -805,7 +805,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -816,7 +816,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -827,7 +827,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -838,7 +838,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -849,7 +849,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -860,7 +860,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -871,7 +871,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -882,7 +882,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -893,7 +893,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -904,73 +904,73 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "low",
       "value": 16.1616161616162,
-      "cost_per_task": 6.4324101697148865,
+      "cost_per_task": 7.576417317245004,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "high",
-      "value": 24.7474747474747,
-      "cost_per_task": 11.355939490136599,
+      "value": 25.7575757575758,
+      "cost_per_task": 18.46832166511739,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "xhigh",
-      "value": 24.2424242424242,
-      "cost_per_task": 20.442272140026233,
+      "value": 25.2525252525253,
+      "cost_per_task": 25.065884746486574,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "high",
       "value": 41.9191919191919,
-      "cost_per_task": 0.10497850622000011,
+      "cost_per_task": 0.10427428340933328,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "xhigh",
-      "value": 44.949494949495,
-      "cost_per_task": 0.12307649870981817,
+      "value": 45.4545454545455,
+      "cost_per_task": 0.11980312438012124,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "max",
       "value": 54.040404040404,
-      "cost_per_task": 0.13914819678072723,
+      "cost_per_task": 0.14122808156375752,
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -981,7 +981,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -992,7 +992,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -1003,7 +1003,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -1014,7 +1014,7 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     },
     {
@@ -1025,7 +1025,18 @@
       "cost_benchmark": "aa-terminal-bench",
       "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
       "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
-      "retrieved_at": "2026-12-22T15:41:09.001Z",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
+      "kind": "independent"
+    },
+    {
+      "model": "glimmer-1.5",
+      "effort": "xhigh",
+      "value": 34.8484848484849,
+      "cost_per_task": 4.496459435567434,
+      "cost_benchmark": "aa-terminal-bench",
+      "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "retrieved_at": "2026-12-25T04:46:02.271Z",
       "kind": "independent"
     }
   ]

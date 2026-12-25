@@ -14,6 +14,8 @@ export const groupPlanSchema = z.object({
   goalAt: time.optional(),
   plan: z.array(step).max(20),
   updatedAt: time,
+  /** The room line the steps were saved for. A PC on an older version leaves it out. */
+  askId: id.optional(),
 });
 
 // Only this PC knows which local turn saved the step.
