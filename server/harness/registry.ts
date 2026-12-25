@@ -102,6 +102,7 @@ export interface ProviderRegistryOptions {
   modelRefreshTtlMs?: number;
   cacheDir?: string;
   warmPool?: WarmPool;
+  inUse?: (instanceId: InstanceId) => boolean;
 }
 
 /** The `cli` field off a driver's default config, when it has one — the
@@ -158,6 +159,7 @@ export class ProviderRegistry {
   private probeVersion = 0;
   private savedVersion = 0;
   private readonly warmPool: WarmPool;
+  private readonly inUse: (instanceId: InstanceId) => boolean;
   private identityHolds = new Map<InstanceId, { release: () => void; seq: number }>();
   private holdSeq = 0;
   private incarnations = new Map<InstanceId, string>();
@@ -169,6 +171,7 @@ export class ProviderRegistry {
     this.modelRefreshTtlMs = options.modelRefreshTtlMs ?? MODEL_REFRESH_TTL_MS;
     this.cacheDir = options.cacheDir;
     this.warmPool = options.warmPool ?? sharedWarmPool;
+    this.inUse = options.inUse ?? (() => false);
   }
 
   async load(configs: InstanceConfigMap, options?: { deferAccountAuth?: boolean }) {
@@ -755,7 +758,7 @@ export class ProviderRegistry {
       const pending = [];
       for (const entry of this.entries()) {
         if (this.cacheDir) await new Promise<void>((resolve) => setImmediate(resolve));
-        pending.push(this.startProbe(entry, candidatesFor, opts).then((probe) => ({ entry, probe })));
+        pending.push(this.settled(entry, this.startProbe(entry, candidatesFor, opts)).then((probe) => ({ entry, probe })));
       }
       const completed = await Promise.all(pending);
       const rows = completed.map(({ entry, probe }) => this.row(entry, this.known(entry.instanceId) ?? probe));
@@ -798,13 +801,28 @@ export class ProviderRegistry {
   describeSaved() {
     return this.entries().flatMap((entry) => {
       const probe = this.known(entry.instanceId);
-      if (probe === CHECKING) return [];
+      if (probe === CHECKING || this.hidden(entry.instanceId)) return [];
       return probe ? [this.row(entry, probe)] : [];
     });
   }
 
+  /** The row of an engine that shows itself only while its server answers; undefined while it is out of every list. */
+  standing(id: InstanceId) {
+    const entry = this.byId.get(id);
+    return entry?.live?.hidden && !this.hidden(id) ? JSON.stringify(this.row(entry, this.known(id) ?? CHECKING)) : undefined;
+  }
+
+  /** No list waits for such an engine: its server may be silent. Its row follows through onProbed. */
+  private settled(entry: RegistryEntry, probe: Promise<Probe>) {
+    return entry.live?.hidden ? Promise.resolve(CHECKING) : probe;
+  }
+
+  private hidden(id: InstanceId) {
+    return this.get(id)?.hidden?.() === true && !this.inUse(id);
+  }
+
   private async currentAccountRows(rows: ReturnType<ProviderRegistry["row"]>[]) {
-    const current = await Promise.all(rows.map(async (row) => {
+    const current = await Promise.all(rows.filter((row) => !this.hidden(row.instanceId)).map(async (row) => {
       for (let attempt = 0; "accountGeneration" in row && row.accountGeneration !== undefined && this.accounts.get(row.instanceId)?.generation !== row.accountGeneration; attempt++) {
         const entry = this.byId.get(row.instanceId);
         if (!entry || attempt > 0 || entry.live?.account?.generation !== this.accounts.get(row.instanceId)?.generation) return [];
@@ -862,7 +880,7 @@ export class ProviderRegistry {
     const id = entry.instanceId;
     const known = this.known(id);
     if (known) return known;
-    const probe = await (this.probing.get(id) ?? this.startProbe(entry, candidatesFor));
+    const probe = await this.settled(entry, this.probing.get(id) ?? this.startProbe(entry, candidatesFor));
     return this.known(id) ?? probe;
   }
 
@@ -1032,7 +1050,7 @@ export class ProviderRegistry {
       displayName: inst.displayName ?? inst.driverKind,
       snapshot,
       // A disk probe can predate a change of destination, including a move off loopback.
-      models: inst.driverKind === "codex" || inst.driverKind === "claudeAgent" ? inst.models : probe.models ?? inst.models,
+      models: inst.driverKind === "codex" || inst.driverKind === "claudeAgent" || inst.refreshWindow ? inst.models : probe.models ?? inst.models,
       capabilities: {
         computerMcp: inst.adapter.capabilities.computerMcp === true,
         agentsMcp: inst.adapter.capabilities.agentsMcp === true,

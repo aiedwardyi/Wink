@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({ dictation: false, bots: new Array<Bot>() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   api: vi.fn(async () => ({})),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: h.bots }),
   useStore: () => ({
     state: { acceptedSends: {}, bots: h.bots, composerFocusBotId: "", instances: [], pendingQueued: {} },
     dispatch: vi.fn(),

@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { answerText } from "../shared/open-question.ts";
+import { sendClock } from "../shared/send-clock.ts";
 import { settledAsk } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { DATA_DIR } from "./config.ts";
@@ -19,7 +20,7 @@ describe("prewarm route", () => {
   it("prepares the bot's thread with its model, effort and approval", async () => {
     const prepare = vi.fn(async () => {});
     const bot = { id: "b1", threadId: "t1", autoApprove: false, modelSelection: { instanceId: "claude", mode: "pinned", model: "claude-opus-5-5", effort: "medium" } };
-    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({ prepare }) } as never);
+    const routes = createBotChatRoutes({ store: { bot: () => bot, loaded: () => true, activePath: () => [] }, instanceForBot: () => ({ prepare }) } as never);
     const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
 
     await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
@@ -29,7 +30,7 @@ describe("prewarm route", () => {
   it("answers prepared:false with a reason for a driver it can't prewarm", async () => {
     const bot = { id: "b1", threadId: "t1", autoApprove: false, modelSelection: { instanceId: "codex", mode: "pinned", model: "gpt-5", effort: "medium" } };
     const prepareLaunch = vi.fn();
-    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({}), prepareLaunch } as never);
+    const routes = createBotChatRoutes({ store: { bot: () => bot, loaded: () => true, activePath: () => [] }, instanceForBot: () => ({}), prepareLaunch } as never);
     const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
 
     await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
@@ -44,13 +45,39 @@ describe("prewarm route", () => {
     const afterStartup = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
     const bot = { id: "b1", threadId: "t1", autoApprove: true, modelSelection: { instanceId: "claude", mode: "pinned", model: "claude-opus-5-5", effort: "high" } };
     const resume = { resumeCursor: "sess-1", cwd: "C:/work", integrations: {} };
-    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({ prepare }), prepareLaunch: () => ({ resume }), afterStartup } as never);
+    const routes = createBotChatRoutes({ store: { bot: () => bot, loaded: () => true, activePath: () => [] }, instanceForBot: () => ({ prepare }), prepareLaunch: () => ({ resume }), afterStartup } as never);
     const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
 
     await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
     expect(prepare).not.toHaveBeenCalled();
     settle();
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledWith(undefined, { threadId: "t1", model: "claude-opus-5-5", effort: "high", approval: "auto", resume }));
+  });
+});
+
+describe("the chat a prewarm opens", () => {
+  it.each([true, false])("is in memory before a send (engine can prepare: %s)", async (prepares) => {
+    const selection = () => ({ instanceId: "claude", model: "claude-sonnet-5" });
+    const writer = new Store(selection);
+    const { id, threadId } = writer.createBot({ name: "Long" }, { seedMessages: false });
+    for (let i = 0; i < 300; i++) writer.appendMessage(threadId, { role: "user", kind: "text", text: `line ${i}` });
+    const store = new Store(selection);
+    let settle = () => {};
+    const afterStartup = () => new Promise<void>((resolve) => { settle = resolve; });
+    const routes = createBotChatRoutes({ store, instanceForBot: () => prepares ? { prepare: async () => {} } : {}, afterStartup } as never);
+
+    await routes.prewarm({ writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, ["", id] as unknown as RegExpMatchArray);
+    expect(store.loaded(threadId)).toBe(false);
+    settle();
+    await vi.waitFor(() => expect(store.loaded(threadId)).toBe(true), 10_000);
+    expect(store.messagesFor(threadId)).toEqual(writer.messagesFor(threadId));
+    let steps = 0;
+    for (const row of store.messagesFor(threadId)) {
+      const { parentId } = row;
+      Object.defineProperty(row, "parentId", { enumerable: true, get: () => { steps++; return parentId; } });
+    }
+    expect(store.activePath(threadId)).toHaveLength(300);
+    expect(steps).toBe(0);
   });
 });
 
@@ -75,7 +102,7 @@ describe("send to an unloaded chat", () => {
     return startTurn.mock.calls[0]![2]!.actedAt;
   }
 
-  it("loads the chat off the server thread, and caps the send by the same clock", async () => {
+  it("starts the turn before the chat loads, and caps the send by the same clock", async () => {
     const writer = fresh();
     const bot = writer.createBot({ name: "Long" }, { seedMessages: false });
     for (let i = 0; i < 300; i++) writer.appendMessage(bot.threadId, { role: i % 3 ? "bot" : "user", kind: "text", text: `line ${i}`, at: now - 1_000_000 + i });
@@ -92,10 +119,26 @@ describe("send to an unloaded chat", () => {
       whole.thread = (threadId) => { reads.push(cold.loaded(threadId)); return thread(threadId); };
       const stamped = await sentAt(cold, bot.id, actedAt);
       expect(reads.filter((loaded) => !loaded)).toEqual([]);
-      expect(cold.loaded(bot.threadId)).toBe(true);
+      expect(cold.loaded(bot.threadId)).toBe(false);
       expect(stamped).toBe(await sentAt(writer, bot.id, actedAt));
     }
     expect(await sentAt(fresh(), bot.id, now + 80_000)).toBe(now + 70_001);
+  });
+
+  it("reads the stamps of the lines written since the last send alone", async () => {
+    const store = fresh();
+    const bot = store.createBot({ name: "Long" }, { seedMessages: false });
+    for (let i = 0; i < 300; i++) store.appendMessage(bot.threadId, { role: i % 3 ? "bot" : "user", kind: "text", text: `line ${i}`, at: now - 1_000_000 + i });
+    store.messagesFor(bot.threadId);
+    await sentAt(store, bot.id, now + 80_000);
+    let reads = 0;
+    for (const row of store.messagesFor(bot.threadId)) {
+      const { at } = row;
+      Object.defineProperty(row, "at", { enumerable: true, get: () => { reads++; return at; } });
+    }
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "stamped ahead", at: now + 60_000 });
+    expect(await sentAt(store, bot.id, now + 80_000)).toBe(now + 60_001);
+    expect(reads).toBe(0);
   });
 
   it("stamps an empty chat by the clock alone", async () => {
@@ -278,4 +321,27 @@ it.each(["Send now", "drain"])("keeps a sync-held answer on its original card th
     lunch: settledAsk(rows, first.id)?.message.card?.answered,
     dinner: settledAsk(rows, next.id)?.message.card?.answered,
   }).toEqual({ linked: true, lunch: "Yes", dinner: undefined });
+});
+
+describe("a send repeated after its answer was lost", () => {
+  it.each([-60_000, 60_000])("is saved and started once below a line stamped %i ms from this clock", async (offset) => {
+    const writer = new Store(selection);
+    const { id, threadId } = writer.createBot({}, { seedMessages: false });
+    const above = writer.appendMessage(threadId, { role: "bot", kind: "text", text: "From the laptop", at: Date.now() + offset });
+    const packet = { text: "Make a list", sendId: randomUUID(), sentAfterId: above.id, actedAt: sendClock([above]) };
+    const first = client(new Store(selection), id, threadId);
+    const sent = await first.post(packet);
+    const later = writer.appendMessage(threadId, { role: "bot", kind: "text", text: "Also from the laptop", at: Date.now() + 2 * Math.abs(offset) });
+
+    // a line that waited for the link goes again under what came meanwhile
+    for (const again of [packet, { ...packet, sentAfterId: later.id, actedAt: sendClock([later]) }]) {
+      const store = new Store(selection);
+      const retry = client(store, id, threadId);
+      expect((await retry.post(again)).message?.id).toBe(sent.message!.id);
+      expect(retry.starts).toEqual([]);
+      expect(store.loaded(threadId)).toBe(false);
+    }
+    expect(first.starts).toHaveLength(1);
+    expect(new Store(selection).messagesFor(threadId).filter((row) => row.sendId === packet.sendId)).toHaveLength(1);
+  });
 });

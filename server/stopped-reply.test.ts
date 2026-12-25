@@ -111,6 +111,13 @@ describe("turnEndRow", () => {
     expect(turnEndStamp(rows, turn, "failed")).toEqual({ id: "r1", patch: { turnEnd: true, askEnd: "failed" } });
     expect(turnEndStamp(rows, { ...turn, ask: true }, "cancelled")).toEqual({ id: "r1", patch: { turnEnd: true } });
   });
+
+  it("counts a finished answer as its seat's vote, but none from Jennova", () => {
+    const line = row("m1", { role: "user", from: undefined, text: "Tea or coffee?", council: { seats: [{ botId: "pixel", name: "Pixel" }, { botId: "mochi", name: "Mochi" }] } });
+    const patch = (engine: string) => turnEndStamp([row("r1", { text: "Tea, for me.", engine })], turn, undefined, line)!.patch;
+    expect(patch("claudeAgent")).toEqual({ turnEnd: true, vote: { full: true } });
+    expect(patch("glimmerAgent")).toEqual({ turnEnd: true });
+  });
 });
 
 describe("stoppedRepliesSinceLastUserTurn", () => {

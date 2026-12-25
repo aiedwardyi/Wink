@@ -80,6 +80,12 @@ describe("wizard engine suggestion", () => {
     expect(suggestEngine(instances, ["codex"])?.instance.instanceId).toBe("codex-1");
   });
 
+  it("never suggests Glimmer by itself", () => {
+    const glimmer = engine("glimmer", "glimmerAgent");
+    expect(suggestEngine([glimmer, engine("ag-1", "antigravityAgent")], ["codex"])?.instance.instanceId).toBe("ag-1");
+    expect(suggestEngine([glimmer], ["codex"])).toBeNull();
+  });
+
   it("skips a disconnected preferred engine and marks the substitute", () => {
     const instances = [engine("muse-1", "museAgent", "available", false), engine("codex-1", "codex")];
     const pick = suggestEngine(instances, ["museAgent"])!;

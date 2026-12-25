@@ -2,13 +2,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { COLD_OPEN_FILE, receiveColdOpen } from "./cold-open-diag.ts";
-import { loopStallsDuring, onLoopStall, watchLoopStalls, type LoopStall } from "./loop-stalls.ts";
+import { messageDatabase } from "./message-db.ts";
+import { loopStallsDuring, noteLoopRequest, onLoopStall, watchLoopStalls, type LoopStall } from "./loop-stalls.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -42,6 +44,26 @@ describe("server stalls in the cold-open record", () => {
     expect(Date.parse(stall.at)).toBeGreaterThanOrEqual(blockedAt - 50);
     expect(Date.parse(stall.at)).toBeLessThanOrEqual(blockedAt + 1_100);
   }, 10_000);
+
+  it("names the request and the query a stall sat in, and forgets them with the next tick", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wink-cold-open-stalls-"));
+    dirs.push(dir);
+    const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+    watchLoopStalls();
+    messageDatabase().function("held", () => { block(2_500); return 1; });
+    noteLoopRequest("GET /api/bots");
+    messageDatabase().prepare("SELECT 1").get();
+    messageDatabase().prepare("SELECT held() AS held").get();
+    await vi.waitFor(() => expect(said).toHaveBeenCalledTimes(1));
+    await receiveColdOpen(post({ label: open.label, displayMode: open.displayMode, visibility: open.visibility, userAgent: open.userAgent, sse: { created: 1, errors: 1, lastError: 4_000 } }), dir, "local");
+    const [record] = lines(dir);
+    expect(record.server.stalls.at(-1).cause).toMatch(/^GET \/api\/bots, \d+ ms in SELECT held\(\) AS held$/);
+    expect(said.mock.calls[0]![0]).toMatch(/^\[loop-stall\] \d+ ms: GET \/api\/bots, /);
+    block(2_500);
+    await vi.waitFor(() => expect(said).toHaveBeenCalledTimes(2));
+    await receiveColdOpen(post(open), dir, "local");
+    expect(lines(dir)[1].server.stalls.at(-1).cause).toBeUndefined();
+  }, 15_000);
 
   it("counts a stall whose tick fired after a window that ends inside the tick before it", async () => {
     watchLoopStalls();

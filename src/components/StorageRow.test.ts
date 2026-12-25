@@ -33,7 +33,7 @@ it("shows the leftover size per bot and the skip rules on hover", async () => {
   const { host, unmount } = await mount();
   try {
     expect(request).toHaveBeenCalledWith("/api/storage");
-    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.textContent).toContain("Clean up frees 3.0 GB");
     expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
     const info = host.querySelector('[aria-label="What Clean up never deletes"]')!;
     expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not saved on a branch or GitHub\n- you pinned or locked\nA bot's scratch folder goes once no bot has used it for a day, even with uncommitted changes.\nBranches are never deleted.");
@@ -60,7 +60,7 @@ it("stays quiet while measuring and asks again until the size is ready", async (
   try {
     expect(host.textContent).toContain("Measuring…");
     await act(async () => vi.advanceTimersByTimeAsync(1500));
-    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.textContent).toContain("Clean up frees 3.0 GB");
   } finally { await unmount(); }
 });
 
@@ -73,10 +73,10 @@ it("asks before cleaning on the phone and leaves the folders alone on Cancel", a
   const { host, unmount } = await mount();
   try {
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
-    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", expect.objectContaining({ method: "POST" }));
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
-    expect(dialog.textContent).toContain("Old bot work is using 3.0 GB.");
+    expect(dialog.textContent).toContain("This frees 3.0 GB.");
     expect(dialog.textContent).toContain("Clean up removes the folders your bots are done with. Anything still in use or not saved stays. This can't be undone.");
     const cancel = dialog.querySelector("button")!;
     expect(cancel.textContent).toBe("Cancel");
@@ -118,7 +118,7 @@ it("Clean up stays pressable while the first measure runs", async () => {
     await act(async () => button.click());
     expect(document.querySelector('[role="dialog"] p')?.textContent).toMatch(/^Clean up removes/);
     await confirmClean();
-    expect(request).toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    expect(request).toHaveBeenCalledWith("/api/storage/clean", expect.objectContaining({ method: "POST" }));
   } finally { await unmount(); }
 });
 
@@ -128,11 +128,11 @@ it("a later measure keeps showing the last total and Clean up", async () => {
   const { host, unmount } = await mount();
   try {
     expect(host.textContent).not.toContain("Measuring…");
-    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.textContent).toContain("Clean up frees 3.0 GB");
     expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
     expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(1500));
-    expect(host.textContent).toContain("Leftover bot folders: 4.0 GB");
+    expect(host.textContent).toContain("Clean up frees 4.0 GB");
   } finally { await unmount(); }
 });
 
@@ -147,7 +147,7 @@ it("Clean up runs the shared clean and lists what stayed with its reason", async
     await act(async () => button.click());
     expect(request).toHaveBeenCalledTimes(1);
     await confirmClean();
-    expect(request.mock.calls.filter(([url]) => url === "/api/storage/clean")).toEqual([["/api/storage/clean", { method: "POST" }]]);
+    expect(request.mock.calls.filter(([url]) => url === "/api/storage/clean")).toEqual([["/api/storage/clean", { method: "POST", body: JSON.stringify({ at: idle.at }) }]]);
     expect(button.textContent).toBe("Cleaning up…");
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     const status = host.querySelector('[role="status"]')!;
@@ -206,7 +206,7 @@ it("a failed Clean up keeps the row and reads the size again", async () => {
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
     await confirmClean();
     expect(request).toHaveBeenCalledTimes(3);
-    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.textContent).toContain("Clean up frees 3.0 GB");
     expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
   } finally { await unmount(); }
 });
@@ -221,7 +221,7 @@ it("a failed read after the first shows the error, not Measuring…, and asks ag
     expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
     expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
     await act(async () => vi.advanceTimersByTimeAsync(1500));
-    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.textContent).toContain("Clean up frees 3.0 GB");
   } finally { await unmount(); }
 });
 
@@ -234,7 +234,7 @@ it("keeps cleanup in progress through a failed poll until the desktop reports it
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
     await act(async () => button.click());
-    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", expect.objectContaining({ method: "POST" }));
     expect([button.textContent, button.disabled]).toEqual(["Cleaning up…", true]);
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);

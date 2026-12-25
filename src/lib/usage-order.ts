@@ -140,7 +140,7 @@ function subscribe(notify: () => void) {
 
 /** Feeds the server's copy in; App runs it so the old local order moves up at start. */
 export function useUsageOrderSync() {
-  const status = useStore().state.config?.usageOrder;
+  const status = useStore(["config"]).state.config?.usageOrder;
   useLayoutEffect(() => receiveUsageOrder(status), [status]);
 }
 

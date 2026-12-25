@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ProviderSnapshot } from "./contracts.ts";
@@ -59,6 +61,7 @@ describe("first-run engine checks", () => {
       }),
       describeCached: vi.fn(async () => []),
       signedIn: () => undefined,
+      standing: () => undefined,
       onProbed: (listener: () => void) => { landed = listener; return () => {}; },
     };
     const publish = vi.fn();
@@ -212,5 +215,72 @@ describe("first-run engine checks", () => {
       vi.restoreAllMocks();
       await registry.disposeAll();
     }
+  });
+});
+
+describe("an engine whose own server may be silent", () => {
+  /** `a` is an ordinary engine; `local` shows itself once its server has answered. */
+  function pc() {
+    const ordinary = makeFakeDriver({ kind: "ordinary" });
+    const local = makeFakeDriver({ kind: "local" });
+    const create = local.driver.create.bind(local.driver);
+    let up = false;
+    let answer!: (up: boolean) => void;
+    const silent = () => new Promise<boolean>((resolve) => { answer = resolve; });
+    let server = silent();
+    const ask = async () => { up = await server; };
+    local.driver.create = async (input) => Object.assign(await create(input), {
+      modelsReady: ask(), refreshModels: ask, hidden: () => !up,
+      snapshot: async (): Promise<ProviderSnapshot> => ({ state: up ? "available" : "unavailable" }),
+    });
+    return { drivers: [ordinary.driver, local.driver], answer: (now: boolean) => answer(now), hush: () => { server = silent(); } };
+  }
+  const configs = { a: { driver: "ordinary" }, local: { driver: "local" } };
+
+  it("holds no list and no Refresh, and its row comes and goes with a push", async () => {
+    const { drivers, answer, hush } = pc();
+    const registry = new ProviderRegistry(drivers);
+    await registry.load(configs);
+    const publish = vi.fn();
+    const checks = createInstanceChecks(registry, publish);
+    const alone = { a: "available" };
+    expect(states(await registry.describe({ refresh: true }))).toEqual(alone);
+    expect(states(await registry.describeCached())).toEqual(alone);
+    expect(states(await checks.describe())).toEqual(alone);
+    expect(publish).not.toHaveBeenCalled();
+
+    answer(true);
+    await vi.waitFor(() => expect(states(publish.mock.lastCall![0])).toEqual({ ...alone, local: "available" }));
+    hush();
+    expect(states(await registry.describe({ refresh: true }))).toEqual({ ...alone, local: "available" });
+    answer(false);
+    await vi.waitFor(() => expect(states(publish.mock.lastCall![0])).toEqual(alone));
+  });
+
+  it("pushes nothing where its server never answers", async () => {
+    const { drivers, answer } = pc();
+    const registry = new ProviderRegistry(drivers);
+    await registry.load(configs);
+    const publish = vi.fn();
+    const landed = vi.fn();
+    const checks = createInstanceChecks(registry, publish);
+    await registry.describe();
+    await checks.describe();
+    registry.onProbed(landed);
+    answer(false);
+    await vi.waitFor(() => expect(landed).toHaveBeenCalledWith("local"));
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("is not among the model lists the start waits for", async () => {
+    const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const code = index.slice(index.indexOf("const startupModels: "), index.indexOf('await startupTiming.track("registry"'));
+    const { drivers } = pc();
+    const { registry, startupModels } = new Function("scope", `with (scope) { ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}\nreturn { registry, startupModels }; }`)({
+      ProviderRegistry, BUILT_IN_DRIVERS: drivers, starting: true, DATA_DIR: undefined, store: { bots: [] }, providerUpdates: { pending: () => undefined, guardHelpers: () => {} },
+    });
+    await registry.load(configs);
+    expect(registry.get("local").modelsReady).toBeInstanceOf(Promise);
+    expect(startupModels).toEqual([]);
   });
 });

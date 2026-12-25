@@ -11,7 +11,7 @@ import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem,
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
-import { ShowPane } from "./ShowPane";
+import { ShowPane, warmPaneTools } from "./ShowPane";
 import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
 import type { Translate } from "@/lib/i18n";
 
@@ -657,6 +657,29 @@ it("has no Check tab without a check", async () => {
   expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
+it("asks for Code's changes in the same step its tab opens", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await warmPaneTools();
+  await act(async () => showMap("t1"));
+  act(() => root.render(createElement(ShowPane, { map: true, source, botId: "b1", hidden: false })));
+  expect(live).toHaveBeenCalledTimes(1);
+});
+
+it("starts Folders new in another project", async () => {
+  const asked = vi.fn(async () => Response.json({ entries: [{ name: "lake.md", dir: false, size: 1, modified: 1 }], pin: null, bin: 0, more: false }));
+  vi.stubGlobal("fetch", asked);
+  await warmPaneTools();
+  await act(async () => showFolders("t1"));
+  const at = (folder: string) => act(async () => root.render(createElement(ShowPane, { folders: true, source, botId: "moves", folder, hidden: false })));
+  await at("C:/Lake");
+  await until(() => host.querySelector(".folders-name") !== null);
+  asked.mockImplementation(() => new Promise(() => {}));
+  await at("C:/Hills");
+  expect(host.querySelector(".folders-pane")).toBeTruthy();
+  expect(host.querySelector(".folders-name")).toBeNull();
+});
+
 it("opens the Code pane in Map's old slot", async () => {
   const live = vi.fn(function () { return { close() {} }; });
   vi.stubGlobal("EventSource", live);
@@ -992,7 +1015,7 @@ it("drops Open from a Code file on the desktop, where the browser can't sign in,
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: code, hidden: false });
+  await render({ item: { ...code }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(code.src, "_blank", "noopener,noreferrer");
 });
@@ -1022,7 +1045,7 @@ it("drops Open from a hosted room's file on the desktop and keeps it in a browse
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: file, hidden: false });
+  await render({ item: { ...file }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(file.src, "_blank", "noopener,noreferrer");
 });

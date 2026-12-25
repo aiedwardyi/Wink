@@ -3,7 +3,7 @@
 // so App.tsx only mounts it.
 import { useEffect, useRef, useState } from "react";
 import { Bot as BotIcon, Bug, MessageSquare, Search, Users } from "lucide-react";
-import { api, useStore, type Bot, type Group } from "@/state/store";
+import { api, useStoreDispatch, useStoreSelect, type Bot, type Group } from "@/state/store";
 import { rankByName } from "@/lib/palette-rank";
 import { listedGroups, listedSearchHits } from "@/lib/sidebar-order";
 import { cn } from "@/lib/cn";
@@ -34,10 +34,11 @@ type PaletteEntry =
 
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const [open, setOpen] = useState(false);
   useEffect(() => { if (open) trackScreen("palette"); }, [open]);
   const presence = usePresence(open);
+  const state = useStoreSelect((store) => (presence.mounted ? store : null));
   const [query, setQuery] = useState("");
   // null: the message search for this query is still out
   const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
@@ -85,7 +86,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
 
   const q = query.trim().toLowerCase();
 
-  // Same debounce pattern as the sidebar search: names answer instantly
+  // Same pattern as the sidebar search: names answer instantly
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
   useEffect(() => {
@@ -95,24 +96,21 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       return;
     }
     // Results for the previous query must not remain clickable while the
-    // debounce and request for this query are pending.
+    // request for this query is pending.
     setMessageHits(null);
     setSearchError(null);
     setMoreHits(false);
     let alive = true;
     const request = new AbortController();
-    const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
-        .then((result: { hits?: SearchHit[]; more?: boolean }) => {
-          if (!alive) return;
-          setMessageHits(result.hits ?? []);
-          setMoreHits(Boolean(result.more));
-        })
-        .catch((error) => alive && setSearchError(serverWords(error)));
-    }, 150);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
+      .then((result: { hits?: SearchHit[]; more?: boolean }) => {
+        if (!alive) return;
+        setMessageHits(result.hits ?? []);
+        setMoreHits(Boolean(result.more));
+      })
+      .catch((error) => alive && setSearchError(serverWords(error)));
     return () => {
       alive = false;
-      clearTimeout(timer);
       request.abort();
     };
   }, [open, q]);
@@ -123,7 +121,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     selectedRef.current?.scrollIntoView({ block: "nearest" });
   }, [cursor, messageHits]);
 
-  if (!presence.mounted) return null;
+  if (!state) return null;
 
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
   // Ctrl+1..9 open the sidebar's first nine bot rows; a phone shows no keys.

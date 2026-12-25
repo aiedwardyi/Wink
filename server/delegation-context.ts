@@ -1,3 +1,4 @@
+import { pathRows } from "../shared/path-rows.ts";
 import { findDelegationReceipt } from "./delegation-ledger.ts";
 import { terminalMailState, type MailState } from "./mail-types.ts";
 import { redactSecretsInText } from "./redact.ts";
@@ -13,10 +14,12 @@ function taskContext(id: string, peer?: string, reply?: Message, state?: MailSta
   return `task ${id.slice(0, 8)}${peer ? ` -> @${peer}` : ""}${gist ? `: ${JSON.stringify(gist)}` : ""}`;
 }
 
+const isTaskReply = (row: Message) => Boolean(row.comm?.taskId && row.comm.peer === "reply");
+
 export function delegationContext(messages: Message[], referenceMessages: Message[]): Map<string, string> {
   const details = new Map<string, string>();
   const calls = new Map<string, Message[]>();
-  const replies = new Map(referenceMessages.filter((row) => row.comm?.taskId && row.comm.peer === "reply").map((row) => [row.comm!.taskId!, row]));
+  const replies = new Map(pathRows(referenceMessages, isTaskReply).map((row) => [row.comm!.taskId!, row]));
   const seen = new Set<string>();
   for (const row of messages) {
     const speaker = row.from?.botId ?? "Bot";

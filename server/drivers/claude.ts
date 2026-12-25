@@ -225,6 +225,8 @@ export interface ClaudeConfig {
   disallowedTools?: string[];
   /** Optional fallback cap for the Claude Code skill listing. */
   skillListingMaxDescChars?: number;
+  /** Set by a driver whose model has little room: no settings, rules or MCP servers of the PC's owner. */
+  bare?: boolean;
 }
 
 // model catalog ported from upstream packages/contracts/src/model.ts
@@ -1280,7 +1282,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Wink's acceptEdits default yields to a defaultMode the user set in their own settings;
       // desktop control keeps it, since its guards live in the broker an inherited bypass would skip.
       const ownMode =
-        !asks && !controlsHost && config.permissionMode === "acceptEdits" && turn.leanStartup !== true &&
+        !asks && !controlsHost && config.permissionMode === "acceptEdits" && turn.leanStartup !== true && !config.bare &&
         hasOwnDefaultMode(input.account?.home ?? claudeConfigDir(turnEnvironment), turn.cwd ?? homedir());
       const permissionMode = asks ? "default" : config.permissionMode === "auto" ? "acceptEdits" : config.permissionMode;
 
@@ -1324,10 +1326,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (injected.model) args.push("--model", injected.model);
       if (turn.effort) args.push("--effort", turn.effort);
       // read-only: no user, project or local settings, so none of their hooks or enabled plugins run; --settings still applies
-      if (turn.readOnly) args.push("--setting-sources", "");
+      if (turn.readOnly || config.bare) args.push("--setting-sources", "");
       else if (turn.leanStartup === true) args.push("--setting-sources", "project");
       else if (baseHome) args.push(...userSetupArgs(baseHome, baseConfig));
-      if (turn.readOnly) args.push("--strict-mcp-config", "--no-chrome");
+      if (turn.readOnly || config.bare) args.push("--strict-mcp-config", "--no-chrome");
       if (turn.system) args.push("--append-system-prompt", turn.system);
 
       // integrations → MCP servers; pre-allow their tools (a headless
@@ -2819,7 +2821,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         sendTurn,
         // same test as sendTurn's ownMode: the user's own defaultMode replaces Wink's acceptEdits
         access: (turn) => claudeAccess(config, turn,
-          turn.approval !== "ask" && turn.integrations?.localComputer?.scope !== "local-computer" && config.permissionMode === "acceptEdits" && turn.leanStartup !== true &&
+          turn.approval !== "ask" && turn.integrations?.localComputer?.scope !== "local-computer" && config.permissionMode === "acceptEdits" && turn.leanStartup !== true && !config.bare &&
           hasOwnDefaultMode(input.account?.home ?? claudeConfigDir({ ...process.env, ...input.environment }), turn.cwd ?? homedir())),
         steer,
         applyEffort: async (threadId, effort) => {

@@ -21,6 +21,7 @@ const mock = vi.hoisted(() => ({
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ state: mock.state, dispatch: (action: Action) => mock.dispatched.push(action) }),
+  useStoreRead: () => () => mock.state,
 }));
 
 import { I18nProvider } from "@/lib/i18n";

@@ -248,7 +248,7 @@ describe("AA refresh integration", () => {
           const parsed = new URL(url);
           if (parsed.hostname === "artificialanalysis.ai") {
             const pages = {
-              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.1",
+              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.1.1",
               "terminalbench-4-1": "Terminal-Bench 4.1 Benchmark",
               "frontiercode-2-0": "FrontierCode-AA 2.0 Benchmark",
               "gdpval-aa": "GDPval-AA v2.1 Benchmark",

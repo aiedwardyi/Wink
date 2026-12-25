@@ -689,3 +689,56 @@ it("lets Back close the helper picker without closing the pane", async () => {
 it("keeps diff stat counts in the mono font", () => {
   expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
 });
+
+it("lets the first live answer choose the helper, and shows another project nothing from this one", async () => {
+  const at = (project: string) => act(async () => root.render(createElement(CodePane, { botId: "live", threadId: "t1", project })));
+  const leave = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+  const pane = () => host.querySelector(".code-pane")!;
+  await at("C:/Lake");
+  await emit([{ ...workers[0], id: "live-a" }]);
+  expect(pane().getAttribute("aria-busy")).toBeNull();
+  await leave();
+  await at("C:/Hills");
+  expect(host.querySelector(".code-stream")).toBeNull();
+  await leave();
+  await at("C:/Lake");
+  expect(pane().textContent).toContain("ALPHA");
+  expect(pane().getAttribute("aria-busy")).toBe("true");
+  await emit([{ ...workers[0], id: "live-a" }, { ...workers[1], id: "live-b", editedAt: 9 }]);
+  expect(host.querySelector(".code-bar")?.textContent).toContain("BETA");
+  expect(pane().getAttribute("aria-busy")).toBeNull();
+  await emit([{ ...workers[0], id: "live-a", editedAt: 10 }, { ...workers[1], id: "live-b", editedAt: 9 }]);
+  expect(host.querySelector(".code-bar")?.textContent).toContain("BETA");
+});
+
+it("drops the last visit's pull request when it can't be read any more", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "flows", threadId: "t1" })));
+  const pr = () => host.querySelector(".code-pr")?.textContent ?? "";
+  await at();
+  await emit([{ ...workers[0], id: "flow-a" }]);
+  expect(pr()).toBe("#7Passing");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  vi.mocked(fetch).mockImplementation(async url => Response.json(null, { status: String(url).includes("/flow?") ? 503 : 200 }));
+  await at();
+  expect(pr()).toBe("#7Passing");
+  await emit([{ ...workers[0], id: "flow-a" }]);
+  expect(pr()).toBe("");
+});
+
+it("reopens on the helper shown last, and asks for files only once its stream has answered", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "reopen", threadId: "t1" })));
+  await at();
+  await emit();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  vi.mocked(fetch).mockClear();
+  await at();
+  await settle();
+  expect(host.querySelectorAll(".code-stream-file")).toHaveLength(2);
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(asked()).toEqual([]);
+  await emit();
+  expect(asked().filter(url => url.includes("/file?"))).toEqual([]);
+  expect(asked().filter(url => url.includes("/flow?"))).toHaveLength(2);
+});

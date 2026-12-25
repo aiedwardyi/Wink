@@ -298,7 +298,7 @@ describe("MemoryMap", () => {
     expect(opener().getAttribute("aria-expanded")).toBe("false");
     await act(async () => opener().click());
     expect(opener().getAttribute("aria-expanded")).toBe("true");
-    expect(said('.mm-grid > .mm-sheet[data-kind="resting"] .mm-sheet-head')).toEqual(["RestingLeft out of new chats. Nothing is deleted, and a note comes back when it is needed.3notes"]);
+    expect(said('.mm-grid > .mm-sheet[data-kind="resting"] .mm-sheet-head')).toEqual(["RestingYour bot skips these in new chats to stay sharp. Nothing is deleted, and a note comes back when it is needed.3notes"]);
     expect([...host.querySelectorAll(".mm-sheet .mm-list li")].map((row) => [...row.children].map((each) => each.textContent))).toEqual([
       ["Open the blog draft? Yes, open it", "go-ahead"], ["Sign color: Cream", "choice"], ["a note that may hold a login or code", "note"], ["Likes tea", "note · back"],
     ]);

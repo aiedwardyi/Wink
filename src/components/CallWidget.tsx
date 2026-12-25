@@ -14,7 +14,7 @@ export function CallWidget({ narrow = false, className, failure }: { narrow?: bo
   const active = useActiveCall();
   const live = useLive(active?.botId ?? "");
   const inChat = useCallChatShown();
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["bots"]);
   const { locale } = useI18n();
   const words = WORDS[locale] ?? WORDS.en;
   const bot = active && (state.bots.find((candidate) => candidate.id === active.botId) ?? (active.openaiTrial ? undefined : active.bot));

@@ -27,12 +27,20 @@ import { chatErrorActions, useChatNotice, type ChatNoticeRow } from "./ChatNotic
 import { EngineGuide } from "./EngineGuide";
 import {
   api,
+  sameFaces,
+  sameFields,
+  sameRows,
   useStore,
+  useStoreDispatch,
+  useStoreRead,
+  useStoreSelect,
+  useTurnClock,
   formatTime,
   openNotificationTarget,
   shownModelSelection,
   visibleMessages,
   type Action,
+  type AppState,
   type Bot,
   type InstanceInfo,
   type Message,
@@ -62,11 +70,10 @@ import { liveActivityLabel } from "@/lib/live-activity";
 import { warmMedia } from "@/lib/media-index";
 import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
-import { stepClock } from "@/lib/turn-origin";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { withTypedRows } from "@/lib/peer-typed";
-import { useLiveReply, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
-import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
+import { useLiveRow, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
+import { Bubble, bubbleBot, ChatBusyContext, versionProps } from "./ChatBubble";
 import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { AskUserRecord } from "./AskUserRecord";
@@ -357,11 +364,13 @@ export function commPeer(bots: readonly Bot[], comm: NonNullable<Message["comm"]
   return bots.find((bot) => bot.id === comm.withBotId) ?? (named.length === 1 ? named[0] : undefined);
 }
 
+const sameFace = (a: Bot | undefined, b: Bot | undefined) => a === b || Boolean(a && b && sameFaces([a], [b]));
+
 /** bot⇄bot comm chip: opens the channel where the exchange lives. */
 function CommChip({ message, comm, threadId, onMessageMenu }: { message: Message; comm: NonNullable<Message["comm"]>; threadId?: string; onMessageMenu?: (menu: MessageMenuRequest) => void }) {
-  const { dispatch, state } = useStore();
+  const dispatch = useStoreDispatch();
   const { t } = useI18n();
-  const peer = commPeer(state.bots, comm);
+  const peer = useStoreSelect((state) => commPeer(state.bots, comm), sameFace);
   const face = (
     <>
       <BotAvatar bot={peer ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} />
@@ -695,7 +704,8 @@ const MessagesList = memo(function MessagesList({
   emptyIntroRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["config", "instances", "routineRuns", "pendingQueued", "focusMessage"]);
+  const readStore = useStoreRead();
   const skin = useSkin();
   const terminal = isTerminalToolSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
@@ -703,7 +713,7 @@ const MessagesList = memo(function MessagesList({
   const geminiKeyMode = engine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
-  const streamingMessage = useLiveReply(shownRows ? streamingRow : null, bot.threadId);
+  const streamingMessage = useLiveRow(shownRows ? streamingRow : null, bot.threadId);
   const replyKey = useReplyKeys(streamingMessage && replySlot(bot.threadId, streamingMessage, transcript));
   const modelDivider = useModelDividers(transcript, state.instances);
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
@@ -891,7 +901,7 @@ const MessagesList = memo(function MessagesList({
                     ? () => openNotificationTarget(
                         dispatch,
                         { botId: bot.id, threadId: executionThreadId },
-                        state,
+                        readStore(),
                       )
                     : undefined}
                 />
@@ -1048,13 +1058,25 @@ export function PinnedBanner({
   );
 }
 
+const sameRooms = sameRows(["id", "threadId", "memberIds", "tasks"]);
+const CHAT_FIELDS = ["provisioning", "instances", "routineRuns", "acceptedSends", "pendingQueued", "config", "olderPatches", "snapshots", "focusMessage", "selectedId", "hydrated", "connected"] as const satisfies readonly (keyof AppState)[];
+
 export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovered = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; chatCovered?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
   const compactWindow = preview || phone;
   const { t } = useI18n();
-  const { state, dispatch, turnOrigin, refreshInstances } = useStore();
+  const { state, dispatch, refreshInstances } = useStore(CHAT_FIELDS);
+  const readStore = useStoreRead();
+  const { covered, mascotMotion, turnHere, terminals, panes, titles } = useStoreSelect((store) => ({
+    covered: !routineChatOnScreen(store),
+    mascotMotion: store.mascotMotion?.botId === bot.id ? store.mascotMotion : null,
+    turnHere: hydrationTurnThread(bot, store.groups) === bot.threadId,
+    terminals: Boolean(store.terminalThreads),
+    panes: store.terminalThreads?.[bot.threadId],
+    titles: store.terminalPanes[bot.id],
+  }), sameFields);
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1069,7 +1091,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
 
-  const since = useMemo(() => stepClock(turnOrigin, bot.threadId), [turnOrigin, bot.threadId]);
+  const since = useTurnClock(bot.threadId);
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
@@ -1087,7 +1109,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     !hasEngineAccess({ ...signInEngine, authenticated: signInEngine.snapshot.authenticated });
   const showSignIn = signInEngine && !providerDestination(signInEngine.driverKind, bot.modelSelection.model, signInEngine.models)?.kind &&
     (needsConnection || unverified || signInEngine.snapshot.authenticated === false);
-  const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const calls = useCallControls(bot, hidden);
   const onLiveCall = calls.on;
   const runReturn = routineThreadReturn({
@@ -1095,7 +1116,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     viewedThreadId: bot.threadId,
     tasks: bot.tasks,
     runs: state.routineRuns,
-    groups: state.groups,
+    groups: useStoreSelect((store) => store.groups, sameRooms),
   }) ?? notesThreadReturn({ viewedThreadId: bot.threadId, tasks: bot.tasks, runs: state.routineRuns });
   const find = useSearchFindSeed(bot.threadId, !preview);
   const findOpen = find.findOpen;
@@ -1150,7 +1171,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     () => chatSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer), turn.replyTurnId),
     [canonicalMessages, accepted, pending, canSteer, turn.replyTurnId],
   );
-  const turnHere = hydrationTurnThread(bot, state.groups) === bot.threadId;
   // Another PC's answer waits on screen while a turn runs here: it keeps its place, and what landed since draws below it.
   const heldAt = turnHere ? turn.peerAt : undefined;
   const streamBefore = useMemo(() => ((heldAt === undefined ? undefined : messages.find((row) => row.at > heldAt)) ?? replyBefore), [heldAt, replyBefore, messages]);
@@ -1166,10 +1186,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const shown = useMemo(() => (jump.messages ? chatSendOrder(jump.messages).messages : messages), [jump.messages, messages]);
   const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
-  const panes = state.terminalThreads?.[bot.threadId];
-  const labels = state.terminalThreads ? panes?.map(pane => pane.label) : state.terminalPanes[bot.id];
-  const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, state.terminalThreads ? undefined : dispatch, runs);
-  const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : observed, [state.terminalThreads, panes, observed]);
+  const labels = terminals ? panes?.map(pane => pane.label) : titles;
+  const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, terminals ? undefined : dispatch, runs);
+  const livePanes = useMemo(() => terminals ? new Set(panes?.map(pane => pane.sessionId)) : observed, [terminals, panes, observed]);
   const activities = lastActivities.get(bot.id);
   const workers = useMemo(() => shownWorkers(runs, livePanes, activities), [runs, livePanes, activities]);
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
@@ -1573,7 +1592,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     state.focusMessage?.threadId === bot.threadId &&
     !shown.some((message) => message.id === state.focusMessage?.messageId);
   useFocusMessage(bot.threadId, !preview && shown.length > 0 && !focusPaging && focusWindowNonce === state.focusMessage?.nonce);
-  const chatOnScreen = !hidden && !preview && state.selectedId === bot.id && routineChatOnScreen(state);
+  const chatOnScreen = !hidden && !preview && state.selectedId === bot.id && !covered;
   useEffect(() => {
     const pane = scrollRef.current;
     if (!pane || !chatOnScreen || !wakeTargets.length) return;
@@ -1793,6 +1812,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
+    <ChatBusyContext.Provider value={Boolean(bot.busy)}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={bot.threadId} hidden={hidden} sendRef={sceneSend} />}
       {/* Call mode covers the thread while the bot is on the line */}
@@ -1933,7 +1953,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
                     dispatch({ type: "switchTask", botId: bot.id, threadId: runReturn.botThreadId });
                   }
                   if (runReturn.group) {
-                    const group = state.groups.find((candidate) => candidate.id === runReturn.group?.id);
+                    const group = readStore().groups.find((candidate) => candidate.id === runReturn.group?.id);
                     dispatch({ type: "select", id: runReturn.group.id });
                     if (group && group.threadId !== runReturn.group.threadId) {
                       dispatch({ type: "switchGroupTask", groupId: runReturn.group.id, threadId: runReturn.group.threadId });
@@ -2219,6 +2239,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       </div>
 
     </main>
+    </ChatBusyContext.Provider>
     </MediaViewerProvider>
   );
 });

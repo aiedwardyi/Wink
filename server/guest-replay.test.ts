@@ -62,7 +62,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 const runDispatch = evalSlice<any>({}, `${javascript}\nreturn run;`, "runDispatch scope in server/guest-replay.test.ts");
 // The joined room's startTurn and the user row it appends
 const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next, answer) => {", "\n  readOnlyTurns:");
-const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
+const append = section("  let userMessage = opts?.userMessage;", "\n  // the accounts and models") + section("\n  const turnModel =", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`async function row(scope) { with (scope) {
   const opts = await ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
   ${append}

@@ -24,7 +24,7 @@ function section(from: string, to: string) {
   if (start < 0 || end <= start) throw new Error(from);
   return source.slice(start, end);
 }
-const ownership = section("  const latencySendId = opts?.sendId", "  await startupTiming.waitFor(");
+const ownership = section("  const latencySendId = opts?.sendId", "  await engineReady(");
 const earlyFold = section("  const folded = !webhook && ownsSend()", "  if (folded.length)");
 const lateFold = section("          const queued = foldPeerQueuedSends(", "          if (!queued.length)");
 const runFold = new Function("scope", "batch", `with (scope) {

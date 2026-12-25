@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Window } from "happy-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { applyLocale } from "@/lib/i18n";
@@ -68,11 +68,14 @@ describe("OptionCard language", () => {
     },
   });
   const render = (message: Message, locale: "en" | "ko") => {
-    const { document } = new Window();
+    const window = new Window();
+    const { document } = window;
+    vi.stubGlobal("window", window);
     applyLocale(locale);
     try {
       document.body.innerHTML = renderToStaticMarkup(createElement(StoreProvider, null, createElement(OptionCard, { botId: "bot", message })));
     } finally {
+      vi.unstubAllGlobals();
       applyLocale("en");
     }
     return {

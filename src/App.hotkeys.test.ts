@@ -155,13 +155,13 @@ describe("phone drawer menu button", () => {
     const button = menuButtonSource();
     expect(button).toContain("data-menu-unread");
     expect(button).not.toMatch(/\{menuUnread\w*\}/);
-    expect(app).toContain("collapsedUnreadCount(state.bots, state.groups, state.selectedId, joinedRooms)");
+    expect(app).toContain("collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms)");
   });
 
   it("glows while another chat has a question or an open approval", () => {
     expect(menuButtonSource()).toContain('${menuAsking ? " needs-you-glow" : ""}');
-    expect(app).toContain("anyChatNeedsYou(menuChats, menuExceptId)");
-    expect(app).toContain("anyRoutineRinging(state.routineRuns, menuChats, menuExceptId)");
+    expect(app).toContain("anyChatNeedsYou(chats, exceptId)");
+    expect(app).toContain("anyRoutineRinging(store.routineRuns, chats, exceptId)");
   });
 
   it("closes when App settings opens from the drawer and stays closed after", async () => {
@@ -772,7 +772,7 @@ describe("terminal attention routing", () => {
 
   it("carries the exact terminal session through notification clicks", () => {
     expect(app).toContain("buildTerminalNotification(bot, reason, sessionId)");
-    expect(app).toContain("terminalAttentionForBot(latestState.current.terminalAttention, target.botId)");
+    expect(app).toContain("terminalAttentionForBot(readStore().terminalAttention, target.botId)");
     expect(app).toContain("openNotificationTarget(dispatch, target, current)");
     expect(app).toContain("if (!terminalOpen || !bot || !document.hasFocus()) return;");
     expect(app).toContain('window.addEventListener("focus", acknowledgeVisible)');

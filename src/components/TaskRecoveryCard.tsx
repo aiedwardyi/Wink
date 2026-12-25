@@ -108,7 +108,7 @@ export function TaskRecoveryCard({
   /** Override when the conversation busy flag is not the speaker's 1:1 busy. */
   busy?: boolean;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["dismissedTaskRecovery"]);
   const preview = useChatPreview();
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);

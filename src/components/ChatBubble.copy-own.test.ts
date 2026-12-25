@@ -26,7 +26,7 @@ async function bubble(queued: boolean) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(Bubble, {
-    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, busy: true, hasMore: false, pinned: false, message: sent,
+    botId: "b1", threadId: "t1", botName: "Bot", botFolder: undefined, hasMore: false, pinned: false, message: sent,
     ...versionProps([sent], sent), editing: false, isLastBotText: false,
     queuedActions: queued ? { cancel: () => {} } : undefined,
     onStartEdit: () => {}, onCancelEdit: () => {}, onSubmitEdit: () => {}, onReply: () => {},

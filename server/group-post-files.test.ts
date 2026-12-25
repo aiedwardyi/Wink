@@ -97,7 +97,7 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
   ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks });
-  const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "if (!lane && !webhook) {"),
+  const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "\n") + section("\n  if (turnStartedByUser(opts) && !webhook)", "if (!lane && !webhook) {"),
     { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
   const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (_botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {
     store, roomWorkerWake, isWakeNote, paneAsk, webhookWake, reportWake: () => false, paneNotesPending: () => true, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake",

@@ -152,7 +152,7 @@ describe("ask-user endpoint", () => {
       const resume = () => { ${replay} };
     `;
     const run = evalSlice<{ hooks: Pick<AskUserDeps<Bot>, "notifyQuestion">; resume(): void }>({
-      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows },
+      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows, rowsFrom: () => rows },
     }, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { hooks, resume };", "question replay");
     ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?", choices: ["One", "Two"] });
     rows.push({ ...h.appended[0]!.message, id: "m-1", at: 1 });

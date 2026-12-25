@@ -56,6 +56,9 @@ export class AccountLifecycle {
   private jobs = new Map<string, object>();
   private pending = new Map<string, Promise<void>>();
   private restoring?: Map<string, Promise<void>>;
+  private restoreSorted!: () => void;
+  /** Restore knows which accounts it checks, so restoredFor can answer. */
+  readonly sorted = new Promise<void>((resolve) => { this.restoreSorted = resolve; });
   private mutations = 0;
   private drainTimer?: ReturnType<typeof setTimeout>;
   private retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout> }>();
@@ -115,11 +118,15 @@ export class AccountLifecycle {
     const copies = this.copies();
     for (const account of accounts) {
       const copy = copies.find((row) => row.id === account.id);
+      const unfinished = account.state === "pending" || (account.state !== "ready" && !account.identity);
+      // Its CLI still lists models from the home this deletes.
+      if (copy || unfinished) await this.registry.get(account.id)?.modelsReady?.catch(() => {});
       if (copy) await this.dropCopy(copy);
-      else if (account.state === "pending" || (account.state !== "ready" && !account.identity)) await this.discard(account.id);
+      else if (unfinished) await this.discard(account.id);
     }
     const ready = new Map(accounts.filter((account) => account.state === "ready" && this.accounts.get(account.id)).map((account) => [account.id, this.restoreAccount(account)]));
     if (!Object.values(this.accounts.drains).some((drain) => drain.phase !== "failed")) this.restoring = ready;
+    this.restoreSorted();
     await Promise.all(ready.values());
     await this.resumeDrains().catch(() => {
       console.error("Account drain recovery failed");
@@ -131,6 +138,8 @@ export class AccountLifecycle {
     const { id, generation } = account;
     this.registry.checkAccount(id);
     const live = this.registry.get(id);
+    // Listing an account's models also reads who is signed in; this check comes after it.
+    await live?.modelsReady?.catch(() => {});
     const snapshot = live && missingAccountHome(account) ? MISSING_HOME : await live?.snapshot({ refresh: true }).catch(() => undefined);
     if (!this.registry.accountChecking(id) || this.accounts.get(id)?.generation !== generation) return;
     try {

@@ -10,6 +10,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: vi.fn(async () => ({})),
+    useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
     useStore: () => ({
       state: {
         acceptedSends: {},

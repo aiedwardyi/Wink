@@ -3,6 +3,7 @@
 // Update button; Later hides a version (Wink's too) until Wink restarts.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { providerVersion, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../../shared/provider-update";
+import { afterFirstList } from "@/lib/first-list";
 import { endHeadsUpGap, includeInUpdateList, resumeHeadsUp, startHeadsUpGap } from "@/lib/heads-up-gap";
 import type { UpdaterState } from "@/lib/updater";
 import { api, lastEngineCheck, type InstanceInfo } from "@/state/store";
@@ -221,7 +222,7 @@ function updatableInstances(instances: InstanceInfo[]) {
 
 async function check(instance: InstanceInfo, known?: AiUpdate): Promise<AiUpdate | null | undefined> {
   const kind = instance.driverKind;
-  const { update }: { update: ProviderUpdate | null } = await api(updatePath(instance.instanceId));
+  const { update }: { update: ProviderUpdate | null } = await afterFirstList(() => api(updatePath(instance.instanceId)));
   const from = update?.status === "available" ? update.installed : null;
   const to = from ? update?.latest : undefined;
   // A background check can overlap the round's own refresh.

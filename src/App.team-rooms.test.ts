@@ -2,6 +2,7 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { closeShow, showPane, showWorkers } from "@/lib/show-pane";
 import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
@@ -709,6 +710,8 @@ describe("Team rooms for the host", () => {
   it("counts joined teammate lines on the row and menu, then clears on a read frame", async () => {
     let unread = 3;
     const view = () => ({ ...joinedView("joined", "live"), unread, lastEntry: joinedEntries[0] });
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => query === PHONE_QUERY ? { matches: true, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList : matchMedia(query));
     await boot({ route: (call) => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: [view()] });
       return undefined;

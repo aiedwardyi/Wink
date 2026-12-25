@@ -5,6 +5,7 @@
 // says hello and every transcript downloads. The live snapshot always
 // replaces it; nothing here is acted on.
 import { redactSecrets } from "../../server/redact.ts";
+import type { JoinedRoomDetail } from "@/lib/joined-rooms";
 import type { Bot, ConfigStatus, Group, InstanceInfo, Message } from "./store";
 
 export interface CachedSnapshot {
@@ -15,6 +16,8 @@ export interface CachedSnapshot {
   instances?: InstanceInfo[];
   /** The sidebar's own photo and name until the config answers. */
   profile?: ConfigStatus["profile"];
+  /** The joined group shown last. */
+  joinedRoom?: JoinedRoomDetail;
 }
 
 export const SNAPSHOT_CACHE_KEY = "omb-snapshot-v2";
@@ -43,6 +46,9 @@ const isConversation = (value: unknown) =>
 const isInstance = (value: unknown) =>
   isRecord(value) && typeof value.instanceId === "string" && typeof value.driverKind === "string";
 
+const isJoinedRoom = (value: unknown) =>
+  isRecord(value) && typeof value.roomId === "string" && isRecord(value.me) && Array.isArray(value.entries);
+
 const isProfile = (value: unknown) =>
   isRecord(value) && typeof value.name === "string" && typeof value.email === "string" && (value.avatarUrl === undefined || typeof value.avatarUrl === "string");
 
@@ -61,7 +67,8 @@ export function readSnapshotCache(explicit?: Storage): CachedSnapshot | null {
       !parsed.bots.every(isConversation) ||
       !parsed.groups.every(isConversation) ||
       (parsed.instances !== undefined && !(Array.isArray(parsed.instances) && parsed.instances.every(isInstance))) ||
-      (parsed.profile !== undefined && !isProfile(parsed.profile))
+      (parsed.profile !== undefined && !isProfile(parsed.profile)) ||
+      (parsed.joinedRoom !== undefined && !isJoinedRoom(parsed.joinedRoom))
     ) {
       return null;
     }
@@ -113,7 +120,8 @@ const TRIMS = [Infinity, 10, 1, 0, -1];
 function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
   if (keep === Infinity) return snapshot;
   const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
-  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), ...(keep < 0 && { instances: undefined }) };
+  const joinedRoom = keep > 0 && snapshot.joinedRoom ? { ...snapshot.joinedRoom, entries: snapshot.joinedRoom.entries.slice(-keep), hasMore: true } : undefined;
+  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), joinedRoom, ...(keep < 0 && { instances: undefined }) };
 }
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
@@ -122,6 +130,8 @@ export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage)
     ...snapshot,
     bots: snapshot.bots.map((b) => ({ ...b, workerPermissions: b.workerPermissions && redactMessages(b.workerPermissions), messages: redactMessages(b.messages) })),
     groups: snapshot.groups.map((g) => ({ ...g, workerPermissions: g.workerPermissions && redactMessages(g.workerPermissions), messages: redactMessages(g.messages) })),
+    // SAFETY: redactSecrets keeps the shape and only rewrites string values.
+    joinedRoom: snapshot.joinedRoom && redactSecrets(snapshot.joinedRoom) as JoinedRoomDetail,
   };
   for (const keep of TRIMS) {
     try {

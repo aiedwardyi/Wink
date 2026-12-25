@@ -205,10 +205,10 @@ it("recovers pane ownership and delivers mixed notes in separate wakes", () => {
   const saved = note(recovered);
   const latest = note(own);
   const rows = new Store(selection).activePath(threadId);
-  expect(webhookWake(rows)).toBe(false);
+  expect(webhookWake(rows.toReversed())).toBe(false);
   const skip = new Set<string>();
   const held = holdOtherNotes(rows, {}, skip, false);
   expect(held).toEqual([saved.id]);
   expect(skip.has(latest.id)).toBe(false);
-  expect(webhookWake(rows, { paneNotesDeliveredId: latest.id, paneNotesPendingIds: held })).toBe(true);
+  expect(webhookWake(rows.toReversed(), { paneNotesDeliveredId: latest.id, paneNotesPendingIds: held })).toBe(true);
 });
