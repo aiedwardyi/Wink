@@ -30,7 +30,8 @@ export function spawnTestNode(command: string, args: string[], options: SpawnOpt
       throw new Error("Use createFixtureHome from server/testing/test-home.ts for a Vitest child HOME and USERPROFILE");
     }
     const temp = tmpdir();
-    env = { ...env, TEMP: temp, TMP: temp, TMPDIR: temp };
+    // A dead address: a test server must never ask the Glimmer that runs on this PC.
+    env = { GLIMMER_BASE_URL: "http://127.0.0.1:1/v1", ...env, TEMP: temp, TMP: temp, TMPDIR: temp };
     scrubProfileEnv(env, profile.home, profile);
     if (env.OMB_COMPANION_DIR && env.OMB_COMPANION_DIR === process.env.OMB_COMPANION_DIR && profile.home !== requireTestHome()) {
       delete env.OMB_COMPANION_DIR;

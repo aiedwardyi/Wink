@@ -9,6 +9,7 @@ const store = vi.hoisted(() => ({ dispatch: vi.fn() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStoreDispatch: () => store.dispatch,
+  useStoreRead: () => () => ({ groups: [], bots: [] }),
   useStore: () => ({ state: { config: { profile: { name: "Mina" } }, groups: [], bots: [] }, dispatch: store.dispatch }),
 }));
 vi.mock("@/lib/joined-rooms", async (original) => ({

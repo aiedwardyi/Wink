@@ -3,6 +3,8 @@
 // send, so every driver receives the same message shape.
 import { z } from "zod";
 
+import { saidWords } from "../../shared/github-prompt.ts";
+import type { BoxFile } from "../../shared/room-routing.ts";
 import { holdReload } from "./reload-hold.ts";
 import { keepTrayMedia } from "./tray-media.ts";
 
@@ -27,8 +29,6 @@ export type FileAttachment = {
   uploadId?: string;
   /** A picture too big to go inline: the saved smaller copy the bot sees. */
   preview?: string;
-  /** A hosted room's upload of this desktop file, what teammates get when its path is outside the project. */
-  copy?: string;
 };
 
 /** A file still on its way to the PC. Send waits until it becomes a file chip. */
@@ -271,20 +271,6 @@ export async function shrunkImagePath(
   }
 }
 
-/** The upload route's copy of a desktop file, or undefined when it takes no such file. */
-export async function roomCopyPath(
-  file: Pick<File, "name" | "size" | "type" | "arrayBuffer">,
-  uploader: (file: Pick<File, "name" | "type" | "arrayBuffer">, document: boolean) => Promise<{ path: string }> = uploadAttachmentFile,
-): Promise<string | undefined> {
-  const picture = isImageFile(file) && file.size <= IMAGE_MAX_BYTES;
-  if (!picture && !(DOCUMENT_EXTENSION.test(file.name) && file.size <= DOCUMENT_MAX_BYTES)) return undefined;
-  try {
-    return (await uploader(file, !picture)).path;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function uploadAttachmentFile(
   file: Pick<File, "name" | "type" | "arrayBuffer">,
   document = false,
@@ -332,7 +318,7 @@ export async function rereadEmptyImages(
   files: readonly File[],
   readClipboardImage?: () => Promise<Uint8Array<ArrayBuffer> | null>,
 ): Promise<File[]> {
-  const kept = files.filter((file) => file.size > 0);
+  const kept = files.filter((file) => file.size > 0 || !isImageFile(file));
   if (kept.length === files.length || !readClipboardImage) return kept;
   const png = await readClipboardImage().catch(() => null);
   return png?.length ? [...kept, new File([png], "image.png", { type: "image/png" })] : kept;
@@ -440,6 +426,10 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
+/** The files the box took for a line, for the teammates of a shared group. */
+export const boxFiles = (attachments: readonly Attachment[]): BoxFile[] =>
+  attachments.flatMap((a) => (a.kind === "image" || a.kind === "file" ? [{ path: a.path, name: a.name }] : []));
+
 /** The prompt the bot receives: what was typed, then one block per
  * attachment. Tagged blocks rather than fences — pasted code and markdown
  * carry fences of their own, and nesting them loses the boundary. A file
@@ -459,9 +449,8 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
     } else if (a.kind === "file") {
       const type = a.type ? ` type="${escapeAttribute(a.type)}"` : "";
       const preview = a.preview ? ` preview="${escapeAttribute(a.preview)}"` : "";
-      const copy = a.copy ? ` copy="${escapeAttribute(a.copy)}"` : "";
       if (a.preview) parts.push(`<attached-image path="${escapeAttribute(a.preview)}" />`);
-      parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview}${copy} />`);
+      parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview} />`);
     }
   });
   // cut the typed text at every offset first: trimming around one block must not move another's offset
@@ -518,9 +507,12 @@ function attachedFile(rawPath: string, rawAttributes: string): AttachedFile {
   return file;
 }
 
+/** A link reads as its words: its target may be a folder path on someone's PC. */
+export const linkWords = (text: string) => text.replace(/!?\[([^[\]\n]*)\]\((?:<[^<>\n]*>|[^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)/g, "$1");
+
 /** One-line previews: each attached file reads as its name, in place. */
 export function attachedFilePreview(text: string, label = (name: string) => name): string {
-  return splitAttachments(text, label).display;
+  return splitAttachments(saidWords(text), label).display;
 }
 
 /** Split a stored user message into its display text and the images and
@@ -634,21 +626,14 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
     getPath: (file: T) => string;
     /** Saves a big picture's smaller copy; the browser passes shrunkPicture. */
     shrunkPath?: (file: T) => Promise<string | undefined>;
-    /** Saves a hosted room's copy of a desktop file; Composer passes roomCopyPath. */
-    roomCopy?: (file: T) => Promise<string | undefined>;
+    /** A shared group's text files stay files: teammates get what was picked. */
+    keepFiles?: boolean;
     t:(key: "composer.uploadFailed", vars?: Record<string, string | number>) => string;
   },
 ): Promise<{ attachments: Attachment[]; uploads: { id: string; file: T }[]; notice: string | null }> {
   const files = [..._files];
   const { allowImages, getPath } = _opts;
   const shrunkPath = _opts.shrunkPath ?? (async () => undefined);
-  const roomCopy = _opts.roomCopy ?? (async () => undefined);
-  const onDisk = async (file: T, path: string) => {
-    const attachment = fileAttachment(file.name, path, file.size, file.type);
-    const copy = await roomCopy(file);
-    if (copy) attachment.copy = copy;
-    return attachment;
-  };
   const attachments: Attachment[] = [];
   const uploads: { id: string; file: T }[] = [];
   const bigUpload = (file: T, shrink = false) => {
@@ -664,7 +649,7 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
       // the original stays a file the bot can open; its smaller copy goes inline
       const shrink = allowImages && shrinksImage(file);
       if (path && (!allowImages || shrink || file.size > IMAGE_MAX_BYTES)) {
-        const attachment = await onDisk(file, path);
+        const attachment = fileAttachment(file.name, path, file.size, file.type);
         const preview = shrink ? await shrunkPath(file) : undefined;
         if (preview) attachment.preview = preview;
         attachments.push(attachment);
@@ -682,14 +667,14 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
       return;
     }
     if (path) {
-      attachments.push(await onDisk(file, path));
+      attachments.push(fileAttachment(file.name, path, file.size, file.type));
     } else if (DOCUMENT_EXTENSION.test(file.name) && file.size <= DOCUMENT_MAX_BYTES) {
       // Its chip shows at once, so Send waits for it.
       const chip = uploadAttachment({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified ?? 0 });
       chip.document = true;
       attachments.push(chip);
       uploads.push({ id: chip.id, file });
-    } else if (file.type === "text/plain") {
+    } else if (file.type === "text/plain" && !_opts.keepFiles) {
       const result = await attachmentsFromDroppedFiles([file], getPath);
       attachments.push(...result.attachments);
       if (result.rejectedNames.length) bigUpload(file);

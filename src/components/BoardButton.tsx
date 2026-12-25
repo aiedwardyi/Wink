@@ -2,15 +2,17 @@ import { MessagesSquare } from "lucide-react";
 
 import { FORUM_SELECTION, isForumSelection } from "@/lib/board";
 import { useI18n } from "@/lib/i18n";
-import { useStore } from "@/state/store";
+import { useStore, useStoreDispatch, useStoreRead } from "@/state/store";
 
 /** The chat the Forum was opened from; the button pressed again goes back to it. */
 let openedFrom = "";
 
 /** Opens the Forum, or goes back to the chat it was opened from. */
 export function useToggleForum() {
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
   return () => {
+    const state = readStore();
     const open = isForumSelection(state.selectedId);
     // a press during the slide-out would flip the Forum back open
     if (!open && document.querySelector("[data-board-view][data-closing]")) return;
@@ -23,7 +25,7 @@ export function useToggleForum() {
 /** The Forum's header button; it sits next to Devices and matches it. */
 export function BoardButton({ onOpen }: { onOpen?: () => void }) {
   const { t } = useI18n();
-  const { state } = useStore();
+  const { state } = useStore(["selectedId"]);
   const toggle = useToggleForum();
   return (
     <button

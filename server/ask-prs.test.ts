@@ -332,7 +332,7 @@ describe("repos a bot works in", () => {
     expect(source).toContain("  return reposIn([...botAsks(bot, (threadId) => store.taskPacket(threadId), notOwnerChats()).map((ask) => ask.ref ?? \"\"), ...reports]);\n} });");
     expect(source).toContain("    knownRepos: _knownRepos,\n");
     const unlanded = source.slice(source.indexOf('startupTiming.afterPaint("unlanded"'), source.indexOf("const memoryLookup = withBoardRecall(createMemoryLookup("));
-    expect(unlanded, "a restart reads the cited repos off the send path, from boot's reports").toContain("  for (const bot of store.bots) await knownRepos.cite(bot.id, store.loaded(bot.threadId) ? undefined : boot.get(bot.threadId));\n");
+    expect(unlanded, "a restart reads the cited repos off the send path, from boot's reports").toContain("  for (const bot of store.bots) await knownRepos.cite(bot.id, store.loaded(bot.threadId) ? undefined : boot.get(bot.threadId));\n}, \"lookup\");\n");
   });
 
   describe("a bare PR from a bot folder that is not a repo", () => {
@@ -488,7 +488,7 @@ describe("a closing turn in index.ts", () => {
 
   it("puts the close line in every turn note list, rebuilt ones too, and in a room's context", () => {
     const source = index();
-    const notes = source.split("\n").filter((line) => /const (turnNotes|notes) = \[\.\.\.accountNotes, \.\.\.paneNotes/.test(line));
+    const notes = source.split("\n").filter((line) => /(?:let )?turnNotes = \[\.\.\.accountNotes, \.\.\.paneNotes/.test(line));
     expect(notes).toHaveLength(2);
     expect(notes[0]).toContain("...askNotes,");
     expect(source).toContain("  const askNotes = closes.notes(");

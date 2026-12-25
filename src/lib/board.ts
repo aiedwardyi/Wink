@@ -61,11 +61,13 @@ export function boardThreads(posts: readonly BoardPost[]): Array<{ post: BoardPo
     }
     return at;
   };
-  const roots = posts.filter((post) => rootOf(post) === post).sort((a, b) => b.created_at - a.created_at);
-  return roots.map((post) => ({
-    post,
-    replies: posts.filter((reply) => reply !== post && rootOf(reply) === post).sort((a, b) => a.created_at - b.created_at),
-  }));
+  const under = new Map<BoardPost, BoardPost[]>(posts.map((post) => [post, []]));
+  const roots = posts.filter((post) => {
+    const root = rootOf(post);
+    if (root !== post) under.get(root)!.push(post);
+    return root === post;
+  }).sort((a, b) => b.created_at - a.created_at);
+  return roots.map((post) => ({ post, replies: under.get(post)!.sort((a, b) => a.created_at - b.created_at) }));
 }
 
 export interface BoardReply {

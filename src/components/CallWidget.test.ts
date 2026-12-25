@@ -11,6 +11,8 @@ import { CallHostSlot, CallWidgetSlot } from "./CallSlots";
 import { CallSettings } from "./CallSettings";
 import { ChatView } from "./ChatView";
 import { failedText, OrderCard, type Live } from "./LiveCallBar";
+import { dropCall, fallBack, placeCall, switchAnswer, useActiveCall, type ActiveCall } from "@/lib/live-call/active";
+import { callAudio } from "@/lib/live-call/warm-audio";
 
 const fakes = vi.hoisted(() => ({ engines: [] as Array<{ events: LiveEvents; closed: boolean }>, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined, puts: [] as unknown[], clips: [] as Array<{ src: string; paused: boolean; onended: (() => void) | null }> }));
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
@@ -206,6 +208,47 @@ describe("call follows you", () => {
     expect(engine.closed).toBe(false);
     expect(widget()).toBeNull();
     expect(host.querySelector("[data-call-box]")).not.toBeNull();
+  });
+
+  it.each([
+    ["key", "OpenAI turned your key down. Gemini is answering.", "OpenAI가 키를 거절해서 Gemini가 받았어요."],
+    ["credit", "Your OpenAI credit is used up. Gemini is answering.", "OpenAI 크레딧이 떨어져서 Gemini가 받았어요."],
+    ["access", "OpenAI didn't answer. Gemini is.", "OpenAI가 응답이 없어 Gemini가 받았어요."],
+    ["other", "OpenAI didn't answer. Gemini is.", "OpenAI가 응답이 없어 Gemini가 받았어요."],
+  ] as const)("says why Gemini answers a call placed on OpenAI, in its chat and in the widget (%s)", async (why, en, ko) => {
+    await mount(atlas);
+    await act(async () => { fallBack(placeCall(atlas, callAudio(), undefined, undefined, undefined, true), false, why); });
+    await vi.waitFor(() => expect(fakes.engines).toHaveLength(1));
+    await act(async () => fakes.engines[0]!.events.ready());
+    await vi.waitFor(() => expect(host.querySelector("[data-live-call]")?.textContent).toContain(en));
+    await render(juno);
+    expect(widget()!.textContent).toContain(en);
+    await act(async () => changeLocale("ko"));
+    expect(widget()!.textContent).toContain(ko);
+    await act(async () => changeLocale("en"));
+  });
+
+  it("forgets why Gemini answered once the person picks who answers", async () => {
+    let active: ActiveCall | null = null;
+    const Probe = () => { active = useActiveCall(); return null; };
+    await mount(atlas);
+    await act(async () => root.render(createElement(Probe)));
+    try {
+      await act(async () => { fallBack(placeCall(atlas, callAudio(), undefined, undefined, undefined, true), false, "credit"); });
+      expect(active!.tookOver).toBe("credit");
+      // SAFETY: the test's own drop only revokes the audio handed over.
+      await act(async () => { switchAnswer(active!, "bot", { audio: { revoke() {} } as NonNullable<ActiveCall["handoff"]>["audio"], muted: false }); });
+      expect(active!.answer).toBe("bot");
+      expect(active!.tookOver).toBeUndefined();
+    } finally {
+      await act(async () => dropCall(active!));
+    }
+  });
+
+  it("names no other voice on a call placed on Gemini", async () => {
+    await mount(atlas);
+    await call();
+    expect(host.querySelector("[data-live-call-took-over]")).toBeNull();
   });
 
   it("keeps talking through a chat switch and a voice change, and shows the saved voice", async () => {

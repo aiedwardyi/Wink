@@ -74,7 +74,7 @@ const run = (task: Task, on: boolean) => {
       context += `\n${post.fix}`;
     }
   }
-  calls.turnEnded("t", path.at(-1) === "green");
+  calls.turnEnded("t");
   return { tries, path: path.join(">"), ms: Number(ms.toFixed(3)), line: lines[0] ?? "", log: holds.map((hold) => hold.kind).join(",") };
 };
 

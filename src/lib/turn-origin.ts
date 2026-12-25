@@ -1,4 +1,5 @@
 import type { Message } from "@/state/store";
+import { wasTyped } from "../../shared/live-call";
 import { sendClock } from "../../shared/send-clock";
 import { isTurnStep, writesAnswer, type LiveStep } from "../../shared/turn-step";
 
@@ -117,20 +118,22 @@ export type TurnOriginState = {
   active: boolean;
 };
 
+type OriginRow = Pick<Message, "id" | "at" | "steered">;
+
 type Event =
   | { type: "dispatch"; turnKey: string; dispatchKey: string; now: number }
   | { type: "started"; turnKey: string; now: number; row?: Message; retry?: boolean }
   | { type: "row"; row: Message; now: number }
-  | { type: "history"; row?: Message }
-  | { type: "hydrated"; turnKey: string; row?: Message; now: number }
+  | { type: "history"; row?: OriginRow }
+  | { type: "hydrated"; turnKey: string; row?: OriginRow; now: number }
   | { type: "completed" };
 
 export function turnOriginRow(messages: readonly Message[]): Message | undefined {
-  const users = messages.filter((row) => row.role === "user" && row.kind === "text" && !row.placeholder && !row.queued);
+  const users = messages.filter((row) => wasTyped(row) && !row.placeholder && !row.queued);
   return users.findLast((row) => !row.steered) ?? users[0];
 }
 
-function fromRow(turnKey: string, row: Message | undefined, now: number): TurnOrigin {
+function fromRow(turnKey: string, row: OriginRow | undefined, now: number): TurnOrigin {
   const valid = row && Number.isFinite(row.at);
   const at = valid ? row.at : now;
   // A full reload cannot recover clock offset, so future rows start at first observation.
@@ -158,7 +161,7 @@ export function nextTurnOrigin(prev: TurnOriginState, event: Event): TurnOriginS
     }
     case "row": {
       const row = event.row;
-      if (row.role !== "user" || row.kind !== "text" || row.placeholder || row.queued || (prev.active && prev.rowId) || prev.rowId === row.id) return prev;
+      if (!wasTyped(row) || row.placeholder || row.queued || (prev.active && prev.rowId) || prev.rowId === row.id) return prev;
       if (!prev.active) return { active: true, rowId: row.id, origin: fromRow(row.id, row, event.now) };
       return {
         ...prev, active: true, rowId: row.id,

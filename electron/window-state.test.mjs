@@ -1,11 +1,68 @@
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("./window-state.cjs");
+const { normalizeUnreadCount, parseWindowState, resolveWindowState, showWhenDrawn } = require("./window-state.cjs");
 
 const primary = { x: 0, y: 0, width: 1920, height: 1080 };
 const left = { x: -1600, y: 0, width: 1600, height: 900 };
+
+function undrawnWindow() {
+  const steps = [];
+  const capture = Promise.withResolvers();
+  const win = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    isDestroyed: () => win.destroyed,
+    webContents: Object.assign(new EventEmitter(), {
+      capturePage: (_rect, options) => {
+        steps.push(options?.stayHidden ? "draw hidden" : "draw");
+        return capture.promise;
+      },
+    }),
+  });
+  return { win, steps, capture, show: () => steps.push("show") };
+}
+const settled = () => new Promise(setImmediate);
+
+describe("a window's first frame", () => {
+  it("stays hidden until its first page is drawn", async () => {
+    const { win, steps, capture, show } = undrawnWindow();
+    showWhenDrawn(win, show);
+    win.webContents.emit("dom-ready");
+    await settled();
+    expect(steps).toEqual([]);
+    win.emit("ready-to-show");
+    await settled();
+    expect(steps).toEqual(["draw hidden"]);
+    capture.resolve();
+    await settled();
+    expect(steps).toEqual(["draw hidden", "show"]);
+  });
+
+  it.each([
+    ["the page fails to load", (win) => win.webContents.emit("did-fail-load")],
+    ["the page crashes", (win) => win.webContents.emit("render-process-gone")],
+    ["its frame cannot be drawn", (win, capture) => { win.emit("ready-to-show"); capture.reject(new Error("nothing to draw")); }],
+  ])("still shows when %s", async (_name, fail) => {
+    const { win, steps, capture, show } = undrawnWindow();
+    showWhenDrawn(win, show);
+    fail(win, capture);
+    await settled();
+    expect(steps.at(-1)).toBe("show");
+  });
+
+  it("is never shown after it closed", async () => {
+    const { win, steps, capture, show } = undrawnWindow();
+    showWhenDrawn(win, show);
+    win.emit("ready-to-show");
+    win.destroyed = true;
+    win.emit("closed");
+    capture.resolve();
+    await settled();
+    expect(steps).toEqual(["draw hidden"]);
+  });
+});
 
 describe("desktop window state", () => {
   it("rejects corrupt and incomplete saved state", () => {

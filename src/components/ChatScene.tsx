@@ -6,10 +6,10 @@ import { startScene, type ChatSceneModule, type SceneHost, type SceneModule } fr
 import { useWaveCovered, useWaveReady } from "./use-wave-ready";
 import "@/scenes/scenes.css";
 
-export type SceneId = "astra" | "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "circuit" | "glass-waves" | "event-horizon" | "sky-palace";
+export type SceneId = "astra" | "lagoon" | "snow" | "neon-grid" | "samurai-ink" | "night-rain" | "warp" | "glass-waves" | "event-horizon" | "sky-palace";
 
 const SCENE_SKINS: Partial<Record<SkinId, SceneId>> = { astra: "astra", "astra-dark": "astra", lagoon: "lagoon", "lagoon-night": "lagoon", snow: "snow", "snow-night": "snow", "neon-grid": "neon-grid",
-  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", circuit: "circuit", "glass-waves": "glass-waves", "event-horizon": "event-horizon", "sky-palace": "sky-palace" };
+  "samurai-ink": "samurai-ink", "night-rain": "night-rain", warp: "warp", "glass-waves": "glass-waves", "event-horizon": "event-horizon", "sky-palace": "sky-palace" };
 const LOAD = {
   astra: () => import("@/scenes/astra-wave"),
   lagoon: () => import("@/scenes/lagoon"),
@@ -18,7 +18,6 @@ const LOAD = {
   "samurai-ink": () => import("@/scenes/samurai-ink"),
   "night-rain": () => import("@/scenes/night-rain"),
   warp: () => import("@/scenes/warp"),
-  circuit: () => import("@/scenes/circuit"),
   "glass-waves": () => import("@/scenes/glass-waves"),
   "event-horizon": () => import("@/scenes/event-horizon"),
   "sky-palace": () => import("@/scenes/sky-palace"),

@@ -122,20 +122,20 @@ describe("skin overlay chrome", () => {
     expect(create).not.toContain("5_000");
   });
 
-  it("starts a first run on the matching Precision Arcade variant", () => {
-    expect(systemSkin(false)).toBe("precision-arcade-light");
-    expect(systemSkin(true)).toBe("precision-arcade");
-    expect(systemSkin(undefined)).toBe("precision-arcade");
+  it("starts a first run on the matching Astra variant", () => {
+    expect(systemSkin(false)).toBe("astra");
+    expect(systemSkin(true)).toBe("astra-dark");
+    expect(systemSkin(undefined)).toBe("astra-dark");
     expect(skinThemeSource(systemSkin(false))).toBe("light");
     expect(skinThemeSource(systemSkin(true))).toBe("dark");
-    expect(skinChrome(systemSkin(false)).color).toBe("#ffffff");
-    expect(skinChrome(systemSkin(true)).color).toBe("#121316");
+    expect(skinChrome(systemSkin(false)).color).toBe("#f8f9fb");
+    expect(skinChrome(systemSkin(true)).color).toBe("#0b0e19");
   });
 
   it("lets a saved skin win over the system setting at start", () => {
     const dir = scratch();
-    expect(savedOrSystemSkin(dir, false)).toBe("precision-arcade-light");
-    expect(savedOrSystemSkin(dir, true)).toBe("precision-arcade");
+    expect(savedOrSystemSkin(dir, false)).toBe("astra");
+    expect(savedOrSystemSkin(dir, true)).toBe("astra-dark");
     for (const id of ["ledger", "precision", "messenger", "precision-arcade", "precision-arcade-light"]) {
       writePersistedSkin(dir, id);
       expect(savedOrSystemSkin(dir, false)).toBe(id);
@@ -264,7 +264,7 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource("dracula")).toBe("dark");
     expect(skinThemeSource("cobalt")).toBe("dark");
     expect(skinThemeSource("neon-grid")).toBe("dark");
-    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
+    for (const id of ["samurai-ink", "night-rain", "warp", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
     expect(skinThemeSource("gruvbox")).toBe("dark");
     expect(skinThemeSource("precision")).toBe("dark");
     expect(skinThemeSource("community")).toBe("dark");
@@ -342,7 +342,7 @@ describe("skin overlay chrome", () => {
       const response = await handle({ url, method: "GET" });
       expect(response.headers.get("content-type")).toBe(file.endsWith(".ttf") ? "font/ttf" : "font/woff2");
       expect(response.headers.get("access-control-allow-origin")).toBe("*");
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(readFileSync(join(fonts, file)));
+      expect(readFileSync(join(fonts, file)).equals(Buffer.from(await response.arrayBuffer()))).toBe(true);
     }
     expect(nativePageLook("ledger", "'Segoe UI', sans-serif").style).not.toContain("@font-face");
     expect((await handle({ url: `${NATIVE_FONT_SCHEME}://bundle/README.md`, method: "GET" })).status).toBe(404);
@@ -441,5 +441,17 @@ describe("skin overlay chrome", () => {
     writeFileSync(join(dir, "skin-preference.json"), JSON.stringify({ skin: "moss" }), "utf8");
     expect(readPersistedSkin(dir)).toBe("merlot");
     expect(skinChrome("moss")).toEqual(SKIN_CHROME.merlot);
+  });
+
+  it("opens a stored Circuit on Astra Dark, from the preference file or the localStorage log", () => {
+    const dir = scratch();
+    const level = join(dir, "Local Storage", "leveldb");
+    mkdirSync(level, { recursive: true });
+    writeFileSync(join(level, "000003.log"), Buffer.from("omb-skin\u0000\u0001circuit\u0000"));
+    expect(readPersistedSkin(dir)).toBe("astra-dark");
+    writeFileSync(join(dir, "skin-preference.json"), JSON.stringify({ skin: "circuit" }), "utf8");
+    expect(readPersistedSkin(dir)).toBe("astra-dark");
+    expect(skinChrome("circuit")).toEqual(SKIN_CHROME["astra-dark"]);
+    expect(skinThemeSource("circuit")).toBe("dark");
   });
 });

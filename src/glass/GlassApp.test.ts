@@ -341,6 +341,13 @@ describe("glasses question card", () => {
     choices: [...document.querySelectorAll(".glass-choice")].map((choice) => choice.textContent),
   });
 
+  it("shows a saved question without an options field", async () => {
+    const question = ask("Which region?", []);
+    Reflect.deleteProperty(question.card!, "options");
+    await mount(atlas({ messages: [...chat, question] }), [ready]);
+    expect(card()).toEqual({ question: "Which region?", choices: [] });
+  });
+
   it("shows the bot's open question under the newest reply with its choices", async () => {
     await mount(atlas({ messages: [...chat, ask("Prod or staging?", ["Prod", "Staging"])] }), [ready]);
     expect(shownReply()).toBe("Hello");

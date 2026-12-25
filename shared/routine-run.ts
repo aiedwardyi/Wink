@@ -18,6 +18,8 @@ export interface RoutineRunCardData {
   error?: string;
   /** The plan limit a failed run hit: when it comes back and which AI. */
   usageLimit?: { resetsAt: number | null; driverKind: string };
+  /** Outside words started it, so its result never becomes part of the bot's later turns. */
+  outside?: true;
   /** A bot's own wake_me or ask-due reminder: the bot hears it, the chat does not show it. */
   wake?: true;
 }

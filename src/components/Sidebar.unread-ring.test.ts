@@ -137,6 +137,7 @@ function groupWakeFixture() {
       messages.push(message);
       return message;
     },
+    findLast: (_thread: string, test: (message: Message) => boolean) => messages.findLast(test),
     patchRow: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(messages.find(m => m.id === id)!, patch),
     patchGroup: (_id: string, patch: Partial<typeof group>) => Object.assign(group, patch),
   };

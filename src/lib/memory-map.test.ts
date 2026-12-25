@@ -48,6 +48,15 @@ describe("memoryMap", () => {
   });
 });
 
+it("keeps what a teammate taught under Habits, with who and when", () => {
+  const line = "- Write dates the Korean way, like 2026년 12월 26일. (from Mina, noted 2026-12-23)";
+  const map = memoryMap(`${text}\n${line}`);
+  expect(map.muscle[0]).toEqual({ line, fact: "Write dates the Korean way, like 2026년 12월 26일.", from: "Mina", at: new Date(2026, 11, 23) });
+  expect(map.learned[0]!.fact).toBe("Write dates the Korean way, like 2026년 12월 26일.");
+  expect(map.longTerm.some((each) => each.line === line)).toBe(false);
+  expect(map.muscle.filter((each) => each.from)).toHaveLength(1);
+});
+
 const plain = [
   "# Pokkey memory: rules",
   "",

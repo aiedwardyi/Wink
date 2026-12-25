@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,12 +8,13 @@ import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 
-import { composeMessage, intakeFiles, roomCopyPath } from "../../src/lib/composer-attachments.ts";
+import { composeMessage, intakeFiles } from "../../src/lib/composer-attachments.ts";
 import { ATTACHMENTS_DIR } from "../attachments.ts";
 import { DATA_DIR } from "../config.ts";
 import { createGroupRoutes } from "../group-routes.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
 import { markRelaySocket } from "../phone-relay/via.ts";
+import type { BoxFile } from "../../shared/room-routing.ts";
 import { SendSequencer } from "../send-idempotency.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { createThreadRoutes } from "../thread-routes.ts";
@@ -23,10 +24,11 @@ import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, roomPeople } fr
 import { doorEntry } from "./door-streams.ts";
 import { hostFileRoute } from "./file-routes.ts";
 import { listRoomFiles } from "./files.ts";
+import { roomFilesRoot } from "./files-folder.ts";
 import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
-import { captureHostBotPicture, hostedSend, hostRoomFiles, hostSend } from "./send.ts";
+import { captureHostBotPicture, hostedSend, hostRoomFiles, hostSend, type HostFiles } from "./send.ts";
 
 const copying = vi.hoisted(() => ({ before: null as null | (() => Promise<void>) }));
 vi.mock("./send.ts", async (actual) => {
@@ -62,13 +64,13 @@ function routes(botCaller = false) {
     resolveReplyTarget: () => undefined,
     groupIsWorking: () => false,
     botCaller: () => botCaller,
-    startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, _asker?: string, _card?: string, roomFileIds?: readonly string[]) =>
-      hostSend(store.group(groupId) as HostedGroup, text, replyTo, sendId, roomFileIds).message,
+    startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, _asker?: string, _card?: string, roomFiles?: HostFiles) =>
+      hostSend(store.group(groupId) as HostedGroup, text, replyTo, sendId, roomFiles).message,
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
 }
 
-async function send(text: string, sendId = "send-0123456789abcdef", botCaller = false, made = routes(botCaller), phone = false) {
-  const req = Readable.from([JSON.stringify({ text, sendId })]) as unknown as IncomingMessage;
+async function send(text: string, sendId = "send-0123456789abcdef", botCaller = false, made = routes(botCaller), phone = false, attached?: BoxFile[]) {
+  const req = Readable.from([JSON.stringify({ text, sendId, attached })]) as unknown as IncomingMessage;
   if (phone) {
     const socket = new PassThrough();
     markRelaySocket(socket);
@@ -134,12 +136,18 @@ describe("the host's files in a room with people and bots", () => {
     expect(lastEntry().files?.map((each) => each.name)).toEqual(["a.png", "b.png", "big.png"]);
   });
 
-  it("refuses the whole send over a file a teammate's upload would be refused, naming it", async () => {
-    const before = store.messagesFor(group.threadId).length;
-    const refused = await send(`here\n\n${file(put("tool.exe", Buffer.from([0x4d, 0x5a, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e])), "tool.exe")}`);
-    expect(refused).toEqual({ status: 415, body: { error: "only pictures, video, audio, PDF, zip, Office and text files can be shared", code: "ROOM_FILE", file: "tool.exe" } });
-    expect(store.messagesFor(group.threadId)).toHaveLength(before);
-    expect((await send(Array.from({ length: 51 }, () => image(put("x.png", PNG))).join("\n"), "send-many-0123456789")).body).toMatchObject({ code: "ROOM_FILE", error: "at most 50 files per message" });
+  it("sends a file no app here can show beside one it can, both as files", async () => {
+    const exe = Buffer.from([0x4d, 0x5a, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e]);
+    expect((await send(`here\n\n${file(put("plan.pdf", PDF), "plan.pdf")}\n\n${file(put("tool.exe", exe), "tool.exe")}`)).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "here", files: [{ name: "plan.pdf", type: "application/pdf" }, { name: "tool.exe", type: "application/zip", bytes: exe.length }] });
+    expect(readFileSync(join(roomFilesRoot(), group.hosted.roomId, lastEntry().files![1]!.id))).toEqual(exe);
+  });
+
+  it("sends all 51 pictures in one message", async () => {
+    const names = Array.from({ length: 51 }, (_, at) => `${at}.png`);
+    expect((await send(names.map((name) => image(put(name, PNG))).join("\n"), "send-many-0123456789")).status).toBe(202);
+    expect(lastEntry().files?.map((each) => each.name)).toEqual(names);
+    expect(lastEntry().files).toHaveLength(51);
   });
 
   it("reuses a retried send's files", async () => {
@@ -175,7 +183,137 @@ describe("the host's files in a room with people and bots", () => {
   });
 });
 
+describe("the files the message box took", () => {
+  const box = (files: BoxFile[], text = files.map((each) => file(each.path, each.name)).join("\n\n"), sendId?: string, botCaller = false) => send(text, sendId, botCaller, routes(botCaller), false, files);
+  const at = (folder: string, name: string, bytes: Buffer | string) => {
+    const path = join(testHome(), folder, name);
+    mkdirSync(join(testHome(), folder), { recursive: true });
+    writeFileSync(path, bytes);
+    return path;
+  };
+  const media = (...head: number[]) => Buffer.from([...head, ...Buffer.alloc(40, 1)]);
+
+  it("reach teammates whatever their kind and wherever they lie, under their own names", async () => {
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    const upload = join(ATTACHMENTS_DIR, "0b9c1d2e-7a55.png");
+    writeFileSync(upload, PNG);
+    const files = [
+      { path: at("Downloads", "page.html", "<h1>hi</h1>"), name: "page.html" },
+      { path: at("Desktop", "run.py", "print(1)\n"), name: "run.py" },
+      { path: at("Music", "pack.zip", media(0x50, 0x4b, 3, 4)), name: "pack.zip" },
+      { path: at("Music", "clip.mp4", media(0, 0, 0, 0x20, ...Buffer.from("ftypisom"))), name: "clip.mp4" },
+      { path: at("Music", "song.mp3", media(0x49, 0x44, 0x33, 4)), name: "song.mp3" },
+      { path: upload, name: "우리 여행.png" },
+    ];
+    const text = `look\n\n${composeMessage("", files.map((each) => ({ kind: "file" as const, id: each.name, ...each, size: 9 })))}`;
+    expect((await box(files, text)).status).toBe(202);
+    expect(lastEntry().text).toBe("look");
+    expect(lastEntry().files?.map((each) => [each.name, each.type])).toEqual([
+      ["page.html", "text/plain"], ["run.py", "text/plain"], ["pack.zip", "application/zip"], ["clip.mp4", "video/mp4"], ["song.mp3", "audio/mpeg"], ["우리 여행.png", "image/png"],
+    ]);
+    expect(store.messagesFor(group.threadId).at(-1)!.text).toBe(text);
+  });
+
+  it("are named with the room's copies on the host's own line, and marked there once deleted", async () => {
+    const files = [
+      { path: at("Downloads", "page.html", "<h1>hi</h1>"), name: "page.html" },
+      { path: at("Music", "pack.zip", media(0x50, 0x4b, 3, 4)), name: "pack.zip" },
+    ];
+    expect((await box(files)).status).toBe(202);
+    const kept = lastEntry().files!;
+    const own = () => store.messagesFor(group.threadId).at(-1)!;
+    expect(kept.map((each) => each.name)).toEqual(["page.html", "pack.zip"]);
+    expect(own()).toMatchObject({ roomEntryId: lastEntry().id, roomCopies: kept });
+    expect(own().roomFiles).toBeUndefined();
+    await hostFileRoute({} as IncomingMessage, { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse, "DELETE",
+      new URL(`https://localhost/api/rooms/${group.hosted.roomId}/files/${kept[0]!.id}`), { store, botCaller: false });
+    expect(own().roomCopies).toEqual([{ ...kept[0], deleted: true }, kept[1]]);
+    expect(own().roomFiles).toBeUndefined();
+  });
+
+  it("leave a typed or pasted tag as words, even for an upload or a project file", async () => {
+    const page = at("Downloads", "page.html", "<h1>hi</h1>");
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    const upload = join(ATTACHMENTS_DIR, "5f0c7a1e-old.png");
+    writeFileSync(upload, PNG);
+    const typed = `${image(upload)} ${file(put("plan.pdf", PDF), "plan.pdf")}`;
+    expect((await box([{ path: page, name: "page.html" }], `${typed}\n\n${file(page, "page.html")}`)).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "[image] [file: plan.pdf]", files: [{ name: "page.html" }] });
+    expect((await box([], typed, "send-typed-0123456789")).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "[image] [file: plan.pdf]" });
+    expect(lastEntry().files).toBeUndefined();
+  });
+
+  it("send a big picture without its smaller copy", async () => {
+    const big = at("Pictures", "big.png", PNG);
+    const small = put("big-small.png", PNG);
+    expect((await box([{ path: big, name: "big.png" }], [image(small), file(big, "big.png", ` preview="${small}"`)].join("\n\n"))).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "", files: [{ name: "big.png" }] });
+    expect(lastEntry().files).toHaveLength(1);
+  });
+
+  it("reach teammates from the system's temp folder, as a file dragged out of an open zip", async () => {
+    const opened = mkdtempSync(join(tmpdir(), "opened-zip-"));
+    try {
+      writeFileSync(join(opened, "plan.pdf"), PDF);
+      expect((await box([{ path: join(opened, "plan.pdf"), name: "plan.pdf" }])).status).toBe(202);
+      expect(lastEntry()).toMatchObject({ text: "", files: [{ name: "plan.pdf", type: "application/pdf", bytes: PDF.length }] });
+    } finally {
+      rmSync(opened, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["in a dot folder", () => at(".ssh", "id_ed25519", "key")],
+    ["in AppData", () => at("AppData/Roaming", "keys.txt", "key")],
+    ["in Wink's data", () => { mkdirSync(DATA_DIR, { recursive: true }); writeFileSync(join(DATA_DIR, "bots.json"), "[]"); return join(DATA_DIR, "bots.json"); }],
+  ])("go without a private one %s, which teammates read by its name only", async (_where, make) => {
+    const files = [{ path: make(), name: "mine.txt" }, { path: at("Downloads", "plan.pdf", PDF), name: "plan.pdf" }];
+    expect((await box(files, `look\n\n${files.map((each) => file(each.path, each.name)).join("\n\n")}`)).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "look\n\n[file: mine.txt]", files: [{ name: "plan.pdf" }] });
+    expect(JSON.stringify(doorEntry(lastEntry()))).not.toContain(JSON.stringify(testHome()).slice(1, -1));
+    expect(readdirSync(join(roomFilesRoot(), group.hosted.roomId)).filter((name) => readFileSync(join(roomFilesRoot(), group.hosted.roomId, name)).equals(PDF))).toHaveLength(1);
+    expect(listRoomFiles(group.hosted.roomId, "Edward").files.map((each) => each.name)).toEqual(["plan.pdf"]);
+    expect((await box(files.slice(0, 1), undefined, "send-alone-0123456789")).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "[file: mine.txt]" });
+    expect(lastEntry().files).toBeUndefined();
+  });
+
+  it.each([
+    ["gone from the disk", () => join(testHome(), "Downloads", "gone.txt"), 404],
+    ["named as a device", () => "\\\\.\\pipe\\wink", 400],
+  ])("refuse the whole send over a file %s, naming it", async (_where, make, status) => {
+    const before = store.messagesFor(group.threadId).length;
+    expect(await box([{ path: make(), name: "mine.txt" }])).toMatchObject({ status, body: { code: "ROOM_FILE", file: "mine.txt" } });
+    expect(store.messagesFor(group.threadId)).toHaveLength(before);
+    expect(listRoomFiles(group.hosted.roomId, "Edward").files).toEqual([]);
+  });
+
+  it("go again with the same line when a failed turn is retried without the box", async () => {
+    const page = at("Downloads", "page.html", "<h1>hi</h1>");
+    const text = `look ${file(page, "page.html")}`;
+    await box([{ path: page, name: "page.html" }], text);
+    const ids = lastEntry().files!.map((each) => each.id);
+    expect((await send(text, "send-again-0123456789")).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "look", files: ids.map((id) => ({ id })) });
+  });
+
+  it("are not a bot's to name", async () => {
+    const page = at("Downloads", "page.html", "<h1>hi</h1>");
+    expect((await box([{ path: page, name: "page.html" }], undefined, undefined, true)).status).toBe(202);
+    expect(lastEntry()).toMatchObject({ text: "[file: page.html]" });
+    expect(lastEntry().files).toBeUndefined();
+  });
+});
+
 describe("a host bot's picture in a room with people", () => {
+  it("is refused when its bytes are no kind a bot may share", async () => {
+    const bot = store.bot(group.memberIds[0]!)!;
+    const capture = captureHostBotPicture(store, bot, group.threadId, () => false)!;
+    await expect(capture(put("cat.heic", Buffer.from("\0\0\0\x18ftypheic\0\0\0\0")), "cat.heic", "A cat")).rejects.toMatchObject({ status: 415 });
+    expect(listRoomFiles(group.hosted.roomId, "Edward").files).toEqual([]);
+  });
+
   async function showCat(caption = " A cat ") {
     const bot = store.bot(group.memberIds[0]!)!;
     const routes = createInternalRoutes({
@@ -292,12 +430,9 @@ describe("a host file only shown by name, on a teammate's PC", () => {
   async function joined(typed: string) {
     const path = join(outside, name);
     writeFileSync(path, PDF);
-    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
-    const copy = join(ATTACHMENTS_DIR, `55cb61ef-${name}`);
-    writeFileSync(copy, PDF);
     const pdf = new File([PDF], name, { type: "application/pdf" });
-    const { attachments } = await intakeFiles([pdf], { allowImages: true, getPath: () => path, roomCopy: (each) => roomCopyPath(each, async () => ({ path: copy })), t: () => "" });
-    expect(attachments[0]).toMatchObject({ path, copy, name });
+    const { attachments } = await intakeFiles([pdf], { allowImages: true, getPath: () => path, t: () => "" });
+    expect(attachments[0]).toMatchObject({ path, name });
     expect((await send(composeMessage(typed, attachments))).status).toBe(202);
     const entry = JSON.parse(JSON.stringify(doorEntry(lastEntry()))) as JoinedEntry;
     addJoinedEntries(group.hosted.roomId, [entry], entry.seq);

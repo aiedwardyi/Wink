@@ -106,7 +106,7 @@ describe("relay routes", () => {
   });
 
   it("routes rooms through the phone session gate", () => {
-    for (const path of ["/api/joined/rooms", "/api/joined/join", "/api/joined/rooms/r1/send", "/api/rooms/r1/files", "/api/rooms/r1/send", "/api/rooms/r1/invites"]) {
+    for (const path of ["/api/joined/rooms", "/api/joined/join", "/api/joined/rooms/r1/send", "/api/rooms/r1/files", "/api/rooms/r1/send", "/api/rooms/r1/invites", "/api/rooms/r1/bots/b1/share", "/api/joined/rooms/r1/bots/b1/share"]) {
       expect(verdict("GET", path, withOrigin).kind).toBe("app");
       expect(verdict("POST", path, withOrigin).kind).toBe("app");
     }

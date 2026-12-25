@@ -1,0 +1,6 @@
+/* The first setup: its command lines, and the space behind its card. */
+:root { --setup-a: var(--color-accent); --setup-b: var(--color-ink-secondary); --setup-c: var(--color-accent); --setup-soft: 6%; }
+[data-skin="precision-arcade"] { --setup-a: #ff4d9d; --setup-b: #a3a7b3; --setup-c: #ffd447; }
+[data-skin="precision-arcade-light"] { --setup-a: #59217e; --setup-b: #51539a; --setup-c: #9a4e00; --setup-soft: 10%; }
+[data-setup-behind] { background: linear-gradient(to bottom, var(--color-app), color-mix(in oklab, var(--color-accent) var(--setup-soft), var(--color-app)) 200px); }
+[data-setup-behind] > svg { opacity: 0.22; mask-image: linear-gradient(to bottom, transparent, #000 180px), radial-gradient(ellipse 72% 82% at 50% 50%, #000 30%, transparent 100%); mask-composite: intersect; }

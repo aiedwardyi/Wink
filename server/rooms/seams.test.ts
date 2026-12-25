@@ -10,12 +10,14 @@ import { groupPlans } from "../group-steps.ts";
 import { ownChat, serveLinkedFile, serveLinkedFolder } from "../linked-files.ts";
 import { linkedRows } from "../linked-rows.ts";
 import { Store, type GroupRecord } from "../store.ts";
-import { closeRoomsDb, createRoom, type RoomAuthor } from "./db.ts";
+import { closeRoomsDb, createRoom, lastRoomPersonLine, type RoomAuthor } from "./db.ts";
 import * as guards from "./guards.ts";
+import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./joined.ts";
 import { linkRoomEntry, writeRoomEntry } from "./mirror.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 import { viewTaskState } from "../task-view.ts";
+import { ownLineDeps } from "../testing/own-lines.ts";
 
 const SERVER = join(import.meta.dirname, "..");
 const parse = (file: string) => {
@@ -37,6 +39,7 @@ function find<T extends ts.Node>(file: ts.SourceFile, test: (node: ts.Node) => n
 
 /** A top-level function or const of index.ts. */
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find((statement) =>
     (ts.isFunctionDeclaration(statement) && statement.name?.text === name)
     || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(index) === name)));
@@ -65,6 +68,7 @@ beforeEach(() => {
   hosted = store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId: "restored-room" });
 });
 afterEach(closeRoomsDb);
+afterEach(closeJoinedDb);
 
 describe("team rooms on the phone", () => {
   it("includes hosted and joined frames live and in replay, while keeping screen filtering", () => {
@@ -100,11 +104,13 @@ describe("team rooms on the phone", () => {
   });
 
   it("includes hosted threads in relay search", async () => {
+    saveMyRoomBot("joined", "bot", "local");
+    setMyRoomBotTurn("joined", "bot", "private-work", 1);
     const search = vi.fn();
-    const run = (relay: boolean) => routeBlock('path === "/api/search"', { relay, store, threadRoutes: { search } })({}, "res", "/api/search", "GET", "url");
+    const run = (relay: boolean) => routeBlock('path === "/api/search"', { relay, store, myRoomBotThreads, threadRoutes: { search } })({}, "res", "/api/search", "GET", "url");
     await run(true);
     await run(false);
-    expect(search.mock.calls).toEqual([["res", "url"], ["res", "url"]]);
+    expect(search.mock.calls).toEqual([["res", "url", ["private-work"]], ["res", "url", ["private-work"]]]);
   });
 
   it("sends no phone push for a hosted room", () => {
@@ -152,7 +158,7 @@ describe("files linked in a shared group's current chat", () => {
   async function asks(from = store) {
     const reply = (res: ServerResponse, status: number, body: { error: string }) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const invoke = routeBlock(": serveLinkedFile)(", {
-      ...guards, store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat, credentials: { bearerOk: true }, phone: undefined,
+      ...guards, store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat, credentials: { bearerOk: true }, phone: undefined, holder: undefined,
       linkedMessages: linkedRows(from), profileSyncSettings: { deviceId: "home" }, joinedRoomThreads: new Set(), threadSyncGate: { enabled: false },
       messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, workspaceDir: () => join(folder, "workspace") }),
     });
@@ -237,7 +243,7 @@ describe("hosted thread seams", () => {
     const resume = build(`async function resumeTask(res, m) ${fn.body.getText(botChat)}`, "resumeTask", {
       store: { bot: () => ({ id: "bot" }), conversationForBot: (_bot: string, threadId: string) => ({ group: store.groupByThread(threadId) }) },
       json, cancelUsageWait: () => {}, taskPacketForWrite: () => ({ flushReason: "interrupted" }), isRecoveryFlushReason: () => true,
-      isCompletedTaskRecord: () => false, startGroupCardContinuation, TASK_RESUME_PROMPT: "resume",
+      isCompletedTaskRecord: () => false, startGroupCardContinuation, cutOffBots: () => [], TASK_RESUME_PROMPT: "resume",
       taskResumes: { request: async () => ({ pending: true }) }, queueMark: () => 0, drainQueuedSends: () => {},
     });
     expect(await resume({}, ["", "bot", hosted.threadId])).toEqual({ status: 409, body: { error: "team rooms don't continue tasks" } });
@@ -256,9 +262,11 @@ describe("hosted thread seams", () => {
 
   it("reports a restored room's missing data on the group", () => {
     const state = load("publicGroupState", {
-      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
+      store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [], live: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
       localHelpers: () => [],
+      groupDispatchKey: load("groupDispatchKey", { store, lastRoomPersonLine }),
+      mainTurn: () => null,
     });
     expect(state(hosted).room).toEqual({ missing: true });
     expect("room" in state(plain)).toBe(false);

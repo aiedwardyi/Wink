@@ -98,6 +98,42 @@ exports[`read-only launch contract > codex launches a normal turn exactly as bef
 }
 `;
 
+exports[`read-only launch contract > glimmerAgent launches a normal turn exactly as before 1`] = `
+{
+  "argv": [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-mode",
+    "bypassPermissions",
+    "--tools",
+    "Bash,Read,Edit,Write",
+    "--disallowedTools",
+    "AskUserQuestion",
+    "--model",
+    "muse-15",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--mcp-config",
+    "<tmp>/omb-mcp-<id>/mcp.json",
+    "--allowedTools",
+    "mcp__composio,mcp__agents",
+    "--session-id",
+    "<uuid>",
+  ],
+  "mcpServers": [
+    "agents",
+    "composio",
+  ],
+}
+`;
+
 exports[`read-only launch contract > grokAgent launches a normal turn exactly as before 1`] = `
 {
   "argv": [

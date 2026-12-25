@@ -114,9 +114,12 @@ describe("calm chat error cards", () => {
     expect(html).not.toContain("Grok runs in WSL.");
   });
 
-  it("Agentic Mode pause reads as its plain line, not the error card", () => {
-    const html = row("Agentic Mode paused: two tries made no progress");
-    expect(html).toContain(escaped(translate("en", "chat.keepGoingPaused")));
+  it.each([
+    ["pause", "Agentic Mode paused: two tries made no progress", translate("en", "chat.keepGoingPaused")],
+    ["need", "Agentic Mode needs your help before it can keep going: Which repo?", "Agentic Mode needs your help before it can keep going: Which repo?"],
+  ])("Agentic Mode %s reads as its plain line, not the error card", (_name, raw, english) => {
+    const html = row(raw);
+    expect(html).toContain(escaped(english));
     expect(html).not.toContain("Retry");
     expect(html).not.toContain("bg-inset");
     expect(html).not.toContain("<details");

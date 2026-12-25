@@ -4,9 +4,10 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { inflateSync } from "node:zlib";
 import { Window } from "happy-dom";
-import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
 
-import { SKIN_IDS } from "./skins";
+import { SKIN_IDS, systemSkin } from "./skins";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const html = readFileSync(join(root, "index.html"), "utf8");
@@ -140,8 +141,11 @@ describe("home-screen app shell", () => {
     const script = html.split("</head>")[0].match(/<script>([\s\S]*?)<\/script>/)![1];
     const browser = new Window({ settings: { disableCSSFileLoading: true } });
     const { document } = browser;
+    document.head.innerHTML = html.match(/<meta name="theme-color"[^>]*>/)![0];
+    const bar = document.head.querySelector("meta")!;
     const firstSkin = (light: boolean, saved: string | null | undefined) => {
       delete document.documentElement.dataset.skin;
+      bar.content = "saved";
       runInNewContext(script, {
         document,
         localStorage: saved === undefined ? undefined : { getItem: (key: string) => key === "omb-skin" ? saved : null },
@@ -149,10 +153,27 @@ describe("home-screen app shell", () => {
       });
       return document.documentElement.dataset.skin;
     };
-    expect(firstSkin(true, null)).toBe("precision-arcade-light");
-    expect(firstSkin(false, null)).toBe("precision-arcade");
-    expect(firstSkin(true, undefined)).toBe("precision-arcade-light");
-    for (const id of SKIN_IDS) expect(firstSkin(true, id), id).toBe(id);
+    // The page, the app and the window each pick the first theme on their own; they must agree, colour included.
+    const desktop = createRequire(import.meta.url)("../../electron/skin-overlay.cjs");
+    for (const light of [true, false]) {
+      vi.stubGlobal("window", { matchMedia: (q: string) => ({ matches: light && q === "(prefers-color-scheme: light)" }) });
+      const first = systemSkin();
+      vi.unstubAllGlobals();
+      expect(first).toBe(light ? "astra" : "astra-dark");
+      expect(desktop.systemSkin(!light)).toBe(first);
+      for (const saved of [null, undefined]) {
+        expect(firstSkin(light, saved)).toBe(first);
+        expect(bar.content).toBe(desktop.skinChrome(first).color);
+      }
+    }
+    for (const id of SKIN_IDS) {
+      expect(firstSkin(true, id), id).toBe(id);
+      expect(bar.content, id).toBe("saved");
+    }
+    for (const light of [true, false]) {
+      expect(firstSkin(light, "circuit")).toBe("astra-dark");
+      expect(bar.content).toBe(desktop.skinChrome("astra-dark").color);
+    }
     await browser.close();
   });
 

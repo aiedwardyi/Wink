@@ -9,7 +9,7 @@ import {
 } from "@/lib/board";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
+import { DRAWER_HEADER_LEFT, DRAWER_HEADER_MIDDLE_LEFT, DRAWER_HEADER_MIDDLE_RIGHT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { draftRevision, markDraftEdited, restoreComposerDraft, useDraft } from "@/lib/drafts";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
@@ -54,6 +54,9 @@ const ROW = "grid grid-cols-[52px_minmax(0,1fr)] px-6 max-md:grid-cols-[46px_min
 const SIDE = "px-6 max-md:px-4";
 // replies after this many share the last delay, so a long thread is never slow to show
 const STAGGER_CAP = 4;
+// px: the lowest a list row can be, and about what one takes
+const ROW_MIN = 110;
+const ROW_USUAL = 180;
 const FORUM_BACK = "flex min-h-11 items-center gap-0.5 rounded-md px-1.5 text-[15px] font-medium text-accent hover:bg-control hover:text-ink";
 
 const EMPTY_MARKS = ["claudeAgent", "codex", "grokAgent", "geminiAgent", "museAgent"];
@@ -178,12 +181,12 @@ const menuProps = (post: BoardPost, onMenu: OnMenu) => {
 const repliesText = (count: number, t: ReturnType<typeof useI18n>["t"]) => (count === 1 ? t("board.oneReply") : t("board.replies", { n: count }));
 
 // rows take what they show as props, so an app state change elsewhere redraws none of them
-const PostRow = memo(function PostRow({ post, replies, bot, driverKind, user, onOpen, onMenu }: { post: BoardPost; replies: number; bot: Bot | undefined; driverKind: string; user: UserLook; onOpen: (id: string) => void; onMenu: OnMenu }) {
+const PostRow = memo(function PostRow({ post, at, of, replies, bot, driverKind, user, onOpen, onMenu }: { post: BoardPost; at: number; of: number; replies: number; bot: Bot | undefined; driverKind: string; user: UserLook; onOpen: (id: string) => void; onMenu: OnMenu }) {
   const { t } = useI18n();
   const author = authorOf(post, bot, driverKind, user);
   const more = preview(post);
   return (
-    <div role="listitem" data-board-post={post.id} className="border-t border-hairline/55 first:border-t-0" {...menuProps(post, onMenu)}>
+    <div role="listitem" aria-posinset={at} aria-setsize={of} data-board-post={post.id} className="border-t border-hairline/55 first:border-t-0" {...menuProps(post, onMenu)}>
       <button type="button" onClick={() => onOpen(post.id)} className={cn(ROW, "w-full pt-3.5 pb-2 text-left hover:bg-raised/50 max-md:pt-3 max-md:pb-1.5")}>
         <span className="pt-0.5">{author.face(40)}</span>
         <span className="flex min-w-0 flex-col">
@@ -400,7 +403,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
   useEffect(() => {
     Object.assign(forumKept, { sort, flair, openId });
   }, [sort, flair, openId]);
-  const threads = boardThreads(posts ?? []);
+  const threads = useMemo(() => boardThreads(posts ?? []), [posts]);
   const botById = new Map(state.bots.map((bot) => [bot.id, bot]));
   const open = openId ? threads.find((thread) => thread.post.id === openId) : undefined;
   const shown = sortBoardThreads(threads.filter((thread) => !flair || thread.post.kind === flair), sort, Date.now());
@@ -422,6 +425,20 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
     event.currentTarget.querySelector<HTMLElement>(`[data-board-sort="${next}"]`)?.focus();
   };
   const isOpen = Boolean(open);
+  // rows are drawn as the list scrolls to them; the space under them stands for the rest
+  const [drawn, setDrawn] = useState(() => Math.ceil(window.innerHeight / ROW_MIN));
+  const restRef = useRef<HTMLDivElement>(null);
+  const rest = Math.max(0, shown.length - drawn);
+  useEffect(() => {
+    const node = restRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver((entries) => {
+      const { isIntersecting, boundingClientRect, rootBounds } = entries[entries.length - 1]!;
+      if (isIntersecting && rootBounds) setDrawn((now) => now + Math.max(1, Math.ceil((rootBounds.bottom - boundingClientRect.top) / ROW_MIN)));
+    }, { root: listRef.current, rootMargin: "100% 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [rest, isOpen]);
   const page = usePresence(open);
   const phone = useIsPhone();
   const leave = useToggleForum();
@@ -496,7 +513,7 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
       hidden={hidden}
       className="md:animate-panel-slide relative flex h-full min-w-0 flex-1 flex-col bg-app [--panel-dx:-28px] data-closing:z-20 data-closing:w-(--board-w) data-closing:-mr-(--board-w) data-closing:flex-none"
     >
-      <div className={cn("flex min-h-[3.25rem] items-center px-5 py-2 md:min-h-[76px] md:animate-fade-in", open ? (sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT) : cn(DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT))}>
+      <div className={cn("flex min-h-[3.25rem] items-center px-5 py-2 md:min-h-[76px] md:animate-fade-in", open ? (sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT) : sidebarOnRight ? DRAWER_HEADER_MIDDLE_RIGHT : DRAWER_HEADER_MIDDLE_LEFT)}>
         <div className="mx-auto flex w-full max-w-[640px] min-w-0 justify-center">
           {open ? <span className="mr-auto md:-ml-1.5"><BackButton label={t("chrome.forum")} ariaLabel={t("board.back")} onClick={close} className={FORUM_BACK} /></span> : (
             <div className="flex min-w-0 flex-col items-center text-center">
@@ -570,9 +587,10 @@ export function BoardView({ hidden = false, closing = false }: { hidden?: boolea
                   ))}
                 </div>
                 <div role="list" data-board-list aria-label={t("board.list")} className="flex flex-col">
-                  {shown.map(({ post, replies }) => (
-                    <PostRow key={post.id} post={post} replies={replies.length} bot={botById.get(post.author_bot_id)} driverKind={engineOf(state.instances, post)} user={user} onOpen={openPost} onMenu={setMenu} />
+                  {shown.slice(0, drawn).map(({ post, replies }, index) => (
+                    <PostRow key={post.id} post={post} at={index + 1} of={shown.length} replies={replies.length} bot={botById.get(post.author_bot_id)} driverKind={engineOf(state.instances, post)} user={user} onOpen={openPost} onMenu={setMenu} />
                   ))}
+                  {rest > 0 && <div ref={restRef} aria-hidden data-board-rest className="[overflow-anchor:none]" style={{ height: rest * ROW_USUAL }} />}
                   {!shown.length && <div className="py-6 text-center text-[13px] text-ink-secondary">{t("board.noneHere")}</div>}
                 </div>
               </>

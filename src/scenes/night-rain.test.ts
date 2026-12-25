@@ -25,6 +25,7 @@ const gl = new Proxy({}, {
     if (key === "shaderSource") return (_s: WebGLShader, src: string) => {
       if (src.includes("gl_FragColor")) frag = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     };
+    if (/^uniform\w+v$/.test(String(key))) return (name: string, values: ArrayLike<number>) => uniforms.set(name, Array.from(values));
     if (String(key).startsWith("uniform")) return (name: string, ...values: number[]) => uniforms.set(name, values);
     return () => null;
   },
@@ -79,7 +80,7 @@ afterEach(() => {
 });
 
 describe("night rain", () => {
-  it("decodes only the two reactor plates and switches on rotation without another fetch", async () => {
+  it("fetches only the street for how the screen is held, and the other one once it is turned", async () => {
     scene.dispose();
     vi.resetModules();
     vi.stubGlobal("WebGLRenderingContext", class {});
@@ -87,12 +88,81 @@ describe("night rain", () => {
     vi.stubGlobal("fetch", load);
     vi.stubGlobal("createImageBitmap", async (blob: Blob) => ({ url: await blob.text() }));
     scene = start((await import("./night-rain")).default);
-    expect(load).toHaveBeenCalledTimes(2);
-    expect(draw.mock.calls.at(-1)![0].url).toMatch(/night-rain-reactor-wide\.webp/);
+    layer.setAttribute("data-chat-scene", "");
+    const street = () => draw.mock.calls.at(-1)![0].url;
+    expect(load).toHaveBeenCalledOnce();
+    expect(street()).toMatch(/night-rain-street-wide\.webp/);
     Object.defineProperty(layer, "clientWidth", { value: 392 });
     resize();
-    expect(draw.mock.calls.at(-1)![0].url).toMatch(/night-rain-reactor-tall\.webp/);
+    expect(street(), "the street it has stands in").toMatch(/night-rain-street-wide\.webp/);
+    await vi.waitFor(() => expect(layer.style.padding, "a changed content box makes the flow paint again").toBe("1px"));
+    resize();
+    expect(street()).toMatch(/night-rain-street-tall\.webp/);
+    Object.defineProperty(layer, "clientWidth", { value: 1440 });
+    resize();
+    expect(street()).toMatch(/night-rain-street-wide\.webp/);
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again for a street that did not arrive", async () => {
+    scene.dispose();
+    vi.resetModules();
+    vi.stubGlobal("WebGLRenderingContext", class {});
+    const load = vi.fn(async (url: string) => new Response(url));
+    load.mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", load);
+    vi.stubGlobal("createImageBitmap", async (blob: Blob) => ({ url: await blob.text() }));
+    scene = start((await import("./night-rain")).default);
+    expect(draw).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches the street a turn without a network missed once the network is back, and paints chat and picker with it", async () => {
+    scene.dispose();
+    vi.resetModules();
+    vi.stubGlobal("WebGLRenderingContext", class {});
+    const load = vi.fn(async (url: string) => new Response(url));
+    vi.stubGlobal("fetch", load);
+    vi.stubGlobal("createImageBitmap", async (blob: Blob) => ({ url: await blob.text() }));
+    const tile = document.body.appendChild(document.createElement("div"));
+    tile.setAttribute("data-mini-scene", "");
+    layer.setAttribute("data-chat-scene", "");
+    scene = start((await import("./night-rain")).default);
+    try {
+      await vi.waitFor(() => expect(tile.style.padding).toBe("1px"));
+      load.mockRejectedValueOnce(new Error("offline"));
+      Object.defineProperty(layer, "clientWidth", { value: 392 });
+      resize();
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      await Promise.resolve();
+      window.dispatchEvent(new Event("online"));
+      await vi.waitFor(() => expect([tile.style.padding, layer.style.padding]).toEqual(["", ""]));
+      expect(load).toHaveBeenCalledTimes(3);
+      draw.mockClear();
+      resize();
+      expect(draw.mock.calls.at(-1)![0].url).toMatch(/night-rain-street-tall\.webp/);
+      window.dispatchEvent(new Event("online"));
+      expect(load).toHaveBeenCalledTimes(3);
+    } finally {
+      tile.remove();
+    }
+  });
+
+  it("lets each neon sign stutter on its own, now and then", () => {
+    scene.event({ name: "loop" });
+    const dark = [0, 0, 0, 0];
+    let together = 0;
+    for (let frames = 0; frames < 3000; frames++) {
+      run(20);
+      const out = uniforms.get("uOut")!;
+      out.forEach((lost, i) => { if (lost > 0.5) dark[i]++; });
+      if (out.filter((lost) => lost > 0).length > 1) together++;
+    }
+    expect(together).toBe(0);
+    for (const frames of dark) {
+      expect(frames).toBeGreaterThan(10);
+      expect(frames).toBeLessThan(90);
+    }
   });
 
   it("keeps a tile moving across the clock wrap with whole cycles of light and rain", () => {
@@ -103,7 +173,7 @@ describe("night rain", () => {
     expect(run(500)).toBe(true);
     expect(uniforms.get("uT")![0]).toBeCloseTo(before + 0.5 - 60);
     const turns = [...frag.matchAll(/\bphase\(([\d.]+)\)/g)].map((m) => Number(m[1]));
-    const drops = [...frag.matchAll(/\brain\(px, [\d.]+, [\d.]+, ([\d.]+)/g)].map((m) => Number(m[1]));
+    const drops = [...frag.matchAll(/\brain\(r, [\d.]+, [\d.]+, ([\d.]+)/g)].map((m) => Number(m[1]));
     expect(turns.length).toBeGreaterThanOrEqual(3);
     expect(drops.length).toBeGreaterThanOrEqual(3);
     expect([...turns, ...drops].every(Number.isInteger)).toBe(true);
@@ -141,7 +211,7 @@ describe("night rain", () => {
   });
 
   it("declares only uniforms the flow sets", () => {
-    const declared = [...frag.matchAll(/\buniform\s+\w+\s+([^;]+);/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()));
+    const declared = [...frag.matchAll(/\buniform\s+\w+\s+([^;]+);/g)].flatMap((m) => m[1].split(",").map((n) => n.trim().replace(/\[\d+\]$/, "")));
     expect(declared.filter((n) => !looked.has(n)), "an unset uniform reads 0: add it to colors or drop it").toEqual([]);
   });
 

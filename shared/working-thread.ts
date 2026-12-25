@@ -29,8 +29,9 @@ export function canSwitchWhileWorking(targetThreadId: string, working: string | 
   return working == null || targetThreadId === working;
 }
 
-export function canDeleteWhileWorking(targetThreadId: string, working: string | null): boolean {
-  return working == null || targetThreadId !== working;
+/** `working` names every chat of the bot that must stay: where it works, and where an alarm is about to start. */
+export function canDeleteWhileWorking(targetThreadId: string, ...working: (string | null | undefined)[]): boolean {
+  return !working.includes(targetThreadId);
 }
 
 /** Where a run's turn lives: its detached task, else the chat it fires in. */

@@ -7,7 +7,7 @@ type Attempt = { until: number; failed?: boolean; driveFull?: boolean };
 export const INSTALL_TIMEOUT_MS = 600000;
 const SIGN_IN_MS = 600000;
 // The install window goes on to sign in, which shows here only as the engine turning signed in.
-const signIns = new Map<string, { until: number; installed?: boolean }>();
+const signIns = new Map<string, { until: number; installed?: boolean; hidden?: boolean }>();
 const signInListeners = new Set<() => void>();
 let signInVersion = 0;
 const signInChanged = () => {
@@ -19,13 +19,17 @@ const subscribeSignIns = (listener: () => void) => {
   return () => { signInListeners.delete(listener); };
 };
 
-export function noteInstallSignIn(instanceId: string) {
-  signIns.set(instanceId, { until: Date.now() + SIGN_IN_MS });
+export function noteInstallSignIn(instanceId: string, hidden = false) {
+  signIns.set(instanceId, { until: Date.now() + SIGN_IN_MS, hidden });
   signInChanged();
 }
 
-/** Engines whose install window is still signing in; the clock restarts once the engine is installed. */
-export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] {
+export function forgetInstallSignIn(instanceId: string) {
+  if (signIns.delete(instanceId)) signInChanged();
+}
+
+/** Engines whose install still signs in; the clock restarts once the engine is installed. `window` leaves out the hidden ones. */
+export function useInstallSignIns(instances: readonly InstanceInfo[], window = false): string[] {
   const version = useSyncExternalStore(subscribeSignIns, () => signInVersion, () => signInVersion);
   useEffect(() => {
     let touched = false;
@@ -33,7 +37,7 @@ export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] 
       const entry = signIns.get(row.instanceId);
       if (!entry) continue;
       if (row.snapshot.authenticated === true) signIns.delete(row.instanceId);
-      else if (row.snapshot.state === "available" && !entry.installed) signIns.set(row.instanceId, { until: Date.now() + SIGN_IN_MS, installed: true });
+      else if (row.snapshot.state === "available" && !entry.installed) signIns.set(row.instanceId, { ...entry, until: Date.now() + SIGN_IN_MS, installed: true });
       else continue;
       touched = true;
     }
@@ -46,18 +50,19 @@ export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] 
     return () => clearTimeout(timer);
   }, [version]);
   const now = Date.now();
-  return instances.filter((row) => (signIns.get(row.instanceId)?.until ?? 0) > now && row.snapshot.authenticated !== true).map((row) => row.instanceId);
+  return instances.filter((row) => (signIns.get(row.instanceId)?.until ?? 0) > now && !(window && signIns.get(row.instanceId)?.hidden) && row.snapshot.authenticated !== true).map((row) => row.instanceId);
 }
+
+const ready = (row: InstanceInfo) => row.snapshot.state === "available";
 
 export function useEngineInstall(
   instances: InstanceInfo[],
   refresh: () => unknown,
   focus = true,
-  ready = (row: InstanceInfo) => row.snapshot.state === "available",
 ) {
   const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
-  const latest = useRef({ instances, refresh, attempts, ready });
-  latest.current = { instances, refresh, attempts, ready };
+  const latest = useRef({ instances, refresh, attempts });
+  latest.current = { instances, refresh, attempts };
   const installing = Object.values(attempts).some((attempt) => !attempt.failed);
 
   useEffect(() => {
@@ -75,14 +80,14 @@ export function useEngineInstall(
       for (const row of installed) delete next[row.instanceId];
       return next;
     });
-  }, [instances, attempts, ready]);
+  }, [instances, attempts]);
 
   useEffect(() => {
     if (!installing) return;
     let checking = false;
     const timer = setInterval(() => {
       const pending = Object.entries(latest.current.attempts).some(([id, attempt]) => !attempt.failed && Date.now() < attempt.until
-        && !latest.current.instances.some((row) => row.instanceId === id && latest.current.ready(row)));
+        && !latest.current.instances.some((row) => row.instanceId === id && ready(row)));
       if (!pending || checking) return;
       checking = true;
       void Promise.resolve().then(() => latest.current.refresh()).catch(() => {}).finally(() => { checking = false; });

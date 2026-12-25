@@ -1179,6 +1179,23 @@ describe("ProviderRegistry", () => {
     expect(described.untouched.access).toBe("subscription");
   });
 
+  it("leaves a hidden engine out of every list until it shows itself or a bot runs on it", async () => {
+    let hidden = true;
+    let used = false;
+    const fake = makeFakeDriver();
+    const create = fake.driver.create.bind(fake.driver);
+    fake.driver.create = async (input) => Object.assign(await create(input), { hidden: () => input.instanceId === "b" && hidden });
+    const registry = new ProviderRegistry([fake.driver], { inUse: (id) => id === "b" && used });
+    await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
+    const listed = async () => [await registry.describe(), registry.describeSaved()].map((rows) => rows.map((row) => row.instanceId));
+    expect(await listed()).toEqual([["a"], ["a"]]);
+    used = true;
+    expect(await listed()).toEqual([["a", "b"], ["a", "b"]]);
+    used = false;
+    hidden = false;
+    expect(await listed()).toEqual([["a", "b"], ["a", "b"]]);
+  });
+
   it("publishes custom-only access from driver metadata", async () => {
     const fake = makeFakeDriver();
     Object.assign(fake.driver.metadata, { access: "custom" });
@@ -1202,7 +1219,7 @@ describe("ProviderRegistry", () => {
 
   it("registers only the kept engines", () => {
     expect(BUILT_IN_DRIVERS.map((driver) => driver.driverKind).sort()).toEqual([
-      "antigravityAgent", "boxAgent", "claudeAgent", "codex", "grokAgent", "museAgent",
+      "antigravityAgent", "boxAgent", "claudeAgent", "codex", "glimmerAgent", "grokAgent", "museAgent",
     ]);
   });
 

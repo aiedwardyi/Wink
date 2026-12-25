@@ -107,7 +107,7 @@ function TodayMeter({ windows, now, onOpenUsage }: ChatPlanMetersProps) {
 }
 
 function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, onOpenUsage }: ChatPlanMetersProps & { instanceId: string }) {
-  const { state } = useStore();
+  const { state } = useStore(["instances", "config"]);
   const board = useUsageBoard();
   const target = meterTarget(board.board, state.instances, instanceId);
   const at = now ?? Date.now();
@@ -130,7 +130,7 @@ function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board,
   const [open, setOpen] = useQuickToggle(quick, identity);
   if (shown.length === 0 && !off) return null;
   return (
-    <div className="px-5 pb-1">
+    <div className="shrink-0 pb-1">
       <button ref={button} type="button" data-usage-meter="" onClick={quick ? () => { if (!open) trackScreen("usage-quick"); setOpen(!open); } : onOpen}
         aria-expanded={quick ? open : undefined} aria-haspopup={quick ? "dialog" : undefined}
         title={open ? undefined : t("settings.section.usage")} data-tip-key={open ? undefined : shortcutLabel("usage")}

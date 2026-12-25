@@ -1,8 +1,8 @@
 {
   "benchmark": "aa-intelligence-index",
-  "version": "5.1",
+  "version": "5.1.1",
   "index": "intelligence",
-  "label": "Artificial Analysis Intelligence Index v5.1",
+  "label": "Artificial Analysis Intelligence Index v5.1.1",
   "updated": null,
   "rows": [
     {
@@ -13,18 +13,18 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "medium",
-      "value": 53.5376399869308,
-      "cost_per_task": 4.611611158657207,
+      "value": 53.638650087941,
+      "cost_per_task": 4.574961487742199,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -35,29 +35,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "xhigh",
-      "value": 58.9850085111108,
-      "cost_per_task": 18.259961335094822,
+      "value": 59.0355135616159,
+      "cost_per_task": 18.222788377117062,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "max",
-      "value": 61.6210085199667,
-      "cost_per_task": 32.62961090672733,
+      "value": 61.8857992847575,
+      "cost_per_task": 32.67072707296444,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -68,7 +68,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -79,7 +79,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -90,29 +90,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-6",
       "effort": "xhigh",
-      "value": 61.9853089762242,
-      "cost_per_task": 3.4770609930777407,
+      "value": 62.0567375476528,
+      "cost_per_task": 3.4765093825899216,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-6",
       "effort": "max",
-      "value": 64.8220829086377,
-      "cost_per_task": 11.557824559869363,
+      "value": 65.2297308162856,
+      "cost_per_task": 11.535681983331163,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -123,7 +123,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -134,7 +134,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -145,29 +145,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-sonnet-5-6",
       "effort": "xhigh",
       "value": 57.3980468690018,
-      "cost_per_task": 2.829016964280915,
+      "cost_per_task": 2.8417085663521866,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-sonnet-5-6",
       "effort": "max",
-      "value": 59.1400012794192,
-      "cost_per_task": 7.886194832494178,
+      "value": 59.3083817933741,
+      "cost_per_task": 7.961836977947741,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -178,7 +178,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -189,7 +189,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -200,7 +200,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -211,51 +211,51 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "claude-haiku-5-5",
       "effort": "max",
-      "value": 34.0514162343535,
-      "cost_per_task": 2.2806311846579312,
+      "value": 34.1524263353636,
+      "cost_per_task": 2.2750983224542622,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "low",
-      "value": 50.217171956498,
-      "cost_per_task": 8.010827956072456,
+      "value": 50.2886005279265,
+      "cost_per_task": 8.050356256834489,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "medium",
-      "value": 53.3946535244072,
-      "cost_per_task": 7.526251186771976,
+      "value": 53.4660820958358,
+      "cost_per_task": 7.446190836291928,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-carbon",
       "effort": "high",
-      "value": 55.1224907887534,
-      "cost_per_task": 8.799811008672666,
+      "value": 55.3158529821156,
+      "cost_per_task": 8.746133994511503,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -266,7 +266,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -277,29 +277,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-neon",
       "effort": "high",
       "value": 56.8318463351923,
-      "cost_per_task": 4.38868099517253,
+      "cost_per_task": 4.3636853556481725,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-neon",
       "effort": "xhigh",
-      "value": 59.1047350754494,
-      "cost_per_task": 7.520994304010371,
+      "value": 59.3904493611637,
+      "cost_per_task": 7.544093036382087,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -310,7 +310,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -321,29 +321,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-helium",
       "effort": "high",
-      "value": 49.8110294411515,
-      "cost_per_task": 2.280243190094752,
+      "value": 50.0758202059422,
+      "cost_per_task": 2.251174174930164,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-helium",
       "effort": "xhigh",
-      "value": 54.7610961734445,
-      "cost_per_task": 3.7997387860125786,
+      "value": 55.3116012239496,
+      "cost_per_task": 3.798397103544624,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -354,40 +354,40 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "medium",
-      "value": 35.9804283726483,
-      "cost_per_task": 0.9025166145486208,
+      "value": 36.3880762802963,
+      "cost_per_task": 0.9497006705232149,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "high",
-      "value": 46.772830123134,
-      "cost_per_task": 2.1653767055079887,
+      "value": 47.2728301231341,
+      "cost_per_task": 2.1888273418462068,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-hydrogen",
       "effort": "xhigh",
-      "value": 49.9286098794641,
-      "cost_per_task": 3.606091858262653,
+      "value": 50.8867628376171,
+      "cost_per_task": 3.740931247150362,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -398,7 +398,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -409,40 +409,40 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "high",
       "value": 57.6399601431962,
-      "cost_per_task": 2.391622841671564,
+      "cost_per_task": 2.3933678368937565,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "xhigh",
       "value": 58.9294033955331,
-      "cost_per_task": 3.366666878696268,
+      "cost_per_task": 3.3755261975051627,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.3-astra",
       "effort": "max",
       "value": 61.4582919833131,
-      "cost_per_task": 8.064724848786053,
+      "cost_per_task": 8.705127900525158,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -453,7 +453,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -464,7 +464,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -475,7 +475,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -486,7 +486,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -497,7 +497,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -508,7 +508,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -519,7 +519,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -530,7 +530,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -541,84 +541,84 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-luna",
       "effort": "max",
       "value": 24.3862418614957,
-      "cost_per_task": 0.26957120690112585,
+      "cost_per_task": 0.27399220513206035,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "low",
-      "value": 27.8133482552854,
-      "cost_per_task": 4.276149266602067,
+      "value": 27.884776826714,
+      "cost_per_task": 4.37789523687117,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "high",
-      "value": 33.307066149745,
-      "cost_per_task": 11.311905439521741,
+      "value": 33.6937905364694,
+      "cost_per_task": 13.132143712540891,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.7",
       "effort": "xhigh",
-      "value": 34.0058304066585,
-      "cost_per_task": 14.886069131806668,
+      "value": 34.3925547933829,
+      "cost_per_task": 16.07420288410139,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "high",
-      "value": 33.5740437145038,
-      "cost_per_task": 0.0629968007950791,
+      "value": 33.7883294287895,
+      "cost_per_task": 0.06599346195657242,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "xhigh",
-      "value": 35.4377932903747,
-      "cost_per_task": 0.07328361630415231,
+      "value": 35.7025840551655,
+      "cost_per_task": 0.0799973250734626,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "muse-ember-1.1",
       "effort": "max",
-      "value": 37.0874483926278,
-      "cost_per_task": 0.08817109958071742,
+      "value": 37.3731626783421,
+      "cost_per_task": 0.09319105074058048,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -629,7 +629,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -640,7 +640,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -651,7 +651,7 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
@@ -662,18 +662,29 @@
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-terra",
       "effort": "max",
-      "value": 46.9858536044553,
-      "cost_per_task": 1.0823609654084305,
+      "value": 47.0572821758839,
+      "cost_per_task": 1.0770336416677129,
       "cost_benchmark": "aa-intelligence-index",
       "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
       "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
-      "retrieved_at": "2026-12-22T15:41:07.008Z",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
+      "kind": "independent"
+    },
+    {
+      "model": "glimmer-1.5",
+      "effort": "xhigh",
+      "value": 30.9563487396769,
+      "cost_per_task": 2.7711890591280612,
+      "cost_benchmark": "aa-intelligence-index",
+      "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "retrieved_at": "2026-12-25T04:46:00.344Z",
       "kind": "independent"
     }
   ]

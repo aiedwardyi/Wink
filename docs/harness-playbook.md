@@ -70,7 +70,7 @@ Running panes survive an app update or restart; check job ID and PC before answe
 
 ## Cards
 
-Every worker gets a card, a markdown file. Write it to disk, then spawn the
+Every worker gets a card, a markdown file on disk. Spawn the
 worker with `Read <card path> and do it.`
 
 ```
@@ -121,7 +121,7 @@ done, ruled out, and any edit in flight (file, what, why).
 The exact shape of its final message, plus one line: what it reused.
 ```
 
-- NICKNAME is short and unique, uppercase with dashes (e.g. `HARNESS-PLAYBOOK`); `<name>` below is it in lowercase.
+- NICKNAME is short and unique, uppercase with dashes (`HARNESS-PLAYBOOK`); `<name>` below is it in lowercase.
 - FRESH: a new worker with no context. CURRENT: reuse a live pane that already
   has the context; send it the card path with terminal_send.
 - One card, one branch, one worktree. The worker does exactly what the card says.
@@ -132,9 +132,9 @@ The exact shape of its final message, plus one line: what it reused.
 - A repeat mistake gets a failing check, not a rule line, in code you were asked to change. Automate a job (routine, fan-out) only after one run passes Verify before push.
 - Parallel cards: split shared ids, routes and names between them up front.
 - If their branches must work together, end with one INTEGRATE card: merge the
-  named branches in a scratch worktree, run the checks, report like a worker.
-- Evidence files: the worker regenerates them at the final sha and stamps the
-  sha in each file.
+  branches in a scratch worktree, run the checks, report like a worker.
+- Evidence files: the worker regenerates them at the final sha and stamps it
+  in each file.
 
 ## Token budget
 
@@ -156,7 +156,7 @@ The exact shape of its final message, plus one line: what it reused.
 - Each walk logs every snag to one shared findings list; the next walk reads it
   and covers only screens changed since, unless the user asks for more.
 - Probe scripts read PORT, HOME and ROOT from env, so a fix branch re-checks
-  with one command.
+  in one command.
 - Fix findings that can hit normal use soon; park the rest in the findings
   file with the reason.
 
@@ -170,14 +170,14 @@ git -C "<repo>" worktree add "{{WORKTREE}}" -b <branch> <base>
 ```
 
 - Create it before the spawn and pass it as the pane cwd.
-- A read-only review of a plain folder that is not a repo runs in a scratch copy of it, never in place: workers run unsandboxed, so a stray edit there could not be undone.
+- A read-only review of a plain folder that is not a repo runs in a scratch copy of it, never in place: workers run unsandboxed, a stray edit can't be undone.
 - An editing job in a plain folder gets no worktree: one worker edits it in place, and you leave the folder alone until it reports.
-- The same goes for a checkout with uncommitted changes (`git status --short` lists files): a worktree starts from a commit and would miss them. Check before you write the card, and keep cards outside the repo so they never count.
-- Before an in-place worker, copy what git cannot restore into a new folder in the system temp folder (`wink-safety-<NICKNAME>-<time>`) and check the copy exists. In a checkout, save the `git status --short` output there, copy the files it lists, and copy any ignored file the job may change. In a plain folder, copy the folder (only the files the job may change, if it is large). Restore from it if the result is wrong; delete it once the result is verified.
+- The same goes for a checkout with uncommitted changes (`git status --short` lists files): a worktree would miss them. Check before you write the card, and keep cards outside the repo so they never count.
+- Before an in-place worker, copy what git cannot restore into a new folder in the system temp folder (`wink-safety-<NICKNAME>-<time>`) and check the copy exists. In a checkout, save the `git status --short` output there, copy the files it lists, and copy any ignored file the job may change. Copy a plain folder whole (if large, only the files the job may change). Restore from it if the result is wrong; delete it once verified.
 
 ## Clean up
 
-You own the worktrees, scratch folders, test data, servers and panes you create.
+You own the worktrees, scratch folders, test data, servers and panes you make.
 Record paths in the card's progress file.
 
 - Scratch and test data go in one folder per card: use `$ORBIT_SCRATCH`.
@@ -192,7 +192,7 @@ Record paths in the card's progress file.
 - Remove only your recorded paths under the worktree root, your `wink-<NICKNAME>`
   or `wink-safety-<NICKNAME>-<time>`. Require a clean, idle, unlocked worktree,
   empty `git status --short`, no private files or pending Git work and exact
-  commits on a branch. Otherwise keep it and report it.
+  commits on a branch. Else keep and report.
 - Windows junctions can put shared files at risk. Results vary by Git version.
   Remove even nested junctions as links and list again to verify none remain.
   `Get-ChildItem "<wt>" -Recurse -Force -Directory -Attributes ReparsePoint | % { [System.IO.Directory]::Delete($_.FullName) }`.
@@ -214,7 +214,7 @@ When a worker reports done, check its work yourself before anything moves:
 2. `git -C "<worktree>" diff --stat --ignore-cr-at-eol <base>...HEAD` - only the
    expected files changed, no whole-file line-ending diffs.
 3. Run the targeted checks only: the test files the card names and the repo's
-   typecheck, with the commands the repo's own instructions give.
+   typecheck, with the repo's own commands.
 4. No full test suite or app server unless the repo's instructions allow it.
 5. Read the diff for the acceptance items. A report is a claim; proof is test output, pictures, clips. An
    unmet item fails even when the worker says it was already like that.
@@ -232,7 +232,7 @@ When a worker reports done, check its work yourself before anything moves:
 9. Land the result unless the user asked for a branch, push or PR. If the
    checkout is still clean on `<base>` and the app is not running,
    `git -C "<repo>" merge --squash <branch>` leaves the changes there
-   uncommitted, as if you had made them. Otherwise ask the user first.
+   uncommitted. Else ask the user first.
 
 An in-place worker has no branch: instead of steps 1 and 2, compare the files it
 changed with the safety copy, or with `git diff` for files that were clean. Skip
@@ -258,7 +258,10 @@ groupJobs: fresh running evidence or a confirmed exit; last update if offline.
 
 Keep routine worker updates to one tally line ("2 of 4 ready. #12 testing."). Add only what the user must read or decide.
 
-On FAIL or BLOCKED, use terminal_read, then answer via terminal_send or tell the user.
+You're one bot in groups and the 1:1. When you have them, search_my_chats reads the
+other side, post_to_owner writes to the 1:1 and post_to_group to a group.
+
+On FAIL or BLOCKED, terminal_read, then answer via terminal_send or tell the user.
 
 Before you relay a worker's plan or answer its question, check it against every item and limit the user named last.
 
@@ -276,6 +279,5 @@ its progress file and "continue from the uncommitted changes already here".
 ## Panes
 
 - Keep worker branches even after a squash.
-- Keep at most a few live panes; terminal_spawn lists the hard caps.
 - Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. For remote Claude, set terminal_spawn `host` from ~/.orbit/remote-hosts.json and `cwd` there.
 - On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.

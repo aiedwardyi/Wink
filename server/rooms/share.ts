@@ -5,6 +5,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 
+import { plainAnswer } from "../../shared/open-question.ts";
 import { json } from "../http-helpers.ts";
 import type { GroupRecord, Message, Store } from "../store.ts";
 import { appendRoomEntry, committedRoomText, createRoom, roomById, roomsDatabase, type RoomAuthor, type RoomPerson } from "./db.ts";
@@ -24,7 +25,7 @@ const withoutAttachments = (text: string): string => {
 };
 
 export interface ShareDeps {
-  store: Pick<Store, "group" | "activePath" | "messagesFor" | "patchMessage" | "patchGroup">;
+  store: Pick<Store, "group" | "activePath" | "messagesFor" | "patchMessage" | "patchGroup" | "row">;
   hostName(): string;
   /** This PC's relay host, null while it has none. */
   relayHost(): string | null;
@@ -73,7 +74,7 @@ function authorOf(message: Message, hostName: string): RoomAuthor | null {
 }
 
 /** Settled, shown chat text on the visible branch, tags for local files removed whole. */
-function sharedHistory(path: readonly Message[], hostName: string): Array<{ message: Message; author: RoomAuthor; text: string }> {
+function sharedHistory(path: readonly Message[], hostName: string, card: (id: string) => Message | undefined): Array<{ message: Message; author: RoomAuthor; text: string }> {
   const lines: Array<{ message: Message; author: RoomAuthor; text: string }> = [];
   for (const message of path) {
     if (message.kind !== "text" || (message.role === "bot" && message.summarized) || message.queued || message.quick || message.comm) continue;
@@ -81,7 +82,7 @@ function sharedHistory(path: readonly Message[], hostName: string): Array<{ mess
     if (!author) continue;
     let text: string;
     try {
-      text = committedRoomText(author.kind, withoutAttachments(message.text ?? ""));
+      text = committedRoomText(author.kind, withoutAttachments(message.answersCard ? plainAnswer(message.text ?? "", card(message.answersCard)) : message.text ?? ""));
     } catch {
       continue;
     }
@@ -90,8 +91,8 @@ function sharedHistory(path: readonly Message[], hostName: string): Array<{ mess
   return lines.slice(-SHARED_LINES);
 }
 
-function seed(db: DatabaseSync, group: GroupRecord, path: readonly Message[], hostName: string): string {
-  const lines = sharedHistory(path, hostName);
+function seed(db: DatabaseSync, group: GroupRecord, path: readonly Message[], hostName: string, card: (id: string) => Message | undefined): string {
+  const lines = sharedHistory(path, hostName, card);
   db.exec("BEGIN IMMEDIATE");
   try {
     const room = createRoom(group.name);
@@ -126,7 +127,7 @@ export function shareGroup(deps: ShareDeps, groupId: string): Shared {
   const earlier = db.prepare("SELECT room_id, thread_id FROM group_shares WHERE group_id = ?").get(group.id) as { room_id: string; thread_id: string } | undefined;
   const reuse = earlier && earlier.thread_id === group.threadId && roomById(earlier.room_id) ? earlier.room_id : null;
   if (!live && !reuse && deps.groupIsWorking(group)) throw statusError(409, "this group is working - finish that turn first");
-  const roomId = live ?? reuse ?? seed(db, group, store.activePath(group.threadId), deps.hostName());
+  const roomId = live ?? reuse ?? seed(db, group, store.activePath(group.threadId), deps.hostName(), (id) => store.row(group.threadId, id));
   if (!group.hosted && group.picture) shareGroupPicture(group.id, group.picture, roomId);
   const imports = db.prepare("SELECT message_id, entry_id FROM room_imports WHERE room_id = ?").all(roomId) as Array<{ message_id: string; entry_id: string }>;
   const rows = new Map(store.messagesFor(group.threadId).map((message) => [message.id, message]));

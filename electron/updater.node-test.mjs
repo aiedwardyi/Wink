@@ -105,18 +105,31 @@ class FakeElectronUpdater extends EventEmitter {
     const land = () => {
       this.downloads.push(version);
       this.emit("update-downloaded", { version });
+      if (this.nativeUpdater) queueMicrotask(() => this._prepare());
       return [`${version}.exe`];
     };
     return this.hold ? this.hold.then(land) : Promise.resolve().then(land);
   }
 }
 
-function launch(t, { platform = "win32", running = "1.0.192", channelFile, versions = {}, responses = [], early = [], stopped = 0 } = {}) {
+// Like the vendored MacUpdater: a download ends once macOS has the ZIP, and macOS answers later (vendor:15323-15335, 15484-15523).
+function likeMac(updater) {
+  updater.nativeUpdater = new EventEmitter();
+  updater.squirrelDownloadedUpdate = false;
+  updater._installs = [];
+  updater.nativeUpdater.on("error", (error) => updater.emit("error", error));
+  updater.nativeUpdater.on("update-downloaded", () => (updater.squirrelDownloadedUpdate = true));
+  updater._prepare = () => updater.nativeUpdater.emit("update-downloaded");
+  updater.quitAndInstall = () => updater._installs.push("install");
+}
+
+function launch(t, { platform = "win32", readOnly = false, running = "1.0.192", channelFile, versions = {}, responses = [], early = [], stopped = 0 } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "updater-"));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   if (channelFile) updateChannel.writeUpdateChannel(userData, channelFile);
   const log = [];
   const target = new FakeElectronUpdater(running, versions, log);
+  if (platform === "darwin") likeMac(target);
   const autoUpdater = new Proxy(target, {
     set(object, key, value) {
       if (!String(key).startsWith("_")) log.push(`set ${String(key)}`);
@@ -156,6 +169,11 @@ function launch(t, { platform = "win32", running = "1.0.192", channelFile, versi
     ipcMain: { handle() {} },
     appendFileSync: fs.appendFileSync,
     existsSync: fs.existsSync,
+    accessSync: (file) => {
+      if (readOnly) throw Object.assign(new Error(`EROFS: read-only file system, access '${file}'`), { code: "EROFS" });
+    },
+    constants: fs.constants,
+    dirname: path.dirname,
     mkdirSync: fs.mkdirSync,
     join: path.join,
     createUpdaterCoordinator,
@@ -181,7 +199,7 @@ function launch(t, { platform = "win32", running = "1.0.192", channelFile, versi
     .replace(/^import .*;\r?\n/gm, "")
     .replace("const require = createRequire(import.meta.url);", "")
     .replace(/^export /gm, "");
-  h.api = vm.runInContext(`${source}\n({ startUpdater, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, onUpdaterFailure })`, context);
+  h.api = vm.runInContext(`${source}\n({ startUpdater, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, applyPendingUpdateInstall, onUpdaterFailure })`, context);
   const win = { isDestroyed: () => false, webContents: { send() {} } };
   for (const next of early) h.api.switchUpdateChannel(next);
   h.api.startUpdater(win, (key, vars) => translate("en", key, vars), () => stopped);
@@ -240,6 +258,72 @@ test("a Mac ignores a channel file and never touches the jump list", async (t) =
   assert.deepEqual(h.tasks, []);
   assert.deepEqual(h.dialogs, []);
   assert.equal(updateChannel.readUpdateChannel(h.userData), "dev");
+});
+
+test("a Mac update is ready only once macOS has prepared it", async (t) => {
+  const h = launch(t, { platform: "darwin", versions: { "orbit-releases": "1.0.193" } });
+  h.updater._prepare = () => {};
+  await h.api.updaterBridge.check();
+  await flush();
+  assert.deepEqual(h.updater.downloads, ["1.0.193"]);
+  assert.equal(h.status(), "downloading");
+
+  h.updater.nativeUpdater.emit("update-downloaded");
+  await flush();
+  assert.equal(h.status(), "downloaded");
+  assert.equal(h.updater.nativeUpdater.listenerCount("error"), 1);
+});
+
+test("a Mac update macOS refused is offered with Download, and a clicked one says it failed", async (t) => {
+  const h = launch(t, { platform: "darwin", versions: { "orbit-releases": "1.0.193" } });
+  h.updater._prepare = () => h.updater.nativeUpdater.emit("error", new Error("Code signature did not pass validation"));
+  await h.api.updaterBridge.check();
+  await flush();
+  assert.equal(h.status(), "available");
+
+  await h.api.updaterBridge.download();
+  assert.equal(h.status(), "error");
+
+  h.updater._prepare = () => h.updater.nativeUpdater.emit("update-downloaded");
+  await h.api.updaterBridge.download();
+  assert.equal(h.status(), "downloaded");
+});
+
+test("a Mac restart that macOS cannot finish quits instead of standing still", async (t) => {
+  const h = launch(t, { platform: "darwin", versions: { "orbit-releases": "1.0.193" } });
+  await h.api.updaterBridge.check();
+  await flush();
+  await h.api.updaterBridge.install();
+  assert.deepEqual(h.quits, ["quit"]);
+  assert.equal(h.api.applyPendingUpdateInstall(), true);
+  assert.deepEqual(h.updater._installs, ["install"]);
+
+  h.updater.nativeUpdater.emit("error", new Error("No update available, can't quit and install"));
+  assert.deepEqual(h.quits, ["quit", "quit"]);
+});
+
+test("a Mac running from a read-only place never looks for an update there and says so when asked", async (t) => {
+  const h = launch(t, { platform: "darwin", readOnly: true, versions: { "orbit-releases": "1.0.193" } });
+  assert.deepEqual(h.timerList(), []);
+  assert.equal(h.status(), "idle");
+  await h.api.updaterBridge.check(true);
+  await h.api.updaterBridge.download();
+  await h.api.updaterBridge.install();
+  assert.deepEqual(h.log, []);
+  assert.deepEqual(h.quits, []);
+  assert.equal(h.status(), "error");
+  assert.match(h.api.updaterBridge.state().message, /read-only volume/);
+});
+
+test("a Windows PC never looks at the folder it runs from", async (t) => {
+  const h = launch(t, { readOnly: true, versions: { "orbit-releases": "1.0.193" } });
+  assert.deepEqual(h.timerList(), ["timeout 15000", "interval 600000"]);
+});
+
+test("the vendored Mac updater still has the parts the Mac path reads", () => {
+  const vendor = fs.readFileSync(new URL("./vendor/electron-updater.cjs", import.meta.url), "utf8");
+  assert.ok(vendor.includes('this.nativeUpdater = require("electron").autoUpdater;'));
+  assert.ok(vendor.includes("this.squirrelDownloadedUpdate = false;"));
 });
 
 test("joining dev adds the jump list task, checks every 10 minutes and downloads the newest dev build", async (t) => {

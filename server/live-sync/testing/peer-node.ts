@@ -12,7 +12,8 @@ import { seatKey } from "../../rooms/seat-key.ts";
 import { Store, type BotRecord, type Message } from "../../store.ts";
 import { testBootReads } from "../../testing/boot-rows.ts";
 import { createThreadSyncV2Store } from "../../thread-sync-v2-store.ts";
-import type { RawSyncPacket } from "../../thread-sync-v2-engine.ts";
+import { createSyncEngine, type RawSyncPacket } from "../../thread-sync-v2-engine.ts";
+import { isConflictNotice } from "../../thread-sync.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient } from "../auth.ts";
 import { createLiveSyncFeed } from "../feed.ts";
 import type { LiveCardFrame, LiveSyncDeltaFrame, LiveSyncHelloFrame, LiveSyncPreviewClearFrame } from "../protocol.ts";
@@ -65,6 +66,7 @@ export interface PeerNodeCallArgs {
   publishWriter?: boolean;
   group?: boolean;
   holdAfterWrite?: boolean;
+  count?: number;
 }
 
 export interface RecordedPreview {
@@ -100,6 +102,7 @@ export interface PeerSnapshot {
   leaf: string | null;
   activePath: Array<{ id: string; role: string; kind: string; text?: string; toolOk?: boolean }>;
   allIds: string[];
+  rows: Array<{ id: string; parentId: string | null; text: string | null; notice: boolean }>;
   gzipFiles: string[];
   deltas: RecordedDelta[];
   clears: LiveSyncPreviewClearFrame[];
@@ -152,9 +155,11 @@ const clears: LiveSyncPreviewClearFrame[] = [];
 const hellos: LiveSyncHelloFrame[] = [];
 const rejections: Array<{ reason: string; status: number }> = [];
 const commitEvents: RecordedCommitEvent[] = [];
+const piles: string[] = [];
 const previews: RecordedPreview[] = [];
 const peerPorts = new Map<string, number>();
 let wire: LiveSyncWire | null = null;
+let full = false;
 
 const sync = createThreadSyncV2Store({
   store,
@@ -168,7 +173,10 @@ const sync = createThreadSyncV2Store({
   project: (message) => message,
   imported: () => {},
   maintenance: () => {},
+  catchingUp: (threadId) => piles.push(threadId),
   bootReads: testBootReads(init.dataDir),
+  away: (writerId) => wire?.away(writerId) ?? true,
+  landed: (threadId) => wire?.landed(threadId),
   onLocalCommit: (commit) => {
     if (!autoBroadcastCommits) return;
     if (wire) wire.localCommit(commit);
@@ -257,6 +265,13 @@ async function waitAtGate() {
   blocked = false;
 }
 
+const answered: Array<{ first: number; last: number }> = [];
+const watched = { ...sync, progress: () => autoBroadcastCommits ? sync.progress() : [], localPackets(threadId: string, afterSeq = 0, limit?: number, maxBytes?: number) {
+  const range = sync.localPackets(threadId, afterSeq, limit, maxBytes);
+  if (maxBytes !== undefined && range?.packets.length) answered.push({ first: afterSeq + 1, last: range.packets.at(-1)!.seq });
+  return range;
+} };
+
 if (init.wired) {
   const deviceFolder = init.wired.deviceFolder;
   const receiverOptions = {
@@ -273,14 +288,15 @@ if (init.wired) {
     ownerSub: () => ownerSub,
     workspaceId: () => workspaceId,
     devices: () => listDevices(deviceFolder, init.deviceId, Date.now()),
-    sync: () => gate ? { ...sync, async ingestLivePackets(input) {
+    sync: () => gate ? { ...watched, async ingestLivePackets(input) {
       await waitAtGate();
       return sync.ingestLivePackets(input);
-    } } : sync,
+    } } : watched,
     isThreadEligible: (threadId) => Boolean(store.taskByThread(bot.id, threadId)),
     store,
     preview: (frame) => previews.push({ frame, receivedNs: process.hrtime.bigint().toString() }),
     pull: (threadId) => void sync.pull(threadId),
+    catchingUp: (threadId) => piles.push(threadId),
     relay: (listed, owner) => relay?.access.syncRelay.recheck(listed, owner),
     peerUrls: (device, self) => {
       if (relay && !defaultPeerUrls(device, self).includes(`https://${device.syncRelayHost}`)) return [];
@@ -291,7 +307,9 @@ if (init.wired) {
   });
 }
 
+let cut = false;
 const server: Server = createServer((req, res) => {
+  if (cut) return void req.destroy();
   if (relay) return relay.forward(req, res);
   if (wire) {
     if (isLiveSyncPath(req.url)) void wire.handle(req, res);
@@ -353,6 +371,7 @@ function snapshot(threadId: string): PeerSnapshot {
     leaf: store.activeLeaf(threadId),
     activePath: active,
     allIds,
+    rows: store.messagesFor(threadId).map((row) => ({ id: row.id, parentId: row.parentId ?? null, text: row.text ?? null, notice: isConflictNotice(row) })),
     gzipFiles: [...walkGzip(init.dataDir, "data"), ...walkGzip(init.mirrorDir, "mirror")],
     deltas: [...deltas],
     clears: [...clears],
@@ -374,6 +393,27 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
   try {
     let value: object | string | number | boolean | null = null;
     switch (method) {
+      case "fillDisk": {
+        const db = messageDatabase();
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        db.exec(`PRAGMA max_page_count = ${db.prepare("PRAGMA page_count").get()!.page_count}`);
+        const save = watched.ingestLivePackets;
+        watched.ingestLivePackets = async (input) => {
+          try {
+            return await save(input);
+          } catch (error) {
+            full = error instanceof Error && "errcode" in error && error.errcode === 13;
+            throw error;
+          }
+        };
+        break;
+      }
+      case "full":
+        value = full;
+        break;
+      case "freeDisk":
+        messageDatabase().exec("PRAGMA max_page_count = 2147483646");
+        break;
       case "freeze":
         frozen = args.running ?? true;
         break;
@@ -471,8 +511,48 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "joins":
         value = relay!.relay.googleEnrollBodies.length;
         break;
+      case "later":
+      case "clock": {
+        const [now, running] = [Date.now, performance.now.bind(performance)];
+        Date.now = () => now() + args.at!;
+        if (method === "later") performance.now = () => running() + args.at!;
+        break;
+      }
       case "recheck":
         wire!.recheck();
+        break;
+      case "cut":
+        cut = args.running ?? true;
+        if (cut) server.closeAllConnections();
+        break;
+      case "appendMany":
+        for (let i = 1; i <= args.count!; i++) {
+          store.appendMessage(threadId, { role: "user", kind: "text", text: `${args.text} ${i}` });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        break;
+      case "count":
+        value = messageCount(threadId);
+        break;
+      case "answered":
+        value = answered;
+        break;
+      case "piles":
+        value = piles;
+        break;
+      case "behind":
+        value = wire!.filling(threadId) || sync.piled(threadId);
+        break;
+      case "createTask":
+        value = store.createTask(bot.id, "Second", false)!.threadId;
+        break;
+      case "stage":
+        value = createSyncEngine({ dataDir: init.dataDir, deviceId: init.deviceId, folder: init.mirrorDir, staged: true })
+          .ingestLivePackets({ botSyncId: BOT_SYNC_ID, threadId }, args.writerId!, args.packets!).staged;
+        break;
+      case "applyPending":
+        value = createSyncEngine({ dataDir: init.dataDir, deviceId: init.deviceId, folder: init.mirrorDir, staged: true })
+          .applyPending({ botSyncId: BOT_SYNC_ID, threadId }).applied;
         break;
       case "runtime": {
         // As the app's runtime handler does: events go to live sync, and a finished answer is saved right after its event.

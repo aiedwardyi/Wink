@@ -30,7 +30,7 @@ import {
   type EnrollError,
   type RelayProblem,
 } from "./phone-auth.ts";
-import { PhoneDevices, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
+import { PhoneDevices, TAILNET_PREFIX, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
 import { APP_KEY_RE, APP_NONCE_RE, APP_PROOF_RE, GPAIR_CLEAR_COOKIE, PhoneGoogle, gpairCookie, type AppReturn, type AppSignIn, type GoogleSignInError } from "./phone-google.ts";
 import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
@@ -120,6 +120,8 @@ export interface PhoneAccessOptions {
   liveSync?(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Another PC of this Google account uploaded a change. */
   onPoked?(): void;
+  /** A phone of the Tailscale link was removed. */
+  onTailnetRemoved?(): void;
 }
 
 /** This PC's Google sign-in, as phone sign-in needs it. */
@@ -223,7 +225,7 @@ export class PhoneAccess {
   private client: RelayClient | null = null;
   /** Why the relay client last failed to load or start. */
   private failure: string | null = null;
-  private readonly sockets = new Map<string, Set<Duplex>>();
+  private readonly sockets = new Map<string, Set<Duplex | ServerResponse>>();
   private readonly peerLimit: RateLimiter;
   private readonly pcLimit: RateLimiter;
   private readonly startLimit: RateLimiter;
@@ -257,7 +259,7 @@ export class PhoneAccess {
     this.seenGoogleSub = options.google?.sub();
   }
 
-  /** Created on first use, so a PC without the relay never reads or writes phone files. */
+  /** Created on first use, so a PC no phone uses never reads or writes phone files. */
   private get phones(): PhoneDevices {
     this.registry ??= new PhoneDevices(this.options.dataDir, this.clock);
     return this.registry;
@@ -422,9 +424,9 @@ export class PhoneAccess {
     return this.handler !== null && relayMode(this.options.config() ?? {}, this.options.env).kind === "on" && this.presenceHost() !== null;
   }
 
-  /** A relay phone still signed in. */
-  paired(id: string): boolean {
-    return this.phones.paired(id);
+  /** A phone still signed in, over the relay or (`tailnet`) the Tailscale link. */
+  paired(id: string, tailnet?: boolean): boolean {
+    return this.phones.paired(id, tailnet);
   }
 
   /** The base a relay phone's device picker is limited to. */
@@ -512,7 +514,7 @@ export class PhoneAccess {
     const phone = this.session(req, res);
     if (phone) return { handled: false, phone };
     const path = new URL(req.url ?? "/", "https://relay.invalid").pathname;
-    if (linkedFileGrant(req.method, path, (holder) => this.phones.paired(holder))) return { handled: false, phone: null };
+    if (linkedFileGrant(req.method, path, (holder) => this.phones.paired(holder, false))) return { handled: false, phone: null };
     if (path.startsWith("/api/")) {
       send(res, 401, { error: "unauthorized", code: "SIGNED_OUT" });
       return HANDLED;
@@ -569,13 +571,29 @@ export class PhoneAccess {
     send(res, 200, { ok: true }, { "set-cookie": PHONE_CLEAR_COOKIE, "clear-site-data": '"cache", "storage"', connection: "close" });
   }
 
-  private revoke(id: string, answering: Duplex): boolean {
+  private revoke(id: string, answering?: Duplex): boolean {
+    const tailnet = this.phones.paired(id, true);
     try {
       return this.phones.revoke(id);
     } finally {
       // A revoke whose write failed still refuses the phone, so cut it either way.
-      this.cut(id, answering);
+      if (tailnet) this.options.onTailnetRemoved?.();
+      this.cut(id, answering, tailnet);
     }
+  }
+
+  /** The phone, browser or PC window whose Tailscale sign-in is `token`. */
+  tailnetPhone(token: string): PublicPhone | null {
+    return this.phones.authenticate(token, TAILNET_PREFIX)?.phone ?? null;
+  }
+
+  /** Lists a phone of the Tailscale link under `token`; false when that could not be saved, unless `unsaved` lets it in all the same. */
+  admitTailnet(name: string, token: string, unsaved?: boolean): boolean {
+    return this.phones.admit(name, "tailnet", undefined, token, unsaved).ok;
+  }
+
+  signOutTailnet(): void {
+    for (const phone of this.phones.list()) if (phone.tailnet) this.revoke(phone.id);
   }
 
   /** Checked against this PC's account now, so a later sign-out or account change ends it. */
@@ -584,15 +602,20 @@ export class PhoneAccess {
   }
 
   /** Ends a phone everywhere it is open. `answering` is the socket still owed a reply. */
-  private cut(id: string, answering?: Duplex): void {
+  private cut(id: string, answering?: Duplex, tailnet = false): void {
     this.google?.dropPhone(id);
     for (const socket of this.sockets.get(id) ?? []) if (socket !== answering) socket.destroy();
     this.sockets.delete(id);
-    removePhonePushSubscriptions(this.options.dataDir, id);
+    try {
+      removePhonePushSubscriptions(this.options.dataDir, id, tailnet);
+    } catch (error) {
+      if (!tailnet) throw error;
+      console.error("Could not save the notification addresses:", error);
+    }
   }
 
-  /** Remembers which sockets a phone used, so revoking it can cut them. */
-  private track(id: string, socket: Duplex): void {
+  /** Remembers what a phone has open, so revoking it can cut that. Tailscale Serve may share a socket between phones, so there it is the response. */
+  track(id: string, socket: Duplex | ServerResponse): void {
     let open = this.sockets.get(id);
     if (!open) {
       open = new Set();
@@ -863,7 +886,7 @@ export class PhoneAccess {
     }
     if (method === "GET" && path === "/api/phone/devices") {
       const enabled = this.describe().enabled;
-      return reply(200, { phones: enabled ? this.phones.list() : [], paired: enabled ? this.phones.pairingReceipt() : null });
+      return reply(200, { phones: this.phones.list(), paired: enabled ? this.phones.pairingReceipt() : null });
     }
     if (method === "DELETE" && device) return this.revoke(device[1]!, req.socket) ? reply(200, { ok: true }) : reply(404, { error: "no such phone" });
     return reply(405, { error: "method not allowed" });

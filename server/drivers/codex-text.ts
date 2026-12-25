@@ -6,10 +6,11 @@ import { CODEX_ASTRA, earlierModels, PREVIOUS_CODEX_ASTRA } from "../../shared/r
 import { codexRejectedAstra } from "../../shared/codex-astra.ts";
 import { isPlainAccountFile } from "../account-file.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
-import type { ProviderInstance } from "../contracts.ts";
+import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
 import { awaitDyingAppServers, codexHome, decodeSavedCodexSelection, retireAppServer } from "./codex-catalog.ts";
 import { codexDirect } from "./codex-direct.ts";
+import { createKeptText } from "./kept-text.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { textUsageError } from "./rate-limits.ts";
 import { isSignOut } from "./signout.ts";
@@ -47,12 +48,144 @@ interface AstraAttempt {
   succeeded(actualModel: string): void;
 }
 
+interface TextSpec { saved: string; model: string; modelProvider: string | null; system?: string; effort?: string }
+
+/** An app-server with its thread already open, waiting for its one prompt. */
+function openTextHost(cli: string, env: Record<string, string | undefined>, home: string, cwd: string, spec: TextSpec, account?: AccountContext) {
+  const catalogDir = textCatalog(env, spec.model, cwd, account);
+  const served: { model?: string; userAgent?: string } = {};
+  let resolve!: (text: string) => void;
+  let reject!: (error: Error) => void;
+  const answer = new Promise<string>((ok, no) => { resolve = ok; reject = no; });
+  answer.catch(() => {});
+  const child = spawnCli(cli, [
+    "app-server", ...codexLocalProviderArgs(env, spec.saved),
+    "-c", `model_catalog_json=${JSON.stringify(join(catalogDir, "models.json"))}`,
+    "-c", 'web_search="disabled"',
+    ...DISABLED_FEATURES.flatMap((name) => ["-c", `features.${name}=false`]),
+    "-c", "features.multi_agent_v2.enabled=false",
+    "-c", "features.multi_agent_v2.disable_native_tools=true",
+    "-c", "tools.update_plan.enabled=false",
+    "-c", "tools.experimental_request_user_input.enabled=false",
+    "-c", "features.default_mode_request_user_input=false",
+    "-c", "project_doc_max_bytes=0",
+  ], { cwd, env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect, ...(account ? { account, accountDriver: "codex" } : {}) });
+  let settled = false;
+  let nextId = 0;
+  let buffer = "";
+  let outputBytes = 0;
+  const messages = new Map<string, string>();
+  const finals = new Set<string>();
+  const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>();
+  const finish = (error?: Error) => {
+    if (settled) return;
+    settled = true;
+    for (const call of pending.values()) call.reject(error ?? new Error("Codex text completed"));
+    pending.clear();
+    retireAppServer(child, home);
+    try { rmSync(catalogDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    if (error) reject(error);
+    else {
+      const text = [...messages].filter(([id]) => !finals.size || finals.has(id)).map(([, value]) => value).join("\n").trim();
+      if (text) resolve(text);
+      else reject(new Error("Codex text returned no text"));
+    }
+  };
+  const send = (value: unknown) => child.stdin.write(`${JSON.stringify(value)}\n`);
+  const request = (method: string, params: unknown) => new Promise<any>((resolve, reject) => {
+    if (settled) return reject(new Error("Codex text ended"));
+    const id = ++nextId;
+    pending.set(id, { resolve, reject });
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+  child.on("error", (error) => finish(error));
+  child.on("close", () => finish(new Error("Codex text app-server exited before completion")));
+  child.stderr.resume();
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    if (settled) return;
+    outputBytes += Buffer.byteLength(chunk);
+    if (outputBytes > 2_000_000) return finish(new Error("Codex text output exceeded 2 MB"));
+    buffer += chunk;
+    let newline: number;
+    while (!settled && (newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      let msg: any;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.id !== undefined && msg.method) return finish(new NeedsTurn("Codex text requested a tool or approval"));
+      const call = pending.get(msg.id);
+      if (call) {
+        pending.delete(msg.id);
+        if (msg.error) call.reject(textUsageError(msg.error.message, msg.error) ?? textFailure("Codex text RPC failed", msg.error.message));
+        else call.resolve(msg.result);
+        continue;
+      }
+      const params = msg.params ?? {};
+      if (msg.method === "model/rerouted") served.model = z.string().safeParse(params.toModel).data ?? served.model;
+      if (msg.method === "error" && !params.willRetry) {
+        const message = params.message ?? params.error?.message;
+        return finish(textUsageError(message, { data: params.error }) ?? textFailure("Codex text generation failed", message));
+      }
+      if (msg.method === "item/completed" && params.item?.type === "agentMessage") {
+        const item = params.item;
+        messages.set(item.id, item.text ?? "");
+        if (item.phase === "final_answer") finals.add(item.id);
+      }
+      if (msg.method === "turn/completed") {
+        const error = params.turn?.error;
+        finish(params.turn?.status === "completed" ? undefined : textUsageError(error?.message, { data: error }) ?? textFailure("Codex text turn failed", error?.message));
+      }
+    }
+  });
+  const thread = (async () => {
+    const initialized = await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
+    served.userAgent = z.string().safeParse(initialized?.userAgent).data;
+    send({ jsonrpc: "2.0", method: "initialized" });
+    const config = await request("config/read", {});
+    const overrides: Record<string, unknown> = {};
+    for (const name of Object.keys(config?.config?.mcp_servers ?? {})) overrides[`mcp_servers.${name}.enabled`] = false;
+    const started = await request("thread/start", {
+      model: spec.model, modelProvider: spec.modelProvider, cwd,
+      ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+      baseInstructions: spec.system ?? INSTRUCTIONS, developerInstructions: "", config: overrides,
+    });
+    if (!started?.thread?.id) throw new Error("Codex text thread missing");
+    served.model = z.string().safeParse(started.model).data;
+    return started.thread.id as string;
+  })();
+  const failed = (error: unknown) => finish(error instanceof Error ? error : new Error("Codex text failed"));
+  thread.catch(failed);
+  return {
+    child, served, answer, stop: finish,
+    ask: (prompt: string) => void thread.then((threadId) => request("turn/start", {
+      threadId, input: [{ type: "text", text: prompt }],
+      effort: spec.effort ?? "low", approvalPolicy: "never", sandboxPolicy: { type: "readOnly" },
+    })).catch(failed),
+  };
+}
+
 export function createCodexText(
   cli: string, childEnv: () => Record<string, string | undefined>, defaultModel: () => string,
   account?: AccountContext, beginAstra?: () => AstraAttempt,
+  owner?: { engine: string; instanceId: string; incarnation: string },
 ) {
+  const kept = owner && createKeptText<ReturnType<typeof openTextHost>>(owner.engine, owner.instanceId, owner.incarnation);
   const controllers = new Set<AbortController>();
   let disposed = false;
+
+  const launch = async (selection: ReturnType<typeof decodeSavedCodexSelection>, waitMs: number) => {
+    const source = childEnv();
+    const env = account ? accountLaunch(account, "codex", [], source).env : source;
+    const home = account?.home ?? codexHome(env);
+    await awaitDyingAppServers(waitMs, home);
+    applyCredentialAllowlist(env, ["UNSLOTH_STUDIO_AUTH_TOKEN"]);
+    if (account && selection.modelProvider !== "openai") throw new Error("Unsupported subscription model");
+    const cwd = join(DATA_DIR, "helpers", "codex-text");
+    mkdirSync(cwd, { recursive: true });
+    if (!selection.model) throw new Error("Codex text model missing");
+    return { env, home, cwd };
+  };
 
   const generateText: NonNullable<ProviderInstance["generateText"]> = async (prompt, opts) => {
     if (disposed) throw new Error("Codex text helper disposed");
@@ -64,158 +197,64 @@ export function createCodexText(
     const timeoutMs = opts?.timeoutMs ?? CODEX_TEXT_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
     const timer = setTimeout(() => controller.abort(new Error("Codex text timed out")), timeoutMs);
-    let catalogDir: string | undefined;
-    const model = opts?.model ?? defaultModel();
+    const quick = opts?.quick;
+    const model = opts?.model ?? quick?.model ?? defaultModel();
     const selection = decodeSavedCodexSelection(model);
     let astra: AstraAttempt | undefined;
-    let userAgent: string | undefined;
-    let actualModel: string | undefined;
+    let served: { model?: string; userAgent?: string } = {};
     try {
-      const source = childEnv();
-      const env = account ? accountLaunch(account, "codex", [], source).env : source;
-      const home = account?.home ?? codexHome(env);
-      await awaitDyingAppServers(Math.max(0, Math.min(2_000, timeoutMs)), home);
+      const { env, home, cwd } = await launch(selection, Math.max(0, Math.min(2_000, timeoutMs)));
       if (controller.signal.aborted || Date.now() >= deadline) throw controller.signal.reason ?? new Error("Codex text timed out");
-      applyCredentialAllowlist(env, ["UNSLOTH_STUDIO_AUTH_TOKEN"]);
-      if (account && selection.modelProvider !== "openai") throw new Error("Unsupported subscription model");
-      const cwd = join(DATA_DIR, "helpers", "codex-text");
-      mkdirSync(cwd, { recursive: true });
-      if (!selection.model) throw new Error("Codex text model missing");
       if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai") {
         astra = beginAstra?.();
         if (astra) selection.model = astra.model;
       }
-      catalogDir = textCatalog(env, selection.model, cwd, account);
-      const result = await new Promise<string>((resolve, reject) => {
-        const child = spawnCli(cli, [
-          "app-server", ...codexLocalProviderArgs(env, model),
-          "-c", `model_catalog_json=${JSON.stringify(join(catalogDir!, "models.json"))}`,
-          "-c", 'web_search="disabled"',
-          ...DISABLED_FEATURES.flatMap((name) => ["-c", `features.${name}=false`]),
-          "-c", "features.multi_agent_v2.enabled=false",
-          "-c", "features.multi_agent_v2.disable_native_tools=true",
-          "-c", "tools.update_plan.enabled=false",
-          "-c", "tools.experimental_request_user_input.enabled=false",
-          "-c", "features.default_mode_request_user_input=false",
-          "-c", "project_doc_max_bytes=0",
-        ], { cwd, env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect, ...(account ? { account, accountDriver: "codex" } : {}) });
-        let settled = false;
-        let nextId = 0;
-        let buffer = "";
-        let outputBytes = 0;
-        const messages = new Map<string, string>();
-        const finals = new Set<string>();
-        const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>();
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          controller.signal.removeEventListener("abort", abort);
-          for (const call of pending.values()) call.reject(error ?? new Error("Codex text completed"));
-          pending.clear();
-          retireAppServer(child, home);
-          if (error) reject(error);
-          else {
-            const text = [...messages].filter(([id]) => !finals.size || finals.has(id)).map(([, value]) => value).join("\n").trim();
-            if (text) resolve(text);
-            else reject(new Error("Codex text returned no text"));
-          }
-        };
-        const abort = () => finish(controller.signal.reason instanceof Error ? controller.signal.reason : new Error("Codex text aborted"));
-        const send = (value: unknown) => child.stdin.write(`${JSON.stringify(value)}\n`);
-        const request = (method: string, params: unknown) => new Promise<any>((resolve, reject) => {
-          if (settled) return reject(new Error("Codex text ended"));
-          const id = ++nextId;
-          pending.set(id, { resolve, reject });
-          send({ jsonrpc: "2.0", id, method, params });
-        });
-        controller.signal.addEventListener("abort", abort, { once: true });
-        child.on("error", (error) => finish(error));
-        child.on("close", () => finish(new Error("Codex text app-server exited before completion")));
-        child.stderr.resume();
-        child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          if (settled) return;
-          outputBytes += Buffer.byteLength(chunk);
-          if (outputBytes > 2_000_000) return finish(new Error("Codex text output exceeded 2 MB"));
-          buffer += chunk;
-          let newline: number;
-          while (!settled && (newline = buffer.indexOf("\n")) >= 0) {
-            const line = buffer.slice(0, newline);
-            buffer = buffer.slice(newline + 1);
-            let msg: any;
-            try { msg = JSON.parse(line); } catch { continue; }
-            if (msg.id !== undefined && msg.method) return finish(new Error("Codex text requested a tool or approval"));
-            const call = pending.get(msg.id);
-            if (call) {
-              pending.delete(msg.id);
-              if (msg.error) call.reject(textUsageError(msg.error.message, msg.error) ?? textFailure("Codex text RPC failed", msg.error.message));
-              else call.resolve(msg.result);
-              continue;
-            }
-            const params = msg.params ?? {};
-            if (msg.method === "model/rerouted") actualModel = z.string().safeParse(params.toModel).data ?? actualModel;
-            if (msg.method === "error" && !params.willRetry) {
-              const message = params.message ?? params.error?.message;
-              return finish(textUsageError(message, { data: params.error }) ?? textFailure("Codex text generation failed", message));
-            }
-            if (msg.method === "item/completed" && params.item?.type === "agentMessage") {
-              const item = params.item;
-              messages.set(item.id, item.text ?? "");
-              if (item.phase === "final_answer") finals.add(item.id);
-            }
-            if (msg.method === "turn/completed") {
-              const error = params.turn?.error;
-              finish(params.turn?.status === "completed" ? undefined : textUsageError(error?.message, { data: error }) ?? textFailure("Codex text turn failed", error?.message));
-            }
-          }
-        });
-        if (controller.signal.aborted) return abort();
-        void (async () => {
-          const initialized = await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
-          userAgent = z.string().safeParse(initialized?.userAgent).data;
-          if (settled) return;
-          send({ jsonrpc: "2.0", method: "initialized" });
-          const config = await request("config/read", {});
-          const overrides: Record<string, unknown> = {};
-          for (const name of Object.keys(config?.config?.mcp_servers ?? {})) overrides[`mcp_servers.${name}.enabled`] = false;
-          const started = await request("thread/start", {
-            model: selection.model, modelProvider: selection.modelProvider, cwd,
-            ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
-            baseInstructions: INSTRUCTIONS, developerInstructions: "", config: overrides,
-          });
-          if (!started?.thread?.id) throw new Error("Codex text thread missing");
-          actualModel = z.string().safeParse(started.model).data;
-          await request("turn/start", {
-            threadId: started.thread.id, input: [{ type: "text", text: prompt }],
-            effort: "low", approvalPolicy: "never", sandboxPolicy: { type: "readOnly" },
-          });
-        })().catch((error: unknown) => finish(error instanceof Error ? error : new Error("Codex text failed")));
-      });
-      astra?.succeeded(actualModel ?? selection.model);
+      const spec: TextSpec = { saved: model, model: selection.model!, modelProvider: selection.modelProvider, system: opts?.system, effort: quick?.effort };
+      const waiting = quick && kept?.take(JSON.stringify(spec));
+      const host = waiting?.helper ?? openTextHost(cli, env, home, cwd, spec, account);
+      const abort = () => host.stop(controller.signal.reason instanceof Error ? controller.signal.reason : new Error("Codex text aborted"));
+      controller.signal.addEventListener("abort", abort, { once: true });
+      if (controller.signal.aborted) abort();
+      served = host.served;
+      host.ask(prompt);
+      const result = await host.answer.finally(() => waiting?.release());
+      astra?.succeeded(served.model ?? selection.model!);
+      opts?.onModel?.(served.model ?? selection.model!);
       return result;
     } catch (error) {
       const remaining = deadline - Date.now();
       if (selection.model === CODEX_ASTRA.id && selection.modelProvider === "openai" && error instanceof Error) {
         const rejected = codexRejectedAstra(error.cause);
-        if (rejected) astra?.rejected(userAgent);
+        if (rejected) astra?.rejected(served.userAgent);
         if ((rejected || error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT")) &&
             remaining > 0 && !controller.signal.aborted) {
           return generateText(prompt, { ...opts, timeoutMs: remaining, model: PREVIOUS_CODEX_ASTRA.id });
         }
       }
+      if (quick && error instanceof Error && (error.message === "Codex text model catalog unavailable" || ("code" in error && error.code === "ENOENT"))) throw new NeedsTurn(error.message);
       throw error;
     } finally {
       clearTimeout(timer);
       controllers.delete(controller);
       opts?.signal?.removeEventListener("abort", onAbort);
-      if (catalogDir) {
-        try { rmSync(catalogDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
-      }
     }
+  };
+
+  const keepText: NonNullable<ProviderInstance["keepText"]> = ({ system, quick }) => {
+    const saved = quick.model ?? defaultModel();
+    const selection = decodeSavedCodexSelection(saved);
+    const spec: TextSpec = { saved, model: selection.model!, modelProvider: selection.modelProvider, system, effort: quick.effort };
+    const id = JSON.stringify(spec);
+    const signedIn = kept?.generation(id);
+    void launch(selection, 2_000).then(({ env, home, cwd }) => {
+      if (disposed || kept?.generation(id) !== signedIn) return;
+      kept?.keep(id, () => openTextHost(cli, env, home, cwd, spec, account));
+    }).catch(() => {});
   };
 
   return {
     generateText,
+    keepText,
     busy: () => controllers.size > 0,
     dispose: () => {
       disposed = true;

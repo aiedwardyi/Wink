@@ -46,9 +46,10 @@ it("keeps a hand save made after the peer chatted before its snapshot arrived", 
   const noteTalked = (id: string) => { if (id === botId) markTalked(local, syncId, now); };
   const deps: Partial<Parameters<typeof createBotRoutes>[0]> = {
     store,
-    memoryHealthCheck: createMemoryHealthCheck({ health: memoryHealth, dropped: () => undefined }),
+    memoryHealthCheck: createMemoryHealthCheck({ health: memoryHealth }),
+    refreshLookup: vi.fn(async () => {}),
   };
-  // SAFETY: putMemory uses only the store, health check and activity callback.
+  // SAFETY: putMemory uses only the store, health check, recall refresh and activity callback.
   const routes = createBotRoutes(Object.assign(deps, { noteTalked }) as Parameters<typeof createBotRoutes>[0]);
   const text = "- My hand edit\n";
   const req = new IncomingMessage(new Socket());
@@ -58,6 +59,8 @@ it("keeps a hand save made after the peer chatted before its snapshot arrived", 
   const writeHead = vi.spyOn(res, "writeHead");
   await routes.putMemory(req, res, ["", botId]);
   expect(writeHead).toHaveBeenCalledWith(200, expect.anything());
+  // recall finds what the save left off the desk
+  expect(deps.refreshLookup).toHaveBeenCalledExactlyOnceWith(botId);
   deliver(peerFolder, folder, peer.device!);
   expect(sync()["MEMORY.md"]).toBe("conflict");
   expect(readMemoryFile(botId).text).toBe(text);

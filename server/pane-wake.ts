@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { Reservation, RootStart } from "./comms-root.ts";
+import type { RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
+import { isVoiceLine } from "../shared/live-call.ts";
 
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
+export const REPORT_WAKE_PROMPT = "A team report arrived. Tell the user in a few lines what it says. This turn can only read; act on it once they write.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
-const RETRY_MINUTES = [1, 2, 5, 10, 30];
 
-export interface WakeAdmission { webhook?: boolean; rootId: string | null; reservation: Reservation | null }
+export interface WakeAdmission { webhook?: boolean; /** For a teammate's reply, not a pane note. */ reply?: true; rootId: string | null }
 
 export interface PaneWakeDeps {
   enabled(botId: string, threadId: string): boolean;
@@ -20,16 +21,18 @@ export interface PaneWakeDeps {
   closedByBot?(botId: string, paneIds: string[]): Promise<boolean>;
   /** A burst was dropped because the bot closed all its panes. */
   skipped?(botId: string, threadId: string): void;
-  /** Starts with the admission's own root and reservation, never a re-read. */
+  /** Starts with the admission's own root, never a re-read. */
   wake(botId: string, threadId: string, admission: WakeAdmission): void | Promise<unknown>;
-  admit?(botId: string, threadId: string): WakeAdmission | null;
+  admit?(botId: string, threadId: string): WakeAdmission;
 }
 
-const isReportNote = (message: Message) => message.kind === "note" && Boolean(message.reportIds?.length);
+export const isReportNote = (message: Message) => message.kind === "note" && Boolean(message.reportIds?.length);
+/** Anyone with an account can send a report, so one from outside the owner's PCs gets a read-only turn. */
+export const isForeignReport = (message: Message) => isReportNote(message) && message.knownReport !== true;
 
 /** The user's own message carried the notes before it; a teammate's peer turn held them. */
 export const endsNoteWindow = (message: Message) =>
-  message.role === "user" && message.kind === "text" && Boolean(message.text?.trim()) && !message.steered && !message.quick && !message.from?.botId;
+  message.role === "user" && message.kind === "text" && Boolean(message.text?.trim()) && !message.steered && !message.quick && !message.from?.botId && !isVoiceLine(message);
 
 export function isWakeNote(message: Message): boolean {
   return (!message.quiet || isReportNote(message)) && !message.comm?.read && (message.kind === "note" || (message.kind === "activity" && message.comm?.peer === "reply" && message.comm.wake === true));
@@ -53,35 +56,63 @@ export function* backwards(rows: readonly Message[]) {
 }
 
 /** A pane-note wake's own root, keyed to the newest note so a retry of the same burst reuses it. */
-export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "scheduled" }> {
-  return { kind: "scheduled", fireKey: `pane:${messages.findLast(isWakeNote)?.id ?? randomUUID()}` };
+export function paneWakeStart(newestFirst: Iterable<Message>): Extract<RootStart, { kind: "scheduled" }> {
+  let newest: string | undefined;
+  for (const row of newestFirst) if (isWakeNote(row)) { newest = row.id; break; }
+  return { kind: "scheduled", fireKey: `pane:${newest ?? randomUUID()}` };
 }
 
-export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
+type NoteStore = Pick<Store, "taskByThread" | "activePathBack" | "onActivePath">;
+
+/** A chat's paneNoteWindow. A held note that left the path is not looked for: the whole chat would be read for it. */
+function waitingRows(store: NoteStore, botId: string | undefined, threadId: string, skipped = false) {
+  const task = botId ? store.taskByThread(botId, threadId) : undefined;
+  const held = task?.paneNotesPendingIds?.length ? [...store.onActivePath(threadId, task.paneNotesPendingIds)] : undefined;
+  return paneNoteWindow(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, held, undefined, skipped ? task?.paneNotesSkippedId : undefined);
+}
+
+/** Whether a note waits that the next wake turn takes. */
+export function wakeNoteWaiting(store: NoteStore, botId: string | undefined, threadId: string): boolean {
+  for (const row of waitingRows(store, botId, threadId)) if (!row.verify && isWakeNote(row) && row.text?.trim()) return true;
+  return false;
+}
+
+export function paneNoteWaiting(store: Pick<Store, "bot"> & NoteStore, botId: string, threadId: string): boolean {
   const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
-  const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
+  for (const message of waitingRows(store, botId, threadId)) {
     if (message.kind === "note" && (sharing || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
 }
 
 export function heldPaneNoteWaiting(store: Store, botId: string, threadId: string, matches: (row: Message) => boolean): boolean {
-  const ids = store.taskByThread(botId, threadId)?.paneNotesPendingIds;
-  if (!ids?.length) return false;
-  const pending = new Set(ids);
-  return store.activePath(threadId).some(row => pending.has(row.id) && row.kind === "note" && isWakeNote(row) && !!row.text?.trim() && matches(row));
+  const ids = store.taskByThread(botId, threadId)?.paneNotesPendingIds?.filter((id) => {
+    const row = store.row(threadId, id);
+    return row?.kind === "note" && isWakeNote(row) && !!row.text?.trim() && matches(row);
+  });
+  return !!ids?.length && store.onActivePath(threadId, ids).size > 0;
 }
 
 export function paneWakeEnabled(store: Store, botId: string, threadId: string): boolean {
   const bot = store.bot(botId);
   if (!bot) return false;
   if (bot.shareTerminalWithChat !== false) return true;
-  const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
+  for (const message of waitingRows(store, botId, threadId, true)) {
     if ((message.kind === "activity" || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
+}
+
+/** Only foreign reports wait. Beside any other note they stay held until that note had its normal turn. */
+export function reportWake(store: Pick<Store, "bot"> & NoteStore, botId: string, threadId: string): boolean {
+  const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
+  let report = false;
+  for (const row of waitingRows(store, botId, threadId)) {
+    if (!isWakeNote(row) || !row.text?.trim()) continue;
+    if (isForeignReport(row)) report = true;
+    else if (sharing || row.kind !== "note" || isReportNote(row)) return false;
+  }
+  return report;
 }
 
 export function hasLocalUndeliveredPaneNote(messages: Message[], deliveredId: string | undefined, deviceId: string, skippedId?: string): boolean {
@@ -110,6 +141,18 @@ export function bootPaneWakes(chats: PaneWakeChat[], back: (threadId: string) =>
   return chats.flatMap(({ botId, threadId, deliveredId, skippedId, pendingIds }) => (localNoteBack(back(threadId), deliveredId ?? undefined, deviceId, skippedId, pendingIds) ? [{ botId, threadId }] : []));
 }
 
+/** A helper's note wakes the bot on the PC it arrived on, so no other PC's wake turn takes it. */
+export const wakesElsewhere = (row: Message, deviceId: string) =>
+  row.kind === "note" && Boolean(row.origin) && row.origin !== deviceId && !row.comm && !row.workerPermission && !isReportNote(row);
+
+/** This PC's notes that no turn took yet, held ones aside: a held note that left the chat would have the whole chat read for it. */
+export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">, botId: string, threadId: string, deviceId: string): string[] {
+  const task = store.taskByThread(botId, threadId);
+  if (!task) return [];
+  return [...paneNoteWindow(store.activePathBack(threadId), task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)]
+    .flatMap((row) => row.origin === deviceId && isWakeNote(row) && row.text?.trim() ? [row.id] : []);
+}
+
 interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string }
 
 interface Pending {
@@ -120,7 +163,7 @@ interface Pending {
   /** A note with no known pane joined: always wake. */
   unknownPane: boolean;
   notes: number;
-  failures: number;
+  parked?: boolean;
   account?: string;
   errorId?: string;
 }
@@ -139,13 +182,8 @@ export class PaneWakeScheduler {
   noteArrived(botId: string, threadId: string, paneId?: string): void {
     if (!this.deps.enabled(botId, threadId) || this.deps.paused?.(botId, threadId)) return;
     const key = `${botId}\0${threadId}`;
-    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0, failures: 0 };
-    // A fresh report never sits out the wait an earlier one ran into.
-    if (entry.failures) {
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = null;
-      entry.failures = 0;
-    }
+    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0 };
+    entry.parked = false;
     if (paneId) entry.panes.add(paneId);
     else entry.unknownPane = true;
     entry.notes++;
@@ -158,7 +196,7 @@ export class PaneWakeScheduler {
   beforePeer(botId: string, threadId: string, resume: () => void): boolean {
     const key = `${botId}\0${threadId}`;
     const entry = this.pending.get(key);
-    if (entry?.failures) return false;
+    if (entry?.parked) return false;
     if (!entry && !this.firing.has(key)) return false;
     // The caller already ruled out active turns. A usage hold only blocks wakes.
     if (this.deps.busy(botId, threadId)) return false;
@@ -176,7 +214,10 @@ export class PaneWakeScheduler {
 
   accountReady(account: string): void {
     for (const [key, entry] of [...this.pending]) {
-      if (entry.failures && entry.account === account) this.fire(key, entry);
+      if (entry.parked && entry.account === account) {
+        entry.parked = false;
+        this.fire(key, entry);
+      }
     }
   }
 
@@ -186,7 +227,7 @@ export class PaneWakeScheduler {
     const entry = this.attempts.get(key);
     if (!entry) return;
     this.attempts.delete(key);
-    this.requeue(key, entry, PANE_WAKE_DEBOUNCE_MS);
+    if (!this.pending.has(key)) this.pending.set(key, entry);
   }
 
   /** Reuse the first error row through all attempts at the same report. */
@@ -210,19 +251,12 @@ export class PaneWakeScheduler {
       if (moreNotes?.()) this.noteArrived(botId, threadId);
       return;
     }
-    if (!entry || stopped || this.deps.held?.(botId, threadId) || !this.needed(entry)) return;
+    if (!entry || stopped || this.deps.held?.(botId, threadId) || this.pending.has(key)) return;
+    // A handed reply becomes unread again only after the turn settles.
     entry.account = event.providerInstanceId ?? this.deps.account?.(botId);
-    entry.failures = this.pending.has(key) ? 1 : Math.min(entry.failures + 1, RETRY_MINUTES.length);
-    this.requeue(key, entry, RETRY_MINUTES[entry.failures - 1]! * 60_000);
-  }
-
-  private requeue(key: string, entry: Pending, delay: number): void {
-    // The next prompt reads the whole window, including notes that arrived during this turn.
-    const newer = this.pending.get(key);
-    if (newer?.timer) clearTimeout(newer.timer);
+    entry.parked = true;
     entry.unknownPane = true;
     this.pending.set(key, entry);
-    this.arm(key, entry, delay);
   }
 
   private needed({ botId, threadId }: Pending): boolean {
@@ -235,7 +269,7 @@ export class PaneWakeScheduler {
 
   reconcile(botId: string, answeredThread?: string): void {
     for (const [key, entry] of this.pending) {
-      if (entry.botId !== botId || !entry.failures || entry.threadId !== answeredThread && this.needed(entry)) continue;
+      if (entry.botId !== botId || !entry.parked || entry.threadId !== answeredThread && this.needed(entry)) continue;
       if (entry.timer) clearTimeout(entry.timer);
       this.pending.delete(key);
     }
@@ -254,9 +288,9 @@ export class PaneWakeScheduler {
     }
   }
 
-  private arm(key: string, entry: Pending, delay = PANE_WAKE_DEBOUNCE_MS): void {
-    if (entry.timer) return;
-    entry.timer = setTimeout(() => this.fire(key, entry), delay);
+  private arm(key: string, entry: Pending): void {
+    if (entry.parked || entry.timer) return;
+    entry.timer = setTimeout(() => this.fire(key, entry), PANE_WAKE_DEBOUNCE_MS);
     entry.timer.unref?.();
   }
 
@@ -276,7 +310,7 @@ export class PaneWakeScheduler {
     void this.dispatch(key, entry).finally(() => {
       this.firing.delete(key);
       const next = this.pending.get(key);
-      if (next && (next !== entry || next.failures)) this.arm(key, next);
+      if (next && next !== entry) this.arm(key, next);
       flight.resume?.();
     });
   }
@@ -307,8 +341,7 @@ export class PaneWakeScheduler {
 
   private async wake(entry: Pending) {
     const { botId, threadId } = entry;
-    const admission = this.deps.admit ? this.deps.admit(botId, threadId) : { rootId: null, reservation: null };
-    if (!admission) return;
+    const admission = this.deps.admit ? this.deps.admit(botId, threadId) : { rootId: null };
     const key = `${botId}\0${threadId}`;
     this.attempts.set(key, entry);
     try {

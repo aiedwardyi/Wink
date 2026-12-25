@@ -1,5 +1,7 @@
 /** Shared emoji reaction set and the tone those marks carry into a turn. */
 
+import { pathRows, rowKind } from "./path-rows.ts";
+
 export const PRIMARY_REACTIONS = ["👍", "👎", "❤️"] as const;
 
 export const EXTENDED_REACTIONS = [
@@ -116,18 +118,10 @@ function feedbackMarks(message: ReactionMessage): readonly ReactionMark[] {
   return message.reactions.filter((reaction) => message.role !== "user" || reaction.by === "user");
 }
 
-// a long chat's path is a frozen array that a turn reads several times; few of its rows carry a reaction
-const reactedByPath = new WeakMap<readonly ReactionMessage[], readonly ReactionMessage[]>();
+const isReacted = rowKind((message: ReactionMessage) => Boolean(message.reactions?.length));
 
 /** The rows of `messages` with any reaction, in order. */
-export function reactedRows<T extends ReactionMessage>(messages: readonly T[]): readonly T[] {
-  const known = reactedByPath.get(messages);
-  if (known) return known as readonly T[];
-  const rows: T[] = [];
-  for (const message of messages) if (message.reactions?.length) rows.push(message);
-  if (Object.isFrozen(messages)) reactedByPath.set(messages, rows);
-  return rows;
-}
+export const reactedRows = <T extends ReactionMessage>(messages: readonly T[]): readonly T[] => pathRows(messages, isReacted);
 
 export const markKey = (message: ReactionMessage, reaction: ReactionMark) =>
   `${message.id} ${reaction.by} ${reaction.emoji}`;

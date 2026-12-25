@@ -112,6 +112,7 @@ describe("phone keep-awake reporting", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const setup = source.slice(source.indexOf("const phoneAccess: PhoneAccess"), source.indexOf("function authorizedComms"));
     expect(setup).toMatch(/onChange: \(\) => \{\s*postPhoneKeepAwake\(phoneAccess, utilityParentPort\)/);
-    expect(setup).toMatch(/\}\);\s*postPhoneKeepAwake\(phoneAccess, utilityParentPort\);/);
+    // At the start of a line: said once by itself, not from inside a handler.
+    expect(setup).toMatch(/^postPhoneKeepAwake\(phoneAccess, utilityParentPort\);/m);
   });
 });

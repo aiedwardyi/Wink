@@ -221,20 +221,21 @@ it("an image opens full size, a showable file shows, the rest open as before", a
 });
 
 it("asks for the whole timeline only once Media opens, then for its version alone", async () => {
+  const asked = () => calls.filter((url) => url.includes("/media"));
   media.t1 = wire([["b0", 0, "l", "first.pdf", "C:\\w\\first.pdf"]]);
   await act(async () => showItem(deck));
   await render({ ...chat, hasMore: true });
   await settle();
-  expect(calls).toEqual([]);
+  expect(asked()).toEqual([]);
   await click(tab("Media"));
   await settle();
-  expect(calls).toEqual(["/api/threads/t1/media"]);
+  expect(asked()).toEqual(["/api/threads/t1/media"]);
   await click(tab("Files"));
   expect(names().at(-1)).toBe("first.pdf");
   await act(async () => closeShow());
   await act(async () => showMedia("t1"));
   await settle();
-  expect(calls).toEqual(["/api/threads/t1/media", "/api/threads/t1/media?v=1"]);
+  expect(asked()).toEqual(["/api/threads/t1/media", "/api/threads/t1/media?v=1"]);
   expect(names().at(-1)).toBe("first.pdf");
 });
 
@@ -803,6 +804,16 @@ it("clicking an open folder's link again draws the fresh listing, even behind an
   expect(tab("forum-look-mock-2-again").getAttribute("aria-selected")).toBe("true");
   expect(tiles()).toHaveLength(3);
   expect(calls.filter((url) => url.includes("/linked-folder?"))).toEqual([]);
+});
+
+it("shows a sent picture in the grid once its file lands", async () => {
+  await act(async () => showMedia("t1"));
+  await render({ threadId: "t1", messages: [upload] });
+  await settle();
+  await act(async () => host.querySelector("[data-media-grid] img")!.dispatchEvent(new Event("error")));
+  await act(async () => window.dispatchEvent(new CustomEvent("orbit:picture-landed", { detail: "abc-1.png" })));
+  await settle();
+  expect(thumbs()).toEqual(["/api/attachments/abc-1.png?retry=1"]);
 });
 
 it("GATE-C #1 updates a mounted Media grid when a new reply reuses the workspace path", async () => {

@@ -56,6 +56,18 @@ describe("picker catalogs", () => {
     expect(pickerRows([managed], { instanceId: managed.instanceId, model: base.models.default })).toEqual([]);
   });
 
+  it("lists Glimmer after the five, and only while its row is there", () => {
+    const engine = (driverKind: string, id: string): InstanceInfo => ({
+      instanceId: driverKind, driverKind, displayName: driverKind, snapshot: { state: "available" },
+      models: { default: id, options: [{ id, label: id }] },
+    });
+    const five = [engine("museAgent", "muse-ember-1.1"), engine("claudeAgent", "claude-opus-5-6"), engine("antigravityAgent", "gemini-4-neon-high"), engine("codex", "gpt-6.3-astra"), engine("grokAgent", "grok-4.7")];
+    const kinds = (instances: InstanceInfo[]) => pickerRows(instances, { instanceId: "claudeAgent", model: "claude-opus-5-6" }).map((row) => row.instance.driverKind);
+    const order = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];
+    expect(kinds([engine("glimmerAgent", "glimmer-1.5"), ...five])).toEqual([...order, "glimmerAgent"]);
+    expect(kinds(five)).toEqual(order);
+  });
+
   it("offers only the declared effort levels", () => {
     const instance: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },

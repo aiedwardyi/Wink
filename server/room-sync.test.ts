@@ -301,6 +301,71 @@ describe("room records over profile sync", () => {
     expect(store.group("room-1")).toBeFalsy();
   });
 
+  it.each([["a second", 1_000], ["an hour", 3_600_000], ["a day", 86_400_000]])("keeps a group edit made after reading a PC whose clock is %s ahead", (_name, ahead) => {
+    const atlas = bot("Atlas", "sync-atlas");
+    const nova = bot("Nova", "sync-nova");
+    remote("room-1", created("room-1", { "member.sync-atlas": true }), T0);
+    remote("room-1", { name: "A", bulletin: "A", "member.sync-nova": true, defaultResponder: { kind: "mentions" } }, clock + ahead);
+    sync();
+    expect(store.group("room-1")).toMatchObject({ name: "A", memberIds: [atlas.id, nova.id] });
+    clock += 500;
+    const patch = { name: "B", bulletin: "B", memberIds: [atlas.id], defaultResponder: { kind: "everyone" as const } };
+    roomEdited(host(), store.group("room-1")!, patch);
+    store.patchGroup("room-1", patch);
+    sync();
+    sync();
+    expect(store.group("room-1")).toMatchObject(patch);
+    expect(state().rooms["room-1"]).toMatchObject({ name: "B", bulletin: "B", "member.sync-nova": false, defaultResponder: { kind: "everyone" } });
+  });
+
+  it("gives a later time only to the fields a fast clock touched, so an older PC's next edit of the others counts", () => {
+    const atlas = bot("Atlas", "sync-atlas");
+    bot("Nova", "sync-nova");
+    remote("room-1", created("room-1", { "member.sync-atlas": true }), T0);
+    const fast = clock + 3_600_000;
+    remote("room-1", { "member.sync-nova": true, defaultResponder: { kind: "mentions" } }, fast);
+    sync();
+    clock += 500;
+    const patch = { bulletin: "First", setupCompletedAt: clock, defaultResponder: { kind: "everyone" as const }, memberIds: [atlas.id] };
+    roomEdited(host(), store.group("room-1")!, patch);
+    store.patchGroup("room-1", patch);
+    sync();
+    expect(readSyncOperations(folder).operations.filter((op) => op.deviceId === settings.deviceId).map((op) => [op.recordedAt, op.changes])).toEqual([
+      [clock, { bulletin: "First", setupCompletedAt: clock }],
+      [fast + 1, { defaultResponder: { kind: "everyone" }, "member.sync-nova": false }],
+    ]);
+    remote("room-1", { bulletin: "Revised" }, clock + 1_000);
+    sync();
+    expect(store.group("room-1")).toMatchObject({ bulletin: "Revised", defaultResponder: { kind: "everyone" }, memberIds: [atlas.id] });
+  });
+
+  it("sends a group edit made once this PC's own clock is right again", () => {
+    const group = store.createGroup("Plans", [bot("Atlas", "sync-atlas").id]);
+    sync();
+    const rename = (name: string) => {
+      roomEdited(host(), store.group(group.id)!, { name });
+      store.patchGroup(group.id, { name });
+      sync();
+    };
+    clock += 86_400_000;
+    rename("Ahead");
+    clock -= 86_400_000 - 5_000;
+    rename("Right");
+    expect(state().rooms[group.id]!.name).toBe("Right");
+  });
+
+  it("stamps a group edit made before reading the other PC's with its own time", () => {
+    remote("room-1", created("room-1"), T0);
+    sync();
+    remote("room-1", { name: "A" }, clock + 3_600_000);
+    roomEdited(host(), store.group("room-1")!, { name: "B" });
+    store.patchGroup("room-1", { name: "B" });
+    sync();
+    expect(readSyncOperations(folder).operations.find((op) => op.deviceId === settings.deviceId)).toMatchObject({ changes: { name: "B" }, recordedAt: clock });
+    sync();
+    expect(store.group("room-1")!.name).toBe("A");
+  });
+
   it("publishes a route edit as only the fields it changed", async () => {
     const atlas = bot("Atlas", "sync-atlas");
     const nova = bot("Nova", "sync-nova");
@@ -331,7 +396,7 @@ describe("room records over profile sync", () => {
     const res = { writeHead: vi.fn(), end: vi.fn() };
     await routes.postMessage(req, res as unknown as ServerResponse, ["", "room-1"] as RegExpMatchArray);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
-    expect(startGroupTurn).toHaveBeenCalledWith("room-1", "hi", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, null, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith("room-1", "hi", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, null, undefined);
   });
 });
 

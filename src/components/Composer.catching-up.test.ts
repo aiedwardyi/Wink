@@ -94,6 +94,49 @@ describe("composer catching-up line", () => {
     expect(ui.asked).toHaveLength(asked);
   });
 
+  const pile = (threadId: string) => act(async () => {
+    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "catching-up", threadId }), lastEventId: "" });
+  });
+
+  it("comes back when a pile starts while the chat is open, and only for that chat", async () => {
+    const ui = await mount([false, true, false]);
+    await vi.waitFor(() => expect(ui.asked).toHaveLength(1));
+    await ui.poll();
+    await pile("thread-other");
+    expect({ line: ui.line() !== null, asked: ui.asked.length }).toEqual({ line: false, asked: 1 });
+    await pile(subject.threadId);
+    expect({ line: ui.line() !== null, asked: ui.asked.length }).toEqual({ line: true, asked: 2 });
+    await ui.poll();
+    await vi.waitFor(() => expect(ui.line() === null).toBe(true));
+    await ui.poll();
+    expect(ui.asked).toHaveLength(3);
+  });
+
+  it("asks once more when a pile starts while a question is still open", async () => {
+    let answer = (_body: Response) => {};
+    const ui = await mount([false]);
+    await vi.waitFor(() => expect(ui.asked).toHaveLength(1));
+    const quick = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string) => String(url).startsWith("/api/catching-up/") ? new Promise<Response>((resolve) => { ui.asked.push(url); answer = resolve; }) : quick(url)));
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(ui.asked).toHaveLength(2);
+    await pile(subject.threadId);
+    await act(async () => answer(Response.json({ catchingUp: false })));
+    await vi.waitFor(() => expect(ui.asked).toHaveLength(3));
+    expect(ui.line() !== null).toBe(true);
+    await act(async () => answer(Response.json({ catchingUp: false })));
+    await vi.waitFor(() => expect(ui.line() === null).toBe(true));
+  });
+
+  it("clears a live signal when its check fails", async () => {
+    const ui = await mount([false]);
+    await vi.waitFor(() => expect(ui.asked).toHaveLength(1));
+    const quick = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string) => String(url).startsWith("/api/catching-up/") ? Promise.reject(new Error("offline")) : quick(url)));
+    await pile(subject.threadId);
+    expect(ui.line() === null).toBe(true);
+  });
+
   it("reads in Korean", async () => {
     applyLocale("ko");
     const ui = await mount([true, false]);

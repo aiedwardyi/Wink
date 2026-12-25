@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { appendRotatingLog, LOG_MAX_BYTES, removeRotatingLog } from "./rotating-log.ts";
+import { appendRotatingLog, holdLog, LOG_MAX_BYTES, releaseLog, removeRotatingLog } from "./rotating-log.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 const temps = createTempDirs();
@@ -23,6 +23,17 @@ describe("log caps", () => {
     appendRotatingLog(file, "next\n", 8);
     expect(readFileSync(file, "utf8")).toBe("live\nnext\n");
     expect(readFileSync(`${file}.1`, "utf8")).toBe("old-tail");
+  });
+
+  it("rotates a log that fills up while a reply holds it open", () => {
+    const file = join(temps.make(join(tmpdir(), "log-cap-")), "thread.ndjson");
+    holdLog(file);
+    for (const line of ["one\n", "two\n", "three\n"]) appendRotatingLog(file, line, 8);
+    expect(readFileSync(`${file}.1`, "utf8")).toBe("one\ntwo\n");
+    expect(readFileSync(file, "utf8")).toBe("three\n");
+    releaseLog(file);
+    appendRotatingLog(file, "four\n", 80);
+    expect(readFileSync(file, "utf8")).toBe("three\nfour\n");
   });
 
   it("creates the live file before a backup is needed", () => {

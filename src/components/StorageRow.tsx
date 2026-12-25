@@ -84,7 +84,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
     const result = cleanResult.current;
     cleanResult.current = null;
     try {
-      show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })), true);
+      show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST", body: JSON.stringify({ at: report.at }) })), true);
       result?.("ok");
     } catch { result?.("error"); }
     setAsked((count) => count + 1);

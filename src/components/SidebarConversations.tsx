@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
-import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
+import { api, sameFaces, sameFields, terminalAttentionForBot, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
@@ -11,7 +11,7 @@ import { groupPictureBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
 import { stateForBot } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { useBotModel } from "./BotModelLine";
+import { botEngine, botModel } from "./BotModelLine";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import { isShownMessage } from "@/lib/shown-message";
 import { RenameTitle } from "./RenameTitle";
@@ -57,8 +57,14 @@ interface MenuState {
   y: number;
 }
 
+type BotModel = ReturnType<typeof botModel>;
+// A usage report hands every engine out anew at each turn end; the row shows only the model's words and color.
+const sameModel = (a: BotModel, b: BotModel) => a === b || Boolean(a && b && sameFields(a, b));
+
+type MemberFace = Pick<Bot, "id" | "name" | "color" | "mascotStyle" | "mascotExpression" | "avatarUrl" | "avatarCrop">;
+
 /** Room avatar: 2–3 overlapping mauses in the same 48px slot a bot gets. */
-function StackedMauses({ members, density }: { members: Bot[]; density: SidebarDensity }) {
+function StackedMauses({ members, density }: { members: MemberFace[]; density: SidebarDensity }) {
   const iconOnly = density === "icons";
   const slotSize = iconOnly ? "size-12" : density === "compact" ? "size-8" : "size-12";
   const singleSize = iconOnly ? 44 : density === "compact" ? 32 : 48;
@@ -96,7 +102,7 @@ function StackedMauses({ members, density }: { members: Bot[]; density: SidebarD
   );
 }
 
-function GroupListItem({
+const GroupListItem = memo(function GroupListItem({
   group,
   density,
   onMenu,
@@ -120,15 +126,19 @@ function GroupListItem({
   at?: number;
 }) {
   const { t, locale } = useI18n();
-  const { state, dispatch } = useStore();
-  const showToolCalls = showToolCallsEnabled(state.config);
-  const selected = state.selectedId === group.id;
-  const members = group.memberIds
-    .map((id) => state.bots.find((b) => b.id === id))
-    .filter((b): b is Bot => Boolean(b));
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
+  const { selected, text, ringing } = useStoreSelect((store) => ({
+    selected: store.selectedId === group.id,
+    text: preview ?? roomConversationPreview(group, store.bots, showToolCallsEnabled(store.config)),
+    ringing: routineRinging(store.routineRuns, group.threadId, group.tasks),
+  }), sameFields);
+  const members: MemberFace[] = useStoreSelect((store) => group.memberIds
+    .map((id) => store.bots.find((b) => b.id === id))
+    .filter((b): b is Bot => Boolean(b)), sameFaces);
   const last = group.messages.filter(isShownMessage).at(-1);
   const question = chatNeedsYou(group);
-  const asking = question || routineRinging(state.routineRuns, group.threadId, group.tasks);
+  const asking = question || ringing;
   const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages]);
   const lastAt = at ?? last?.at;
   const iconLabel = [asking ? t(question ? "ask.rowHasQuestion" : "routine.rowRang", { name: group.name }) : group.name, unreadCount ? t("chrome.unreadReplies", { count: unreadCount }) : null].filter(Boolean).join(" · ");
@@ -196,7 +206,7 @@ function GroupListItem({
           select();
           focusComposerOnActivation({
             activatedElement: e.currentTarget,
-            settingsOpen: state.settingsOpen || state.appSettingsOpen,
+            settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
           });
         }}
         onContextMenu={(e) => {
@@ -217,7 +227,7 @@ function GroupListItem({
             select();
             focusComposerOnActivation({
               activatedElement: e.currentTarget,
-              settingsOpen: state.settingsOpen || state.appSettingsOpen,
+              settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
             });
             return;
           }
@@ -270,14 +280,14 @@ function GroupListItem({
                 density === "compact" ? "text-xs leading-tight" : "text-[13px]",
               )}
             >
-              {preview ?? roomConversationPreview(group, state.bots, showToolCalls)}
+              {text}
             </span>
           </div>
         </div>
       </button>
     </div>
   );
-}
+});
 
 type SidebarRowDrag = {
   edge: "top" | "bottom" | null;
@@ -289,7 +299,7 @@ type SidebarRowDrag = {
   onMove?: (direction: -1 | 1) => void;
 };
 
-function BotListItem({
+const BotListItem = memo(function BotListItem({
   bot,
   density: listDensity,
   onMenu,
@@ -309,11 +319,29 @@ function BotListItem({
   hotkey?: number;
 }) {
   const { t, locale } = useI18n();
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
+  // Only what this row shows: a change anywhere else in the store leaves the row as it is.
+  const joinedRooms = useLoadedJoinedRooms();
+  const state = useStoreSelect((store) => {
+    const selected = store.selectedId === bot.id;
+    const where = turnElsewhere(bot, store.groups, store.routineRuns, joinedRooms);
+    return {
+      selected,
+      mascotMotion: selected && store.mascotMotion?.botId === bot.id ? store.mascotMotion : null,
+      terminalAttention: terminalAttentionForBot(store.terminalAttention, bot.id),
+      threads: Boolean(store.terminalThreads),
+      panes: store.terminalThreads?.[bot.threadId],
+      labels: store.terminalThreads ? undefined : store.terminalPanes[bot.id],
+      whereKind: where?.kind,
+      whereName: where?.name,
+      ringing: routineRinging(store.routineRuns, bot.threadId, bot.tasks),
+      unseenWake: unseenWakeChat(store.routineRuns, bot),
+    };
+  }, sameFields);
   const [renaming, setRenaming] = useState(false);
   const density: SidebarDensity = listDensity === "comfortable" && !sidebarPriorityFor(bot) ? "compact" : listDensity;
-  const selected = state.selectedId === bot.id;
-  const mascotMotion = selected && state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
+  const { selected, mascotMotion } = state;
   const iconOnly = density === "icons";
   useEffect(() => {
     if (iconOnly) setRenaming(false);
@@ -322,21 +350,16 @@ function BotListItem({
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
   const last = visible.filter(isShownMessage).at(-1);
-  const model = useBotModel(bot);
+  const model = useStoreSelect((store) => botModel(bot, botEngine(bot, store.instances), t), sameModel);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
-  const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
+  const { terminalAttention, unseenWake, whereKind, whereName = "" } = state;
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.terminalPanes[bot.id];
+  const paneLabels = state.threads ? state.panes?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.labels;
   const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
-  const joinedRooms = useLoadedJoinedRooms();
-  const elsewhere = useMemo(
-    () => turnElsewhere(bot, state.groups, state.routineRuns, joinedRooms),
-    [bot, state.groups, state.routineRuns, joinedRooms],
-  );
+  const elsewhere = useMemo(() => whereKind ? { kind: whereKind, name: whereName } : null, [whereKind, whereName]);
   const question = chatNeedsYou(bot);
-  const asking = question || routineRinging(state.routineRuns, bot.threadId, bot.tasks);
-  const unseenWake = unseenWakeChat(state.routineRuns, bot);
+  const asking = question || state.ringing;
   const unreadCount = Math.max(unseenWake?.status === "completed" ? 1 : 0, unreadReplyCount(bot.unread, bot.readAt, visible));
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMark" : "bot.keepGoingPausedMark") : undefined;
@@ -569,7 +592,7 @@ function BotListItem({
           select();
           focusComposerOnActivation({
             activatedElement: event.currentTarget,
-            settingsOpen: state.settingsOpen || state.appSettingsOpen,
+            settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
           });
         }}
         onKeyDown={(event) => {
@@ -583,7 +606,7 @@ function BotListItem({
             select();
             focusComposerOnActivation({
               activatedElement: event.currentTarget,
-              settingsOpen: state.settingsOpen || state.appSettingsOpen,
+              settingsOpen: readStore().settingsOpen || readStore().appSettingsOpen,
             });
           }
         }}
@@ -594,21 +617,20 @@ function BotListItem({
       </div>
     </div>
   );
-}
+});
 
 function ArchivedBotsPanel({
-  bots,
   closing,
   onClose,
   onRestored,
 }: {
-  bots: Bot[];
   closing: boolean;
   onClose: () => void;
   onRestored: (message: string) => void;
 }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
+  const bots = useStoreSelect((state) => state.bots.filter((bot) => bot.hidden), sameFaces);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [restoringAll, setRestoringAll] = useState(false);

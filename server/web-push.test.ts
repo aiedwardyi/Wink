@@ -158,6 +158,8 @@ describe("subscription store", () => {
     expect(loadPushSubscriptions(dir).map((s) => [s.endpoint, s.phone])).toEqual([["https://fcm.googleapis.com/fcm/send/a", "phone-1"], ["https://fcm.googleapis.com/fcm/send/b", "phone-2"], ["https://fcm.googleapis.com/fcm/send/c", undefined]]);
     removePhonePushSubscriptions(dir, "phone-1");
     expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b", "https://fcm.googleapis.com/fcm/send/c"]);
+    removePhonePushSubscriptions(dir, "phone-3", true);
+    expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b"]);
   });
 
   it("ignores corrupt files and invalid entries", () => {

@@ -84,3 +84,15 @@ it("keeps a waiting answer through a different cancellation and includes posts f
     ["post", "done", undefined], ["stop", "cancelled", null], ["reply", "waiting", null],
   ]);
 });
+
+it("lists the files a bot linked in a joined group's History", () => {
+  const file = (id: string, name: string, type = "text/plain") => ({ id, name, type, bytes: 9, sha256: "0" });
+  const links = { "C:/w/report.html": file("A", "report.html"), "data.csv": file("B", "data.csv"), "logo.svg": file("C", "logo.svg"), "clip.mp4": file("D", "clip.mp4", "video/mp4") };
+  const base = "/api/rooms/r1";
+  const joined = joinedActivity(base, [{ ...remote(1), links }]).lines[0]!.files!();
+  expect(joined.map(({ name, src, image, video }) => [name, src, image, video])).toEqual([
+    ["report.html", base + "/files/A/page", false, false], ["data.csv", base + "/files/B", false, false], ["logo.svg", base + "/files/C/page", true, false], ["clip.mp4", base + "/files/D", false, true],
+  ]);
+  // an attached file opens the same way
+  expect(joinedActivity(base, [{ ...remote(1), files: Object.values(links) }]).lines[0]!.files!()).toEqual(joined);
+});
