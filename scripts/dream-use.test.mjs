@@ -58,14 +58,14 @@ it("replays the nights: a line rests, is needed one day and loads again the next
     since: () => at("2026-10-01"), generate: async (prompt) => answer(prompt),
     rows: (_bot, from, to) => {
       const noon = new Date(from).setHours(12);
-      return noon < to ? [{ at: noon, who: "user", text: noon === at("2026-11-24") ? "send the PDF" : "hello" }] : [];
+      return noon < to ? Array.from({ length: 20 }, () => ({ at: noon, who: "user", text: noon === at("2026-11-24") ? "send the PDF" : "hello" })) : [];
     },
   };
   const nights = await replay(run);
   const on = (morning) => nights.find((night) => night.morning === morning).resting.map(({ text }) => text);
   expect(nights.map(({ morning }) => morning)).toEqual(Array.from({ length: 11 }, (_, i) => `2026-11-${16 + i}`));
-  expect(on("2026-11-22")).not.toContain("- Reports go out as PDF (noted 2026-10-20)");
-  expect(on("2026-11-23")).toContain("- Reports go out as PDF (noted 2026-10-20)");
+  expect(on("2026-11-16")).not.toContain("- Reports go out as PDF (noted 2026-10-20)");
+  expect(on("2026-11-17")).toContain("- Reports go out as PDF (noted 2026-10-20)");
   expect(on("2026-11-24")).toContain("- Reports go out as PDF (noted 2026-10-20)");
   expect(on("2026-11-24")).toContain("Page colour: Green");
   expect(nights.at(-2).back.map(({ text }) => text)).toEqual(["- Reports go out as PDF (noted 2026-10-20)"]);
@@ -86,7 +86,7 @@ it("runs on a copy of a folder, writes the list and leaves the copy as it was", 
   db.exec("CREATE TABLE messages (thread_id TEXT, id TEXT, at INTEGER, role TEXT, kind TEXT, text TEXT, json TEXT)");
   const add = db.prepare("INSERT INTO messages VALUES ('one', ?, ?, 'user', 'text', 'hello', '{}')");
   add.run("a", Date.now() - 40 * 86_400_000);
-  for (const days of [1, 2, 3]) add.run(String(days), Date.now() - days * 86_400_000);
+  for (let days = 1; days <= 7; days++) for (let i = 0; i < 20; i++) add.run(`${days} ${i}`, Date.now() - days * 86_400_000);
   db.close();
   // a stand-in for the model: node runs it in place of the CLI
   const stub = join(home, "stub.cjs");
@@ -96,7 +96,7 @@ it("runs on a copy of a folder, writes the list and leaves the copy as it was", 
   const ran = spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, "--bot", folder, "--thread", "one", "--days", "1", "--db", join(home, "messages.db"), "--out", out, "--memory", home], { encoding: "utf8", env: { ...env, HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, "data"), CLAUDE_CLI: stub }, windowsHide: true });
   expect(ran.stderr).not.toMatch(/Error/);
   expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ rest: [{ kind: "pick", id: `${old} 09:00`, text: "Print it tonight?: Yes, print it", why: "go-ahead" }], back: [] });
-  expect(ran.stdout).toContain("tokens 45");
+  expect(ran.stdout).toContain("tokens 105");
   expect(readFileSync(join(folder, "MEMORY.md"), "utf8")).toBe(memory);
   expect(readFileSync(join(folder, "memory", "decisions.md"), "utf8")).toBe(decisions);
   expect(Object.keys(JSON.parse(readFileSync(join(home, "note-use", "bot-a.json"), "utf8")).items)).toContain(`pick:${old} 09:00`);

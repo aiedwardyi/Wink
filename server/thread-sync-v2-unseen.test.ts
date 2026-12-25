@@ -125,8 +125,7 @@ async function correctedApart(meanwhile: string) {
     return batch;
   };
   const takes = (...batches: LivePacketBatch[]) => Promise.all(batches.map((batch) => home.call("ingest", { batch })));
-  await takes(await writes("Start"));
-  await home.call("append", { text: "Mine", patch: { id: "Mine" } });
+  await takes(await writes("Start", "Mine"));
   await home.call("branch", { id: "Mine", text: "Mine revised" });
   return { home, writes, takes };
 }
@@ -249,27 +248,27 @@ describe("a line written here that other PCs put out of sight", () => {
     await say(third, "Include breakfast");
     await settle(third, laptop, home);
     for (const pc of [home, third, laptop]) {
-      expect((await shows(pc)).lines).toEqual(["Start", "Start answer", "Book Tuesday", "Book Tuesday answer", "Window seat", "Window seat answer", "Include breakfast", "Include breakfast answer"]);
+      expect((await shows(pc)).lines).toEqual(["Start", "Start answer", "Window seat", "Window seat answer", "Book Tuesday", "Book Tuesday answer", "Include breakfast", "Include breakfast answer"]);
     }
   });
 
   it("is looked for once an update while this PC writes on, so the other PC's next lines do not wait", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks <= 20) does("append", { text: "Typed " + looks });');
     await takes(await writes("Theirs", "Theirs too"), await writes("Next", "And next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
   });
 
   it("gets its notice on the version that shows when a line is corrected while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) does("branch", { id: "Theirs", text: "Theirs corrected" });');
     await takes(await writes("Theirs", "Theirs too"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs corrected"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs corrected"], notices: 1 });
   });
 
   it("has no notice again when the person flips through the versions while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) for (const id of ["Mine", "Theirs"]) does("head", { id });');
     await takes(await writes("Theirs", "Theirs too"));
     await takes(await writes("Next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Theirs", "Theirs too", "Next"], notices: 0 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs", "Theirs too", "Next"], notices: 0 });
   });
 
   it("costs the same to look for however many versions the chat already has", { timeout: 60_000 }, async () => {
@@ -295,7 +294,9 @@ describe("a line written here that other PCs put out of sight", () => {
     await exchange();
     const reads: number[] = [];
     for (let round = 0, before = 0; round < 12; round++) {
-      // too many turns to join the other line by itself
+      const asked = await pcs[0].call<Message>("append", { text: `Asked ${round}` });
+      await exchange();
+      await pcs[0].call("branch", { id: asked.id, text: `Corrected ${round}` });
       for (const pc of pcs) for (let line = 0; line < 5; line++) await pc.call("append", { text: `${pc.writer} ${round}.${line}` });
       await exchange();
       const snapshots = await Promise.all(pcs.map((pc) => pc.snapshot()));
@@ -305,7 +306,8 @@ describe("a line written here that other PCs put out of sight", () => {
       reads.push(total - before);
       before = total;
     }
-    expect(reads.slice(2)).toEqual(reads.slice(2).fill(reads[2]!));
+    // the PC that corrects and the one that goes on take turns on top
+    expect(reads.slice(4)).toEqual(reads.slice(2, -2));
   });
 });
 

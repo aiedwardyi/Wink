@@ -290,7 +290,8 @@ function openQuestions(group: HostedGroup, open: readonly Message[]): string {
   const messages = asked.length ? door!.deps.store.messagesFor(group.threadId) : [];
   const entryOf = (id?: string) => id && messages.find((message) => message.id === id)?.roomEntryId;
   return JSON.stringify(asked.map(({ id, at, from, card, turnLineId }) => {
-    const [entryId, askId] = [entryOf(card!.replyId), entryOf(turnLineId)];
+    const above = () => messages.slice(0, messages.findIndex((message) => message.id === id)).findLast((message) => message.roomEntryId)?.roomEntryId;
+    const [entryId, askId] = [entryOf(card!.replyId) ?? above(), entryOf(turnLineId)];
     return { id, botId: from!.botId, at, text: card!.subtitle ?? "", options: card!.options, ...(card!.details ? { details: card!.details } : {}), ...(entryId ? { entryId } : {}), ...(askId ? { askId } : {}) };
   }));
 }

@@ -191,7 +191,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     }
   });
 
-  it("stays, with the queued line below it, when two people typed on two PCs", async () => {
+  it("stays, with the other PC's line and the queued one below it, when two people typed on two PCs", async () => {
     const home = twoPc("home", LOW, { preload: queuedTurn });
     const laptop = twoPc("laptop", HIGH);
     const t = await started(home, laptop);
@@ -205,17 +205,17 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     arrives(laptop, home);
     await home.call("live", { value: false });
     await home.call("poll");
-    const mine = ["Start", "Mine", "My answer", "Queued"];
-    expect(await lines(home)).toEqual(mine);
+    expect(await lines(home)).toEqual(["Start", "Mine", "My answer", "Queued"]);
     await home.call("live", { value: false });
     await home.call("poll");
-    expect(await lines(home)).toEqual(mine);
+    const all = ["Start", "Mine", "My answer", "Yours", "Your tool", "Your answer", "Queued"];
+    expect(await lines(home)).toEqual(all);
     await answers(home, "Queued answer", Date.now());
     await meet(home, laptop);
-    for (const [pc, notices] of [[home, 0], [laptop, 1]] as const) {
+    for (const pc of [home, laptop]) {
       const snapshot = await pc.snapshot();
-      expect(texts(snapshot)).toEqual([...mine, "Queued answer"]);
-      expect(visible(snapshot).filter(isNotice)).toHaveLength(notices);
+      expect(texts(snapshot)).toEqual([...all, "Queued answer"]);
+      expect(visible(snapshot).filter(isNotice)).toEqual([]);
     }
   });
 
@@ -260,10 +260,10 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     await a.call("append", { text: "Start", at: 1_000 });
     await deliver(a, b);
     await b.call("append", { text: "Asked here", at: 2_000 });
-    const { id } = await a.call<Message>("append", { role: "bot", text: "Their answer", at: 3_000 });
+    const { id } = await a.call<Message>("append", { role: "bot", text: "Their note", at: 3_000, patch: { kind: "note" } });
     await b.call("append", { role: "bot", text: "Answer here", at: 4_000 });
     await deliver(a, b);
-    const shown = ["Start", "Asked here", "Their answer", "Answer here"];
+    const shown = ["Start", "Asked here", "Their note", "Answer here"];
     expect(await lines(b)).toEqual(shown);
     const like = { id, patch: { reactions: [{ emoji: "👍", by: "user" as const }] } };
     await a.call("patch", like);

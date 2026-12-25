@@ -106,7 +106,7 @@ export interface JoinedPerson {
   name: string;
 }
 
-/** `askId` is the line whose turn asked it, `entryId` what the bot wrote with it. */
+/** `askId` is the line whose turn asked it, `entryId` what the bot wrote with it, else the last line above it. */
 export interface RoomQuestion { id: string; botId: string; at: number; text: string; options: string[]; details?: string[]; entryId?: string; askId?: string; /** Asked by a bot of this PC: the answer stays here and the group is not told. */ own?: true }
 
 export interface JoinedView {

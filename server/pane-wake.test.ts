@@ -7,7 +7,7 @@ import { holdOtherNotes, webhookWake, webhookWork } from "./webhook-work.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import * as paneWakes from "./pane-wake.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn } from "./context-compaction.ts";
-import { endsNoteWindow, hasLocalUndeliveredPaneNote, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
+import { endsNoteWindow, hasLocalUndeliveredPaneNote, owedNotes, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
 import { createPaneOwners, paneStopped } from "./pane-owners.ts";
 import { roomWorkerDelivery, roomWorkerWake, stopRoomWorkers } from "./room-worker.ts";
@@ -714,6 +714,30 @@ describe("hasLocalUndeliveredPaneNote", () => {
     const pending = paneNotesForTurn(reopened.activePath(bot.threadId), new Set([user.id]), task?.paneNotesDeliveredId ?? undefined, false);
     expect(pending.newestId).toBe(note.id);
     expect(pending.notes.some((text) => text.includes("DONE: verified"))).toBe(true);
+  });
+});
+
+describe("owedNotes", () => {
+  it("reads no further than the last delivery, also when a held note has left the chat", () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot();
+    const note = (text: string, origin: string) => store.appendMessage(bot.threadId, { role: "bot", kind: "note", text, origin }).id;
+    for (let i = 0; i < 50; i++) store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: `Step ${i}` });
+    store.markPaneNotesDelivered(bot.id, bot.threadId, note("[pane worker01] DONE: first", "home"));
+    store.holdPaneNotes(bot.id, bot.threadId, ["deleted"]);
+    const owed = note("[pane worker01] DONE: second", "home");
+    note("[pane worker02] DONE: theirs", "work");
+    const back = store.activePathBack.bind(store);
+    let read = 0;
+    vi.spyOn(store, "activePathBack").mockImplementation(function* (threadId) {
+      for (const row of back(threadId)) {
+        read++;
+        yield row;
+      }
+    });
+
+    expect(owedNotes(store, bot.id, bot.threadId, "home")).toEqual([owed]);
+    expect(read).toBe(3);
   });
 });
 

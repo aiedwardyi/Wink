@@ -449,7 +449,7 @@ function restCounts(lines: readonly RestLine[], timeline: string, before: readon
   };
 }
 
-/** What of a plan still holds beside the judges' `taken` moves: never a goal, a rule, a pointer, a pick changed since the plan was made, or what a person put back. */
+/** What of a plan still holds beside the judges' `taken` moves: never a goal, a rule, a pointer, a pick changed since the plan was made, what a person put back, or anything once the chat it read has changed. */
 function planRest(botId: string, raw: string, { plan, before, madeAt }: AskedRest, taken: readonly Move[]): Rest {
   const list = readMemoryTopic(botId, RESTING_FILE);
   const { nights, whole } = salvageResting(list ?? "");
@@ -459,10 +459,11 @@ function planRest(botId: string, raw: string, { plan, before, madeAt }: AskedRes
   const picks = new Map(currentPicks(timeline).map((entry) => [entry.id, entry]));
   const all = raw.split("\n").map(plainLine);
   const notes = noteLines(raw);
-  const moved = plan.rest.some(({ kind }) => kind === "note") ? movedKeys(botId) : new Set<string>();
+  const rest = plan.rest.length && plan.stands?.() === false ? [] : plan.rest;
+  const moved = rest.some(({ kind }) => kind === "note") ? movedKeys(botId) : new Set<string>();
   const lines: RestLine[] = [];
   const moves: NightMove[] = [...taken];
-  for (const item of new Map(plan.rest.map((each) => [`${each.kind} ${each.id}`, each])).values()) {
+  for (const item of new Map(rest.map((each) => [`${each.kind} ${each.id}`, each])).values()) {
     const last = standingOf(now, item);
     if (last && (!last.back || last.kept)) continue;
     if (item.kind === "pick") {
@@ -486,8 +487,10 @@ function planRest(botId: string, raw: string, { plan, before, madeAt }: AskedRes
   }
   const rows = withoutLines(raw, [...gone]).split("\n");
   const returned: Rest["returned"] = [];
+  // the person may have undone its return since the plan was made
+  const due = plan.back.filter((item) => standingOf(now, item)?.undone === item.undone);
   // a cut list may have lost the line that loads an item again, so all it still names does
-  const back = (whole ? plan.back.map((item) => standingOf(now, item)) : [...now.values()]).filter((line) => line !== undefined && !line.back) as RestLine[];
+  const back = (whole ? due.map((item) => ({ ...standingOf(now, item), lastUsed: item.lastUsed })) : [...now.values()]).filter((line) => line.back === false) as RestLine[];
   const present = new Set(back.some((line) => line.kind === "note") ? savedNotes(botId, raw).all.split("\n").map(restNoteKey) : []);
   // notes that left together share the line above them, so the last goes in first
   for (const line of back.reverse()) {

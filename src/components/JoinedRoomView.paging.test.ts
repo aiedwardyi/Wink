@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { forgetJoinedRoom, noteJoinedFrame } from "@/lib/joined-rooms";
-import type { JoinedEntry } from "@/lib/team-rooms";
+import type { JoinedEntry, RoomQuestion } from "@/lib/team-rooms";
 import { StoreProvider } from "@/state/store";
 import { JoinedRoomView } from "./JoinedRoomView";
 
@@ -18,8 +18,10 @@ let root: Root;
 let held: JoinedEntry[];
 let olderAsks: number[];
 let gate: Promise<void> | undefined;
+let questions: RoomQuestion[];
 
 beforeEach(() => {
+  questions = [];
   olderAsks = [];
   gate = undefined;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -39,7 +41,7 @@ beforeEach(() => {
     const entries = newest[0]!.seq > from ? held.filter((entry) => entry.seq >= from) : newest;
     const answer = Response.json({ room: {
       roomId: "r1", status: "joined", link: "live", me: { id: "me", name: "Guest" },
-      state: { roomName: "Team", host: "Host", people: [] }, entries, hasMore: entries[0]!.seq > 1,
+      state: { roomName: "Team", host: "Host", people: [] }, entries, hasMore: entries[0]!.seq > 1, questions,
     } });
     await gate;
     return answer;
@@ -118,6 +120,24 @@ const arrive = async (entries: JoinedEntry[]) => {
   await act(async () => noteJoinedFrame("r1"));
   await settle();
 };
+
+it.each([
+  ["the line it wrote with it", 990, "e991"],
+  ["the line that asked it, when it wrote none", 985, "e985"],
+  ["the line that asked it, paged in", 500, "e500"],
+])("lands a tap on my own bot's question on %s", async (_name, asked, target) => {
+  const wrote = asked === 985 ? 0 : asked + 1;
+  held = lines(1, 1000).map((entry) => (entry.seq === wrote ? { ...entry, author: { kind: "bot", id: "b1", name: "Scout" }, replyToId: `e${asked}` } : entry));
+  questions = [{ id: "q1", botId: "b1", at: 2000, text: "Which hall?", options: ["North"], askId: `e${asked}`, own: true }];
+  await open();
+  const body = host.querySelector<HTMLElement>("[data-question-body]")!;
+  expect(body.className).toContain("cursor-pointer");
+  await act(async () => body.click());
+  await vi.waitFor(async () => {
+    await settle();
+    expect(host.querySelector(".ring-2")?.closest<HTMLElement>("[data-mid]")?.dataset.mid).toBe(target);
+  });
+});
 
 it("holds the row being read while new messages arrive, more than a page of them too", async () => {
   held = lines(1, 1000);

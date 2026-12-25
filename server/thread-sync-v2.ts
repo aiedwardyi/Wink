@@ -145,7 +145,6 @@ export interface SyncLeftLines {
   merge?: SyncMerge;
   lines: number;
   tools: number;
-  typed: number;
   apart: number;
 }
 
@@ -154,8 +153,6 @@ export interface SyncMerge {
   tip: string;
   /** The other ends the path to `tip` holds. */
   ends: string[];
-  /** Without a join: the ends that stay beside it, as people typed on both PCs. */
-  typed?: string[];
 }
 
 export interface SyncNotices {
@@ -175,11 +172,12 @@ export type SyncRequest =
   | { method: "settledQuestions"; args: [SyncScope, number] }
   | { method: "threads"; args: [string] }
   | { method: "onPath"; args: [string, string[]] }
+  | { method: "offPath"; args: [string, string | null, string[]] }
   | { method: "notices"; args: [SyncScope, number, number] }
   | { method: "split"; args: [SyncScope, string, string, string | null] }
   | { method: "unseen"; args: [SyncScope, string | null, SyncHiddenEnd[], (string | null)?] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
-  | { method: "leftLines"; args: [SyncScope, string | null, string[]] }
+  | { method: "leftLines"; args: [SyncScope, string | null] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
@@ -287,6 +285,11 @@ export class ThreadSyncV2 {
     return this.request({ method: "onPath", args: [threadId, ids] });
   }
 
+  /** Which of these rows the path up from `leaf` does not hold. */
+  offPath(threadId: string, leaf: string | null, ids: string[]): Promise<string[]> {
+    return this.request({ method: "offPath", args: [threadId, leaf, ids] });
+  }
+
   /** Whether a row flagged after `after`, up to `through`, still differs, and the conflict notices on the active path. */
   notices(scope: SyncScope, after: number, through: number): Promise<SyncNotices> {
     return this.request({ method: "notices", args: [scope, after, through] });
@@ -308,8 +311,8 @@ export class ThreadSyncV2 {
   }
 
   /** The lines plain appends left off the path to `leaf`, and the join that brings them back. */
-  leftLines(scope: SyncScope, leaf: string | null, answered: string[]): Promise<SyncLeftLines> {
-    return this.request({ method: "leftLines", args: [scope, leaf, answered] });
+  leftLines(scope: SyncScope, leaf: string | null): Promise<SyncLeftLines> {
+    return this.request({ method: "leftLines", args: [scope, leaf] });
   }
 
   legacyThreads(botSyncId: string): Promise<string[]> {

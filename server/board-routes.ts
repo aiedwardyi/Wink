@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 
 import { readOnlyRefusal } from "../shared/bot-sharing.ts";
-import { BOARD_KINDS, BOARD_USER, boardLine, fromRoom, ownReply, removable, REPLY_REF, ROOM_REF, SEARCH_SHOWN, type Board, type BoardPost } from "./board.ts";
+import { BOARD_KINDS, BOARD_USER, boardLine, fromRoom, ownReply, removable, REPLY_REF, ROOM_REF, SEARCH_SHOWN, type Board, type BoardPost, type VotelessBoard } from "./board.ts";
 import { json, readBody } from "./http-helpers.ts";
 import type { ForumToolTurn } from "./rooms/guards.ts";
 
@@ -25,7 +25,7 @@ export interface WriteBoardPostInput {
 }
 
 /** Shared board_post writer used by both bot tool calls and automatic error-recovery fix posts. */
-export function writeBoardPost(board: Board, input: WriteBoardPostInput): BoardPost {
+export function writeBoardPost(board: VotelessBoard, input: WriteBoardPostInput): BoardPost {
   const prefix = input.prefix ?? "tool:";
   const parentId = input.parent?.id ?? "";
   const event = (n: number) =>

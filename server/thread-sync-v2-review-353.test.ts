@@ -239,7 +239,7 @@ describe("review of 1.0.353", { timeout: 60_000 }, () => {
     await bot(b, "Hello", 10);
     const old = await types(b, "Book Monday", 20);
     await b.call("live", { value: true });
-    for (const [text, at] of [["Alarm 1", 30], ["Alarm 2", 40], ["Alarm 3", 50], ["Alarm 4", 60]] as const) await bot(a, text, at);
+    for (const [text, at] of [["Alarm 1", 30], ["Alarm 2", 40], ["Alarm 3", 50], ["Alarm 4", 60]] as const) await bot(a, text, at, undefined, { kind: "note", origin: "a" });
     await live(a, b);
     await bot(b, "Monday it is", 70);
     await live(b, a);

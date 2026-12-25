@@ -12,6 +12,7 @@ async function answerMovedOnB(writerA: string, writerB: string) {
   const a = twoPc("pc-a", writerA);
   const b = twoPc("pc-b", writerB);
   await a.call("append", { text: "start", at: 1_000 });
+  await a.call("append", { role: "bot", text: "answer to start", at: 1_500 });
   await deliver(a, b);
   const asked = await b.call<Message>("append", { text: "asked on B", at: 2_000 });
   const { id } = await a.call<Message>("append", { role: "bot", text: "answer on A", at: 3_000 });

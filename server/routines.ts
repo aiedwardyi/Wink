@@ -224,6 +224,10 @@ export interface RoutineManagerOptions {
     onDispatchError: (message: string) => void,
     runId: string,
   ) => Promise<void>;
+  /** Settles when the lines that wait for the run's chat are in. */
+  letIn?: (run: RoutineRun) => Promise<void>;
+  /** A room's turns run beside the bot's own chats. */
+  inRoom?: (threadId: string) => boolean;
   /** Fires a local run in its chat as a control-plane turn, below its card. */
   startChatTurn: (run: RoutineRun, line: string, onDispatchError: (message: string) => void) => Promise<void>;
   interruptTurn?: (botId: string, threadId: string, runOn: RoutineRunOn, turnId?: string) => Promise<void>;
@@ -399,6 +403,8 @@ export class RoutineManager {
   // Provider identities are local to this process. A later wake can reuse the same chat.
   private readonly turnIds = new WeakMap<RoutineRun, string>();
   private readonly wakeRetries = new Map<string, { failures: number; nextAt: number }>();
+  /** Queued chat runs whose chat takes lines in, true once they are in. */
+  private readonly lettingIn = new Map<string, boolean>();
   private readonly removedRoutineIds = new Set<string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
@@ -407,7 +413,10 @@ export class RoutineManager {
   private readonly githubFile: string;
   private githubSaved = "";
   private timer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
   private ticking = false;
+  /** A chat finished taking lines in during a sweep: its run goes in the next one, right after. */
+  private sweepAgain = false;
   private readonly github: GithubReader;
   private githubDeliveries: Record<string, string[]> = {};
   /** Activity that waits for the run before it on its pull request, or for the hour. */
@@ -575,6 +584,11 @@ export class RoutineManager {
       (candidate) => candidate.botId === botId && ["running", "waiting"].includes(candidate.status),
     );
     return run ? { ...run } : null;
+  }
+
+  /** The chat whose waiting lines go in before a run of this bot starts there. */
+  lettingInto(botId: string): string | undefined {
+    return this.runs.find((run) => run.botId === botId && run.status === "queued" && this.lettingIn.has(run.id))?.sourceThreadId;
   }
 
   commitWakeChat(id: string, threadId: string): boolean {
@@ -919,6 +933,7 @@ export class RoutineManager {
 
   start() {
     if (this.timer) return;
+    this.stopped = false;
     void this.tick();
     void this.pollGithub();
     this.timer = setInterval(() => {
@@ -929,9 +944,11 @@ export class RoutineManager {
     this.timer.unref?.();
   }
 
+  /** What still waits stays queued in the file: the next start rings it. */
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.stopped = true;
   }
 
   private isForeign(device: string | undefined): boolean {
@@ -1118,6 +1135,7 @@ export class RoutineManager {
   }
 
   async tick(): Promise<void> {
+    if (this.stopped) return;
     // A sweep awaiting a start still owns the queue, but must not block expiry.
     const dispatch = !this.ticking;
     this.ticking = true;
@@ -1180,7 +1198,9 @@ export class RoutineManager {
       const queued = this.runs
         .filter((run) => run.status === "queued" && (this.wakeRetries.get(run.id)?.nextAt ?? 0) <= now)
         .sort((a, b) => a.scheduledFor - b.scheduledFor);
+      const lettingIn = new Set<string>();
       for (const run of queued) {
+        if (this.stopped) return;
         if (run.status !== "queued" || this.isForeign(run.github?.device)) continue;
         if (run.github && this.options.github?.elsewhere) {
           const watch = this.routines.find(r => r.id === run.routineId);
@@ -1191,8 +1211,10 @@ export class RoutineManager {
             continue;
           }
         }
-        const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
-        if (state === "busy") continue;
+        const source = firesInChat(run) ? run.sourceThreadId : undefined;
+        const room = Boolean(source && this.options.inRoom?.(source));
+        const state = this.options.botState(run.botId, source);
+        if (state === "busy" || (lettingIn.has(run.botId) && !run.manual && !room)) continue;
         if (state === "missing") {
           this.failRun(run, "The assigned bot no longer exists");
           continue;
@@ -1200,6 +1222,10 @@ export class RoutineManager {
         const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
         if (routine?.requestedBy && routine.sourceThreadId && this.options.switchedOff?.(routine.sourceThreadId, routine.requestedBy, run.botId)) continue;
         if (firesInChat(run)) {
+          if (!room && this.letsIn(run)) {
+            lettingIn.add(run.botId);
+            continue;
+          }
           await this.startChatRun(run);
           continue;
         }
@@ -1239,8 +1265,30 @@ export class RoutineManager {
         }
       }
     } finally {
-      if (dispatch) this.ticking = false;
+      if (dispatch) {
+        this.ticking = false;
+        if (this.sweepAgain) queueMicrotask(() => void this.tick());
+        this.sweepAgain = false;
+      }
     }
+  }
+
+  /** The run stays queued meanwhile, the bot's later ones behind it: other bots start, and a restart rings it again. */
+  private letsIn(run: RoutineRun): boolean {
+    const done = this.lettingIn.get(run.id);
+    if (!this.options.letIn || run.manual || done) {
+      this.lettingIn.delete(run.id);
+      return false;
+    }
+    if (done === undefined) {
+      this.lettingIn.set(run.id, false);
+      void this.options.letIn({ ...run }).finally(() => {
+        this.lettingIn.set(run.id, true);
+        this.sweepAgain = this.ticking;
+        void this.tick();
+      });
+    }
+    return true;
   }
 
   private async startChatRun(run: RoutineRun) {

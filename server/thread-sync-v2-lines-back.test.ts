@@ -22,7 +22,7 @@ const earlier = (name: string, writer: string) => twoPc(name, writer, { preload:
 async function updated(pc: TwoPc, name: string): Promise<TwoPc> {
   await pc.close();
   const db = new DatabaseSync(join(pc.dataDir, "messages.db"));
-  db.exec("DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_searched; DELETE FROM sync_v2_hidden; INSERT INTO sync_v2_hidden VALUES ('thread', '')");
+  db.exec("DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_looks; DELETE FROM sync_v2_hidden; INSERT INTO sync_v2_hidden VALUES ('thread', '')");
   db.close();
   return twoPc(name, pc.writer, { folder: pc.folder, dataDir: pc.dataDir });
 }
@@ -169,6 +169,26 @@ describe("old lines that come back", { timeout: 120_000 }, () => {
     const cut = after.findIndex((row) => row.id === counts.coveredThroughId);
     const read = back.filter((row) => after.indexOf(row) > cut);
     expect(is.tokens - was.tokens).toBeLessThanOrEqual(read.length ? nextTurn(read).tokens : 0);
+    await writesNothingAgain(home, "home");
+  });
+
+  it.each([["a line of the bot", false], ["a question with its answer", true]])("are told to the bot when the summary was written without them: %s", async (_name, asked) => {
+    const old = earlier("home", LOW);
+    const laptop = earlier("laptop", HIGH);
+    const t = await started(old, laptop);
+    if (asked) await types(old, "Which color?", t + 5);
+    await says(old, "Forecast is violet", t + 10);
+    let last: Message | undefined;
+    for (let i = 1; i <= 4; i++) last = await says(laptop, `Beacon ${i}`, t + 20 * i);
+    await sums(laptop, "Start and four beacons.", last!, t + 100);
+    await sends(laptop, old);
+    const home = await updated(old, "home");
+    await looks(home);
+    const back = [...asked ? ["Which color?"] : [], "Forecast is violet"];
+    expect(await lines(home)).toEqual(["Start", ...back, "Beacon 1", "Beacon 2", "Beacon 3", "Beacon 4"]);
+    const next = nextTurn(await path(home));
+    expect(next.summary).toBe("Start and four beacons.");
+    expect(next.text.split("\n").slice(3)).toEqual(back);
     await writesNothingAgain(home, "home");
   });
 

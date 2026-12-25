@@ -204,6 +204,17 @@ describe("close picks one card", () => {
   });
 });
 
+it("keeps where a card was asked over a restart", () => {
+  const { store, bot } = harness();
+  const reply = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The stage is ready." });
+  const card = { title: "Question", options: [], askUser: true as const, staysOpen: true as const };
+  store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { ...card, subtitle: "Ship it?", replyId: reply.id } });
+  store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { ...card, subtitle: "Which region?" } });
+  const restarted = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+  expect(restarted.activePath(bot.threadId)).toEqual(store.activePath(bot.threadId));
+  expect(scanQuestion(restarted.activePath(bot.threadId).slice(0, -1))?.card?.replyId).toBe(reply.id);
+});
+
 describe("stale question taps", () => {
   const call = async (route: (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => Promise<void>, owner: string, id: string, body: unknown) => {
     const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;

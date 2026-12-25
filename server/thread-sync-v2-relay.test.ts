@@ -615,7 +615,7 @@ describe("a PC that left with updates nobody wrote on", { timeout: 60_000 }, () 
     await reach(b, fb, fc, C);
     await b.call("restart");
     await b.call("poll");
-    for (const pc of [b, c]) expect(shown(await pc.snapshot())).toEqual(["c1", "new question", "new answer", "b1"]);
+    for (const pc of [b, c]) expect(shown(await pc.snapshot())).toEqual(["c1", "b1", "new question", "new answer"]);
   });
 
   it.each(looks)("deletes the chat everywhere when it had seen all the others wrote%s", async (_, aside) => {
@@ -645,7 +645,7 @@ describe("a PC that left with updates nobody wrote on", { timeout: 60_000 }, () 
     if (met) await reach(c, fc, fb, B);
     for (const method of ["create", "delete", "flush"]) await c.call(method);
     await reach(b, fb, fa, A);
-    expect(shown(await b.snapshot())).toEqual(["c1", "old question", "old answer", "a1", "b1"]);
+    expect(shown(await b.snapshot())).toEqual(["c1", "old question", "old answer", "b1", "a1"]);
     return all;
   }
 
@@ -689,7 +689,7 @@ describe("a PC that left with updates nobody wrote on", { timeout: 60_000 }, () 
     await reach(a, fa, fb, B);
     await a.call("pull");
     const own = (await a.call<LivePacketBatch>("packets")).packets.map(({ bytes }) => JSON.parse(Buffer.from(bytes, "base64").toString()));
-    expect(own).toMatchObject([{ kind: "head", seen: { [C]: expect.any(Number) } }]);
+    expect(own).toMatchObject([{ kind: "row", value: { text: "b1" } }, { kind: "head", seen: { [C]: expect.any(Number) } }]);
     expect(relays(fa, A)).toEqual([]);
     await c.call("branch", { id: asked.id, text: "new question" });
     await c.call("append", { role: "bot", text: "new answer" });

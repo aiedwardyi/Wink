@@ -472,8 +472,11 @@ function without(text: string, cut: string[]): string {
   }).join("\n");
 }
 
+// the most copies of a line one edit cut, so as many stood in the shared text or were written since
+const mostAtOnce = (edits: Edit[], line: string) => Math.max(0, ...edits.map(({ cut }) => cut.filter((each) => each === line).length));
+
 // stays: a note a night cut there and that loads again by now. Only remove lines cut since the last shared text. A line both sides cut
-// and the winner wrote again belongs to the new edit.
+// and the winner wrote again belongs to the new edit; one that stood in more sections than the winner cut goes there too.
 function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage, stays: (line: string) => boolean): string {
   const theirs = lost.edits ?? [];
   const ours = kept.edits ?? [];
@@ -489,7 +492,8 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage,
     for (const [line, n] of counts(linesOf(text))) {
       if (stays(line)) continue;
       const missing = n - (remaining.get(line) ?? 0);
-      const extra = here.get(line) ? 0 : removed.get(line) ?? 0;
+      const own = here.get(line) ?? 0;
+      const extra = own ? mostAtOnce(theirs.slice(j), line) - own : removed.get(line) ?? 0;
       for (let k = 0; k < Math.min(missing, extra); k++) cut.push(line);
     }
     return without(text, cut);

@@ -1311,6 +1311,17 @@ describe("memory sync", () => {
     expect(JSON.parse(capture(a)).files["memory/deploy.md"]).toEqual(before);
   });
 
+  it.each(["both", "one"])("keeps a note gone that one PC took out of two sections and the other out of one (last talked to: %s)", (talked) => {
+    const [both, one] = pcs();
+    const full = "# Memory\n## Office\n- extension 2020\n- desk A\n## Home\n- extension 2020\n- desk B\n";
+    seed(full, both, one);
+    edit(both, full.replaceAll("- extension 2020\n", ""));
+    edit(one, full.replace("- extension 2020\n", ""));
+    markTalked((talked === "one" ? one : both).ledger, "bot-1", 9_000);
+    settle(both, one);
+    for (const pc of [both, one]) expect(read(pc)).toBe(full.replaceAll("- extension 2020\n", ""));
+  });
+
   it("advances its own version without marking a legacy owner when applying a losing tie cut", () => {
     const [a, b] = pcs();
     seed("pnpm\nincorrect deployment\n", a, b);

@@ -19,16 +19,16 @@ export type Label = { harm: number; once: boolean; keep: boolean };
 /** used and broken both needed the note; labels only for the items asked about. */
 export type DayUse = { needed: UseItem[]; replaced: UseItem[]; labels: Map<UseItem, Label> };
 
-const DAY_CHARS_MAX = 240_000;
+const LOOK_CHARS_MAX = 240_000;
 const HEADING_CHARS = 200;
 const USER_CHARS = 1_500;
+// more than the longest row, so every row is whole in one of two parts
+const PARTS_SHARE = 2_000;
 const REPLY_CHARS = [700, 400, 200, 100];
 // more needed lines than this, and nearly the whole list, is an answer that listed everything
 const NEEDED_MANY = 20;
 const DECLINED = /^(?:[-*+]\s+)?(?:no|leave|skip|drop it)\b/i;
 const POINTER = /\w\.md\b/i;
-const FULL_DAY = /(?<![\d/-])20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d/])/g;
-const SHORT_DAY = /(?<![\d/-])(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d/-])/g;
 const PROMPT_TAGS = /<\/?(?:notes|day)\b[^>]*>/gi;
 
 export const itemKey = ({ kind, id }: { kind: string; id: string }) => `${kind}:${id}`;
@@ -38,27 +38,15 @@ const flat = (text: string) => text.replace(PROMPT_TAGS, " ").replace(/\s+/g, " 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 const ends = (text: string, max: number) => (text.length > max ? `${text.slice(0, max / 2)}…${text.slice(-max / 2)}` : text);
 
-/** The newest day a note names. One with no year is its last occurrence, unless it is at most two months ahead. */
-function namedDay(text: string, today: string): string | undefined {
-  const year = Number(today.slice(0, 4));
-  const soon = dayOf(new Date(`${today}T12:00`).getTime() + 60 * 86_400_000);
-  const days = [
-    ...(text.match(FULL_DAY) ?? []),
-    ...(text.replace(FULL_DAY, " ").match(SHORT_DAY) ?? []).map((day) => [year + 1, year, year - 1].map((each) => `${each}-${day}`).find((each) => each <= soon)!),
-  ];
-  return days.sort().at(-1);
-}
-
 /** Every choice and note line that loads, in the order the bot reads them. */
-export function loadedItems(memory: string, decisions: string, today: string): UseItem[] {
+export function loadedItems(memory: string, decisions: string): UseItem[] {
   const items = new Map<string, UseItem>();
   const { loaded } = loadWindow(memory);
   const all = memory.split("\n");
   for (const line of noteLines(memory)) {
     if (!loaded(line) || hiddenFromRecall(line.text)) continue;
     const item: UseItem = { kind: "note", id: sha8(line.text), text: line.text, shown: line.text, under: headingsOver(line, all).map((over) => clip(over, HEADING_CHARS)).join(" > "), stays: !line.alone || RULE_WORDS.test(line.text) || alwaysStays(line.text, line.text) };
-    const day = line.date ?? namedDay(line.text, today);
-    if (day) item.day = day;
+    if (line.date) item.day = line.date;
     items.set(itemKey(item), item);
   }
   for (const pick of currentPicks(decisions).filter((each) => !onceOnly(each)).reverse()) {
@@ -111,7 +99,7 @@ function rowEnds(text: string, max: number) {
   return `${text.slice(0, left)}…${tail}`;
 }
 
-/** The day as the model reads it: secrets masked, long rows cut, replies first when it is too long. */
+/** The day as the model reads it: secrets masked, long rows cut, replies first when it is too long for one look. */
 export async function dayText(rows: readonly ChatRow[]): Promise<string> {
   const said = [];
   for (const [index, { at, who, text }] of rows.entries()) {
@@ -122,9 +110,16 @@ export async function dayText(rows: readonly ChatRow[]): Promise<string> {
   let lines = "";
   for (const reply of REPLY_CHARS) {
     lines = said.map(({ lead, who, words }) => lead + ends(words, who === "user" ? USER_CHARS : reply)).join("\n");
-    if (lines.length <= DAY_CHARS_MAX) return lines;
+    if (lines.length <= LOOK_CHARS_MAX) break;
   }
-  return lines.slice(-DAY_CHARS_MAX);
+  return lines;
+}
+
+/** The day in the parts one look each can hold: a use in a part left out would count as none. */
+export function dayParts(text: string): string[] {
+  const parts = [];
+  for (let from = 0; !from || from + PARTS_SHARE < text.length; from += LOOK_CHARS_MAX - PARTS_SHARE) parts.push(text.slice(from, from + LOOK_CHARS_MAX));
+  return parts;
 }
 
 const LABELS = [

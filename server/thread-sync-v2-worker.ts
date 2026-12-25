@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
 import { closeMessageDb, messageDatabase, scanThreadRows } from "./message-db.ts";
-import { noticesOnPath, onActivePath } from "./thread-sync-path.ts";
+import { noticesOnPath, offPath, onActivePath } from "./thread-sync-path.ts";
 import { createSyncEngine, syncOptionsSchema } from "./thread-sync-v2-engine.ts";
 import { createThreadMigration } from "./thread-sync-v2-migration.ts";
 import { findConcurrentMerge, findLeftLines, findSplit, findUnseen } from "./thread-sync-v2-split.ts";
@@ -46,6 +46,7 @@ async function dispatch(request: SyncRequest & { id: number }): Promise<void> {
       case "settledQuestions": value = engine.settledQuestions(...request.args); break;
       case "threads": value = engine.threads(...request.args); break;
       case "onPath": value = onActivePath(messageDatabase(), ...request.args); break;
+      case "offPath": value = offPath(messageDatabase(), ...request.args); break;
       case "notices": value = noticesOf(...request.args); break;
       case "split": value = findSplit(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;
       case "unseen": value = findUnseen(messageDatabase(), engine, { writer, deviceId: options.deviceId }, ...request.args); break;

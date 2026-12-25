@@ -52,7 +52,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   }
 
   for (const [edit, notices, end] of [["home edits its new line", [0, 0], "Laptop one, answered"], ["the laptop edits its new line", [0, 1], "Home one, answered"],
-    ["the laptop edits a line both had", [0, 1], "Home one, answered"], ["the laptop goes on for longer than a join takes", [1, 0], "Laptop four, answered"],
+    ["the laptop edits a line both had", [0, 1], "Home one, answered"], ["the laptop goes on for longer than a join takes", [0, 0], "Laptop four, answered"],
     ["home only looks at an old version", [0, 0], "Laptop one, answered"], ["home only looks at an old version and the laptop goes on for longer than a join takes", [0, 0], "Laptop four, answered"]] as const) {
     for (const first of ["home", "laptop"]) {
       it(`shows a late laptop's line or the notice when ${edit} (${first} first)`, async () => {
@@ -81,17 +81,24 @@ describe("store delta sync", { timeout: 60_000 }, () => {
           await pcs.move();
           await home();
         }
-        const settled = await pcs.settle();
+        let settled = await pcs.settle();
+        // both ends stay until the look after a restart
+        const kept = edit === "the laptop goes on for longer than a join takes" && first === "laptop" ? [1, 0] : notices;
         const all = new Set(settled.flatMap((snapshot) => snapshot.rows.flatMap((message) => message.text ?? [])));
         for (const [i, snapshot] of settled.entries()) {
           expect(shown(snapshot).at(-1)).toBe(end);
-          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(notices[i]);
+          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(kept[i]);
           expect(snapshot.rows.flatMap((message) => message.text ?? []).sort()).toEqual([...all].sort());
         }
         for (const peer of [pcs.a, pcs.c]) await peer.call("restart");
+        if (kept !== notices) {
+          settled = await pcs.settle();
+          for (const snapshot of settled) expect(shown(snapshot)).toEqual(expect.arrayContaining(["Home one", "Home one, answered"]));
+          for (const peer of [pcs.a, pcs.c]) await peer.call("restart");
+        }
         for (const [i, snapshot] of (await pcs.settle()).entries()) {
           expect(shown(snapshot).at(-1)).toBe(end);
-          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(notices[i]);
+          expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(kept[i]);
           expect(snapshot.outbox).toBe(settled[i].outbox);
         }
       });
@@ -138,21 +145,19 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     });
   }
 
-  for (const [setup, home, laptop, pick] of [["edit of the stale send", LOW, HIGH], ["edit of the stale send", HIGH, LOW],
-    ["outside wake window", LOW, HIGH], ["outside wake window", HIGH, LOW], ["edit of the stale send", LOW, HIGH, "pick main"]]) {
-    it(`keeps the split notice on the active path after a late same-tip head and 60 seconds of polls (${setup}, ${laptop}${pick ? `, ${pick}` : ""})`, async () => {
+  for (const [home, laptop, pick] of [[LOW, HIGH], [HIGH, LOW], [LOW, HIGH, "pick main"]]) {
+    it(`keeps the split notice on the active path after a late same-tip head and 60 seconds of polls (edit of a line both had, ${laptop}${pick ? `, ${pick}` : ""})`, async () => {
       const all = isolated([home, laptop]);
       const [a, c] = all;
       for (const item of all) await item.peer.call("clock");
-      await a.peer.call("append", { text: "base" });
+      const base = await a.peer.call<Message>("append", { text: "base" });
       await a.peer.call("flush");
       share([c], [a]);
       await c.peer.call("pull");
       await a.peer.call("batch", { count: 20 });
       await a.peer.call("flush");
       const main = (await a.peer.snapshot()).leaf;
-      const sent = await c.peer.call<Message>("append", { text: "typed while stale", at: setup === "outside wake window" ? Date.now() + 11 * 60_000 : undefined });
-      if (setup === "edit of the stale send") await c.peer.call("branch", { id: sent.id, text: "edited" });
+      const sent = await c.peer.call<Message>("branch", { id: base.id, text: "edited" });
       await c.peer.call("flush");
       share([c], [a]);
       await c.peer.call("pull");
@@ -172,10 +177,8 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       share([c], [a]);
       await c.peer.call("pull");
       const raced = await c.peer.snapshot();
-      if (setup === "edit of the stale send") {
-        expect(raced.leaf).toBe(notice.id);
-        expect(path(raced)).toContain(notice.id);
-      }
+      expect(raced.leaf).toBe(notice.id);
+      expect(path(raced)).toContain(notice.id);
       expect(raced.rows.filter(isConflictNotice)).toHaveLength(1);
       expect(raced.rows.some((row) => row.id === sent.id)).toBe(true);
       for (const item of all) await item.peer.call("start");
@@ -196,17 +199,25 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     });
   }
 
+  /** A laptop whose lines from the old format went below home's. */
+  async function joined() {
+    const pcs = await homeMoved([LOW, HIGH]);
+    await pcs.laptop("Laptop one");
+    await pcs.home("Home one");
+    await pcs.a.call("flush");
+    await pcs.move();
+    await pcs.settle();
+    return { a: pcs.a, c: pcs.c, sent: (await pcs.c.snapshot()).rows.find((row) => row.text === "Laptop one")! };
+  }
+
   it("notes the other PC's messages until a reply after a join and never after a normal pull", async () => {
-    const { a, c } = await behind();
-    await c.call("append", { text: "typed while stale" });
-    await c.call("append", { text: "reply", role: "bot" });
-    await exchange(a, c);
+    const { a, c } = await joined();
     await c.call("restart");
     const next = await c.call<Message>("append", { text: "next turn" });
     await c.call("append", { text: "reply on another branch", role: "bot" });
     await c.call("branch", { id: next.id, text: "retry without a reply" });
-    expect(await c.call("note")).toBe("[Chat sync] 50 messages from the other PC arrived before your last reply.");
-    expect(await c.call("note")).toBe("[Chat sync] 50 messages from the other PC arrived before your last reply.");
+    expect(await c.call("note")).toBe("[Chat sync] 2 messages from the other PC arrived before your last reply.");
+    expect(await c.call("note")).toBe("[Chat sync] 2 messages from the other PC arrived before your last reply.");
     expect(joinCount(a.dataDir)).toBe(0);
     expect(await a.call("note")).toBeNull();
     expect(joinCount(a.dataDir)).toBe(0);
@@ -214,7 +225,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("append", { text: "after the join" });
     await a.call("flush");
     await c.call("pull");
-    expect(await c.call("note")).toBe("[Chat sync] 50 messages from the other PC arrived before your last reply.");
+    expect(await c.call("note")).toBe("[Chat sync] 2 messages from the other PC arrived before your last reply.");
     await c.call("append", { text: "next reply", role: "bot" });
     expect(await c.call("note")).toBeNull();
     expect(joinCount(c.dataDir)).toBe(0);
@@ -228,10 +239,8 @@ describe("store delta sync", { timeout: 60_000 }, () => {
 
   for (const change of ["a reply from the other PC", "a branch switch"]) {
     it(`drops a join note after ${change}`, async () => {
-      const { a, c } = await behind();
-      const sent = await c.call<Message>("append", { text: "typed while stale" });
-      await c.call("append", { text: "reply", role: "bot" });
-      await exchange(a, c);
+      const { a, c, sent } = await joined();
+      expect(joinCount(c.dataDir)).toBe(1);
       if (change === "a reply from the other PC") {
         await a.call("append", { text: "continued on the other PC" });
         await a.call("append", { text: "later reply", role: "bot" });
@@ -245,18 +254,15 @@ describe("store delta sync", { timeout: 60_000 }, () => {
 
   for (const outcome of ["a failed turn", "an empty stopped turn"]) {
     it(`keeps a join note after ${outcome} until a reply follows`, async () => {
-      const { a, c } = await behind();
-      await c.call("append", { text: "typed while stale" });
-      await c.call("append", { text: "reply", role: "bot" });
-      await exchange(a, c);
+      const { c } = await joined();
       await c.call("append", { text: "next turn" });
-      expect(await c.call("note")).toBe("[Chat sync] 50 messages from the other PC arrived before your last reply.");
+      expect(await c.call("note")).toBe("[Chat sync] 2 messages from the other PC arrived before your last reply.");
       if (outcome === "a failed turn") {
         const error = await c.call<Message>("notice");
         await c.call("patch", { id: error.id, patch: { tool: { name: "error: provider unavailable", ok: false } } });
       }
       await c.call("restart");
-      expect(await c.call("note")).toBe("[Chat sync] 50 messages from the other PC arrived before your last reply.");
+      expect(await c.call("note")).toBe("[Chat sync] 2 messages from the other PC arrived before your last reply.");
       expect(joinCount(c.dataDir)).toBe(1);
       await c.call("append", { text: "retry replied", role: "bot" });
       expect(await c.call("note")).toBeNull();
@@ -291,14 +297,14 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const a = pc(folder, "a", true, false, false, "1a000000-0000-4000-8000-000000000000");
     const b = pc(folder, "b", true, false, false, "5b000000-0000-4000-8000-000000000000");
     const c = pc(folder, "c", true, false, false, "fc000000-0000-4000-8000-000000000000");
-    await a.call("append", { text: "base" });
+    const base = await a.call<Message>("append", { text: "base" });
     await a.call("flush");
     await c.call("pull");
     await a.call("batch", { count: 50 });
     await a.call("flush");
     await b.call("pull");
     const main = (await a.snapshot()).leaf;
-    await c.call("batch", { count: 4 });
+    await c.call("branch", { id: base.id, text: "edited" });
     await c.call("flush");
     await a.call("pull");
     await a.call("flush");
@@ -316,13 +322,13 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const folder = temp();
     const a = pc(folder, "a", true, false, false, LOW);
     const c = pc(folder, "c", true, false, false, HIGH);
-    await a.call("append", { text: "base" });
+    const base = await a.call<Message>("append", { text: "base" });
     await a.call("flush");
     await c.call("pull");
     await a.call("batch", { count: 20 });
     await a.call("flush");
     const main = (await a.snapshot()).leaf;
-    await c.call("batch", { count: 4 });
+    await c.call("branch", { id: base.id, text: "edited" });
     await c.call("flush");
     const before = await c.snapshot();
     await c.call("consumeForkByWriter");
@@ -370,7 +376,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("batch", { count: 20 });
     await a.call("flush");
     const main = (await a.snapshot()).leaf;
-    await c.call("batch", { count: 4 });
+    await c.call("branch", { id: base.id, text: "edited" });
     await c.call("flush");
     const before = await c.snapshot();
     const db = new DatabaseSync(join(c.dataDir, "messages.db"), { readOnly: true });
@@ -443,14 +449,14 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       const all = isolated([LOW, MID, HIGH]);
       const [a, , c] = all;
       const resolvers = count === 2 ? [a, c] : all;
-      await a.peer.call("append", { text: "base" });
+      const base = await a.peer.call<Message>("append", { text: "base" });
       await a.peer.call("flush");
       share(all, [a]);
       for (const item of all.slice(1)) await item.peer.call("pull");
       await a.peer.call("batch", { count: 2 });
       await a.peer.call("flush");
       const main = (await a.peer.snapshot()).leaf;
-      await c.peer.call("append", { text: "row 0", at: 1 });
+      await c.peer.call("branch", { id: base.id, text: "edited" });
       await c.peer.call("flush");
       share(resolvers, [a, c]);
       const start = await Promise.all(all.map((item) => item.peer.snapshot()));
@@ -520,13 +526,13 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const folder = temp();
     const a = pc(folder, "a", true, false, false, LOW);
     const c = pc(folder, "c", true, false, false, HIGH);
-    await a.call("append", { text: "base" });
+    const base = await a.call<Message>("append", { text: "base" });
     await a.call("flush");
     await c.call("pull");
     await a.call("batch", { count: 20 });
     await a.call("flush");
     const main = (await a.snapshot()).leaf!;
-    const side = await c.call<Message>("append", { text: "side", at: 1 });
+    const side = await c.call<Message>("branch", { id: base.id, text: "side" });
     await c.call("flush");
     for (let round = 0; round < 2; round++) {
       for (const peer of [a, c]) await peer.call("pull");
