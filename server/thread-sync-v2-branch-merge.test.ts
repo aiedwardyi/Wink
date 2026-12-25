@@ -652,11 +652,11 @@ describe("concurrent multi-PC bot and routine branch merge", { timeout: 60_000 }
     await host.call("pull");
     await other.call("pull");
 
-    // u1 and u2 must remain sibling versions (never merged onto one path).
+    // The edit beats the answer that went on, and u1 and u2 remain sibling versions (never merged onto one path).
     for (const peer of [host, other]) {
       const snap = await peer.snapshot();
       const pathIds = activeRows(snap).map((row) => row.id);
-      expect(pathIds.includes(u1.id) && pathIds.includes(u2.id)).toBe(false);
+      expect([pathIds.includes(u1.id), pathIds.includes(u2.id)]).toEqual([false, true]);
       expect(snap.rows.find((row) => row.id === u1.id)?.parentId).toBe(null);
       expect(snap.rows.find((row) => row.id === u2.id)?.parentId).toBe(null);
       expect(snap.rows.some((row) => row.id === hostExtra.id)).toBe(true);
@@ -670,9 +670,9 @@ describe("concurrent multi-PC bot and routine branch merge", { timeout: 60_000 }
     await other.call("pull");
     for (const peer of [host, other]) {
       const snap = await peer.snapshot();
-      expect(activeRows(snap).map((row) => row.id)).toEqual([u2.id, a2.id]);
+      expect(activeRows(snap).filter((row) => !isConflictNotice(row)).map((row) => row.id)).toEqual([u2.id, a2.id]);
       await peer.call("restart");
-      expect(activeRows(await peer.snapshot()).map((row) => row.id)).toEqual([u2.id, a2.id]);
+      expect(activeRows(await peer.snapshot()).filter((row) => !isConflictNotice(row)).map((row) => row.id)).toEqual([u2.id, a2.id]);
     }
   });
 

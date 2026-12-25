@@ -3,13 +3,15 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOARD_USER, createBoard } from "../../server/board.ts";
 import { createTempDirs } from "../../server/testing/cleanup.ts";
 
-import { BOARD_CHANGED_EVENT, FORUM_SELECTION, forumKept, type BoardPost } from "@/lib/board";
+import { BOARD_CHANGED_EVENT, boardThreads, FORUM_SELECTION, forumKept, type BoardPost } from "@/lib/board";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { Action, Bot } from "@/state/store";
 
@@ -21,6 +23,8 @@ const mock = vi.hoisted(() => ({
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ state: mock.state, dispatch: (action: Action) => mock.dispatched.push(action) }),
+  useStoreRead: () => () => mock.state,
+  useStoreDispatch: () => (action: Action) => mock.dispatched.push(action),
 }));
 
 import { I18nProvider } from "@/lib/i18n";
@@ -47,13 +51,17 @@ const render = async (node: Parameters<typeof createElement>[0]) => {
   await act(async () => root.render(createElement(I18nProvider, null, createElement(node))));
   await settle();
 };
-const rows = () => [...host.querySelectorAll("[data-board-post]")].map((row) => row.getAttribute("data-board-post"));
+// the space under the drawn rows comes within a screen of the list, `by` px deep
+let near: ((by: number) => void) | undefined;
+const scrollDown = (by: number) => act(async () => near?.(by));
+const rows = (which = "") => [...host.querySelectorAll(`[data-board-post]${which}`)].map((row) => row.getAttribute("data-board-post"));
+const drawnRows = () => rows(":not([data-board-rest])");
 // reduced motion unmounts a closed post at once; the push/pop test turns it off
 const realMatchMedia = window.matchMedia.bind(window);
 const reduceMotion = (reduce: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(realMatchMedia(query), "matches", { value: reduce && query.includes("reduce") }));
 
 beforeEach(() => {
-  Object.assign(forumKept, { posts: null, sort: "hot", flair: null, openId: null });
+  Object.assign(forumKept, { posts: null, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 });
   localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -63,6 +71,13 @@ beforeEach(() => {
   reduceMotion(true);
   posts = [];
   replies = [];
+  near = undefined;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private seen: (entries: object[]) => void) {}
+    // a real one says nothing about a row that has left the page
+    observe(row: Element) { near = (by) => { if (row.isConnected) this.seen([{ isIntersecting: true, boundingClientRect: { top: 1000 - by }, rootBounds: { bottom: 1000 } }]); }; }
+    disconnect() { near = undefined; }
+  });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/board/reply") {
       const body = JSON.parse(String(init?.body));
@@ -178,6 +193,7 @@ describe("Forum", () => {
     posts = Array.from({ length: 30 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
     await render(BoardView);
     const list = host.querySelector<HTMLElement>("[data-board-view] .overflow-y-auto")!;
+    await scrollDown(3000);
     list.scrollTop = 600;
     await openRow("p10");
     expect(document.activeElement).toBe(host.querySelector("[data-back-button]"));
@@ -659,6 +675,97 @@ describe("Forum", () => {
     expect(host.querySelector('article[data-board-post="pa"]')).not.toBeNull();
     await click("[data-back-button]");
     expect(rows()).toEqual(["pb", "pa"]);
+  });
+
+  it("draws the posts on screen, and the rest in order as the list comes to them", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    await render(BoardView);
+    await click('[data-board-sort="new"]');
+    const all = posts.map((each) => each.id).reverse();
+    expect(drawnRows()).toEqual(all.slice(0, 8));
+    expect(host.querySelector<HTMLElement>("[data-board-rest]")!.style.height).not.toBe("");
+    await scrollDown(1100);
+    expect(drawnRows()).toEqual(all.slice(0, 18));
+    await scrollDown(99_999);
+    expect(drawnRows()).toEqual(all);
+    expect(host.querySelector("[data-board-rest]")).toBeNull();
+  });
+
+  it("has every post's titled button in the page before its row is drawn, and keeps it then", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { title: `Lantern ${i}`, created_at: i + 1 }));
+    await render(BoardView);
+    const buttons = () => [...host.querySelectorAll<HTMLElement>("[data-board-list] [data-board-post] > button")];
+    const before = buttons();
+    expect(before).toHaveLength(180);
+    expect(before.filter((button, i) => !button.textContent!.includes(`Lantern ${179 - i}`))).toEqual([]);
+    expect(drawnRows()).toHaveLength(8);
+    before[12]!.focus();
+    await scrollDown(1100);
+    expect(drawnRows()).toHaveLength(18);
+    expect(buttons()).toEqual(before);
+    expect(document.activeElement).toBe(before[12]);
+  });
+
+  it("draws the rows on screen before it adds the titles below them", () => {
+    vi.stubGlobal("innerHeight", 832);
+    forumKept.posts = Array.from({ length: 180 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    const first = renderToString(createElement(I18nProvider, null, createElement(BoardView)));
+    expect(first.match(/data-board-post=/g)).toHaveLength(8);
+  });
+
+  it("Back returns to the row that opened the post after a chat visit too", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    posts = Array.from({ length: 60 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    await render(BoardView);
+    await scrollDown(3000);
+    const drawn = drawnRows();
+    const list = () => host.querySelector<HTMLElement>("[data-board-view] .overflow-y-auto")!;
+    list().scrollTop = 2400;
+    await openRow(drawn[25]!);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await render(BoardView);
+    await click("[data-back-button]");
+    expect(drawnRows()).toEqual(drawn);
+    expect(list().scrollTop).toBe(2400);
+    expect(document.activeElement).toBe(host.querySelector(`[data-board-post="${drawn[25]}"] > button`));
+  });
+
+  it("keeps the rows it has drawn, and draws on, after a post is closed", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    posts = Array.from({ length: 60 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    await render(BoardView);
+    await scrollDown(1100);
+    const drawn = drawnRows();
+    await openRow(drawn[17]!);
+    await click("[data-back-button]");
+    expect(drawnRows()).toEqual(drawn);
+    await scrollDown(1100);
+    expect(drawnRows()).toHaveLength(28);
+  });
+
+  it("draws on after a post was opened and closed before the titles went", async () => {
+    vi.stubGlobal("innerHeight", 832);
+    posts = Array.from({ length: 60 }, (_, i) => post(`p${i}`, { created_at: i + 1 }));
+    await render(BoardView);
+    await act(async () => {
+      flushSync(() => host.querySelector<HTMLElement>("[data-board-list] button")!.click());
+      flushSync(() => host.querySelector<HTMLElement>("[data-back-button]")!.click());
+    });
+    expect(drawnRows()).toHaveLength(8);
+    await scrollDown(1100);
+    expect(drawnRows()).toHaveLength(18);
+  });
+
+  it("sorts posts into threads without reading every post again for each thread", () => {
+    let reads = 0;
+    const counted = (id: string, parent: string | null, at: number) => Object.defineProperty(post(id, { created_at: at }), "parent_id", { get: () => { reads++; return parent; } });
+    const threads = boardThreads(Array.from({ length: 200 }, (_, i) => [counted(`t${i}`, null, i), counted(`r${i}`, `t${i}`, 900 - i), counted(`s${i}`, `r${i}`, 500)]).flat());
+    expect(threads.map((thread) => thread.post.id)).toEqual(Array.from({ length: 200 }, (_, i) => `t${199 - i}`));
+    expect(threads[0]!.replies.map((reply) => reply.id)).toEqual(["s199", "r199"]);
+    expect(reads).toBeLessThan(600 * 5);
   });
 
   it("an app state change elsewhere redraws no list row", async () => {
@@ -1237,6 +1344,7 @@ describe("Forum", () => {
     let down = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (down && url === (what === "refresh" ? "/api/board" : "/api/board/delete") ? new Response("{}", { status: 500 }) : ok(url, init))));
     await render(BoardView);
+    await scrollDown(3000);
     host.querySelector<HTMLElement>("[data-board-view] .overflow-y-auto")!.scrollTop = 600;
     down = true;
     if (what === "refresh") await act(async () => window.dispatchEvent(new Event(BOARD_CHANGED_EVENT)));

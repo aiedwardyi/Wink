@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { X } from "lucide-react";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n, type LocaleId } from "@/lib/i18n";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import { FORUM_SELECTION } from "@/lib/board";
@@ -103,7 +104,7 @@ function Tile({ tile, locale, onShow }: { tile: WhatsNewTile; locale: LocaleId; 
       <div className="whats-new-tile-title">{tile.title[locale]}</div>
       <div key={String(how)} className="whats-new-line">{how && "how" in tile ? tile.how[locale] : tile.line[locale]}</div>
       {opens && (
-        <button type="button" className="whats-new-show" aria-expanded={"how" in tile ? how : undefined} onClick={() => ("how" in tile ? setHow((value) => !value) : onShow(tile.show))}>
+        <button type="button" className={`${CARD_BUTTON} whats-new-show`} aria-expanded={"how" in tile ? how : undefined} onClick={() => ("how" in tile ? setHow((value) => !value) : onShow(tile.show))}>
           {t("whatsNew.showMe")}
         </button>
       )}
@@ -170,7 +171,7 @@ export default function WhatsNewCard({ release, closing, onClose }: { release: s
         </div>
         <div className="whats-new-foot">
           <a href={releaseNotesUrl(release)} target="_blank" rel="noreferrer">{entry.more[locale]}</a>
-          <button type="button" className="whats-new-done" onClick={onClose}>{t("whatsNew.gotIt")}</button>
+          <button type="button" className={`${CARD_BUTTON} whats-new-done`} onClick={onClose}>{t("whatsNew.gotIt")}</button>
         </div>
       </section>
     </div>

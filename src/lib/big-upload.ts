@@ -204,6 +204,8 @@ export type UploadJob = {
   phase: "queued" | UploadPhase | "failed" | "done";
   /** Why it failed, in words the user reads. */
   error?: UploadErrorKey;
+  /** It failed because the PC did not answer, not because the PC refused it. */
+  unreachable?: boolean;
   result?: UploadDone;
   controller: AbortController;
   /** Stores the finished chip in its draft before the reload hold lets go. */
@@ -274,7 +276,8 @@ function start(id: string, job: UploadJob) {
       (err) => {
         if (job.controller.signal.aborted) return;
         const changed = err instanceof DOMException && err.name === "NotReadableError";
-        setJob(id, { phase: "failed", error: err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : "composer.uploadFailed" });
+        const unreachable = err instanceof TypeError || (err instanceof UploadError ? err.key === "composer.uploadNoAnswer" : err instanceof Error && "status" in err && [502, 503, 504].includes(Number(err.status)));
+        setJob(id, { phase: "failed", unreachable, error: err instanceof UploadError ? err.key : changed ? "composer.uploadFileChanged" : "composer.uploadFailed" });
       },
     )
     .finally(() => {

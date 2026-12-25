@@ -10,8 +10,10 @@ import { gfm } from "micromark-extension-gfm";
 
 import type { Message } from "@/state/store";
 import { isRetryRow } from "./activity-runs";
+import { worksInGroup, type Speakers } from "./group-speakers";
 import { t } from "./i18n";
 import { snapshotCoversHello } from "./live-events";
+import type { PeerPreview } from "./live-sync-preview";
 
 /** Last turn-lifecycle runtime event seen on a thread. Cleared each turn. */
 export type TurnSignal = "preparing" | "started" | "retrying";
@@ -45,7 +47,10 @@ export type TurnStreamState = {
   replyTurnId?: Record<string, string>;
   reasoning: Record<string, string>;
   signal: TurnSignals;
-  reveal?: Record<string, { whole: number; ended?: boolean }>;
+  /** `peerAt`: the text is another PC's answer, not this PC's turn, and began then. */
+  reveal?: Record<string, { whole: number; ended?: boolean; peerAt?: number; beside?: boolean }>;
+  /** Other PCs' lines typed while a turn runs here: rows of their own, so the live row leaves their text alone (`reveal.beside`). */
+  beside?: Record<string, PeerPreview[]>;
   /** Client wait generation. Bumped when a turn starts before the tail moves. */
   gen?: Record<string, number>;
   /** Identity the current buffers were written under, per thread. */
@@ -69,12 +74,12 @@ export function heardEngine(prev: TurnStreamState, threadId: string): TurnStream
 
 /** Discard buffers that do not belong to this thread's current wait. */
 export function buffersForTurn(
-  state: Pick<TurnStreamState, "streaming" | "reasoning" | "gen" | "turn">,
+  state: Pick<TurnStreamState, "streaming" | "reasoning" | "gen" | "turn" | "reveal">,
   threadId: string,
   lastMessageId?: string,
 ): StreamBuffers {
   if ((state.turn?.[threadId] ?? "") !== currentTurnId(state, threadId, lastMessageId)) return {};
-  return { streaming: state.streaming[threadId], reasoning: state.reasoning[threadId] };
+  return { streaming: state.reveal?.[threadId]?.beside ? undefined : state.streaming[threadId], reasoning: state.reasoning[threadId] };
 }
 
 /** A thread's turn without its typed text: it changes per stage, not per frame. */
@@ -88,25 +93,29 @@ export type ThreadTurn = {
   reasoning?: "";
   replying: boolean;
   ended: boolean;
+  /** The live row holds another PC's answer, begun then: it says nothing about a turn running here. */
+  peerAt?: number;
 };
 
 export function threadTurn(state: TurnStreamState, threadId: string, lastMessageId?: string): ThreadTurn {
   const live = buffersForTurn(state, threadId, lastMessageId);
+  const peerAt = state.reveal?.[threadId]?.peerAt;
   return {
     signal: state.signal[threadId],
     replyTurnId: state.replyTurnId?.[threadId],
     turnId: currentTurnId(state, threadId, lastMessageId),
     heard: state.heard?.[threadId] ?? 0,
-    streaming: live.streaming === undefined ? undefined : "",
+    streaming: peerAt !== undefined || live.streaming === undefined ? undefined : "",
     reasoning: live.reasoning === undefined ? undefined : "",
     replying: Boolean(live.streaming),
     ended: state.reveal?.[threadId]?.ended === true,
+    peerAt,
   };
 }
 
 export function sameThreadTurn(a: ThreadTurn, b: ThreadTurn): boolean {
   return a.signal === b.signal && a.turnId === b.turnId && a.replyTurnId === b.replyTurnId && a.heard === b.heard && a.streaming === b.streaming
-    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended;
+    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended && a.peerAt === b.peerAt;
 }
 
 export type LiveReply = { text: string; whole?: number };
@@ -123,11 +132,11 @@ export function sameLiveReply(a: LiveReply | null, b: LiveReply | null): boolean
 /** Thread to backfill from a busy snapshot, or none if the work may be elsewhere. */
 export function hydrationTurnThread(
   bot: { id?: string; busy?: boolean; threadId: string; workingThreadId?: string | null },
-  groups: readonly { busyBotId?: string | null }[] = [],
+  groups: readonly Speakers[] = [],
 ): string | undefined {
   if (!bot.busy) return undefined;
   if (bot.workingThreadId) return bot.workingThreadId;
-  if (bot.id && groups.some((group) => group.busyBotId === bot.id)) return undefined;
+  if (bot.id && groups.some((group) => worksInGroup(group, bot.id))) return undefined;
   return bot.threadId;
 }
 
@@ -146,7 +155,7 @@ export function idleSnapshotCoversStart(
 /** Where a busy bot's turn runs when that is not its own open chat. */
 export function turnElsewhere(
   bot: { id?: string; busy?: boolean; threadId: string; workingThreadId?: string | null },
-  groups: readonly { name: string; threadId: string; busyBotId?: string | null; tasks?: readonly { threadId: string }[] }[] = [],
+  groups: readonly (Speakers & { name: string; threadId: string; tasks?: readonly { threadId: string }[] })[] = [],
   runs: readonly { routineName: string; status: string; threadId?: string }[] = [],
   joined: readonly { state: { roomName: string } | null; myBots?: readonly { botId: string; working?: boolean }[] }[] = [],
 ): { kind: "room" | "routine"; name: string } | null {
@@ -156,7 +165,7 @@ export function turnElsewhere(
   const group = groups.find((candidate) =>
     thread
       ? candidate.threadId === thread || candidate.tasks?.some((task) => task.threadId === thread)
-      : candidate.busyBotId === bot.id,
+      : worksInGroup(candidate, bot.id),
   );
   if (group) return { kind: "room", name: group.name };
   const run = thread && runs.find((candidate) => candidate.threadId === thread && isActiveRunStatus(candidate.status));

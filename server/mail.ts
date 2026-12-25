@@ -1,10 +1,8 @@
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { postRefusalNotice, type NoticeStore } from "./comms-notice.ts";
-import { reserve, type ReserveResult } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 import type { MailRead } from "./mail-types.ts";
 import { webhookWork } from "./webhook-work.ts";
-import { paneNoteWaiting, type WakeAdmission } from "./pane-wake.ts";
+import type { WakeAdmission } from "./pane-wake.ts";
 import { findDelegationReceipt, receiptSnapshot } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
 
@@ -24,7 +22,7 @@ export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFo
   }));
 }
 
-type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
+type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "onActivePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
 export interface MailPart { id: string; text: string; upto: number; part?: number }
 const replyWakeKeys = new Set<string>();
 
@@ -36,15 +34,23 @@ export function unreadMail(store: MailStore, threadId: string, snapshot?: Messag
   const bot = store.botByThread(threadId);
   const task = bot && store.taskByThread(bot.id, threadId);
   if (task && !task.mailUnread?.length) return [];
+  if (task?.mailUnread && !snapshot) {
+    const rows = task.mailUnread.flatMap((id) => store.row(threadId, id) ?? []).filter(unread);
+    const live = rows.length ? store.onActivePath(threadId, rows.map((row) => row.id)) : undefined;
+    return rows.filter((row) => live!.has(row.id));
+  }
   const rows = snapshot ?? store.activePath(threadId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const ids = task?.mailUnread ?? (store.groupByThread(threadId) ? rows.filter((row) => row.comm?.mailKey && row.comm.peer === "reply").map((row) => row.id) : []);
   return ids.flatMap((id) => {
     const row = byId.get(id);
-    if (!row?.comm?.mailKey || row.comm.peer !== "reply" || !row.text || row.comm.read?.state === "handed") return [];
-    if (row.comm.read?.state === "read" && (row.comm.read.upto ?? row.text.length) >= row.text.length) return [];
-    return [row];
+    return row && unread(row) ? [row] : [];
   });
+}
+
+function unread({ comm, text }: Message): boolean {
+  if (!comm?.mailKey || comm.peer !== "reply" || !text || comm.read?.state === "handed") return false;
+  return comm.read?.state !== "read" || (comm.read.upto ?? text.length) < text.length;
 }
 
 const frame = (store: MailStore, row: Message, text: string) => peerMessagePrompt(
@@ -184,42 +190,23 @@ export function mailReplayText(row: Message, offset = 0, upto?: number): string 
   return text ? peerMessagePrompt({ name: row.comm.withName }, text, "reply") : null;
 }
 
+export function stopReplyWakes(store: MailStore, threadId: string): void {
+  for (const row of store.messagesFor(threadId)) {
+    const comm = row.comm;
+    if (comm?.peer !== "reply" || !comm.mailKey) continue;
+    replyWakeKeys.delete(comm.mailKey);
+    if (comm.wake && comm.read?.state !== "read") store.patchMessage(threadId, row.id, { comm: { ...comm, wake: undefined } });
+  }
+}
+
 export function hasUnreadReplyWake(store: MailStore, threadId: string): boolean {
   return unreadMail(store, threadId).some((row) => row.comm!.wake || replyWakeKeys.has(row.comm!.mailKey!));
 }
 
-type Refusal = { row: Message; rootId?: string; reason: Exclude<ReserveResult, { ok: true }>["reason"] };
-
-/** Coalesced replies reserve one wake, from the newest reply whose root has credit. */
-function pickReplyWake(store: MailStore, threadId: string): WakeAdmission | Refusal[] {
-  const replies = unreadMail(store, threadId).filter((row) => row.comm!.wake || replyWakeKeys.has(row.comm!.mailKey!));
-  if (!replies.length) return { rootId: null, reservation: null };
-  const refused: Refusal[] = [];
-  const tried = new Set<string>();
-  for (const row of replies.toReversed()) {
-    const rootId = row.comm!.taskId ? findDelegationReceipt(row.comm!.taskId)?.root : undefined;
-    if (rootId && tried.has(rootId)) continue;
-    if (rootId) tried.add(rootId);
-    const credit = reserve(rootId, "wake");
-    if (credit.ok) return { rootId: credit.reservation.rootId, reservation: credit.reservation, ...(webhookWork(row) && { webhook: true }) };
-    refused.push({ row, rootId, reason: credit.reason });
-  }
-  return refused;
-}
-
-export function claimReplyWake(store: MailStore, threadId: string): WakeAdmission | null {
-  const picked = pickReplyWake(store, threadId);
-  return Array.isArray(picked) ? null : picked;
-}
-
-/** A spent reply root must not drop a pane note's own wake, and must not lend it credit. */
-export function admitPaneWake(store: MailStore & NoticeStore & Pick<Store, "dmGroup">, botId: string, threadId: string, replyUnwoken?: (botId: string, detail: string) => void): WakeAdmission | null {
-  const picked = pickReplyWake(store, threadId);
-  if (!Array.isArray(picked)) return picked;
-  if (paneNoteWaiting(store, botId, threadId)) return { rootId: null, reservation: null };
-  if (unreadMail(store, threadId).some((row) => row.comm!.wake)) replyUnwoken?.(botId, "wake budget spent");
-  for (const { row, rootId, reason } of picked) {
-    postRefusalNotice(store, reason, rootId, row.comm!.taskId ?? row.id, threadId, store.dmGroup(botId, row.comm!.withBotId)?.threadId);
-  }
-  return null;
+/** Coalesced replies start one wake, for the request of the newest one. */
+export function admitPaneWake(store: MailStore, threadId: string): WakeAdmission {
+  const row = unreadMail(store, threadId).findLast((row) => row.comm!.wake || replyWakeKeys.has(row.comm!.mailKey!));
+  if (!row) return { rootId: null };
+  const rootId = (row.comm!.taskId && findDelegationReceipt(row.comm!.taskId)?.root) || null;
+  return { reply: true, rootId, ...(webhookWork(row) && { webhook: true }) };
 }

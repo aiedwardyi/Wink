@@ -9,6 +9,27 @@ using System.Threading;
 using System.Windows.Forms;
 
 static partial class Trigger {
+    static readonly List<Hook> passes = new List<Hook>();
+    [DllImport("user32", EntryPoint = "SetWindowsHookExW")] static extern IntPtr HookThread(int id, Hook callback, IntPtr module, uint thread);
+
+    // No real wheel reaches a private desktop: a posted step goes through the hook of the thread that reads it.
+    static IntPtr SetWindowsHookEx(int id, Hook hook, IntPtr module, int thread) {
+        Hook pass = (code, w, l) => {
+            var msg = (Msg)Marshal.PtrToStructure(l, typeof(Msg));
+            if (code == 0 && msg.message == 0x20a) {
+                var data = Marshal.AllocHGlobal(32);
+                Marshal.Copy(new byte[32], 0, data, 32);
+                Marshal.WriteInt32(data, (short)msg.l.ToInt64());
+                Marshal.WriteInt32(data, 4, (short)(msg.l.ToInt64() >> 16));
+                if (hook(0, new IntPtr(0x20a), data) == IntPtr.Zero) PickerTest.Passed();
+                Marshal.FreeHGlobal(data);
+            }
+            return CallNextHookEx(IntPtr.Zero, code, w, l);
+        };
+        passes.Add(pass);
+        return HookThread(3, pass, IntPtr.Zero, GetCurrentThreadId());
+    }
+
     public static void Mark(int x, int y, bool held) {
         Excluded(x, y);
         gesture.Handle(0x204, x, y, 1, true, 0);
@@ -164,6 +185,55 @@ partial class PickerTest {
             key.WaitOne(5000);
             key.ReleaseMutex();
             picker.Disconnect();
+            picker.Exit();
+        }
+    }
+
+    static EventWaitHandle passed;
+    public static void Passed() { passed.Set(); }
+
+    // True once a hook has seen the step and let it through.
+    static bool Wheel(Picker picker, Point at, int wait) {
+        picker.process.Refresh();
+        foreach (ProcessThread thread in picker.process.Threads) PostThreadMessage(thread.Id, 0x20a, 0, at.Y << 16 | at.X & 65535);
+        return passed.WaitOne(wait);
+    }
+
+    static void CheckLeaves(Point point) {
+        var area = new Rectangle(point, new Size(120, 60));
+        List<byte[]> asked = null;
+        foreach (string end in new[] { "wheel beside the box", "wheel before the picture", "enter before the picture" })
+        using (var box = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(point.X, point.Y + 100, 90, 70), TopMost = true })
+        using (var picker = new Picker(point, mark: true)) {
+            foreach (var step in new[] { "down", "click", "spot" }) picker.Line(step);
+            var mark = Window(picker.process, r => r == area);
+            Check(mark != IntPtr.Zero, "No square");
+            if (asked == null) {
+                asked = Photos(picker);
+                box.Show();
+                picker.Front(box);
+                Until(() => Wheel(picker, new Point(box.Left + 40, box.Top + 30), 100), "Nothing sees the wheel over the box");
+                Thread.Sleep(200);
+                Check(IsWindowVisible(mark) && Affinity(mark) == 0, "Gone after a scroll in the box");
+            }
+            if (end.StartsWith("enter")) picker.Write(new { type = "fade" });
+            else Until(() => Wheel(picker, new Point(point.X + 20, point.Y + 20), 100), "Nothing sees the wheel");
+            Until(() => !IsWindowVisible(mark), "The square stays: " + end);
+            passed.Reset();
+            Check(!Wheel(picker, point, 200), "Still listening for the wheel: " + end);
+            if (box.Visible) Check(Bounds(box.Handle) == box.Bounds, "The box moved");
+            else {
+                var pictures = Photos(picker);
+                Check(pictures.Count == 2 && pictures.Count == asked.Count, "Lost a picture: " + end);
+                for (int i = 0; i < pictures.Count; i++)
+                    Check(Convert.ToBase64String(pictures[i]) == Convert.ToBase64String(asked[i]), "Another picture: " + end);
+            }
+            // Neither a second Enter nor a press that came to nothing brings it back.
+            foreach (var type in new[] { "fade", "cover", "uncover" }) picker.Write(new { type });
+            picker.Return();
+            Check(!IsWindowVisible(mark) && !picker.process.HasExited, "Back on the screen: " + end);
+            picker.Write(new { type = "clear" });
             picker.Exit();
         }
     }

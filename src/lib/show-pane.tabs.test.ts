@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { closeShow, closeTab, endPaneHop, moveTab, paneHop, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, tabKey, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, type ShowItem } from "./show-pane";
+import { closeShow, closeTab, endPaneHop, moveTab, paneHop, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, tabKey, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread, type ShowItem } from "./show-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,4 +103,18 @@ it("going back from the terminal skips a tab closed meanwhile for another tab, e
   await act(async () => endPaneHop(only));
   await render("t6");
   expect(open).toEqual([null, null, null, null, "t6"]);
+});
+
+it("a joined group's pane with nothing chosen opens on Activity, also once its last tab is closed", async () => {
+  const joined = "joined:r1";
+  let working: string | null = null;
+  const Working = () => { working = useWorkersThread(); return null; };
+  await act(async () => root.render(createElement("div", null, createElement(Working), createElement(Probe, { thread: joined, messages: [] }))));
+  await act(async () => togglePane(joined));
+  expect([working, open[4]]).toEqual([joined, null]);
+  await act(async () => closeShow());
+  await act(async () => { showMedia(joined); closeTab(joined, "media", null); });
+  expect([working, open[4]]).toEqual([joined, null]);
+  await act(async () => { closeShow(); togglePane("t9"); });
+  expect([working, open[4]]).toEqual([null, "t9"]);
 });

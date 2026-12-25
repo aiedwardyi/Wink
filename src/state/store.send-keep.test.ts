@@ -145,15 +145,18 @@ const sends = [
   },
 ] as const;
 
+const attached = [{ path: "/pc/Downloads/page.html", name: "page.html" }];
+
 for (const send of sends) {
   it(`sends a ${send.name} message again once, with its sendId, when the page died before the PC answered`, async () => {
     const lost = await page(never);
-    await lost.act(async () => lost.store().dispatch({ ...send.action, keep: { ...send.action.keep, pasted: [[1, 4]] }, onError: vi.fn() } as never));
+    await lost.act(async () => lost.store().dispatch({ ...send.action, keep: { ...send.action.keep, pasted: [[1, 4]], attached }, onError: vi.fn() } as never));
     expect(lost.posts).toHaveLength(1);
 
     const back = await page(receipt(send.threadId));
     await vi.waitFor(() => expect(back.posts).toHaveLength(1));
     expect(back.posts[0]).toMatchObject({ path: send.path, body: { sendId: "s1", text: "hello", threadId: send.threadId, pasted: [[1, 4]] } });
+    if (send.name === "room") expect(back.posts[0]!.body.attached).toEqual(attached);
     await vi.waitFor(() => expect(waiting()).toEqual([]));
 
     const later = await page(receipt(send.threadId));
@@ -185,7 +188,7 @@ it("does not send again a message that reached the PC before the page died", asy
 it.each([false, true])("keeps a closed room's held line across two opens (full storage: %s)", async full => {
   const id = "group:g1:t-group";
   const text = "pick apples";
-  setRoomHolds(localStorage, id, [{ text, requestText: text, sendId: "s1", threadId: group.threadId, revision: 3, attachments: [] }]);
+  setRoomHolds(localStorage, id, [{ text, requestText: text, sendId: "s1", threadId: group.threadId, revision: 3, attachments: [{ kind: "file", id: "f1", ...attached[0]!, size: 4 }] }]);
   if (full) {
     const store = localStorage;
     const limit = store.getItem("omb-room-holds")!.length + "omb-room-holds".length + 20;
@@ -207,6 +210,7 @@ it.each([false, true])("keeps a closed room's held line across two opens (full s
     const live = await page(receipt(group.threadId));
     const drafts = await import("@/lib/drafts");
     expect(live.posts.map(post => post.body.text)).toEqual(first && !full ? [text] : []);
+    expect(live.posts.map(post => post.body.attached)).toEqual(first && !full ? [attached] : []);
     expect(drafts.storedDraft(id)).toBe(full ? text : "");
     expect(drafts.getRoomHolds(localStorage, id)).toEqual([]);
     expect(drafts.failedComposerSends(id)).toEqual([]);

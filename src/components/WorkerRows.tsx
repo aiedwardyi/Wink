@@ -21,9 +21,9 @@ import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type Gr
 import { listedRuns, listedSessionId, workerAnchors, type PaneLabel, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { activeWorker, finishedWorker, type WorkerActivity } from "@/lib/worker-state";
 import { openWorkerCount } from "@/lib/worker-status";
-import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
+import { BotAvatar, InitialsAvatar, PersonFace, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
-import { DEMO_CHIP } from "@/lib/chip-style";
+import { DEMO_CHIP, SOFT_CHIP } from "@/lib/chip-style";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
@@ -32,7 +32,8 @@ import { groupMemberWorkers, MemberWorkerRows, type MemberWorkersData } from "./
 import { ContextActionMenu, holdToOpen, isTouchPrimary, MENU_CLASS, type ContextActionItem } from "./MessageMenu";
 import { runAskedRemove, type AskedRemove } from "./RemoveBotConfirm";
 import { HostAddBot, useBotsDraft } from "./RoomDetailsBots";
-import { HostInviteCode, JoinedInviteCode, useHostPeopleManage, useJoinedPeopleManage, type RoomProblemMessage } from "./RoomDetailsPeople";
+import { HostInviteCode, JoinedInviteCode, useHostPeopleManage, useJoinedPeopleManage } from "./RoomDetailsPeople";
+import type { RoomProblemMessage, ShareSwitch } from "./ShareBot";
 import { RoomOwnName } from "./RoomOwnName";
 import { JoinedAddBot } from "./RoomTeamBots";
 import { trackScreen } from "@/lib/usage-stats";
@@ -369,7 +370,7 @@ export function listedFor({ runs, livePanes = null, paneLabels, activities, wait
   for (const { run } of runs) if (run.remote && run.sessionId && !livePanes.has(run.sessionId)) remote.add(run.sessionId);
   const panes = remote.size ? new Set([...livePanes, ...remote]) : livePanes;
   const listed = listedRuns(runs, panes, paneLabels, undefined, activities);
-  return remote.size ? listed.filter(({ run, state }) => !run.sessionId || !remote.has(run.sessionId) || activeWorker(state)) : listed;
+  return remote.size ? listed.filter(({ run, state }) => !run.sessionId || !remote.has(run.sessionId) || run.activity?.open || activeWorker(state)) : listed;
 }
 
 export function workerList(source: WorkerSource) {
@@ -487,7 +488,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
 
 export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null; portrait?: string }
 /** `photo` is the picture to show for them: their Settings photo, never anyone's path. */
-export interface PeopleRosterPerson { id: string; name: string; kind: "you" | "host" | "person" | "removed"; role?: string; here: boolean; works?: boolean; photo?: string; bots: PeopleRosterBot[] }
+export interface PeopleRosterPerson { id: string; name: string; kind: "you" | "host" | "person" | "removed"; role?: string; here: boolean; photo?: string; bots: PeopleRosterBot[] }
 export interface PeopleRosterBot {
   id: string; name: string; owner: string; avatar: PeopleRosterAvatar;
   modelText?: string | null; modelDriverKind?: string;
@@ -497,7 +498,7 @@ export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleR
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "modelSelection" | "pendingModelSelection" | "hidden">;
 /** `photo` is the version of their Settings photo the host named. */
-type RosterPerson = { id: string; name: string; works?: boolean; photo?: string };
+type RosterPerson = { id: string; name: string; photo?: string };
 /** Where the room's photos load (`base`), the host's photo version, and this PC's own Settings photo. */
 type RosterPhotos = { base?: string; host?: string; mine?: string };
 type RosterRoom = Omit<Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">, "people" | "me"> & {
@@ -558,7 +559,7 @@ function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRoster
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.members, b.members, sameModel) || !sameRows(a.teamBots, b.teamBots, sameModel)) return false;
   if (a.photos?.base !== b.photos?.base || a.photos?.host !== b.photos?.host || a.photos?.mine !== b.photos?.mine) return false;
-  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name && Boolean(left.works) === Boolean(right.works) && left.photo === right.photo)) return false;
+  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name && left.photo === right.photo)) return false;
   if (!sameRows(a.removed, b.removed, (left, right) => left.id === right.id && left.name === right.name)) return false;
   if (a.directory === b.directory && a.instances === b.instances) return true;
   const sameBot = ({ id }: JobBot) => {
@@ -582,7 +583,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   const online = new Set(room.online ?? []);
   const working = new Set(room.working.map((bot) => bot.id));
   const hostSeatIds = new Set(["host", ...(room.hostSeats ?? [])]);
-  const heads: Array<RosterHead & { role?: string; here: boolean; works?: boolean; photo?: string }> = [];
+  const heads: Array<RosterHead & { role?: string; here: boolean; photo?: string }> = [];
   const { base, host: hostPhoto, mine } = input.photos ?? {};
   const photo = (id: string, version?: string) => (base && version ? `${base}/${id}?v=${version}` : undefined);
   if (room.me.host) {
@@ -596,7 +597,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   }
   for (const person of room.people) {
     if (person.id === room.me.id || hostSeatIds.has(person.id)) continue;
-    heads.push({ id: person.id, name: person.name, kind: "person", here: online.has(person.id), works: person.works, photo: photo(person.id, person.photo) });
+    heads.push({ id: person.id, name: person.name, kind: "person", here: online.has(person.id), photo: photo(person.id, person.photo) });
   }
   for (const person of room.removed ?? []) {
     heads.push({ id: person.id, name: person.name, kind: "removed", here: false });
@@ -624,7 +625,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
   const removed: PeopleRosterPerson[] = [];
   for (const row of grouped.rows) {
     row.bots.sort(leadFirst);
-    const item: PeopleRosterPerson = { id: row.id, name: row.name, kind: row.kind, role: row.role, here: row.here, works: row.works, ...(row.photo ? { photo: row.photo } : {}), bots: row.bots };
+    const item: PeopleRosterPerson = { id: row.id, name: row.name, kind: row.kind, role: row.role, here: row.here, ...(row.photo ? { photo: row.photo } : {}), bots: row.bots };
     if (row.kind === "removed") removed.push(item);
     else people.push(item);
   }
@@ -670,7 +671,10 @@ interface PeopleActions {
   selfFallback?: string;
   canRemovePerson?: (person: PeopleRosterPerson) => (() => void) | undefined;
   canRemoveBot?: (bot: PeopleRosterBot) => AskedRemove | undefined;
-  canWork?: (person: PeopleRosterPerson) => { on: boolean; onToggle: () => void } | undefined;
+  canShareBot?: (bot: PeopleRosterBot) => ShareSwitch | undefined;
+  isShared?: (bot: PeopleRosterBot) => boolean;
+  /** Set only while the person still has "Can make bots work" from 1.0.351: takes it away. */
+  endWorks?: (personId: string) => (() => void) | undefined;
   onLetBackIn?: (person: PeopleRosterPerson) => void;
   footer?: ReactNode;
   problem?: RoomProblemMessage | null;
@@ -717,7 +721,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     setMenu({ key, x, y, opener, anchor, align, label, items });
   };
 
-  const botItems = (bot: PeopleRosterBot, removeBot?: AskedRemove): ContextActionItem[] => {
+  const botItems = (bot: PeopleRosterBot, shareBot?: ShareSwitch, removeBot?: AskedRemove): ContextActionItem[] => {
     const items: ContextActionItem[] = [];
     if (onMention) {
       items.push({
@@ -728,6 +732,15 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
           onMention({ id: bot.id, name: bot.name });
           onClose?.();
         },
+      });
+    }
+    if (shareBot) {
+      items.push({
+        id: "share",
+        label: t("teamRoom.shareEveryone"),
+        icon: <Users size={15} className="shrink-0 text-ink-secondary" />,
+        checked: shareBot.on,
+        onSelect: shareBot.onToggle,
       });
     }
     if (removeBot) {
@@ -742,7 +755,7 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
     return items;
   };
 
-  const personItems = (person: PeopleRosterPerson, workSwitch?: { on: boolean; onToggle: () => void }, removePerson?: () => void): ContextActionItem[] => {
+  const personItems = (person: PeopleRosterPerson, endWorks?: () => void, removePerson?: () => void): ContextActionItem[] => {
     if (person.kind === "you") return [];
     const items: ContextActionItem[] = [];
     if (onMention) {
@@ -756,13 +769,13 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
         },
       });
     }
-    if (workSwitch) {
+    if (endWorks) {
       items.push({
         id: "can-work",
         label: t("teamRoom.canWork"),
         icon: <Bot size={15} className="shrink-0 text-ink-secondary" />,
-        checked: workSwitch.on,
-        onSelect: workSwitch.onToggle,
+        checked: true,
+        onSelect: endWorks,
       });
     }
     if (removePerson) {
@@ -804,38 +817,56 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
 
   const renderBot = (bot: PeopleRosterBot) => {
     const removeBot = actions?.canRemoveBot?.(bot);
-    const items = botItems(bot, removeBot);
+    const items = botItems(bot, actions?.canShareBot?.(bot), removeBot);
     const botKey = `bot:${bot.id}`;
     const sameName = (botNameCounts.get(bot.name) ?? 0) > 1;
     const menuLabel = t("show.moreActionsNamed", { name: sameName && bot.modelText ? `${bot.name} (${bot.modelText})` : bot.name });
     const menuOpen = menu?.key === botKey;
+    const word = bot.unreachablePc !== undefined ? "unreachable" : bot.status === "waiting" || bot.status === "queued" ? bot.status : undefined;
+    const working = !word && bot.status === "working" ? t(JOB_LABEL.working) : undefined;
+    const shared = actions?.isShared?.(bot);
+    const letters = [...bot.name];
+    const identity = (
+      <span className={cn("flex min-w-0 items-center gap-1.5", word ? "w-0 min-w-full" : "flex-1")}>
+        <span className="truncate font-medium text-ink">{bot.name}</span>
+        {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
+        {/* Only the model: a bot's own title can be a line from its private instructions. */}
+        {bot.modelText && bot.modelDriverKind && (
+          <span data-bot-model-line title={bot.modelText} className="flex h-4.5 min-w-3.5 shrink-[9999] flex-wrap gap-x-1 overflow-y-clip text-[12px] leading-4.5 text-ink-secondary">
+            <span className="flex h-4.5 shrink-0 items-center"><ProviderBrandMark driverKind={bot.modelDriverKind} size={14} className="shrink-0" /></span>
+            <span className="whitespace-nowrap">{bot.modelText}</span>
+          </span>
+        )}
+      </span>
+    );
     return (
       <Fragment key={botKey}>
         <li
           data-member="bot"
           data-room-bot={bot.id}
+          className="@container"
           {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(botKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
         >
           <div className={cn("group/row flex min-h-[36px] items-center gap-2 py-1 pl-9 pr-3 text-[13px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
-            <span className="pointer-events-none flex shrink-0">
-              <RoomBotAvatar bot={bot.avatar} state="happy" size={22} />
+            <span role={working && "img"} aria-label={working} title={working} className={cn("flex shrink-0 *:pointer-events-none", word && "min-h-7 items-center self-start")}>
+              <RoomBotAvatar bot={bot.avatar} state="happy" size={22} orbitRing={working ? "still" : false} />
             </span>
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="truncate font-medium text-ink">{bot.name}</span>
-              {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
-              {/* Only the model: a bot's own title can be a line from its private instructions. */}
-              {bot.modelText && bot.modelDriverKind && (
-                <span data-bot-model-line className="flex min-w-0 shrink items-center gap-1 text-[12px] text-ink-secondary">
-                  <ProviderBrandMark driverKind={bot.modelDriverKind} size={14} className="shrink-0" />
-                  <span className="truncate">{bot.modelText}</span>
+            {word ? (
+              // the status goes below the name when it would leave less than eight letters of it
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                <span className="flex min-h-7 min-w-0 grow basis-min flex-col justify-center">
+                  {identity}
+                  <span aria-hidden className="invisible flex h-0 gap-1.5 whitespace-pre font-medium">
+                    <span data-least={letters.length > 8 ? `${letters.slice(0, 8).join("")}…` : bot.name} className="before:content-[attr(data-least)]" />
+                    {bot.isLead && <span data-least={t("room.lead")} className={cn(DEMO_CHIP, "before:content-[attr(data-least)]")} />}
+                    {bot.modelText && bot.modelDriverKind && <span className="w-3.5" />}
+                  </span>
                 </span>
-              )}
-            </span>
-            <span className={cn("flex shrink-0 items-center", !phone && !items.length && "mr-8")}>
-              {bot.unreachablePc !== undefined
-                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
-                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
-                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
+                <span className="max-w-[calc(100cqw-78px)] shrink-0"><WorkerStatus state={JOB_MARK[word]} label={t(JOB_LABEL[word], { name: bot.unreachablePc ?? "" })} /></span>
+              </span>
+            ) : identity}
+            <span className={cn("flex shrink-0 items-center", word && "min-h-7 self-start", word && !shared && "-ml-2", !items.length && "mr-8")}>
+              {shared && <span data-bot-shared title={t("teamRoom.sharedEveryone")} className={SOFT_CHIP}>{t("teamRoom.shared")}</span>}
               {items.length > 0 && (
                 <button
                   type="button"
@@ -873,17 +904,14 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
           {orderedPeople.map((person, index) => {
             const divider = index > 0 ? "border-t border-hairline/40" : undefined;
             const removePerson = actions?.canRemovePerson?.(person);
-            const workSwitch = person.kind !== "you" ? actions?.canWork?.(person) : undefined;
-            const items = personItems(person, workSwitch, removePerson);
-            const online = person.here ? <WorkerStatus state="done" label={t("team.online")} /> : undefined;
-            const status = online && !phone && !items.length ? <span className="mr-8 shrink-0">{online}</span> : online;
+            const items = personItems(person, actions?.endWorks?.(person.id), removePerson);
             const personKey = `person:${person.id}`;
             const menuLabel = t("show.moreActionsNamed", { name: person.name });
             const menuOpen = menu?.key === personKey;
             return (
               <Fragment key={personKey}>
                 {person.kind === "you" && actions?.editableSelf ? (
-                  <RoomOwnName compact name={actions.selfName ?? person.name} fallback={actions.selfFallback} right={status} imageUrl={person.photo} />
+                  <RoomOwnName compact name={actions.selfName ?? person.name} fallback={actions.selfFallback} online={person.here} imageUrl={person.photo} />
                 ) : (
                   <li
                     data-member="person"
@@ -891,15 +919,12 @@ function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, acti
                     {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(personKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
                   >
                     <div className={cn("group/row flex min-h-[36px] items-center gap-2.5 px-3 py-1 text-[13.5px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
-                      <span className="pointer-events-none flex shrink-0">
-                        <InitialsAvatar initials={profileInitials({ name: person.name })} imageUrl={person.photo} size={24} tone="bg-control" />
-                      </span>
+                      <PersonFace name={person.name} imageUrl={person.photo} online={person.here} />
                       <span className="flex min-w-0 flex-1 items-center gap-1.5">
                         <span className="min-w-0 truncate font-medium text-ink">{person.name}</span>
                         {person.role && <span className="shrink-0 text-[12px] text-ink-secondary">{person.role}</span>}
                       </span>
                       <span className="flex shrink-0 items-center">
-                        {status}
                         {items.length > 0 && (
                           <button
                             type="button"
@@ -1011,12 +1036,9 @@ function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, o
           if (!isLocal && !group.hosted) return undefined;
           return isLocal ? manage.removeLocalBot(bot) : manage.removeRemoteBot(bot);
         },
-        canWork: (person) => {
-          if (!group.hosted || person.kind !== "person") return undefined;
-          const live = manage.people.find((candidate) => candidate.id === person.id);
-          const on = Boolean(live ? live.works : person.works);
-          return { on, onToggle: () => void manage.toggleWorks({ id: person.id, works: on }) };
-        },
+        canShareBot: manage.shareableBot,
+        isShared: manage.isShared,
+        endWorks: manage.endWorks,
         onLetBackIn: group.hosted ? (person) => void manage.letBack(person.id) : undefined,
         footer: (
           <>
@@ -1056,10 +1078,9 @@ function JoinedPeopleManageBody({ room, roster, workers, focusWorker, onMention,
         canRemovePerson: (person) =>
           person.kind === "person" && manage.askRemovePerson ? () => manage.askRemovePerson?.({ id: person.id, name: person.name }) : undefined,
         canRemoveBot: (bot) => manage.removableBot(bot),
-        canWork: (person) =>
-          manage.mine && (person.kind === "host" || person.kind === "person")
-            ? { on: manage.works.has(person.id), onToggle: () => void manage.toggleWorks(person.id) }
-            : undefined,
+        canShareBot: manage.shareableBot,
+        isShared: manage.isShared,
+        endWorks: manage.endWorks,
         footer: hasFooter ? (
           <>
             <JoinedAddBot room={room} draft={draft} />

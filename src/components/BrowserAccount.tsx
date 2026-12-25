@@ -38,7 +38,7 @@ export function BrowserAccount({ site, className }: { site: string; className?: 
       const state = await Promise.race([sessionState(probe), live]);
       probe.abort();
       if (state === "gone") return leaveSignedOut();
-      if (state === "unknown") {
+      if (state !== "live") {
         // The old stream can outlive a revoke or a gateway outage on new requests.
         reconnectLive();
         await live;

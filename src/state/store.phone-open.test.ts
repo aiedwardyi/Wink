@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ReconnectingCue } from "@/components/ReconnectingCue";
 import { applyLocale } from "@/lib/i18n";
+import { afterFirstList } from "@/lib/first-list";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import { StoreProvider, useStore, useStreaming, type Bot, type Message } from "./store";
@@ -15,7 +16,7 @@ class FakeEventSource {
   onerror: (() => void) | null = null;
   onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
   close = vi.fn();
-  constructor() { FakeEventSource.last = this; }
+  constructor(url: string) { FakeEventSource.last = this; asked.push(url); }
 }
 
 const message = (id: string): Message => ({ id, at: Number(id.slice(1)), role: "user", kind: "text", text: id });
@@ -26,6 +27,7 @@ let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 let requests: Array<(response: Response) => void>;
 let fetchMock: ReturnType<typeof vi.fn>;
+let asked: string[] = [];
 
 async function mount(cached = false) {
   vi.useFakeTimers();
@@ -35,14 +37,23 @@ async function mount(cached = false) {
   window.location.href = "https://phone.example/";
   if (cached) localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [bot()], groups: [], selectedId: "b1" }));
   requests = [];
-  fetchMock = vi.fn((url: string) => url.startsWith("/api/bots?")
-    ? new Promise<Response>((resolve) => requests.push(resolve))
-    : Promise.resolve(Response.json({ instances: [], routines: [], runs: [] })));
+  asked = [];
+  fetchMock = vi.fn((url: string) => {
+    asked.push(url);
+    return url.startsWith("/api/bots?")
+      ? new Promise<Response>((resolve) => requests.push(resolve))
+      : Promise.resolve(Response.json({ instances: [], routines: [], runs: [] }));
+  });
   vi.stubGlobal("fetch", fetchMock);
   function Probe() {
+    if (!asked.includes("drawn")) asked.push("drawn");
     store = useStore();
     stream = useStreaming();
     const id = store.state.selectedId;
+    useEffect(() => {
+      void fetch("/api/joined/rooms/r1");
+      void afterFirstList(() => fetch("/api/storage"));
+    }, []);
     return id ? createElement(ReconnectingCue, { key: id }) : null;
   }
   host = document.createElement("div"); document.body.append(host);
@@ -165,6 +176,13 @@ describe("phone cold open", () => {
     expect(host.textContent).toBe("");
   });
 
+  it("asks for the list before the first drawing, for the stream before any view asks, and for what nobody looks at once the list is in", async () => {
+    await mount(true);
+    expect(asked.map((url) => url.split("?")[0])).toEqual(["/api/bots", "drawn", "/api/events", "/api/joined/rooms/r1"]);
+    await finish(0, "s:1");
+    expect(asked).toContain("/api/storage");
+  });
+
   it("starts one remote snapshot before the stream opens", async () => {
     await mount();
     expect(botsCalls()).toHaveLength(1);
@@ -201,16 +219,30 @@ describe("phone cold open", () => {
     expect(host.textContent).toBe("");
   });
 
-  it("refetches an old snapshot and applies buffered messages once in order", async () => {
+  it("keeps a list from just before the hello and has the stream send what came since", async () => {
     await mount(true);
     await hello("s:5");
     await emit({ kind: "message", seq: 6, threadId: "tb1", message: message("m6") }, "s:6");
     await finish(0, "s:4");
-    expect(store.state.hydrated).toBe(false);
-    expect(botsCalls()).toHaveLength(2);
+    expect(store.state.hydrated).toBe(true);
+    expect(botsCalls()).toHaveLength(1);
+    expect(asked.filter((url) => url.startsWith("/api/events")).map((url) => new URL(url, "http://x").searchParams.get("since"))).toEqual([null, "s:4"]);
+    await emit({ kind: "hello", resumed: true, cursor: "s:7" });
+    await emit({ kind: "runtime", seq: 5, event: { type: "content.delta", threadId: "tb1", turnId: "t", streamKind: "assistant_text", delta: "Hi" } }, "s:5");
+    await emit({ kind: "message", seq: 6, threadId: "tb1", message: message("m6") }, "s:6");
     await emit({ kind: "message", seq: 7, threadId: "tb1", message: message("m7") }, "s:7");
-    await finish(1, "s:6", [message("m1"), message("m6")]);
     expect(store.state.bots[0]!.messages.map((row) => row.id)).toEqual(["m1", "m6", "m7"]);
+    expect(stream.streaming.tb1).toBe("Hi");
+  });
+
+  it("loads the list again when the server cannot send what came since", async () => {
+    await mount(true);
+    await hello("s:5");
+    await finish(0, "s:4");
+    await hello("s:9");
+    expect(botsCalls()).toHaveLength(2);
+    await finish(1, "s:9", [message("m1"), message("m9")]);
+    expect(store.state.bots[0]!.messages.map((row) => row.id)).toEqual(["m1", "m9"]);
   });
 
   it("reuses the in-flight fallback when hello validates its response", async () => {
@@ -241,6 +273,18 @@ describe("phone cold open", () => {
     await act(async () => store.dispatch({ type: "select", id: "b2" }));
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).selectedId).toBe("b2");
+  });
+
+  it("leaves the save to the page's next idle moment", async () => {
+    let idle: (() => void) | undefined;
+    vi.stubGlobal("requestIdleCallback", (run: () => void) => { idle = run; return 1; });
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+    await mount();
+    await hello(); await finish(0, "s:1");
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(localStorage.getItem(SNAPSHOT_CACHE_KEY)).toBeNull();
+    idle!();
+    expect(JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).bots).toHaveLength(2);
   });
 
   it("keeps the cache redacted and capped when hydration schedules a save", async () => {

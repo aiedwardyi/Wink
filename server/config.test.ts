@@ -279,6 +279,7 @@ describe("default fleet", () => {
       ["antigravity", "antigravityAgent"],
       ["muse", "museAgent"],
       ["computer", "boxAgent"],
+      ["glimmer", "glimmerAgent"],
     ]);
   });
 
@@ -290,7 +291,7 @@ describe("default fleet", () => {
 
   it("adds only missing kept engines onto an existing product fleet", () => {
     const map = instanceConfigs({ instances: { claude: { driver: "claudeAgent" } } });
-    expect(Object.keys(map)).toEqual(["claude", "muse"]);
+    expect(Object.keys(map)).toEqual(["claude", "muse", "glimmer"]);
   });
 
   it("does not expand a one-off shadow fleet", () => {

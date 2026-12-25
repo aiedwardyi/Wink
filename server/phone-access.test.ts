@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { PHONE_RELAY_OFF, ROOM_CODE_TTL_MS, buildSetupCode, hostFor, mintInvite } from "../shared/relay-protocol.ts";
 import * as atomic from "./atomic.ts";
-import { linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
+import { linkAsker, linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
 import { PhoneAccess, loadRelayClient, type PhoneAccessOptions } from "./phone-access.ts";
 import { phoneSetCookie, requestCredentials } from "./phone-auth.ts";
 import { PAIRING_TTL_MS, PHONES_FILE, PhoneDevices } from "./phone-devices.ts";
@@ -135,7 +135,7 @@ function app(access: PhoneAccess, reached: string[], linkedRoot: string, staticD
     if (method === "GET" && /^\/api\/threads\/t1\/linked-file(?:\/.*)?$/.test(path)) {
       return serveLinkedFile(req, res, {
         ...credentials,
-        holder: phone?.id,
+        who: linkAsker(credentials.bearerOk, phone, null),
         threadId: "t1",
         messages: () => [{ id: "m1", text: `[clip](${join(linkedRoot, "clip.mp4")}) [page](${join(linkedRoot, "page.html")})` }],
         deviceId: "this-pc",
@@ -1364,6 +1364,30 @@ describe("phone removal that fails to save", () => {
     expect(await access.handle(retry.req, retry.res, path, "DELETE", true)).toBe(true);
     expect(retry.res.statusCode).toBe(200);
     expect(new PhoneDevices(dir, clock).authenticate(paired.token)).toBeNull();
+  });
+
+  it("answers Remove of a Tailscale phone with success while nothing can be saved, and saves it once that works", async () => {
+    const { dir, cleanup } = tempDataDir();
+    worlds.push(async () => cleanup());
+    const clock = new FakeClock();
+    const onTailnetRemoved = vi.fn();
+    const access = new PhoneAccess({ dataDir: dir, env: {}, staticDir: null, config: () => undefined, saveEnabled: () => {}, clock, onTailnetRemoved });
+    expect(access.admitTailnet("iPhone", "wkt_made-up")).toBe(true);
+    const id = access.tailnetPhone("wkt_made-up")!.id;
+    addPushSubscription(dir, { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "BA", auth: "AA" } }, id);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const full = vi.spyOn(atomic, "writeFileAtomic").mockImplementation(() => {
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    const path = `/api/phone/devices/${id}`;
+    const remove = exchange(path, "DELETE");
+    expect(await access.handle(remove.req, remove.res, path, "DELETE", true)).toBe(true);
+    expect(remove.res.statusCode).toBe(200);
+    expect(onTailnetRemoved).toHaveBeenCalledOnce();
+    expect(access.tailnetPhone("wkt_made-up")).toBeNull();
+    full.mockRestore();
+    clock.advance(60_000);
+    expect(new PhoneDevices(dir, clock).list()).toEqual([]);
   });
 
   it("ends a linked page's grant even when the sign-out write fails", async () => {

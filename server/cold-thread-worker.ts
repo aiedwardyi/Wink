@@ -3,15 +3,22 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort } from "node:worker_threads";
 
 import { newestPaneLines, paneLines, type PaneLine } from "../shared/pane-note.ts";
-import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHit, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
+import { listPage, type OffscreenChat, type Tail } from "./chat-tail.ts";
+import { groupHitsOn, type GroupRead } from "./group-lines.ts";
+import { activePathIdsOn, linesUpOn, newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
+import { addSearchBlock, checkSearchIndex, indexBusy, IndexNotReady, openSearchIndex, removeSearchIndex, SearchIndex, searchIndexFile, sweepSearchIndex } from "./search-index.ts";
 import type { Message } from "./store.ts";
 
 /** In-chat find: searchMessages' arguments for one chat, `skip` as a list. */
 export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; skip: string[] };
+/** A search over all chats; its reader sets `stop` once nobody waits for it. */
+export type SearchRead = { query: string; limit: number; chips?: boolean; skip: string[]; stop: Int32Array<SharedArrayBuffer> };
+/** Which of `ids` the path up from `head` holds; `version` is the chat's threadVersion. */
+export type PathRead = { threadId: string; head: string; ids: string[]; version?: string };
 export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
 
-/** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
-export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
+/** The newest `count` rows (before the rowid `before` when given), with `list` cut to the chat list's page, with `lines` also linesUpOn's from there for the page of all but the oldest of them, with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, or over all chats with `openCredentials` every unanswered key card, with `search` a search's hits, with `paths` the asked ids on each chat's path (`stop` is a search's), with `unindexed` the full blocks the search index lacks, and with `index` those left once it built one. */
+export type TailRead = { openCredentials: true } | { search: SearchRead } | { paths: PathRead[]; stop?: SearchRead["stop"] } | { unindexed: true; cleanup?: boolean; file?: string } | { index: { block: number; stamp: string } } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number; lines?: string | true; list?: { offscreen?: OffscreenChat } } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
   : R extends { media: unknown } ? MediaPage
@@ -20,10 +27,13 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { sendIds: true } ? SendIdRows
   : R extends { newest: true } ? number
   : R extends { asks: true } ? Array<{ id: string; at: number }>
-  : R extends { find: FindRead } ? SearchHit[]
-  : R extends { recall: RecallRead } ? { hits: RecallHit[]; through?: number }
+  : R extends { find: FindRead } | { search: SearchRead } ? SearchHit[]
+  : R extends { paths: PathRead[] } ? string[][]
+  : R extends { cleanup: true } ? { busy: boolean }
+  : R extends { unindexed: true } | { index: unknown } ? number[]
+  : R extends { recall: RecallRead } | { group: GroupRead } ? RecallHits
   : R extends { replyTo: number } ? { replyId?: string }
-  : R extends { release: true } ? true : ThreadRows & { options: Message[] };
+  : R extends { release: true } ? true : Tail;
 
 // one read-only handle per burst of requests, kept while a chat load reads its pages: an idle close leaves the file free to be replaced or removed
 let open: { file: string; db: DatabaseSync; loads: Set<string> } | undefined;
@@ -49,7 +59,7 @@ parentPort!.on("message", (request: TailRequest) => {
     if (!existsSync(file)) {
       close();
       if ("media" in request) throw new Error("missing media database");
-      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "sendIds" in request ? { cursor: 0, rows: [] } : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request ? { hits: [] } : "replyTo" in request ? {} : "find" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
+      parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "sendIds" in request ? { cursor: 0, rows: [] } : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request || "group" in request ? { hits: [], total: 0, open: false } : "replyTo" in request ? {} : "find" in request || "search" in request || "paths" in request || "unindexed" in request || "index" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
       return;
     }
     if (open?.file !== file) {
@@ -58,6 +68,10 @@ parentPort!.on("message", (request: TailRequest) => {
     }
     if ("media" in request) open.loads.add(request.threadId);
     const value = "openCredentials" in request ? openCredentialCardsOn(open.db)
+      : "search" in request ? searchAll(open.db, file, request.search)
+      : "unindexed" in request ? indexBlock(open.db, file, undefined, request.cleanup)
+      : "index" in request ? indexBlock(open.db, file, request.index)
+      : "paths" in request ? onPaths(open.db, file, request.paths, request.stop)
       : "notesSince" in request ? newestPaneLines(paneLines(notesSinceOn(open.db, request.threadId, request.notesSince), request.notesSince))
       : "media" in request ? mediaPage(open.db, request.threadId, request.media.before, request.media.parent)
       : "writes" in request ? { messages: writeRowsOn(open.db, request.threadId), options: [], activeLeafId: null }
@@ -67,8 +81,9 @@ parentPort!.on("message", (request: TailRequest) => {
       : "asks" in request ? quickAsksOn(open.db, request.threadId)
       : "find" in request ? searchMessagesOn(open.db, request.find.query, request.find.limit, request.threadId, { before: request.find.before, place: request.find.place, chips: request.find.chips, skip: new Set(request.find.skip) })
       : "recall" in request ? recallHitsOn(open.db, request.threadId, request.recall)
+      : "group" in request ? groupHitsOn(open.db, request.threadId, request.group)
       : "replyTo" in request ? { replyId: replyIdOn(open.db, request.threadId, request.replyTo) }
-      : request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count);
+      : withLines(open.db, request, request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count));
     parentPort!.postMessage({ id, value });
   } catch (error) {
     close();
@@ -76,6 +91,78 @@ parentPort!.on("message", (request: TailRequest) => {
   }
   if (!open?.loads.size) idle = setImmediate(close);
 });
+
+function withLines(db: DatabaseSync, { threadId, count, lines, list }: { threadId: string; count: number; lines?: string | true; list?: { offscreen?: OffscreenChat } }, page: Tail): Tail {
+  const found = lines ? { ...page, lines: linesUpOn(db, threadId, lines, count - 1, page.messages.slice(1 - count)) } : page;
+  return list ? listPage(found, count - 1, list.offscreen) : found;
+}
+
+function searchAll(db: DatabaseSync, file: string, { query, limit, chips, skip, stop }: SearchRead): SearchHit[] {
+  return withIndex(db, file, stop, (index) => searchMessagesOn(db, query, limit, undefined, {
+    // the index holds a row's words as the terminal skin draws them
+    chips, index: chips ? undefined : index, skip: new Set(skip), dropped: () => Atomics.load(stop, 0) === 1,
+  }));
+}
+
+/** Runs `read` with the search index, and without it when there is none or its file is damaged. */
+function withIndex<T>(db: DatabaseSync, file: string, stop: SearchRead["stop"], read: (index?: SearchIndex) => T): T {
+  const path = searchIndexFile(file);
+  if (!existsSync(path)) return read();
+  let index: SearchIndex | undefined;
+  try {
+    index = new SearchIndex(path, db);
+    return read(index);
+  } catch (error) {
+    if (Atomics.load(stop, 0)) throw error;
+    if (error instanceof IndexNotReady) return read();
+    console.warn("search index: read failed; the search scans, and the index is built again", error);
+    index?.close();
+    index = undefined;
+    if (!indexBusy(error)) removeSearchIndex(path);
+  } finally {
+    index?.close();
+  }
+  return read();
+}
+
+let checked = false;
+
+/** Drops the search index's changed blocks, builds the asked one, and returns the full blocks still missing. */
+function indexBlock(db: DatabaseSync, file: string, asked?: { block: number; stamp: string }, cleanup = false): number[] | { busy: boolean } {
+  if (!checked && !asked && !cleanup) {
+    checkSearchIndex(searchIndexFile(file));
+    checked = true;
+  }
+  const index = openSearchIndex(searchIndexFile(file));
+  try {
+    const missing = sweepSearchIndex(index, db);
+    if (cleanup) return { busy: index.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()!.busy !== 0 };
+    if (!asked) return missing;
+    addSearchBlock(index, asked.block, asked.stamp, searchBlockRows(db, asked.block));
+    // a row changed since the block was read took its stamp
+    return sweepSearchIndex(index, db);
+  } finally {
+    index.close();
+  }
+}
+
+// the chat walked last, so a find per keystroke walks it once
+let walked: { key: string; ids: ReadonlySet<string> } | undefined;
+
+/** A search's paths share one opening of the search index. */
+function onPaths(db: DatabaseSync, file: string, paths: PathRead[], stop?: SearchRead["stop"]): string[][] {
+  if (!stop) return paths.map((path) => onPath(db, path));
+  return withIndex(db, file, stop, (index) => paths.map((path) => (
+    Atomics.load(stop, 0) ? [] : index?.onPath(path.threadId, path.head, path.ids) ?? onPath(db, path)
+  )));
+}
+
+function onPath(db: DatabaseSync, { threadId, head, ids, version }: PathRead): string[] {
+  const key = JSON.stringify([threadId, head, version]);
+  if (!version || walked?.key !== key) walked = { key, ids: activePathIdsOn(db, threadId, head) };
+  const path = walked.ids;
+  return ids.filter((id) => path.has(id));
+}
 
 /** A chat load keeps the handle while its pages come back, and closes it before its empty last page or its release is answered. */
 function held<T>(threadId: string, page: T[]): T[] {

@@ -65,17 +65,17 @@ export const KEPT_LIMITS: Limits = {
   "server/history-scan.ts": { MAX_LINE: "Crash: a transcript without line breaks could exhaust memory while assembling a single record." },
   "server/import-memory-pin.ts": { MAX_PINS: STATE },
   "server/index.ts": {
-    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; a turn that answers another bot cannot start one (ask, hand off, create a bot or a channel).",
+    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; caps how many hops a bot chain can go (ask, hand off, create a bot or a channel).",
     "voice utterances are limited to": BODY,
   },
   "server/installed-playbooks.ts": { MAX_SELECTED: TOKENS, MAX_RENDERED_CHARS: TOKENS },
   "server/internal-routes.ts": {
-    "message chains are limited to one hop": "Runaway loop: the bot-to-bot reply-loop guard (MAX_COMMS_DEPTH).",
+    "message chains are limited to ": "Runaway loop: the bot-to-bot reply-loop guard (MAX_COMMS_DEPTH).",
     "setup.bulletin must be at most": BODY,
     "channel name must be at most": BODY,
   },
   "server/key-broker.ts": { MAX_RESPONSE_BYTES: FILE, MAX_UPLOAD_FILE_BYTES: FILE, MAX_UPLOAD_BYTES: FILE },
-  "server/live-sync/auth.ts": { MAX_CHALLENGES: OUTSIDER },
+  "server/live-sync/auth.ts": { MAX_CHALLENGES: OUTSIDER, MAX_LINK_CHALLENGES: OUTSIDER },
   "server/memory-lookup.ts": { MAX_ROWS: TOKENS, MAX_CHARS: TOKENS, MAX_CORPUS_BYTES: FILE, MAX_TERMS: TOKENS, MAX_WORD: TOKENS },
   "server/memory-sync.ts": { MAX_EDITS: STATE, MAX_CUT_LINES: STATE },
   "server/memory-pass.ts": { MAX_PASSES: AUTO, MAX_PENDING: AUTO },
@@ -102,6 +102,7 @@ export const KEPT_LIMITS: Limits = {
   "server/rooms/door.ts": { MAX_STREAMS: OUTSIDER },
   "server/rooms/invites.ts": { MAX_CREDENTIAL_LENGTH: OUTSIDER, MAX_PEOPLE: `${JOINER} 100 people loaded, 101 went blank (measured).` },
   "server/routines.ts": { MAX_RUNS: STATE },
+  "server/scene-pictures.ts": { MAX_PICTURE_BYTES: FILE },
   "server/self-wake.ts": { MAX_AHEAD_MS: AUTO },
   "server/side-chat.ts": {
     MAX_MS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
@@ -136,6 +137,7 @@ export const KEPT_LIMITS: Limits = {
     MAX_TOKEN_CHARS: OUTSIDER,
     MAX_MAX_AGE_SEC: "Security: a provider's cache header cannot pin Google's signing keys for longer than a day.",
   },
+  "shared/chat-options.ts": { MAX_OPTIONS: DISPLAY, MAX_OPTION_LEN: DISPLAY },
   "shared/reactions.ts": { MAX_REACTION_MESSAGES: TOKENS, MAX_REACTION_EXCERPT: TOKENS },
   "shared/redact.ts": { MAX_DEPTH: "Crash: recursion on a nested object; a deeper part is redacted, never sent." },
   "shared/relay-protocol.ts": { MAX_FRAME_BYTES: OUTSIDER },
@@ -143,7 +145,6 @@ export const KEPT_LIMITS: Limits = {
   "src/components/TeamLibraryPanel.tsx": { MAX_TEAM_FILE_BYTES: BODY },
   "src/lib/big-upload.ts": { MAX_FAILURES: "Runaway loop: retrying a chunk that keeps failing." },
   "src/lib/chat-image.ts": { MAX_W: DISPLAY, MAX_H: DISPLAY, MAX_SIZES: STATE },
-  "src/lib/chat-options.ts": { MAX_OPTIONS: DISPLAY, MAX_OPTION_LEN: DISPLAY },
   "src/lib/companion-pairing.ts": { MAX_HOSTS: "Crash: the pairing QR code overflows." },
   "src/lib/live-call/controller.ts": { MAX_RECONNECTS: "Runaway loop: reconnecting a call that keeps dropping.", MAX_NUDGES: AUTO },
   "src/lib/map-highlight.ts": { MAX_LINES: DISPLAY, MAX_CHARS: DISPLAY },
@@ -173,6 +174,7 @@ export const PROMPT_WORDING: Limits = {
   "server/drivers/team-report-tool.ts": { "at most eight": PROMPT },
   "server/index.ts": { "at most one short activity line": PROMPT },
   "server/live-call.ts": { "two at most": PROMPT, "in at most two short sentences": PROMPT },
+  "server/main-order.ts": { "200 characters at most": PROMPT },
   "server/memory-file.ts": { "in at most ": PROMPT },
   "server/side-chat.ts": { "at most 3 Read, Glob or Grep": PROMPT },
   "server/task-asks.ts": { "ask the user about at most 3": PROMPT },
@@ -184,24 +186,7 @@ export const PROMPT_WORDING: Limits = {
 
 /** Limits other cards own or a follow-up removes; delete the entry with the limit. */
 export const PENDING_LIMITS: Limits = {
-  "server/bot-routes.ts": { "this workspace is limited to": "Owned by CREATE-BOT-OPEN (workspace bot cap)." },
-  "server/group-post-files.ts": { "at most ": "Mirrors the MAX_MESSAGE_FILES refusal in server/rooms/files.ts, so a bot's group post stops before any upload; goes with that limit." },
-  "server/index.ts": { MAX_WORKSPACE_BOTS: "Owned by CREATE-BOT-OPEN (workspace bot cap)." },
-  "server/internal-routes.ts": {
-    "this workspace is limited to": "Owned by CREATE-BOT-OPEN (workspace bot cap).",
-    "name must be at most 80": "Owned by CREATE-BOT-OPEN (create-bot route).",
-    "role must be at most 120": "Owned by CREATE-BOT-OPEN (create-bot route).",
-    "instructions must be at most 1000": "Owned by CREATE-BOT-OPEN (create-bot route).",
-  },
-  "server/rooms/files.ts": { MAX_MESSAGE_FILES: "Follow-up after ROOM-COLLAB-OPEN: 50 files per room message.", "at most ": "Follow-up after ROOM-COLLAB-OPEN: MAX_MESSAGE_FILES refusal." },
-  "server/rooms/send.ts": { "at most ": "Follow-up after ROOM-COLLAB-OPEN: MAX_MESSAGE_FILES refusal for the host's attached files." },
   "server/rooms/upload-timeouts.ts": { MAX_UPLOAD_BYTES: "Follow-up after ROOM-COLLAB-OPEN: mirrors the 1 GB room file cap." },
-  "server/team-manifest.ts": {
-    MAX_TEAM_MEMBERS: "Owned by CREATE-BOT-OPEN (bot count from an imported team).",
-    "A team can have at most": "Owned by CREATE-BOT-OPEN.",
-    MAX_MEMBER_NAME: "Owned by CREATE-BOT-OPEN.",
-  },
-  "src/lib/team-rooms.ts": { MAX_ROOM_FILES: "Follow-up after ROOM-COLLAB-OPEN: mirrors MAX_MESSAGE_FILES." },
 };
 
 /** Guards the scan cannot see by shape; the test checks each still exists. */
@@ -209,17 +194,16 @@ export const NAMED_GUARDS: Limits = {
   "electron/terminal-host.mjs": { "Ctrl+C is not allowed": "Never interrupts a running worker: a confirmed send cannot carry Ctrl+C into a live pane." },
   "server/terminal-snapshot.ts": { "Ctrl+C is not allowed": "Never interrupts a running worker: the remote terminal box cannot paste Ctrl+C into a live pane." },
   "server/index.ts": {
-    chainEdge: "Runaway loop: the room reply-loop guard; each bot-to-bot mention pair runs once per human message.",
     MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard.",
   },
-  "server/rooms/chain.ts": { wakes: "Runaway loop: the group-post guard; in a chain of bots waking bots, each pair wakes once per group." },
-  "server/comms-root.ts": { ROOT_TURNS: "Runaway loop: bot-to-bot turns after one human message; resets on the next one." },
   "server/web-read.ts": { READ_STOP_TOKENS: "Runaway loop: web text one bot reply pulls in (a bot paging a 2 MB page from cache never meets the site limit); resets on the next reply, and the user can ask it to keep reading." },
   "server/drivers/claude.ts": {
     NATIVE_IMAGE_MAX_COUNT: "Crash: past 20 image blocks the Claude API rejects the request on its many-image dimension limit (vision docs); later images stay path tags the bot can Read.",
   },
   "shared/room-routing.ts": { ROOM_TEXT_MAX: `${JOINER} A 20,001-character line was dropped for live joiners (measured).` },
-  "server/rooms/my-room-bots.ts": { "Room Stop": "The room Stop button: bot lines wake no bot until a person or the host speaks." },
+  "server/rooms/my-room-bots.ts": {
+    "chainHalted(entry, stop,": "Room Stop ends the chain that person started and keeps other requests running.",
+  },
   "server/http-helpers.ts": { "413": BODY },
   "server/uploads.ts": { disk_full: "Data loss: a big upload that would fill the disk." },
   "server/backup.ts": { BACKUP_FILE_LIMIT: "Data loss: backup walks whole bot workspaces (repos, build output); huge files would fill the disk." },

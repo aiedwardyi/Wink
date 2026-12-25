@@ -113,10 +113,12 @@ it.each([[502, true], [502, false], [409, true]] as const)("a refused OpenAI cal
     close = vi.fn();
   });
   const mountedFetch = globalThis.fetch;
+  let token = "";
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/call/token")) token = String(init?.body);
     if (!String(input).endsWith("/call/openai")) return mountedFetch(input, init);
     posts.push(String(input));
-    return Response.json({ error: "Voice session unavailable" }, { status });
+    return Response.json({ error: "Voice session unavailable", why: "key" }, { status });
   });
   await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured: gemini }, features: { voiceCalls: true }, liveCall: { openaiTrial: true } }), lastEventId: "qa:2" }));
   const button = await vi.waitFor(() => {
@@ -136,11 +138,12 @@ it.each([[502, true], [502, false], [409, true]] as const)("a refused OpenAI cal
     });
     expect(close).not.toHaveBeenCalled();
     await act(async () => start.click());
-    await vi.waitFor(() => expect(posts.filter(path => path.includes("/call/")).map(path => path.split("/").at(-1))).toEqual(["openai", "token"]));
+    await vi.waitFor(() => expect(posts.filter(path => path.includes("/call/")).map(path => path.split("/").at(-1))).toEqual(["openai", "end", "token"]));
+    expect(JSON.parse(token).tookOver).toBe("key");
   } else {
     await vi.waitFor(() => expect(document.body.textContent).toContain("Check the OpenAI voice connection"));
     expect(document.querySelector("[data-call-intro]")).toBeNull();
-    expect(posts.filter(path => path.includes("/call/"))).toHaveLength(1);
+    expect(posts.filter(path => path.includes("/call/")).map(path => path.split("/").at(-1))).toEqual(["openai", "end"]);
   }
 });
 
@@ -309,7 +312,7 @@ it("never falls through to Gemini if the mic is blocked", async () => {
   });
   await vi.waitFor(() => expect(mic).toHaveBeenCalledOnce());
   await vi.waitFor(() => expect(document.body.textContent).toContain("Microphone is off for Wink"));
-  expect(posts.filter((path) => path.includes("/call/"))).toEqual([]);
+  expect(posts.filter((path) => path.includes("/call/"))).toEqual(["/api/bots/atlas/call/end"]);
 });
 
 it.each([false, true])("calls stay team-only even with the trial configured (%s)", async (trial) => {
@@ -336,6 +339,65 @@ it("a tapped call push still rings once the PC reports it is a team member", () 
   const placed = answerOnThread(bots, true);
   if (placed) dropCall(placed);
   expect(placed).not.toBeNull();
+});
+
+it.each(["it runs", "it lost its line"])("a call ends as on End, with no error, once the person talks on another device (%s)", async (when) => {
+  const host = await mount(true, true);
+  const track = { stop: vi.fn(), addEventListener: vi.fn() };
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }),
+  } });
+  vi.stubGlobal("AudioContext", class {
+    resume = async () => {};
+    close = async () => {};
+    createAnalyser = () => ({ fftSize: 16, getFloatTimeDomainData: vi.fn() });
+    createMediaStreamSource = () => ({ connect: vi.fn() });
+  });
+  vi.stubGlobal("Audio", class extends EventTarget { play = async () => {}; pause = vi.fn(); });
+  const channel = { readyState: "open", send: vi.fn(), close: vi.fn(), onmessage: vi.fn<(e: { data: string }) => void>(), onclose: vi.fn() };
+  const ready = vi.fn();
+  vi.stubGlobal("RTCPeerConnection", class {
+    createDataChannel = () => channel;
+    addTrack = vi.fn();
+    iceGatheringState = "complete";
+    localDescription = { sdp: "offer" };
+    createOffer = async () => this.localDescription;
+    setLocalDescription = vi.fn();
+    setRemoteDescription = ready;
+    close = vi.fn();
+  });
+  let callId = "";
+  const mountedFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("/call/openai")) return mountedFetch(input, init);
+    callId = JSON.parse(String(init?.body)).callId;
+    return Response.json({ sdp: "answer" });
+  });
+  const call = await act(async () => placeCall(atlas, callAudio(), undefined, undefined, undefined, true));
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  await act(async () => channel.onmessage({ data: JSON.stringify({ type: "session.started", event_id: "e1" }) }));
+  let seq = 1;
+  const frame = (value: object) => act(async () => {
+    const cursor = "qa:" + ++seq;
+    sse!.onmessage?.({ data: JSON.stringify({ ...value, cursor }), lastEventId: cursor });
+  });
+  const failed = () => host.querySelector('p[role="alert"]');
+  try {
+    if (when === "it lost its line") {
+      await frame({ kind: "config", gemini: { configured: false }, features: { voiceCalls: true }, liveCall: { openaiTrial: true } });
+      await act(async () => channel.onclose());
+      expect(failed()).not.toBeNull();
+    } else {
+      await frame({ kind: "voice.taken", callId: "c-someoneelse0" });
+      expect(track.stop).not.toHaveBeenCalled();
+    }
+    await frame({ kind: "voice.taken", callId });
+    await vi.waitFor(() => expect(host.querySelector("[data-call-box]")).toBeNull());
+    expect(track.stop).toHaveBeenCalled();
+    expect(failed()).toBeNull();
+  } finally {
+    await act(async () => dropCall(call));
+  }
 });
 
 it.each([undefined, true] as const)("hangs up a live call when the PC stops being a team member (trial %s)", async (trial) => {

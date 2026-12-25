@@ -959,9 +959,14 @@ it("shows the real download like Wink's own card, never going back, then the ins
   states.claudeAgent = updating({ stage: "download" });
   await tick();
   expect(text()).toContain("Starting download…");
+  const moving = bar()!.firstElementChild!;
   expect(await percent(12)).toEqual(["12%", "12"]);
+  // The same element would slide back from the moving stretch's 40%.
+  expect(bar()!.contains(moving)).toBe(false);
+  const known = bar()!.firstElementChild;
   expect(text()).toContain("12%");
   expect(await percent(42)).toEqual(["42%", "42"]);
+  expect(bar()!.firstElementChild).toBe(known);
   expect(text()).toContain("42%");
   expect(text()).toContain("You can close this. Updates keep going.");
   expect(await percent(30)).toEqual(["42%", "42"]);
@@ -1089,3 +1094,59 @@ it("Settings shows an update already running elsewhere as busy, not as an offer"
   expect(action?.textContent).toBe("Updating…");
   expect(posted()).toEqual([]);
 });
+
+/** Presses Update in Settings; the answer to that press stays away until `late`. */
+async function pressInSettings() {
+  desktop();
+  let late: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { late = resolve; });
+  await checkAiUpdate(claude);
+  await show(createElement(UsageUpdateAction, { kind: "claudeAgent" }), createElement(ObserveUpdates));
+  await settle();
+  await click(host.querySelector("[data-usage-update] button"));
+  return { busy: () => host.querySelector<HTMLButtonElement>("[data-usage-update] button")?.disabled === true, late: (value: Update) => act(async () => late(value)) };
+}
+
+it.each<[string, (Update | null)[], string, string]>([
+  ["is updated by the first progress answer", [updated("2.1.204")], "2.1.204", "v2.1.204"],
+  ["is updated", [updating(), updated("2.1.204")], "2.1.204", "v2.1.204"],
+  ["no longer runs and the new version answers", [updating(), null], "2.1.204", "v2.1.204"],
+  ["no longer runs and the old version answers", [updating(), null], "2.1.200", "The update didn't finish. You can try again."],
+  ["failed by the first progress answer", [failure()], "2.1.200", "The update didn't finish. You can try again."],
+  ["failed", [updating(), failure()], "2.1.200", "The update didn't finish. You can try again."],
+])("ends an update once whose own answer never comes when it %s", (_name, answers, version, words) => whileTimed(async () => {
+  const { busy, late } = await pressInSettings();
+  probed = version;
+  for (const answer of answers) {
+    expect(busy()).toBe(true);
+    states.claudeAgent = answer;
+    await tick();
+  }
+  expect(busy()).toBe(false);
+  expect(host.textContent).toContain(words);
+  const ended = shared;
+  await late(words.startsWith("v") ? failure() : updated("2.1.204"));
+  await settle();
+  expect(shared).toBe(ended);
+  expect(host.textContent).toContain(words);
+  expect(posted()).toHaveLength(1);
+}));
+
+it.each<[string, Update | null | undefined, Update | null | undefined]>([
+  ["the offer it was pressed on", undefined, undefined],
+  ["no release, as none can be read", undefined, null],
+  ["the failure before it", failure(), failure()],
+  ["an older version's update", undefined, updated("2.1.203")],
+])("never ends an update the server has not started yet and that still answers with %s", (_name, before, early) => whileTimed(async () => {
+  states.claudeAgent = before;
+  const { busy, late } = await pressInSettings();
+  for (const answer of [early, early, updating(), updating({ stage: "install" })]) {
+    states.claudeAgent = answer;
+    await tick();
+    expect(busy()).toBe(true);
+    expect(shared.updates[0]!.phase).toBe("updating");
+  }
+  await late(updated("2.1.204"));
+  await settle();
+  expect(host.textContent).toContain("v2.1.204");
+}));

@@ -32,11 +32,11 @@ export function lockAxis(dx: number, dy: number): SwipeAxis {
   return Math.abs(dx) > Math.abs(dy) ? "x" : "y";
 }
 
-/** Left swipe goes to the next bot, right swipe to the previous one. `velocity` is px/ms at release. */
-export function swipeStep(dx: number, velocity: number, width: number): SwipeStep {
+/** Left swipe goes to the next bot, right swipe to the previous one. `velocity` is px/ms at release, `distance` the share of `width` a slow swipe needs. */
+export function swipeStep(dx: number, velocity: number, width: number, distance = SWIPE_DISTANCE): SwipeStep {
   const fast = Math.abs(velocity) >= SWIPE_VELOCITY;
   if (fast && Math.sign(velocity) !== Math.sign(dx)) return 0;
-  if (!(fast && Math.abs(dx) >= SWIPE_SLOP * 2) && Math.abs(dx) < width * SWIPE_DISTANCE) return 0;
+  if (!(fast && Math.abs(dx) >= SWIPE_SLOP * 2) && Math.abs(dx) < width * distance) return 0;
   return dx < 0 ? 1 : -1;
 }
 

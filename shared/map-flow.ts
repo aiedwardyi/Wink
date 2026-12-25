@@ -40,6 +40,49 @@ export interface MapFlow {
   pr: MapPr | null;
 }
 
+/** Skipped and neutral checks count as passed, as on GitHub's page. */
+export interface MapPrChecks {
+  ok: number;
+  total: number;
+  state: "pass" | "fail" | "run";
+}
+
+/** Checks that still run: minutes left and how full the ring is (0 to 1), late, or minutes so far when no green run says how long they take. */
+export interface MapPrRun {
+  left?: number;
+  part?: number;
+  late?: boolean;
+  since?: number;
+}
+
+export interface MapPrRow {
+  number: number;
+  title: string;
+  by: string;
+  /** Somebody else opened it. */
+  other?: boolean;
+  draft?: boolean;
+  last: number;
+  checks?: MapPrChecks;
+  run?: MapPrRun;
+  /** The checks that failed. */
+  red?: string[];
+}
+
+/** A project's open pull requests, newest change first. */
+export interface MapPrs {
+  repo: string;
+  url: string;
+  total: number;
+  rows: MapPrRow[];
+  branches: number;
+  commit?: { title: string; at: number };
+  /** When GitHub last answered, set only while it can't be reached. */
+  failed?: number;
+  /** Another project than the task's folder: a file this task's bot wrote brought it. */
+  away?: boolean;
+}
+
 type MapStageKey = "commit" | "push" | "pr" | "checks" | "review" | "merge";
 type MapTone = "ok" | "bad" | "run" | MapPr["state"];
 

@@ -89,7 +89,6 @@ const SKIN_CHROME = Object.freeze({
   "samurai-ink": Object.freeze({ color: "#0c0c0d", symbolColor: "#b3b0a8" }),
   "night-rain": Object.freeze({ color: "#0a0b1a", symbolColor: "#aeb3dd" }),
   warp: Object.freeze({ color: "#080a18", symbolColor: "#a9b4dc" }),
-  circuit: Object.freeze({ color: "#08111f", symbolColor: "#a3bedf" }),
   "glass-waves": Object.freeze({ color: "#070914", symbolColor: "#b4b8d8" }),
   "event-horizon": Object.freeze({ color: "#080710", symbolColor: "#e9e4f7" }),
   "sky-palace": Object.freeze({ color: "#edf6fc", symbolColor: "#0c2134" }),
@@ -98,7 +97,7 @@ const SKIN_CHROME = Object.freeze({
 const DEFAULT_SKIN = "ledger";
 // Mirrors the first-run system pick in src/lib/skins.ts.
 function systemSkin(dark) {
-  return dark === false ? "precision-arcade-light" : "precision-arcade";
+  return dark === false ? "astra" : "astra-dark";
 }
 
 const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "astra", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow", "sky-palace"]);
@@ -114,6 +113,7 @@ function migrateSkin(skin) {
   if (skin === "tui-commander") return "tui-slate";
   if (skin === "tui-vga") return "tui-smoke";
   if (skin === "moss") return "merlot";
+  if (skin === "circuit") return "astra-dark";
   return skin;
 }
 

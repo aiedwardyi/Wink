@@ -45,6 +45,27 @@ describe("scrubSnagText", () => {
     expect(out).toContain("«redacted");
   });
 
+  it.each([
+    ["ENOENT: no such file, open 'D:\\Client Files\\Acme Corp\\term sheet.docx'", "ENOENT: no such file, open '«path»'"],
+    ["at run (E:\\acme\\billing.ts:12:3)", "at run («path»:12:3)"],
+    ["copy \\\\fileserver\\finance\\Q3 plan.xlsx failed", "copy «path» failed"],
+    ['{"path":"D:\\\\acme\\\\plan.docx","code":5}', '{"path":"«path»","code":5}'],
+    ["cat /mnt/c/Client Files/acme.txt: denied", "cat «path»: denied"],
+    ["saved in D:\\Acme Backups (+1.2 MB)", "saved in «path» (+1.2 MB)"],
+    ["file://fileserver/finance/plan.xlsx and file:///D:/acme/plan.xlsx", "file://«path» and file:///«path»"],
+    ["D:\\acme\\plan.docx failed at server\\index.ts:12", "«path» failed at server\\index.ts:12"],
+    ["C:\\Users\\JISOOH~1\\acme.txt and C:\\Users\\Jisoohan\\acme.txt", "«path» and «path»"],
+  ])("hides folders and files outside the home folder: %s", (text, clean) => {
+    expect(scrubSnagText(text, ctx)).toBe(clean);
+  });
+
+  it("keeps Wink's own file names and line numbers", () => {
+    const app = "D:\\Program Files\\Wink\\resources";
+    expect(scrubSnagText(`TypeError: x at ${app}\\server\\index.js:12:3`, { ...ctx, app })).toBe("TypeError: x at «app»\\server\\index.js:12:3");
+    const line = "at start (server/index.ts:13043:5) node_modules\\zod\\index.js:4 // see src/App.tsx";
+    expect(scrubSnagText(line, ctx)).toBe(line);
+  });
+
   it("strips ANSI and control characters", () => {
     expect(scrubSnagText("\x1b[31mFAIL\x1b[0m\r\nnext\x07", ctx)).toBe("FAIL\nnext");
   });
@@ -254,7 +275,7 @@ describe("TeamSnags", () => {
 describe("pane wake failure", () => {
   it("reports a non-busy failure and not a busy one", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-    const body = source.match(/startTurn\(botId, PANE_WAKE_PROMPT[\s\S]*?\.catch\(\(err\) => \{\n([\s\S]+?)\n    \}\);/)![1];
+    const body = source.match(/startTurn\(botId, report \?[\s\S]*?\.catch\(\(err\) => \{\n([\s\S]+?)\n    \}\);/)![1];
     const javascript = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const run = new Function("err", "botId", "isBusyRejection", "paneWake", "console", "teamSnags", "threadId", javascript);
     const record = vi.fn();

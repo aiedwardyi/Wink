@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { resetRelay } from "./PhoneAccessSettings";
 import { PhoneLinkSettings } from "./PhoneLinkSettings";
+import { ROW_BUTTON } from "./SettingsPrimitives";
 
 const request = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>();
 const host = "abcdefghijklmnop.app.getwink.dev";
@@ -60,7 +63,45 @@ afterEach(async () => {
 
 const render = () => act(async () => root.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
 
+const SHARED = "Devices has no phone-only text size. Use the shared ones: title 14 (DevicesSection), name 13 and grey line 11 (UsageDesk.css), button and link 12 (ROW_BUTTON).";
+const OPEN = "Open stands as far from the top edge as from the right one: one padding for both, and a slot as high as the button (PhoneLinkSettings.css).";
+const REMOVE = "Remove stands in the middle of its row, beside the name and the dates: the same padding above and below (PhoneLinkSettings.css).";
+const css = (name: string) => readFileSync(resolve("src/components", name), "utf8");
+const size = (className: string) => className.match(/\S*(?:text-(?:\[[\d.]+px\]|xs|sm|base|lg|xl)|leading-)\S*/g)?.join(" ") ?? "";
+
+/** The row around a button as the stylesheets lay it out. `centred`: one block of text beside a slot as high as the button. */
+const around = (name: string) => {
+  const sheet = document.head.appendChild(Object.assign(document.createElement("style"), { textContent: css("UsageDesk.css") + css("PhoneLinkSettings.css") }));
+  const row = button(name)!.closest("[data-account-row]")!;
+  const { paddingTop: top, paddingRight: right, paddingBottom: bottom, paddingLeft: left } = getComputedStyle(row);
+  const [head, text, slot] = [".usage-account-head", ".usage-account-identity", ".usage-control"].map((part) => getComputedStyle(row.querySelector(part)!));
+  const centred = head!.alignItems === "center" && text!.display === "block" && slot!.height === "auto";
+  sheet.remove();
+  return { top, right, bottom, left, centred };
+};
+
 describe("Devices on a phone", () => {
+  it("takes every text size from the shared parts", async () => {
+    expect(css("PhoneLinkSettings.css").match(/(?<![\w-])(?:font|font-size|line-height|zoom):[^;]*/g) ?? [], SHARED).toEqual([]);
+    await render();
+    const sizes = (selector: string) => [...new Set([...view.querySelectorAll(selector)].map((node) => size(node.className)))];
+    expect(sizes("h3"), SHARED).toEqual(["text-[14px] leading-5"]);
+    expect(sizes(".usage-account-identity, .usage-email"), SHARED).toEqual([""]);
+    expect(sizes(".device-disclosure, .device-action, .usage-control button"), SHARED).toEqual([size(ROW_BUTTON)]);
+  });
+
+  it("keeps Open as far from the top edge as from the right one", async () => {
+    await render();
+    const { top, right, left, centred } = around("Open");
+    expect({ top, right, centred }, OPEN).toEqual({ top: left, right: left, centred: true });
+  });
+
+  it("keeps Remove in the middle of its row", async () => {
+    await render();
+    const { top, bottom, centred } = around("Remove");
+    expect({ top, centred }, REMOVE).toEqual({ top: bottom, centred: true });
+  });
+
   it("puts Get Code below the warning and keeps the two sign-in shortcuts separate from pairing", async () => {
     await render();
     const get = button("Get Code")!;

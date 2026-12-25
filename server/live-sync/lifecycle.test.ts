@@ -82,6 +82,7 @@ async function makePc(id: string, writerId: string): Promise<Pc> {
       const packets = pc.packets.filter((item) => item.seq > afterSeq);
       return packets.length ? { botSyncId: "bot-1", threadId, writerId, packets } : null;
     },
+    missingPackets: () => null,
     progress: () => [],
     ingestLivePackets: async (input) => {
       pc.ingested.push(input);
@@ -337,6 +338,7 @@ describe("live chat sync receiver handshake", () => {
     clock.advance(clock.nextAt! - clock.now());
     await vi.waitFor(() => expect(requests.filter((line) => line.startsWith("POST")).length).toBe(2));
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
+    expect(receiver.url()).toBe(new URL(relay).href);
     feed.close();
   });
 });

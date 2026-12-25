@@ -23,7 +23,7 @@ it.each([
   ["song.mp3", "audio"], ["memo.m4a", "audio"], ["take.wav", "audio"],
   ["deck.pdf", "pdf"],
   ["notes.txt", "text"], ["README.md", "text"], ["data.csv", "text"], ["data.json", "text"], ["run.log", "text"], ["ci.yaml", "text"], ["ci.yml", "text"], ["app.ts", "text"], ["main.py", "text"],
-  ["site.html", "page"],
+  ["site.html", "page"], ["logo.svg", "picture"],
   ["report.docx", "download"], ["data.zip", "download"], [".txt", "download"], ["Makefile", "download"],
 ])("%s opens as %s", (name, open) => {
   expect(fileOpen(`${W}${name}`)).toBe(open);
@@ -63,16 +63,23 @@ it("downloads the rest in a browser and opens it in its app on the desktop", () 
   expect(saved).toHaveLength(1);
 });
 
-it("shows a room's PDF and text from the room's own URL, and downloads its page and whole media", () => {
+it("shows a room's PDF, text and page from the room's own URL, and downloads its whole media", () => {
   const src = "/api/rooms/r1/files/1";
   window.ogb = { openFile: vi.fn(async () => {}) } as unknown as typeof window.ogb;
-  for (const path of ["site.html", "clip.mp4", "song.mp3"]) openFile({ threadId: "r1", path, src });
-  expect(saved.map((link) => link.getAttribute("href"))).toEqual([src, src, src]);
+  for (const path of ["clip.mp4", "song.mp3"]) openFile({ threadId: "r1", path, src });
+  expect(saved.map((link) => link.getAttribute("href"))).toEqual([src, src]);
   openFile({ threadId: "r1", path: "plan.pdf", src });
   expect(lastShown("r1")).toStrictEqual({ threadId: "r1", path: "plan.pdf", kind: "pdf", src });
   openFile({ threadId: "r1", path: "notes.md", src });
   expect(lastShown("r1")).toStrictEqual({ threadId: "r1", path: "notes.md", kind: "text", src });
   expect(window.ogb!.openFile).not.toHaveBeenCalled();
+});
+
+it("downloads a room's file whose bytes are not the picture or text its name says", () => {
+  const src = "/api/rooms/r3/files/1";
+  for (const path of ["photo.jpg", "trace.log"]) openFile({ threadId: "r3", path, src, type: "application/zip" });
+  expect(lastShown("r3")).toBeUndefined();
+  expect(saved.map((link) => link.getAttribute("href"))).toEqual([src, src]);
 });
 
 it("downloads what the pane would show when no chat holds it", () => {
@@ -135,5 +142,12 @@ describe("a themed page in a browser", () => {
 
 it("downloads nothing, not this page, when a save has no link", () => {
   saveFile("", "notes.md", `${W}notes.md`);
+  expect(saved).toEqual([]);
+});
+
+it("shows a page from the group's copy", () => {
+  const src = "/api/joined/rooms/r1/files/f1";
+  openFile({ threadId: "joined:r1", path: "plan.html", src: src + "/page", type: "text/plain" });
+  expect(lastShown("joined:r1")).toStrictEqual({ threadId: "joined:r1", path: "plan.html", kind: "page", src: src + "/page" });
   expect(saved).toEqual([]);
 });

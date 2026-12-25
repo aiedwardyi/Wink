@@ -7,6 +7,7 @@ import { useStore } from "@/state/store";
 import { localeTag, useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { isPhone } from "@/lib/phone-swipe";
+import { optionTypes } from "@/lib/shortcuts";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { inZoom, zoomRange } from "@/lib/chart-zoom";
 import { cornerPath, linePath, shift } from "@/lib/chart-glide";
@@ -24,6 +25,7 @@ import {
   modelIndexToday,
   modelShapes,
   paretoFrontier,
+  runsFree,
   scoredIndexes,
   winkCatalog,
   type ChartProvider,
@@ -31,7 +33,7 @@ import {
 } from "@/lib/model-index";
 import { MODEL_INDEX_SOURCES, type ModelIndexKey, type ModelPrice } from "../../shared/model-index-data.ts";
 import "./ModelIndexSection.css";
-import { alignLabel, BADGE, chartModels, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
+import { alignLabel, BADGE, chartModels, effortRadius, effortSegments, FREE_ROOM, freeNote, nearestEffort, plotCost, spreadEfforts, type ChartSelection, type Segment, type Spot } from "./ModelIndexPlot";
 import { ChartDetails, PhoneBadge, PROVIDER_NAME, PhoneChart, crosses, useFontLoads, PhoneRanked, PhoneSwitch, PhoneTabs, ProviderChips, bestValue, rankModels, seriesStyle } from "./ModelIndexPhone";
 import { Segmented } from "./Segmented";
 
@@ -46,7 +48,6 @@ type OnHover = (key: string | null, el?: Element, avoid?: Avoid) => void;
 type Translate = ReturnType<typeof useI18n>["t"];
 
 const INDEXES = scoredIndexes();
-const MARKS = markUniverse();
 // Coding opens on Terminal-Bench and also offers FrontierCode.
 const TABS = [...new Set(INDEXES.map((index): Tab => (index === "agentic" ? "coding" : index)))];
 const CODING = (["agentic", "coding"] as const).filter((index) => INDEXES.includes(index));
@@ -127,8 +128,8 @@ const LEAVE_MS = 600;
 const color = (provider: string) => `var(--mi-${chartProvider(provider)})`;
 const shortLabel = (label: string) => label.replace(/^Claude /, "");
 const formatCostTick = (usd: number) => `$${usd}`;
-const formatValue = (index: ModelIndexKey, point: ModelIndexPoint, priceText: (price: ModelPrice) => string) =>
-  index === "cost" && point.price
+const formatValue = (index: ModelIndexKey, point: ModelIndexPoint, priceText: (price?: ModelPrice) => string) =>
+  index === "cost"
     ? priceText(point.price)
     : RATING.has(index)
       ? Math.round(point.score).toLocaleString("en-US")
@@ -400,7 +401,7 @@ function Scatter({
   const zoomable = Boolean(input);
   const { zoom, css, suppress } = useChartZoom(svgRef, input, index, { left, right, top, bottom }, onSwipe, () => onHover(null));
 
-  const costs = plotted.map((point) => point.cost!);
+  const costs = plotted.flatMap((point) => point.cost || []);
   const xBase: [number, number] = [Math.log10(costs.length ? Math.min(...costs) / 1.6 : 1), Math.log10(costs.length ? Math.max(...costs) * 1.6 : 1000)];
   const [xLo, xHi] = zoomRange(xBase, zoom.x, zoom.scale);
   const [xMin, xMax] = [10 ** xLo, 10 ** xHi];
@@ -426,16 +427,21 @@ function Scatter({
   const wholeX = (px: number) => zoom.x + (px - left) / (right - left) / zoom.scale;
   const wholeY = (py: number) => zoom.y + (py - top) / (bottom - top) / zoom.scale;
   const yItems = yTicks.map((tick) => ({ key: `${unit}:${tick}`, label: formatTick(unit, tick), at: y(tick), whole: wholeY(y(tick)), index }));
-  const xItems = xTicks.map((tick) => ({ key: String(tick), label: formatCostTick(tick), at: x(tick), whole: wholeX(x(tick)), index }));
+  const free = full && plotted.find((point) => point.cost === 0);
+  const freeX = free ? x(plotCost(free, xBase)) : -Infinity;
+  const xItems = [
+    ...(freeX >= left && freeX <= right ? [{ key: "free", label: t("model.free"), at: freeX, whole: wholeX(freeX), index }] : []),
+    ...xTicks.filter((tick) => x(tick) > freeX + FREE_ROOM).map((tick) => ({ key: String(tick), label: formatCostTick(tick), at: x(tick), whole: wholeX(x(tick)), index })),
+  ];
   // The mouse zoom carries an outgoing mark along with the picture while it fades; touch drops it.
   const zoomKey = input === "mouse" ? "" : `${zoom.scale},${zoom.x},${zoom.y}`;
   const yLeaving = useLeaving(yItems, zoomKey).map((item) => (item.index === index ? { ...item, at: top + (item.whole - zoom.y) * zoom.scale * (bottom - top) } : item));
   const xLeaving = useLeaving(xItems, zoomKey).map((item) => (item.index === index ? { ...item, at: left + (item.whole - zoom.x) * zoom.scale * (right - left) } : item));
   const titleLeaving = useLeaving([{ key: title }]);
 
-  const visible = plotted.filter((point) => inZoom(zoom, { x: (Math.log10(point.cost!) - xBase[0]) / (xBase[1] - xBase[0]), y: 1 - (point.score - baseY.domain[0]) / (baseY.domain[1] - baseY.domain[0]) }));
-  const at = new Map(visible.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
-  const allAt = new Map(plotted.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
+  const visible = plotted.filter((point) => inZoom(zoom, { x: (Math.log10(plotCost(point, xBase)) - xBase[0]) / (xBase[1] - xBase[0]), y: 1 - (point.score - baseY.domain[0]) / (baseY.domain[1] - baseY.domain[0]) }));
+  const at = new Map(visible.map((point) => [point.key, { x: x(plotCost(point, xBase)), y: y(point.score) }]));
+  const allAt = new Map(plotted.map((point) => [point.key, { x: x(plotCost(point, xBase)), y: y(point.score) }]));
   const models = [...new Map(marks.map((mark) => [mark.model, mark])).values()];
   const byModel = new Map(rows.map((row) => [row.model, row.priced]));
   const tops = rows.map((row) => row.dot);
@@ -456,7 +462,8 @@ function Scatter({
   };
   const nearestDot = (pointer: Spot) => nearestEffort(pointer, tracks, active?.model, hitFrame);
 
-  const quad = tops.length >= 3 ? { x: x(10 ** median(tops.map((point) => Math.log10(point.cost!)))), y: y(median(tops.map((point) => point.score))) } : undefined;
+  const paid = tops.filter((point) => point.cost);
+  const quad = paid.length >= 3 ? { x: x(10 ** median(paid.map((point) => Math.log10(point.cost!)))), y: y(median(paid.map((point) => point.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
   const best = paretoFrontier(tops).map((point) => point.key);
   const frontier = best.map(drawn);
@@ -475,7 +482,7 @@ function Scatter({
   const labels = placeLabels(
     [...badgeAt]
       .sort((a, b) => b.score - a.score)
-      .map((point) => ({ id: point.model, text: shortLabel(point.label), anchors: [drawn(point.key)] })),
+      .map((point) => ({ id: point.model, text: shortLabel(point.label) + (full ? "" : freeNote(point.model, t)), anchors: [drawn(point.key)] })),
     [
       ...visible.map((point) => {
         const spot = drawn(point.key);
@@ -762,6 +769,7 @@ function Scatter({
                 }}
               >
                 {shortLabel(mark.label)}
+                {!full && runsFree(mark.model) && <tspan className="fill-ink-secondary">{freeNote(mark.model, t)}</tspan>}
               </text>
             </g>
           );
@@ -781,7 +789,7 @@ function Bars({
   marks: Mark[];
   points: ModelIndexPoint[];
   index: ModelIndexKey;
-  priceText: (price: ModelPrice) => string;
+  priceText: (price?: ModelPrice) => string;
   onHover: OnHover;
 }) {
   // Cost ranks cheapest blended price first; every score ranks best first.
@@ -838,6 +846,7 @@ export function ModelIndexSection() {
   const { t, locale } = useI18n();
   const { state } = useStore();
   const catalog = useMemo(() => winkCatalog(state.instances ?? []), [state.instances]);
+  const marks = useMemo(() => markUniverse(catalog), [catalog]);
   const [tab, setTab] = useState<Tab>(TABS[0] ?? "intelligence");
   const [coding, setCoding] = useState<Coding>(CODING[0] ?? "agentic");
   const index: ModelIndexKey = tab === "coding" ? coding : tab;
@@ -859,9 +868,9 @@ export function ModelIndexSection() {
   const priced = points.some((point) => point.cost);
   const shown = priced ? view : "bars";
   const [chartRef, chartWidth, chartHeight] = useSize(shown);
-  const noCost = shown === "scatter" ? points.filter((point) => !point.cost).length : 0;
+  const noCost = shown === "scatter" ? points.filter((point) => point.cost === undefined).length : 0;
   const providers = CHART_PROVIDERS.filter((provider) => points.some((point) => chartProvider(point.provider) === provider));
-  const sources = [...new Map(points.map((point) => [point.source, point])).values()];
+  const sources = [...new Map(points.filter((point) => point.source).map((point) => [point.source, point])).values()];
   const hovered = hover ? points.find((point) => point.key === hover.key) : undefined;
   const frontier = shown === "scatter" && paretoFrontier(points).length > 1;
   const source = Object.values(MODEL_INDEX_SOURCES).find((entry) => entry.index === index);
@@ -871,8 +880,8 @@ export function ModelIndexSection() {
       .toLocaleDateString(localeTag(locale), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })
       .replace(/ /g, "\u00a0");
   // A promo price shows the coming one with its start date; each part stays on one line.
-  const basePriceText = (price: ModelPrice) =>
-    price.next
+  const basePriceText = (price?: ModelPrice) =>
+    !price ? t("modelIndex.free") : price.next
       ? t("modelIndex.price.next", {
           now: formatPrice(price).replace(/ /g, "\u00a0"),
           next: formatPrice(price.next).replace(/ /g, "\u00a0"),
@@ -889,7 +898,7 @@ export function ModelIndexSection() {
           limit: price.upToTokens % 1000 ? price.upToTokens.toLocaleString(localeTag(locale)) : `${price.upToTokens / 1000}k`,
         })
       : null;
-  const priceText = (price: ModelPrice) => tierText(price) ?? basePriceText(price);
+  const priceText = (price?: ModelPrice) => (price && tierText(price)) ?? basePriceText(price);
   const ranked = rankModels(points, index === "cost");
   // A filter left over from another benchmark that lacks the lab shows everyone.
   const lab = only && providers.includes(only) ? only : null;
@@ -919,7 +928,7 @@ export function ModelIndexSection() {
   useEffect(() => {
     // Capture phase, so a focused terminal never sees the keystroke.
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== "KeyI") return;
+      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== "KeyI" || optionTypes(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat || e.isComposing) return;
@@ -1120,7 +1129,7 @@ export function ModelIndexSection() {
                     {...selection}
                     focused={!!active}
                     index={index}
-                    marks={MARKS}
+                    marks={marks}
                     width={full ? chartWidth : width}
                     fitHeight={full ? chartHeight || height : undefined}
                     full={full}
@@ -1149,7 +1158,7 @@ export function ModelIndexSection() {
                     t={t}
                   />
                 ) : (
-                  <Bars marks={MARKS} points={points} index={index} priceText={priceText} onHover={onHover} />
+                  <Bars marks={marks} points={points} index={index} priceText={priceText} onHover={onHover} />
                 )}
               </div>
             )}
@@ -1186,13 +1195,13 @@ export function ModelIndexSection() {
                 )}
                 <div className="mt-1 flex justify-between gap-3 tabular-nums">
                   <span className="text-ink-secondary">{t(index === "cost" ? "modelIndex.tooltip.blended" : "modelIndex.tooltip.runCost", { unit: costUnit })}</span>
-                  <span className="text-ink">{index === "cost" ? formatUsd(hovered.score) : hovered.cost ? formatCost(hovered.cost) : "-"}</span>
+                  <span className="text-ink">{index === "cost" ? (hovered.score ? formatUsd(hovered.score) : t("model.free")) : hovered.cost ? formatCost(hovered.cost) : hovered.cost === 0 ? t("modelIndex.free") : "-"}</span>
                 </div>
                 {index !== "cost" && (
                   <>
                     <div className="flex justify-between gap-3 tabular-nums">
                       <span className="break-keep text-ink-secondary">{t("modelIndex.tooltip.cost")}</span>
-                      <span className="min-w-0 break-keep text-right text-ink">{hovered.price ? priceText(hovered.price) : "-"}</span>
+                      <span className="min-w-0 break-keep text-right text-ink">{hovered.price ? priceText(hovered.price) : hovered.cost === 0 ? t("model.free") : "-"}</span>
                     </div>
                     <p className="text-[11px] leading-snug text-ink-secondary">{t("modelIndex.tooltip.sameEffort")}</p>
                   </>
@@ -1203,9 +1212,9 @@ export function ModelIndexSection() {
                     <span className="truncate text-ink">{hovered.harness}</span>
                   </div>
                 )}
-                <p className="mt-1.5 border-t border-hairline/40 pt-1.5 text-[11px] leading-snug text-ink-secondary">
+                {hovered.source && <p className="mt-1.5 border-t border-hairline/40 pt-1.5 text-[11px] leading-snug text-ink-secondary">
                   {t("modelIndex.tooltip.source")}: {hovered.sourceLabel} · {hovered.retrievedAt.slice(0, 10)}
-                </p>
+                </p>}
               </div>
             )}
           </div>
@@ -1261,7 +1270,7 @@ export function ModelIndexSection() {
         </div>
       )}
 
-      <div className="text-[12px] leading-relaxed text-ink-secondary">
+      <div className="text-[12px] leading-relaxed text-ink-secondary max-md:pb-5">
         {source && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>

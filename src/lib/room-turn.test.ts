@@ -64,7 +64,7 @@ describe("a room turn's stage", () => {
   });
 
   it("hands the wait to the room's presence, with no model switch", () => {
-    expect(groupView).toMatch(/quiet=\{noReply\?\.quiet\}\s*wrap=\{Boolean\(noReply\)\}/);
+    expect(groupView).toMatch(/quiet=\{!several && noReply\?\.quiet\}\s*wrap=\{!several && Boolean\(noReply\)\}/);
     expect(groupView).not.toContain("onSwitch");
   });
 });

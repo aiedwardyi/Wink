@@ -1,13 +1,17 @@
 import type { AskEnd } from "../shared/ask-end.ts";
 import type { RuntimeEvent } from "./contracts.ts";
+import { hasSeat } from "../shared/council.ts";
+import { isHandPickedEngineKind } from "../shared/model-selection.ts";
+import { readVote } from "./rooms/verdict.ts";
 import type { Message } from "./store.ts";
+import { wasTyped } from "../shared/live-call.ts";
 
 /** Replay mark on a stopped row: the engine never finished it, so the next turn must not read it as a whole answer. */
 export const STOPPED_PREFIX = "[You were stopped mid-reply; the person saw only this part] ";
 const STOPPED_HEAD = "[Wink note, automated: your last reply was stopped before you finished it. The person saw only this part:]";
 
 /** A group member turn, set once as it starts: every row it saves takes its bot and line from here. An ask's own end row ends an ask turn. */
-export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean };
+export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean; stopped?: true };
 type Open = { turnId?: string; text: string; engine?: string; turn?: GroupTurn };
 export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd">;
 
@@ -46,10 +50,10 @@ export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message |
   return own.findLast((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized) ?? own.findLast((row) => row.kind === "screen");
 }
 
-/** A completed group turn's stamp on its end row. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
-export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined): { id: string; patch: Pick<Message, "turnEnd" | "askEnd"> } | undefined {
+/** A completed group turn's stamp on its end row; `voted`: its bot has its answer to the question already. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
+export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined, line?: Message | null, voted = false): { id: string; patch: Pick<Message, "turnEnd" | "askEnd" | "vote"> } | undefined {
   const row = turnEndRow(rows, turn);
-  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}) } };
+  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}), ...(line?.council && hasSeat(line.council, turn.from.botId) && !cut && !voted && !isHandPickedEngineKind(row.engine) ? { vote: { ...readVote([row.text ?? ""], line.text ?? ""), full: true as const } } : {}) } };
 }
 
 /** A resumed session never got the words it was stopped in; carry the stopped rows since the last user turn. */
@@ -59,7 +63,7 @@ export function stoppedRepliesSinceLastUserTurn(messages: readonly Message[], ex
     const message = messages[index]!;
     if (message.id === boundId) break;
     if (excludeIds.has(message.id) || message.kind !== "text" || !message.text?.trim()) continue;
-    if (message.role === "user" && !message.steered && !message.quick) break;
+    if (wasTyped(message) && !message.steered && !message.quick) break;
     if (message.role === "bot" && message.stopped) lines.unshift(message.text.trim());
   }
   return lines.length ? [[STOPPED_HEAD, ...lines].join("\n")] : [];

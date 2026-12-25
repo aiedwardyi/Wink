@@ -50,7 +50,7 @@ it("finds absolute file links, angle-bracketed and file:// ones too", () => {
 
 it("reads link paths the way the chat renders them", () => {
   const text = "[a](C:/My%20Drive/a.pdf) [b](C:/My Drive/b.pdf) [c](C:/w/c.png#top) `[d](C:/w/d.png)`\n```\n[e](C:/w/e.png)\n```";
-  expect(showableLinks(text)).toEqual(["C:/My Drive/a.pdf", "C:/w/c.png"]);
+  expect(showableLinks(text)).toEqual(["C:/My Drive/a.pdf", "C:/My Drive/b.pdf", "C:/w/c.png"]);
 });
 
 it("opens on its own only for a file handed over while the chat is open", () => {
@@ -65,6 +65,16 @@ it("never opens for files that were there when the chat was opened", () => {
 it("skips older pages that load above the seen messages", () => {
   const latest = [user("u2"), bot("b3", "ok")];
   expect(walk([{ messages: latest }, { messages: [user("u1"), deck, ...latest] }])).toEqual([null, null]);
+});
+
+it("does not open again after a close when a line is said on a call", () => {
+  const turn = [user("u1"), bot("b0", "on it")];
+  expect(walk([
+    { messages: turn },
+    { messages: [...turn, deck] },
+    { messages: [...turn, deck], closed: true },
+    { messages: [...turn, deck, { ...user("s1"), call: { id: "c-0123456789ab" } }, memo] },
+  ])).toEqual([null, "C:\\work\\launch-deck.pdf", null, null]);
 });
 
 it("does not open again after a close in the same turn, and does on the next turn", () => {

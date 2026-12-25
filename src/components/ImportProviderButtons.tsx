@@ -10,7 +10,7 @@ function open(provider: (typeof IMPORT_PROVIDERS)[number], prompt: string) {
   else window.open(importLink(provider, prompt), "_blank", "noopener,noreferrer");
 }
 
-/** `copy`: each chip copies the prompt first, and Gemini and any other AI, which open with nothing typed in, only copy it. */
+/** `copy`: each chip copies the prompt first, and Gemini, Muse and any other AI, which open with nothing typed in, only copy it. */
 export function ImportProviderButtons({ prompt, copy = false }: { prompt: string; copy?: boolean }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState<string | null>(null);
@@ -41,23 +41,26 @@ export function ImportProviderButtons({ prompt, copy = false }: { prompt: string
     );
   }
   const icon = (name: string, Idle: typeof Copy) => (copied === name ? <Check size={12} aria-hidden className="text-success" /> : <Idle size={12} aria-hidden className="text-ink-secondary" />);
+  const chip = cn(ROW_BUTTON, "justify-between gap-1.5 text-ink");
   return (
-    <div className="flex flex-wrap gap-2">
-      {IMPORT_PROVIDERS.map((provider) => (
-        <button key={provider.name} type="button" title={t("importCard.opens", { name: provider.name })} className={cn(ROW_BUTTON, "gap-1.5 text-ink")} onClick={() => {
-          copyPrompt(provider.name);
-          open(provider, prompt);
-        }}>
-          {provider.name}
-          {icon(provider.name, ArrowUpRight)}
-        </button>
-      ))}
-      {["Gemini", t("importCard.otherAi")].map((name) => (
-        <button key={name} type="button" title={t("importCard.copies")} className={cn(ROW_BUTTON, "gap-1.5 text-ink")} onClick={() => copyPrompt(name)}>
-          {name}
-          {icon(name, Copy)}
-        </button>
-      ))}
+    <div className="@container">
+      <div className="grid grid-cols-2 gap-2 @xs:grid-cols-3 @[34rem]:grid-cols-6">
+        {IMPORT_PROVIDERS.map((provider) => (
+          <button key={provider.name} type="button" title={t("importCard.opens", { name: provider.name })} className={chip} onClick={() => {
+            copyPrompt(provider.name);
+            open(provider, prompt);
+          }}>
+            {provider.name}
+            {icon(provider.name, ArrowUpRight)}
+          </button>
+        ))}
+        {["Gemini", "Muse", t("importCard.otherAi")].map((name) => (
+          <button key={name} type="button" title={t("importCard.copies")} className={chip} onClick={() => copyPrompt(name)}>
+            {name}
+            {icon(name, Copy)}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

@@ -195,9 +195,10 @@ export function addPushSubscription(dataDir: string, subscription: PushSubscript
   savePushSubscriptions(dataDir, [...rest, entry]);
 }
 
-export function removePhonePushSubscriptions(dataDir: string, phone: string): void {
+/** `tailnet`: that phone may have sent its address with the old shared cookie, which names no phone. The others send theirs again at their next open. */
+export function removePhonePushSubscriptions(dataDir: string, phone: string, tailnet = false): void {
   const all = loadPushSubscriptions(dataDir);
-  const rest = all.filter((sub) => sub.phone !== phone);
+  const rest = all.filter((sub) => sub.phone !== phone && !(tailnet && sub.pc));
   if (rest.length !== all.length) savePushSubscriptions(dataDir, rest);
 }
 

@@ -1565,6 +1565,15 @@ describe("ACP turns (fake CLI)", () => {
     expect(await instance.adapter.steer!("t-steer", "late")).toBe(false);
   });
 
+  it("joins no line sent after a change to Ask to a Grok turn that runs on Auto", async () => {
+    await create(GrokAgentDriver, "steer");
+    await instance.adapter.sendTurn({ threadId: "t-steer-ask", text: "first", approval: "auto" });
+    await recorder.until((e) => e.type === "content.delta");
+    expect(await instance.adapter.steer!("t-steer-ask", "ask me first", undefined, { approval: "ask" })).toBe(false);
+    expect(await instance.adapter.steer!("t-steer-ask", "extra", undefined, { approval: "auto" })).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
+  });
+
   it("does not mistake a removed Grok prompt for a delivered interjection", async () => {
     await create(GrokAgentDriver, "steer-removed");
     await instance.adapter.sendTurn({ threadId: "t-removed", text: "first" });
@@ -1572,6 +1581,16 @@ describe("ACP turns (fake CLI)", () => {
     expect(await instance.adapter.steer!("t-removed", "extra")).toBe(false);
     await instance.adapter.interruptTurn("t-removed");
     await recorder.until((e) => e.type === "turn.completed");
+  });
+
+  it("gives a Grok steer back that was removed unread after the running prompt ended", async () => {
+    await create(GrokAgentDriver, "steer-removed-late");
+    await instance.adapter.sendTurn({ threadId: "t-removed-late", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const consumed = vi.fn();
+    expect(await instance.adapter.steer!("t-removed-late", "extra", consumed)).toBe(false);
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
   });
 
   it("waits for a Grok interjection notice that trails its prompt result", async () => {
@@ -1588,10 +1607,12 @@ describe("ACP turns (fake CLI)", () => {
     await create(GrokAgentDriver, "steer-original-first");
     await instance.adapter.sendTurn({ threadId: "t-original-first", text: "first" });
     await recorder.until((e) => e.type === "content.delta");
-    expect(await instance.adapter.steer!("t-original-first", "extra")).toBe(true);
-    // accepted when the first prompt ends, before the queued one answers
+    // read once the queued prompt starts to answer, before that answer is whole
+    const answered = () => recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "extra");
+    const told: boolean[] = [];
+    expect(await instance.adapter.steer!("t-original-first", "extra", () => told.push(answered()))).toBe(true);
+    expect(told).toEqual([false]);
     expect(recorder.events).toContainEqual(expect.objectContaining({ type: "item.completed", text: "working" }));
-    expect(recorder.events).not.toContainEqual(expect.objectContaining({ type: "content.delta", delta: "extra" }));
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
     expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text" && e.text === "extra")).toHaveLength(1);
@@ -1603,7 +1624,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta");
     const consumed = vi.fn();
     expect(await instance.adapter.steer!("t-grok-after", "extra", consumed)).toBe(true);
-    expect(consumed.mock.calls).toEqual([[true, true]]);
+    expect(consumed.mock.calls).toEqual([[true, true, true]]);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
   });
 
@@ -1613,8 +1634,20 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta");
     const consumed = vi.fn();
     expect(await instance.adapter.steer!("t-grok-interject", "extra", consumed)).toBe(true);
-    expect(consumed.mock.calls).toEqual([[true]]);
+    expect(consumed.mock.calls).toEqual([[true, false, true]]);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: null });
+  });
+
+  it("reports a Grok steer before the turn it joined ends in the same read", async () => {
+    await create(GrokAgentDriver, "steer-one-read");
+    await instance.adapter.sendTurn({ threadId: "t-one-read", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const told: Array<{ taken: boolean; over: boolean }> = [];
+    expect(await instance.adapter.steer!("t-one-read", "extra", (taken) => {
+      told.push({ taken, over: recorder.events.some((e) => e.type === "turn.completed") });
+    })).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(told).toEqual([{ taken: true, over: false }]);
   });
 
   it("does not advertise steering on unproven ACP engines", async () => {
@@ -2050,6 +2083,28 @@ describe("ACP turns (fake CLI)", () => {
     });
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: true });
+  });
+
+  it("keeps a permission ask open past 15 minutes until answered", async () => {
+    const rawSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= 15 * 60_000) longTimers.push(() => fn(...args));
+      return rawSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await create(GrokAgentDriver, "permission");
+      await instance.adapter.sendTurn({ threadId: "t-wait-perm", text: "go" });
+      const opened = await recorder.until((e) => e.type === "request.opened");
+      for (const fire of longTimers) fire();
+      expect(longTimers).toHaveLength(0);
+      expect(recorder.events.filter((e) => e.type === "request.resolved")).toEqual([]);
+      await instance.adapter.respondToRequest("t-wait-perm", (opened as any).requestId, { behavior: "allow" });
+      expect(await recorder.until((e) => e.type === "request.resolved")).toMatchObject({ behavior: "allow", source: "user" });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("digests the full rawInput, so edits sharing a title stay distinct", async () => {
@@ -2934,9 +2989,9 @@ describe("ACP system text once per session (fake CLI)", () => {
       text: "three",
       system: persona,
       resumeCursor: "fake-acp-session",
-      resumeFallback: { text: "durable summary\n\nthree" },
+      resumeFallback: { text: "durable summary\n\nthree", freshSystem: () => "current notes" },
     });
-    expect(text).toBe(`${persona}\n\ndurable summary\n\nthree`);
+    expect(text).toBe("current notes\n\ndurable summary\n\nthree");
   });
 
   it("re-sends on the turn after Grok compacted its context", async () => {

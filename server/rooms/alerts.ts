@@ -24,6 +24,14 @@ export function alertWhenUnread(alert: RoomAlert, unread: () => boolean, send: (
 
 export const roomLineText = (text: string, files: ReadonlyArray<{ name: string }> = []) => text.trim() || files.map((file) => file.name).join(", ");
 
+type RoomLine = { text: string; files?: ReadonlyArray<{ name: string }> };
+// marks that draw words in another order than a bot reads them
+const TURNS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** A question as its bot's owner reads it before a yes: every word the bot gets, the line it replies to included, in the order the bot reads them. */
+export const questionText = (line: RoomLine, quote?: RoomLine | null) =>
+  [roomLineText(line.text, line.files), quote && `“${roomLineText(quote.text, quote.files)}”`].filter(Boolean).join("\n").replace(TURNS, "");
+
 export function roomPing(alert: RoomAlert): PhonePing {
   return { title: alert.room, message: summarize(redactSecretsInText(`${alert.name}: ${alert.text}`)), icon: "" };
 }

@@ -158,7 +158,7 @@ async function switchWithWaitingLines(idOfCase: string, typed = "") {
     threadSyncGate: { enabled: false }, sendSequencer: new SendSequencer(), ensureChatLatency: noop, markChatLatency: noop,
     pullSyncedThread: noop, noteTalked: noop, noteSendLocale: noop, resolveReplyTarget: noop,
     botHasActiveTurn: () => Boolean(work.busy), busyResumeThreads: new Set(), drainQueuedSends: drain,
-    routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, broadcast: noop,
+    routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, broadcast: noop,
     bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop,
     releaseInterruptedBot: () => server.setActivity(id, "idle"), closeOpenApprovals: noop,
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);

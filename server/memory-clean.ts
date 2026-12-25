@@ -1,5 +1,5 @@
 // The nightly cleaner's rules on copies: which notes never move, a note's id, the moves history block and the counts-only night summary.
-// scripts/dream-check.ts runs it on copies; nothing live imports it yet.
+// Nothing live imports it yet.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 

@@ -9,13 +9,13 @@ import { writeFileAtomic } from "./atomic.ts";
 import { logReplyClaims } from "./claim-check.ts";
 import { DATA_DIR } from "./config.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
-import { callLinesSinceLastUserTurn } from "./live-call.ts";
-import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import { callLinesSinceLastUserTurn, callLinesTaken } from "./live-call.ts";
+import type { ModelSelection, ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { steerUntilTaken } from "./note-steer.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import { isOrder, nominate } from "./quick-route.ts";
 import type { QuickBot, QuickResult } from "./side-chat.ts";
-import { queueSteeredMessage } from "./steer-queue.ts";
+import { queueSteeredMessage, type RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 
 const BLOCK_HEAD =
@@ -53,7 +53,7 @@ function route(gate: QuickGate): ReturnType<typeof nominate> {
   if (!gate.instance.fork && !gate.instance.generateText) return "main";
   // typing answers a pinned card without choices, or a tapped choice's text
   const question = scanQuestion(gate.messages)?.card;
-  if (question && (!question.staysOpen || !question.options.length || question.options.includes(gate.text.trim()))) return "main";
+  if (question && (!question.staysOpen || !question.options?.length || question.options.includes(gate.text.trim()))) return "main";
   if (gate.messages.some(isOpenRequest)) return "main";
   // a turn in another thread (a room hand-off, a routine) cannot take the line, so the helper answers or hands off any of it
   if ((bot.activeThreadId ?? threadId) !== threadId) return "quick";
@@ -148,11 +148,13 @@ export function quickAnswersSinceLastUserTurn(messages: Message[], excludeIds: R
   return pairs.length ? [[BLOCK_HEAD, ...pairs].join("\n")] : [];
 }
 
-/** Marks the carried answers noted on the turn's first model event; a turn that ends before it leaves them for the next. */
-export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event: RuntimeEvent): void {
+/** Marks the carried answers noted, and the carried spoken lines taken, on the turn's first model event; a turn that ends before it leaves them for the next. */
+export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow" | "botByThread">, event: RuntimeEvent): void {
   const ids = carried.get(event.threadId);
   const ended = event.type === "turn.completed" || event.type === "session.exited";
-  if (!ids || (!ended && !MODEL_EVENTS.has(event.type))) return;
+  if (!ended && !MODEL_EVENTS.has(event.type)) return;
+  callLinesTaken(store, event.threadId, event.threadId, !ended);
+  if (!ids) return;
   carried.delete(event.threadId);
   if (ended) return;
   for (const id of ids.toReversed()) {
@@ -166,6 +168,8 @@ export interface QuickDeps {
   instance(bot: BotRecord, threadId: string): ProviderInstance | null | undefined;
   ask: QuickAsk;
   userName: string;
+  /** The model picked when the line was sent. */
+  selection?: ModelSelection;
   /** Today's busy delivery of the ask's own text. */
   handoff(ask: Message): Promise<void>;
   drain(): void;
@@ -179,15 +183,19 @@ export const pending = (store: Pick<Store, "activePath">, threadId: string, ask:
   store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text && !row.steered && row.quick?.state !== "handoff");
 
 /** The ask as the bot's ordinary next turn in its own thread, else the failed-send row. */
-function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, prompt?: string): void {
+function queueAsk(store: AskStore, botId: string, threadId: string, ask: Message, selection?: ModelSelection, seq?: number, retryAccount?: RetryAccount): void {
   try {
-    const queued = queueSteeredMessage(botId, threadId, ask.text ?? "", { prompt });
+    const queued = queueSteeredMessage(botId, threadId, ask.text ?? "", { selection, rowId: ask.id, seq, retryAccount });
     store.patchRow(threadId, ask.id, { quick: { state: "handoff" }, queueId: queued.id });
   } catch (error) {
     store.patchRow(threadId, ask.id, { quick: undefined });
-    const name = `error: queued message could not start - ${error instanceof Error ? error.message : String(error)}`;
-    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
+    couldNotStart(store, threadId, error);
   }
+}
+
+function couldNotStart(store: AskStore, threadId: string, error: unknown): void {
+  const name = `error: queued message could not start - ${error instanceof Error ? error.message : String(error)}`;
+  store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
 }
 
 // Asks a Stop handed back, by id since an ask need not carry a sendId; only a late answer still lands.
@@ -195,31 +203,33 @@ const stopped = new Set<string>();
 export const askStopped = (ask: Message) => stopped.has(ask.id);
 
 /** A recorded steer the engine dropped later goes once to the queue in its own thread. */
-export function requeueDroppedAsk(store: AskStore, botId: string, threadId: string, ask: Message, drain: () => void): void {
+export function requeueDroppedAsk(store: AskStore, botId: string, threadId: string, ask: Message, drain: () => void, selection?: ModelSelection, seq?: number, retryAccount?: RetryAccount): void {
   if (stopped.has(ask.id) || !store.activePath(threadId).some((row) => row.id === ask.id && row.text === ask.text && row.steered && row.quick?.state === "handoff")) return;
   store.patchMessage(threadId, ask.id, { steered: undefined });
-  queueAsk(store, botId, threadId, ask);
+  queueAsk(store, botId, threadId, ask, selection, seq, retryAccount);
   drain();
 }
 
-/** A dropped call, promised order or card answer keeps its row and the queue drains into it. */
-export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void, prompt?: string): void {
+/** A dropped line keeps its row and the queue drains into it. */
+export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void, prompt?: string, selection?: ModelSelection, seq?: number, retryAccount?: RetryAccount): void {
   const path = store.activePath(threadId);
   // a fast reply already answered it, so a requeue would answer it twice
   if (stopped.has(row.id) || coveredBy(path, row.id) || !path.some((message) => message.id === row.id && message.steered)) return;
   try {
-    const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call, answersCard: row.answersCard, prompt });
+    const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call, answersCard: row.answersCard, prompt, selection, rowId: row.id, seq, retryAccount });
     if (queued.skipped) return;
     store.patchMessage(threadId, row.id, { steered: undefined, queueId: queued.id, queued: true });
   } catch (error) {
-    console.warn(`[queue] dropped call send could not requeue: ${error instanceof Error ? error.message : String(error)}`);
+    store.patchMessage(threadId, row.id, { steered: undefined });
+    couldNotStart(store, threadId, error);
     return;
   }
   drain();
 }
 
 // Asks whose job is running, so a restart finds the ones left in another task without reading every thread.
-const running = new Map<string, { botId: string; threadId: string }>();
+type RunningAsk = { botId: string; threadId: string; askId?: string; selection?: ModelSelection };
+const running = new Map<string, RunningAsk>();
 let saving = false;
 
 function saveRunning(): void {
@@ -237,15 +247,15 @@ function saveRunning(): void {
   });
 }
 
-export function trackQuickAsk(botId: string, threadId: string, askId: string): () => void {
-  running.set(askId, { botId, threadId });
+export function trackQuickAsk(botId: string, threadId: string, askId: string, selection?: ModelSelection): () => void {
+  running.set(askId, { botId, threadId, askId, selection });
   saveRunning();
   return () => {
     if (running.delete(askId)) saveRunning();
   };
 }
 
-function savedThreads(): Array<{ botId: string; threadId: string }> {
+function savedAsks(): RunningAsk[] {
   try {
     const rows: unknown = JSON.parse(readFileSync(INDEX_FILE, "utf8"));
     return Array.isArray(rows) ? rows.filter((row) => typeof row?.botId === "string" && typeof row?.threadId === "string") : [];
@@ -255,10 +265,8 @@ function savedThreads(): Array<{ botId: string; threadId: string }> {
 }
 
 /** Stop: no ask of this bot starts a turn or a queue later, even after a restart. */
-export function cancelQuickAsks(store: AskStore & Pick<Store, "messagesFor">, botId: string, threadIds: string[]): void {
-  const threads = new Set(threadIds);
-  for (const ask of running.values()) if (ask.botId === botId) threads.add(ask.threadId);
-  for (const threadId of threads) {
+export function cancelQuickAsks(store: AskStore & Pick<Store, "messagesFor">, _botId: string, threadIds: string[]): void {
+  for (const threadId of new Set(threadIds)) {
     const answered = new Set(store.messagesFor(threadId).map((row) => row.quick?.askId));
     const path = store.activePath(threadId);
     let turn = true;
@@ -275,12 +283,12 @@ export function cancelQuickAsks(store: AskStore & Pick<Store, "messagesFor">, bo
 }
 
 // the last run's index, read once per store: this run's sends rewrite the file before the boot reads take their list
-const lastRun = new WeakMap<object, Array<{ botId: string; threadId: string }>>();
+const lastRun = new WeakMap<object, RunningAsk[]>();
 
 /** The open chats plus the threads of asks still running at shutdown; no other thread can hold a recovered ask. */
 export function quickAskThreads(store: Pick<Store, "bots" | "taskByThread">): Map<string, string> {
   const threads = new Map(store.bots.map((bot) => [bot.threadId, bot.id]));
-  if (!lastRun.has(store)) lastRun.set(store, savedThreads());
+  if (!lastRun.has(store)) lastRun.set(store, savedAsks());
   for (const { botId, threadId } of lastRun.get(store)!) if (store.taskByThread(botId, threadId)) threads.set(threadId, botId);
   return threads;
 }
@@ -358,7 +366,7 @@ function recoverThread(store: RecoveryStore, botId: string, threadId: string, fo
     }
     if (!left) break;
   }
-  for (const ask of path.toReversed()) queueAsk(store, botId, threadId, ask);
+  for (const ask of path.toReversed()) queueAsk(store, botId, threadId, ask, lastRun.get(store)?.find((run) => run.askId === ask.id)?.selection);
   return path.length;
 }
 
@@ -390,7 +398,7 @@ export async function answerQuick(deps: QuickDeps, botId: string, threadId: stri
     if (!bot || !pending(store, threadId, ask)) return;
     takeLine(store, threadId, botId, ask);
     // this route never gave the bot the order, so it waits for the bot's next turn here
-    queueAsk(store, botId, threadId, ask);
+    queueAsk(store, botId, threadId, ask, deps.selection);
     deps.drain();
     return;
   }
@@ -421,13 +429,13 @@ async function answerWith(deps: QuickDeps, botId: string, threadId: string, ask:
       }
     }
     if (!pending(store, threadId, ask)) return;
-    queueAsk(store, botId, threadId, ask);
+    queueAsk(store, botId, threadId, ask, deps.selection);
     deps.drain();
     return;
   }
   // the bot's own reply already stands under the ask; a late answer could contradict it
   if (!current.busy && !stopped.has(ask.id) && repliedUnder(store.activePath(threadId), ask)) {
-    queueAsk(store, botId, threadId, ask);
+    queueAsk(store, botId, threadId, ask, deps.selection);
     deps.drain();
     return;
   }

@@ -130,12 +130,13 @@ it("finds the user's file via Node os.homedir on both workers", async () => {
   expect(await find("Studio")).toBe("true");
 });
 
-it("checks Git SSH, gh and pnpm using only local configuration", async () => {
+const pnpm = join(dirname(process.execPath), "node_modules", "pnpm", "pnpm.exe");
+const hasPnpm = existsSync(pnpm);
+it(`checks Git SSH, gh${hasPnpm ? " and pnpm" : ""} using only local configuration${hasPnpm ? "" : " (no pnpm.exe beside node: that part is left out)"}`, async () => {
   const APPDATA = join(testHome(), "AppData", "Roaming");
   const LOCALAPPDATA = join(testHome(), "AppData", "Local");
   const { root, worker } = await fixture({ APPDATA, LOCALAPPDATA });
   const ssh = join(process.env.ProgramFiles!, "Git", "usr", "bin", "ssh.exe");
-  const pnpm = join(dirname(process.execPath), "node_modules", "pnpm", "pnpm.exe");
   mkdirSync(join(testHome(), ".ssh"), { recursive: true });
   writeFileSync(join(testHome(), ".ssh", "config"), "Host review.invalid\n  User fixture-user\n");
   mkdirSync(join(APPDATA, "GitHub CLI"), { recursive: true });
@@ -147,13 +148,16 @@ it("checks Git SSH, gh and pnpm using only local configuration", async () => {
     const env = { ...(await worker(name)).environment, GH_NO_UPDATE_NOTIFIER: "1", npm_config_offline: "true" };
     const gh = run(env, root, "gh", "config", "get", "git_protocol");
     const g = run(env, root, ssh, "-G", "review.invalid");
+    expect([gh.status, g.status]).toEqual([0, 0]);
+    const found = { gh: gh.stdout.trim(), gitSsh: /^user fixture-user\s*$/m.test(g.stdout) };
+    if (!hasPnpm) return found;
     const pn = run(env, root, pnpm, "config", "get", "registry");
-    expect([gh.status, g.status, pn.status]).toEqual([0, 0, 0]);
-    return { gh: gh.stdout.trim(), gitSsh: /^user fixture-user\s*$/m.test(g.stdout), pnpm: pn.stdout.trim() };
+    expect(pn.status).toBe(0);
+    return { ...found, pnpm: pn.stdout.trim() };
   };
   const base = await check();
   const extra = await check("Studio");
-  expect(base).toEqual({ gh: "ssh", gitSsh: true, pnpm: "https://review.invalid/" });
+  expect(base).toEqual({ gh: "ssh", gitSsh: true, ...(hasPnpm && { pnpm: "https://review.invalid/" }) });
   expect(extra).toEqual(base);
 });
 
@@ -182,7 +186,7 @@ it("passes Wink terminal and agents grants to an extra chat and lists Wink tools
 function fakeStore(profile: string, name = "sentinel") {
   const store = auth.antigravityCredentialStore({ HOME: profile });
   mkdirSync(dirname(store.paths[0]), { recursive: true });
-  for (const path of [...store.paths, store.marker]) writeFileSync(path, name);
+  for (const path of [...store.paths, ...store.markers]) writeFileSync(path, name);
   return store;
 }
 
@@ -198,7 +202,7 @@ it("refuses sign-out through junctions and unlinks a nested junction without tou
   const registry = new ProviderRegistry([AntigravityDriver]);
   await registry.load({ [extra.id]: configs()[extra.id] });
   const link = join(extra.home, ".gemini");
-  symlinkSync(dirname(neighbor.marker), link, "junction");
+  symlinkSync(dirname(neighbor.markers[0]), link, "junction");
   try {
     expect(await registry.signOut(extra.id)).toBe(false);
     expect(neighbor.hasFile()).toBe(true);
@@ -251,7 +255,7 @@ it("does not follow a nested .gemini junction on a phone sign-in retry", async (
   `);
   bases.antigravity.config.cli = '"' + process.execPath + '" "' + script + '"';
   await accounts.stop(extra.id);
-  symlinkSync(dirname(neighbor.marker), link, "junction");
+  symlinkSync(dirname(neighbor.markers[0]), link, "junction");
   const restored = new AccountService(root, () => bases);
   const registry = new ProviderRegistry([AntigravityDriver]);
   const lifecycle = new AccountLifecycle(restored, registry, { reload: async () => {}, invalidate() {}, referenced: async () => false });

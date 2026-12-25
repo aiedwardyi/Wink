@@ -45,11 +45,13 @@ const { SkinPicker } = await import("./SkinPicker");
 let root: Root;
 const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Astra Dark", "Astra", "Precision Arcade", "GitHub Dimmed", "Terminal", "Precision Arcade Light", "Atelier", "Ledger"];
 const lightStart = featured.indexOf("Precision Arcade Light");
-const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
-const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Event Horizon", en["settings.skin.skyPalace"], "Lagoon", "Snow"];
-const allAnimated = ["astra", "astra-dark", "circuit", "event-horizon", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "sky-palace", "snow", "snow-night", "warp"];
+const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
+const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Glass Waves", "Event Horizon", en["settings.skin.skyPalace"], "Lagoon", "Snow"];
+const allAnimated = ["astra", "astra-dark", "event-horizon", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "sky-palace", "snow", "snow-night", "warp"];
 const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"];
 const animated = [...movingOrder].sort();
+/** Move by the light behind the chat, not by a scene: under Animated too. */
+const twins: SkinId[] = ["precision-arcade", "precision-arcade-light"];
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
 const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
   title: grid.parentElement!.previousElementSibling!.textContent,
@@ -57,7 +59,8 @@ const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
   skins: [...grid.querySelectorAll<HTMLElement>("[data-skin-tile]")].map((tile) => tile.dataset.skinTile as SkinId),
 }));
 const kept = ["Wink Black", "Pewter", "Precision Dimmed"];
-const tiles = () => [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+// Every theme once, as the keyboard meets them.
+const tiles = () => [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]:not([tabindex="-1"])')];
 const reveal = (skins: SkinId[] | null) => act(async () => root.render(createElement(I18nProvider, null, createElement(SkinPicker, { reveal: skins }))));
 const names = () => tiles().map((button) => button.querySelector(".font-medium")?.textContent);
 const tagged = () => tiles().filter((button) => button.querySelector("[data-skin-new]")).map((button) => button.querySelector(".font-medium")?.textContent);
@@ -264,13 +267,29 @@ describe("Sections", () => {
     await mount("precision-arcade", locale);
     expect(sections().map((section) => section.title)).toEqual(titles);
     const [moving, dark, light] = sections().map((section) => section.skins);
-    expect(moving).toEqual(movingOrder);
+    expect(moving).toEqual([...movingOrder, ...twins]);
     for (const id of [...dark, ...light]) expect(sceneOf(id)).toBeUndefined();
     expect(light.every((id) => LIGHT_SKIN_IDS.has(id))).toBe(true);
     expect(dark.some((id) => LIGHT_SKIN_IDS.has(id))).toBe(false);
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     expect(sections().slice(3).map((section) => section.title)).toEqual(titles);
-    expect([...sections()[0].skins, ...sections()[3].skins].sort()).toEqual(allAnimated);
+    expect([...sections()[0].skins, ...sections()[3].skins].sort()).toEqual([...allAnimated, ...twins].sort());
+  });
+
+  it.each(twins)("lists %s under Animated too, chosen in both places and counted once", async (id) => {
+    await mount(id);
+    const both = () => [...document.querySelectorAll<HTMLButtonElement>(`[data-skin-tile="${id}"]`)];
+    const chosen = () => both().map((tile) => tile.getAttribute("aria-pressed"));
+    expect(sections().filter((section) => section.skins.includes(id)).map((section) => section.title)).toEqual(["Animated", LIGHT_SKIN_IDS.has(id) ? "Light" : "Dark"]);
+    expect(chosen()).toEqual(["true", "true"]);
+    expect(both().map((tile) => tile.querySelectorAll(".lucide-check").length)).toEqual([1, 1]);
+    expect(both().map((tile) => tile.tabIndex)).toEqual([-1, 0]);
+    expect(document.querySelector("button[aria-expanded]")!.textContent).toBe(`More themes (${OFFERED_SKINS.length - featured.length})`);
+    await act(async () => applySkin("terminal"));
+    expect(chosen()).toEqual(["false", "false"]);
+    await act(async () => both()[0]!.click());
+    expect(readSkin()).toBe(id);
+    expect(chosen()).toEqual(["true", "true"]);
   });
 });
 
@@ -278,7 +297,7 @@ describe("Reveal", () => {
   it("scrolls to the first of the asked themes in the grid, once per request", async () => {
     await mount();
     const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {});
-    await reveal(["circuit", "warp", "samurai-ink"]);
+    await reveal(["night-rain", "warp", "samurai-ink"]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(tiles().find((tile) => tile.dataset.skinTile === "samurai-ink"));
     await reveal(null);
@@ -302,7 +321,7 @@ describe("More themes", () => {
     const scrolled = spyReveal();
     await reveal(["event-horizon"]);
     expect(more().getAttribute("aria-expanded")).toBe("true");
-    expect(sections()[0].skins).toEqual(movingOrder);
+    expect(sections()[0].skins).toEqual([...movingOrder, ...twins]);
     const tile = document.querySelector('[data-fold] [data-skin-tile="event-horizon"]');
     expect(tile?.getAttribute("aria-pressed")).toBe("false");
     expect(tile).not.toBe(tiles()[featured.length]);
@@ -551,7 +570,7 @@ describe("Moving tiles", () => {
     expect(running).toHaveLength(0);
   });
 
-  it("only holds graphics contexts for visible tiles and restarts them on return", async () => {
+  const observed = () => {
     const notify = new Map<Element, (visible: boolean) => void>();
     vi.stubGlobal("IntersectionObserver", class {
       constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
@@ -560,6 +579,11 @@ describe("Moving tiles", () => {
       }
       disconnect() {}
     });
+    return notify;
+  };
+
+  it("only holds graphics contexts for visible tiles and restarts them on return", async () => {
+    const notify = observed();
     await open();
     await painted();
     expect(live()).toHaveLength(0);
@@ -662,8 +686,33 @@ describe("Moving tiles", () => {
   it("keeps the Animated section with still tiles under reduced motion", async () => {
     await open(true);
     await painted();
-    expect(sections()[0]).toEqual({ title: "Animated", skins: movingOrder });
+    expect(sections()[0]).toEqual({ title: "Animated", skins: [...movingOrder, ...twins] });
     expect(running).toHaveLength(0);
+  });
+
+  it.each([false, true])("moves each Arcade by its own light under Animated only, for as long as Themes stays open (reduced motion: %s)", async (reduce) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const animate = vi.spyOn(Element.prototype, "animate");
+    await open(reduce);
+    const art = [...document.querySelectorAll<HTMLElement>("[data-prompt-banner]")];
+    expect(art.map((each) => each.closest<HTMLElement>("[data-skin-tile]")?.dataset.skinTile)).toEqual(twins);
+    expect(art.map((each) => each.closest<HTMLElement>("[data-skin-tile]")?.tabIndex)).toEqual([-1, -1]);
+    expect(art.map((each) => each.hasAttribute("data-prompt-banner-light"))).toEqual([false, true]);
+    for (let second = 0; second < 60; second++) {
+      flush();
+      await act(async () => void vi.advanceTimersByTime(1000));
+    }
+    const lights = art.map((each) => animate.mock.contexts.filter((strip) => strip === each.querySelector("[data-prompt-light] > svg")).length);
+    expect(lights.map((count) => count > 20)).toEqual([!reduce, !reduce]);
+  });
+
+  it("draws an Arcade's light once its tile is on screen, so the picker opens without it", async () => {
+    const notify = observed();
+    await open();
+    const drawn = () => [...document.querySelectorAll("[data-prompt-banner]")].map((each) => each.closest<HTMLElement>("[data-skin-tile]")?.dataset.skinTile);
+    expect(drawn()).toEqual([]);
+    for (const skin of twins) await act(async () => notify.get(document.querySelector(`[data-skin-tile="${skin}"][tabindex="-1"] [data-mini-thread]`)!)?.(true));
+    expect(drawn()).toEqual(twins);
   });
 
   it("starts every animated tile on its scene's first frame at every phone width", () => {
@@ -722,7 +771,6 @@ describe("Scene themes", () => {
     ["en", "samurai-ink", "Samurai Ink"], ["ko", "samurai-ink", "사무라이 잉크"],
     ["en", "night-rain", "Night Rain"], ["ko", "night-rain", "나이트 레인"],
     ["en", "warp", "Warp"], ["ko", "warp", "워프"],
-    ["en", "circuit", "Circuit"], ["ko", "circuit", "서킷"],
     ["en", "glass-waves", "Glass Waves"], ["ko", "glass-waves", "글라스 웨이브"],
     ["en", "event-horizon", "Event Horizon"], ["ko", "event-horizon", "사건의 지평선"],
   ] as const)("keeps all the animated scenes selectable with the New tag in %s (%s)", async (locale, id, name) => {

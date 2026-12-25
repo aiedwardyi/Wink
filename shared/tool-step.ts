@@ -22,3 +22,11 @@ export function toolStep(toolName: string): ToolStep | undefined {
   const name = toolName.replace(/^mcp__[^_]+__/, "").split(":", 1)[0] ?? "";
   return STEPS.find(([pattern]) => pattern.test(name))?.[1];
 }
+
+type StepRow = { roomReplyId?: string; kind?: string; from?: { botId: string }; tool?: { name: string; ok?: boolean }; comm?: unknown };
+
+/** The step a group's bot is on: the running tool at the end of its own slot. */
+export function slotStep(rows: readonly StepRow[], slot: string, botId: string): ToolStep | undefined {
+  const tail = rows.findLast((row) => (row.roomReplyId ? `room-reply-${row.roomReplyId}` === slot : !slot.startsWith("room-reply-")));
+  return tail?.kind === "activity" && tail.from?.botId === botId && tail.tool && tail.tool.ok === undefined && !tail.comm ? toolStep(tail.tool.name) : undefined;
+}

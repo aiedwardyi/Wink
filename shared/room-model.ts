@@ -3,7 +3,7 @@
 import { z } from "zod";
 
 /** Engines with a mark of their own in the People list. */
-const ROOM_MODEL_KINDS = new Set(["claudeAgent", "codex", "grokAgent", "grok", "museAgent", "antigravityAgent", "boxAgent", "geminiAgent", "kimiAgent", "qwenAgent"]);
+const ROOM_MODEL_KINDS = new Set(["claudeAgent", "codex", "grokAgent", "grok", "museAgent", "glimmerAgent", "antigravityAgent", "boxAgent", "geminiAgent", "kimiAgent", "qwenAgent"]);
 
 /** Short plain words: letters, digits, single spaces and . ( ) + _ - only, so no address, link or line break can ride along. */
 const LABEL = /^[\p{L}\p{N}](?:[\p{L}\p{N} .()+_-]{0,38}[\p{L}\p{N}.)])?$/u;

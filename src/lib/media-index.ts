@@ -6,6 +6,7 @@ import type { MediaRef } from "./chat-media";
 import { localeTag, type LocaleId } from "./i18n";
 import { mediaFile, roomMedia, type MediaFile } from "./show-media";
 import { hostRoomBase, type RoomFile } from "./team-rooms";
+import { isRealTime } from "../../shared/real-time";
 
 export interface MediaWire {
   v: string;
@@ -130,7 +131,7 @@ export function mediaMonths(files: readonly MediaFile[], locale: LocaleId): Medi
       let key = String(next);
       while (keys.has(key)) key += "+";
       keys.add(key);
-      months.push(month = { key, label: format.format(date), images: [], files: [] });
+      months.push(month = { key, label: isRealTime(file.at) ? format.format(date) : "", images: [], files: [] });
     }
     (file.image || file.video ? month.images : month.files).push(file);
   }

@@ -57,7 +57,8 @@ describe("ownTurnReply", () => {
     r.event("failed", { type: "turn.started" });
     r.event("failed", { type: "turn.completed", ok: false });
     expect(r.completed()).toBe(false);
-    expect(r.reply.claim("failed")).toBe(true);
+    r.event("other", { type: "turn.completed", ok: true });
+    expect(r.reply.claim("failed")).toMatchObject({ turnId: "failed", ok: false });
   });
 
   it("marks an engine summary in the collected reply", () => {
@@ -204,6 +205,53 @@ describe("turnSummaries", () => {
     summaries.note("t1", "turn-1", "c0", false, "commentary", `${answer} Checking the logs.`);
     summaries.settle("t1", "turn-1");
     expect(hidden).toEqual([[["c0"], undefined]]);
+  });
+
+  const folded = (...rows: Array<[phase: "commentary" | "partial_answer" | "final_answer", text: string]>) => {
+    const hidden: string[] = [];
+    const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
+    rows.forEach(([phase, text], i) => summaries.note("t1", "turn-1", `r${i}`, false, phase, text));
+    summaries.settle("t1", "turn-1");
+    return hidden.sort();
+  };
+
+  it("keeps a working note with a link, a file name or a picture the turn shows nowhere later", () => {
+    for (const only of ["https://wink.dev/notes", "[the notes](/files/notes)", "D:\\wink\\docs\\report.html", "`report.html`", "![chart](/api/attachments/chart.png)"]) {
+      expect(folded(["commentary", `Here it is: ${only}`], ["commentary", "Checking the logs."], ["final_answer", "All done."])).toEqual(["r1"]);
+    }
+  });
+
+  it("folds a working note whose link, file name or picture a later shown line has", () => {
+    expect(folded(["commentary", "Up at https://wink.dev/notes."], ["final_answer", "All done: [notes](https://wink.dev/notes)"])).toEqual(["r0"]);
+    expect(folded(["commentary", "Writing docs/report.html now."], ["final_answer", "Open D:\\wink\\docs\\report.html."])).toEqual(["r0"]);
+    expect(folded(["commentary", "![chart](/api/attachments/chart.png)"], ["partial_answer", "![the chart](/api/attachments/chart.png)"], ["final_answer", "All done."])).toEqual(["r0"]);
+  });
+
+  it("does not take a longer link or another file for the one a working note has", () => {
+    expect(folded(["commentary", "Up at https://wink.dev/notes"], ["final_answer", "See https://wink.dev/notes-old"])).toEqual([]);
+    expect(folded(["commentary", "Wrote chat.test.ts"], ["final_answer", "Wrote chat.test.tsx"])).toEqual([]);
+  });
+
+  it("shows a link of several working notes once, in the last of them", () => {
+    expect(folded(["commentary", "Building https://wink.dev/notes"], ["commentary", "Built https://wink.dev/notes"], ["final_answer", "All done."])).toEqual(["r0"]);
+  });
+
+  it("folds a working note with only code, a folder or either/or as before", () => {
+    expect(folded(["commentary", "Running `pnpm test` in server/drivers, and/or 1.0.352, e.g. now."], ["final_answer", "All done."])).toEqual(["r0"]);
+  });
+
+  it("folds a working note whose link is in a line that always stays", () => {
+    const hidden: string[] = [];
+    const summaries = turnSummaries((_threadId, ids) => hidden.push(...ids));
+    summaries.note("t1", "turn-1", "c0", false, "commentary", `${answer} https://wink.dev/notes`);
+    summaries.note("t1", "turn-1", "f0", false, "final_answer", `${answer} https://wink.dev/notes`, true);
+    summaries.note("t1", "turn-1", "f1", false, "final_answer", `${answer} https://wink.dev/notes`);
+    summaries.settle("t1", "turn-1");
+    expect(hidden).toEqual(["c0"]);
+  });
+
+  it("folds a line that a kept working note repeats", () => {
+    expect(folded(["commentary", answer], ["commentary", `${answer} https://wink.dev/notes`], ["final_answer", "All done."])).toEqual(["r0"]);
   });
 
   it("keeps a row noted without text", () => {

@@ -11,6 +11,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import { I18nProvider } from "@/lib/i18n";
+import { closeShow, lastShown } from "@/lib/show-pane";
 import { Transcript } from "./GroupView";
 
 const CAT = { id: "c".repeat(24), name: "cat.png", type: "image/png", bytes: 9, sha256: "0".repeat(64) };
@@ -93,6 +94,78 @@ describe("a bot's file links in the host's chat", () => {
     await act(async () => root?.unmount());
     await tapAll(await shown(own, () => Response.json({ error: "not found" }, { status: 404 })));
     expect(openFile).toHaveBeenCalledWith("C:\\w\\song.mp4", undefined);
+  });
+});
+
+describe("files the host attached, in the host's own line", () => {
+  const TYPES = { "page.html": "text/plain", "plan.pdf": "application/pdf", "song.mp3": "audio/mpeg", "pack.zip": "application/zip", "logo.svg": "text/plain" };
+  const names = Object.keys(TYPES) as (keyof typeof TYPES)[];
+  const copies = names.map((name, index) => ({ id: String(index).repeat(24), name, type: TYPES[name], bytes: 9, sha256: "0".repeat(64) }));
+  const url = (name: keyof typeof TYPES) => `/api/rooms/r1/files/${copies[names.indexOf(name)]!.id}`;
+  const text = names.map((name) => `<attached-file path="C:\\w\\${name}" name="${name}" size="9" />`).join("\n");
+  const sent: Message = { id: "m1", role: "user", kind: "text", at: 1, text, author: { kind: "host", id: "host", name: "Edward" }, roomEntryId: "e1", roomCopies: copies };
+  let body: Element;
+  let saved: (string | null)[];
+
+  const show = async (message: Message, where: Group = group) => {
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(Transcript, {
+      group: where, members: [], messages: [message], transcript: [message], streamingMessage: null, dock: null, onReply: () => undefined, onMessageMenu: () => undefined, workers: [],
+    }))));
+    body = host.querySelector("[data-orbit-message-content]")!;
+  };
+  const button = (name: string) => [...body.querySelectorAll("button")].find((each) => each.textContent?.includes(name));
+  const tap = (name: string) => act(async () => button(name)!.click());
+
+  beforeEach(() => {
+    saved = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.getAttribute("href")); });
+  });
+  afterEach(async () => {
+    await act(async () => closeShow());
+    vi.restoreAllMocks();
+  });
+
+  it.each(["desktop app", "phone"])("open the group's copy as for everyone else, in the %s", async (where) => {
+    if (where === "desktop app") vi.stubGlobal("ogb", { openFile: vi.fn(async () => undefined) });
+    await show(sent);
+    expect(body.querySelectorAll("[data-file-row]")).toHaveLength(names.length);
+    await tap("page.html");
+    expect(lastShown("t1")).toStrictEqual({ threadId: "t1", path: "page.html", kind: "page", src: `${url("page.html")}/page` });
+    await tap("plan.pdf");
+    expect(lastShown("t1")).toStrictEqual({ threadId: "t1", path: "plan.pdf", kind: "pdf", src: url("plan.pdf") });
+    if (where === "desktop app") await tap("song.mp3");
+    expect(body.querySelector("audio")?.getAttribute("src")).toBe(url("song.mp3"));
+    await tap("pack.zip");
+    expect(saved).toEqual([url("pack.zip")]);
+    await tap("logo.svg");
+    expect(document.querySelector(`img[src="${url("logo.svg")}/page"]`)).not.toBeNull();
+  });
+
+  it("open nothing while the line is on its way, or once a copy is deleted", async () => {
+    await show({ ...sent, roomEntryId: undefined, roomCopies: undefined });
+    const opened = names.filter((name) => name !== "logo.svg");
+    expect(opened.filter(button)).toEqual([]);
+    await act(async () => root?.unmount());
+    await show({ ...sent, roomCopies: copies.map((each) => ({ ...each, deleted: true })) });
+    expect(body.querySelectorAll("[data-file-row]")).toHaveLength(names.length);
+    expect(opened.filter(button)).toEqual([]);
+  });
+
+  it("keep their row in an older line, beside a tag of the same name that was only typed, and in a chat that is not shared", async () => {
+    for (const [message, where] of [
+      [{ ...sent, roomCopies: undefined }, group],
+      [{ ...sent, text: `${text}\n${text.replaceAll("C:\\w", "D:\\x")}` }, group],
+      [sent, { ...group, hosted: undefined }],
+    ] as [Message, Group][]) {
+      await show(message, where);
+      expect(button("page.html")).toBeUndefined();
+      expect(button("pack.zip")).toBeUndefined();
+      await tap("plan.pdf");
+      expect(lastShown("t1")).toStrictEqual({ threadId: "t1", path: "C:\\w\\plan.pdf", kind: "pdf" });
+      await act(async () => root?.unmount());
+    }
   });
 });
 

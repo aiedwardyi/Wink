@@ -1,6 +1,7 @@
 // Uploaded images and documents become files every CLI engine can open by path.
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { DATA_DIR } from "./config.ts";
@@ -168,14 +169,30 @@ function under(root: string, real: string): string | null {
   }
 }
 
+const isPublic = (path: string) => path.split(/[\\/]/).every((part) => !part.startsWith(".") && part.toLowerCase() !== "appdata");
+const publicIn = (root: string, real: string) => {
+  const fromRoot = under(root, real);
+  return fromRoot !== null && isPublic(fromRoot);
+};
+
 /** A host file a room may copy: an upload, or a project file outside dot folders, AppData and Wink's data. */
 export function sharableLocalFile(path: string, roots: readonly string[]): { path: string; size: number } {
   const file = resolveLocalFile(path, [ATTACHMENTS_DIR, ...roots]);
   if (under(ATTACHMENTS_DIR, file.path) !== null) return file;
-  const allowed = under(DATA_DIR, file.path) === null && roots.some((root) =>
-    under(root, file.path)?.split(/[\\/]/).every((part) => !part.startsWith(".") && part.toLowerCase() !== "appdata"));
+  const allowed = under(DATA_DIR, file.path) === null && roots.some((root) => publicIn(root, file.path));
   if (!allowed) throw Object.assign(new Error(`${path}: private files can't be shared`), { status: 403 });
   return file;
+}
+
+/** A file the message box took, from anywhere sharableLocalFile does not call private. Awaited: it may lie on a slow network drive. */
+export async function pickedLocalFile(path: string, roots: readonly string[], uploads = ATTACHMENTS_DIR): Promise<string> {
+  const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
+  if (!isAbsolute(path) || /^[\\/]{2}[.?][\\/]/.test(path)) throw fail(400, `${path}: path must be absolute`);
+  const real = await realpath(path).catch(() => { throw fail(404, `${path}: file not found`); });
+  const allowed = [ATTACHMENTS_DIR, uploads].some((root) => publicIn(root, real)) ||
+    (under(DATA_DIR, real) === null && (isPublic(real) || roots.some((root) => publicIn(root, real))));
+  if (!allowed) throw fail(403, `${path}: private files can't be shared`);
+  return real;
 }
 
 export function importLocalImage(path: string, roots: readonly string[]): SavedAttachment & { name: string } {

@@ -30,6 +30,18 @@ describe("offscreen chat tail", () => {
     expect(offscreenLimit(messages, 200, read)).toBe(150);
   });
 
+  it("reads no settled question again when the list opens", () => {
+    const messages = thread(300, 290);
+    let reads = 0;
+    for (let i = 0; i < 100; i++) {
+      const card = { askUser: true, options: ["Yes"], get subtitle() { reads++; return `Paint crane ${i}?`; } };
+      messages[i] = { ...reply(i), kind: "options", card: card as unknown as Message["card"] };
+    }
+    messages[150] = { ...messages[150]!, kind: "options", card: { askUser: true, staysOpen: true, subtitle: "Which pier?", options: ["Yes"] } as Message["card"] };
+    expect(offscreenLimit(messages, 200, read)).toBe(150);
+    expect(reads).toBe(0);
+  });
+
   it("reaches back to a question still waiting past a later prompt", () => {
     const messages = thread(300, 290);
     messages[150] = { ...reply(150), kind: "options", card: { askUser: true, staysOpen: true, options: ["Yes"] } as Message["card"] };

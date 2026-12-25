@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
@@ -41,8 +41,9 @@ import {
   shownProfile,
   useStore,
   type Bot,
-  type Group,
   type TerminalAttention,
+  sameFields,
+  useStoreSelect,
 } from "@/state/store";
 
 import { InitialsAvatar, profileInitials } from "./Avatar";
@@ -61,7 +62,7 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { MIN_QUERY, SearchResults } from "./SearchResults";
 import { TeamLibraryPanel, type TeamImportResult } from "./TeamLibraryPanel";
 import { GroupWizard } from "./GroupWizard";
-import { SidebarGroupListItem as GroupListItem, useSidebarOrder, useSidebarRooms } from "./SidebarRooms";
+import { SidebarBotListItem, SidebarGroupListItem, useSidebarOrder, useSidebarRooms, type ListedBot, type ListedGroup } from "./SidebarRooms";
 import { confirmRoomDelete, TeamRoomDialogs, TeamRoomMenuItems, TeamRoomSidebarActions } from "./TeamRoomMenu";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -113,7 +114,7 @@ import { CREATED_SECTION_LIMIT } from "../../shared/section-names";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { phoneSettingsAction, SidebarPhoneButton } from "./SidebarPhoneButton";
 import { SidebarPinnedHeader, SidebarSectionHeader } from "./SidebarSectionHeader";
-import { ArchivedBotsPanel, BotListItem, RecentlyDeletedPanel, type MenuState, type SidebarRowDrag, type TrashedBot } from "./SidebarConversations";
+import { ArchivedBotsPanel, RecentlyDeletedPanel, type MenuState, type SidebarRowDrag, type TrashedBot } from "./SidebarConversations";
 import { anyChatNeedsYou } from "@/lib/open-question";
 import { anyRoutineRinging, routineChatOnScreen } from "@/lib/routine-ring";
 import { useArrivalGlow } from "@/lib/arrival-glow";
@@ -225,8 +226,24 @@ function DesktopUpdateButton({ iconOnly }: { iconOnly: boolean }) {
   );
 }
 
+const NO_IDS: string[] = [];
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
 function preview(bot: Bot, showToolCalls = false): string {
   return conversationPreview(bot, t, showToolCalls);
+}
+
+/** What a folded section hides is read here, so its news redraws this header and not the list. */
+function FoldedSectionHeader({ arrivalIds, ...props }: Omit<ComponentProps<typeof SidebarSectionHeader>, "unreadBadge" | "needsYou" | "arrivalIds"> & { arrivalIds: readonly string[] }) {
+  const { unread, asking } = useStoreSelect((store) => {
+    const bots = store.bots.filter((bot) => arrivalIds.includes(bot.id));
+    const groups = store.groups.filter((group) => arrivalIds.includes(group.id));
+    return {
+      unread: unreadConversationCount(bots, groups),
+      asking: anyChatNeedsYou([...bots, ...groups]) || anyRoutineRinging(store.routineRuns, [...bots, ...groups]),
+    };
+  }, sameFields);
+  return <SidebarSectionHeader {...props} arrivalIds={arrivalIds} unreadBadge={formatCollapsedUnreadBadge(unread)} needsYou={asking} />;
 }
 
 function RoomContextMenu({
@@ -241,8 +258,8 @@ function RoomContextMenu({
   onMoveToSection: (groupId: string) => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useSidebarRooms();
-  const group = state.groups.find((g) => g.id === menu.groupId);
+  const { rooms, dispatch } = useSidebarRooms();
+  const group = useStoreSelect((store) => store.groups.find((g) => g.id === menu.groupId)) ?? rooms.find((g) => g.id === menu.groupId);
   const joined = joinedRoomIdOf(menu.groupId) !== null;
   const [renaming, setRenaming] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -405,7 +422,7 @@ function SectionPicker({
   const sections = [
     ...new Set([
       ...state.bots.filter((b) => !b.hidden && b.section).map((b) => b.section!),
-      ...listedGroups(state.groups).filter((g) => g.section).map((g) => g.section!),
+      ...state.groups.filter((g) => g.section).map((g) => g.section!),
       ...extraSections,
     ]),
   ].filter((section) => sectionIdFor(section) !== UNASSIGNED_SECTION_ID);
@@ -610,7 +627,7 @@ function BotContextMenu({
   );
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   open,
   onClose,
   onOverlayChange,
@@ -627,7 +644,7 @@ export function Sidebar({
   onUnfold?: () => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch, moveToSection, flushBotPatches } = useSidebarRooms();
+  const { state, rooms, dispatch, moveToSection, flushBotPatches } = useSidebarRooms();
   const profile = shownProfile(state);
   const { capabilities } = useDesktopCapabilities();
   const showPhone = showSidebarPhone() && phoneSettingsAvailable(capabilities.host);
@@ -636,7 +653,7 @@ export function Sidebar({
   const [deleteTarget, setDeleteTarget] = useState<Bot | null>(null);
   const [drag, setDrag] = useState<{ kind: SidebarItemKind; from: string; over: string | null } | null>(null);
   const [itemSectionDropTarget, setItemSectionDropTarget] = useState<string | null>(null);
-  const { sidebarOrder, sidebarOrderRef, saveOrder } = useSidebarOrder(state);
+  const { sidebarOrder, sidebarOrderRef, saveOrder } = useSidebarOrder();
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
   const [sectionDropTarget, setSectionDropTarget] = useState<{ id: string; place: SectionDropPlace } | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
@@ -706,13 +723,18 @@ export function Sidebar({
   const sidebarSide = useSidebarSide();
   const sidebarOnRight = sidebarSide === "right";
   const joinedRooms = useJoinedRooms();
-  const collapsedUnread = sidebarCollapsed ? collapsedUnreadCount(state.bots, state.groups, state.selectedId, joinedRooms) : 0;
+  const { unread: collapsedUnread, question: collapsedQuestion, routine: collapsedRoutine } = useStoreSelect((store) => {
+    if (!sidebarCollapsed) return { unread: 0, question: false, routine: false };
+    const chats = [...store.bots, ...listedGroups(store.groups)];
+    const exceptId = routineChatOnScreen(store) ? store.selectedId : undefined;
+    return {
+      unread: collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms),
+      question: anyChatNeedsYou(chats, exceptId),
+      routine: anyRoutineRinging(store.routineRuns, chats, exceptId),
+    };
+  }, sameFields);
   const collapsedUnreadBadge = formatCollapsedUnreadBadge(collapsedUnread);
-  const collapsedChats = [...state.bots, ...listedGroups(state.groups)];
-  const collapsedExceptId = routineChatOnScreen(state) ? state.selectedId : undefined;
-  const collapsedQuestion = anyChatNeedsYou(collapsedChats, collapsedExceptId);
-  const collapsedRoutine = anyRoutineRinging(state.routineRuns, collapsedChats, collapsedExceptId);
-  const collapsedAsking = sidebarCollapsed && (collapsedQuestion || collapsedRoutine);
+  const collapsedAsking = collapsedQuestion || collapsedRoutine;
   const collapsedBadgeRef = useRef<HTMLSpanElement>(null);
   // null while expanded, so a fold shows its count without popping it
   const lastCollapsedUnread = useRef<number | null>(sidebarCollapsed ? collapsedUnread : null);
@@ -783,11 +805,11 @@ export function Sidebar({
   const shownSidebarSide = useRef(sidebarSide);
   const swapCarry = useRef(0);
   // Bot details docks beside the chat above the breakpoint and takes width from it.
-  const dockedAsideWidth = dockedDetailsWidth(
-    state.settingsOpen,
-    state.groups.some((g) => g.id === state.selectedId),
-    state.bots.length,
-  );
+  const dockedAsideWidth = useStoreSelect((store) => dockedDetailsWidth(
+    store.settingsOpen,
+    joinedRoomIdOf(store.selectedId) !== null || store.groups.some((g) => g.id === store.selectedId),
+    store.bots.length,
+  ));
   const viewportWidth = useSidebarViewportWidth(dockedAsideWidth);
   const sidebarDisplayWidth = displaySidebarWidth({
     collapsed: sidebarCollapsed,
@@ -1054,8 +1076,8 @@ export function Sidebar({
   }, []);
   // a delete here or on another PC changes the bot list, and the menu shows the newest count
   useEffect(() => {
-    refreshTrash();
-  }, [refreshTrash, state.bots.length, plusOpen]);
+    if (state.hydrated) refreshTrash();
+  }, [refreshTrash, state.hydrated, state.bots.length, plusOpen]);
 
   const undoTrash = async (botId: string) => {
     setTeamFeedback(null);
@@ -1181,7 +1203,9 @@ export function Sidebar({
     : undefined;
 
   const q = query.trim().toLowerCase();
-  const showToolCalls = showToolCallsEnabled(state.config);
+  const archivedBots = state.bots.filter((bot) => bot.hidden);
+  // A preview match reads each chat's newest line, so only an open search listens for them.
+  const previewMatches = useStoreSelect((store) => q ? store.bots.filter((bot) => preview(bot, showToolCallsEnabled(store.config)).toLowerCase().includes(q)).map((bot) => bot.id) : NO_IDS, sameIds);
 
   // Message search rides the same box as the name filter: names match
   // instantly from local state; transcript hits are the SearchResults
@@ -1194,11 +1218,11 @@ export function Sidebar({
     name: string;
     sectionId: string;
     sectionName: string;
-    bot?: Bot;
-    group?: Group;
+    bot?: ListedBot;
+    group?: ListedGroup;
   };
   const activeBots = state.bots.filter((bot) => !bot.hidden);
-  const listed = listedGroups(state.groups);
+  const listed = state.groups;
   const items: SidebarItem[] = [
     ...listed.map((group) => ({
       key: sidebarItemKey("group", group.id),
@@ -1240,7 +1264,7 @@ export function Sidebar({
       !q ||
       bot.name.toLowerCase().includes(q) ||
       (bot.title ?? "").toLowerCase().includes(q) ||
-      preview(bot, showToolCalls).toLowerCase().includes(q),
+      previewMatches.includes(bot.id),
   );
   const visibleGroups = listed.filter((group) => !q || group.name.toLowerCase().includes(q));
   const matchingKeys = new Set([
@@ -1479,7 +1503,6 @@ export function Sidebar({
     }
     dropSection(event);
   };
-  const archivedBots = state.bots.filter((bot) => bot.hidden);
   const moveItemByKeyboard = (key: string, direction: -1 | 1) => {
     if (!rowsReorderable) return;
     const item = itemByKey.get(key);
@@ -1627,24 +1650,48 @@ export function Sidebar({
   const pendingRestore = toast.value?.restoreBotId;
   // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
   let botNumber = 0;
+  // A bot row is memo'd: it keeps one drag handle until its drop edge changes, and the handle asks the newest render.
+  const rowLatest = useRef({ rowDrag, itemByKey, onClose, onTerminalAttention });
+  rowLatest.current = { rowDrag, itemByKey, onClose, onTerminalAttention };
+  const rowHandles = useRef(new Map<string, SidebarRowDrag>());
+  const heldRowDrag = (item: SidebarItem): SidebarRowDrag => {
+    const { edge } = rowDrag(item);
+    const held = rowHandles.current.get(item.key);
+    if (held?.edge === edge) return held;
+    const now = () => rowLatest.current.rowDrag(rowLatest.current.itemByKey.get(item.key) ?? item);
+    const next: SidebarRowDrag = {
+      edge,
+      onStart: () => now().onStart(),
+      onOver: () => now().onOver(),
+      onLeave: () => now().onLeave(),
+      onDrop: () => now().onDrop(),
+      onEnd: () => now().onEnd(),
+      onMove: (direction) => now().onMove?.(direction),
+    };
+    rowHandles.current.set(item.key, next);
+    return next;
+  };
+  const reselect = useCallback(() => rowLatest.current.onClose(), []);
+  const openAttention = useCallback((attention: TerminalAttention) => rowLatest.current.onTerminalAttention?.(attention), []);
   const renderItem = (item: SidebarItem) => item.kind === "group" ? (
-    <GroupListItem
+    <SidebarGroupListItem
       key={item.key}
-      group={item.group!}
+      id={item.id}
+      joinedGroup={rooms.find((room) => room.id === item.id)}
       density={density}
       onMenu={setRoomMenu}
-      drag={rowsReorderable ? rowDrag(item) : undefined}
-      onReselect={open ? onClose : undefined}
+      drag={rowsReorderable ? heldRowDrag(item) : undefined}
+      onReselect={open ? reselect : undefined}
     />
   ) : (
-    <BotListItem
+    <SidebarBotListItem
       key={item.key}
-      bot={item.bot!}
+      id={item.id}
       density={density}
       onMenu={setMenu}
-      drag={rowsReorderable ? rowDrag(item) : undefined}
-      onTerminalAttention={onTerminalAttention}
-      onReselect={open ? onClose : undefined}
+      drag={rowsReorderable ? heldRowDrag(item) : undefined}
+      onTerminalAttention={onTerminalAttention ? openAttention : undefined}
+      onReselect={open ? reselect : undefined}
       hotkey={!phone && ++botNumber <= 9 ? botNumber : undefined}
     />
   );
@@ -1970,12 +2017,6 @@ export function Sidebar({
             const collapsed = sectionCollapsed(id);
             const hiddenItems = collapsed ? sectionItems.filter((item) => item.id !== state.selectedId) : [];
             const shownItems = collapsed ? sectionItems.filter((item) => item.id === state.selectedId) : sectionItems;
-            const hiddenUnread = unreadConversationCount(
-              hiddenItems.flatMap((item) => item.bot ? [item.bot] : []),
-              hiddenItems.flatMap((item) => item.group ? [item.group] : []),
-            );
-            const hiddenChats = hiddenItems.flatMap((item) => item.bot ?? item.group ?? []);
-            const hiddenAsking = anyChatNeedsYou(hiddenChats) || anyRoutineRinging(state.routineRuns, hiddenChats);
             return (
               <div
                 key={id}
@@ -1994,14 +2035,12 @@ export function Sidebar({
                   <div data-sidebar-bot-drop-marker className="mx-1 my-1 h-1 rounded-full bg-accent shadow-[0_0_8px] shadow-accent/60" />
                 )}
                 {density !== "icons" && !lone && (
-                  <SidebarSectionHeader
+                  <FoldedSectionHeader
                     name={name}
                     reorderable={sectionsReorderable}
                     dragging={draggingSectionId === id}
                     collapsed={collapsed}
                     hiddenCount={hiddenItems.length}
-                    unreadBadge={formatCollapsedUnreadBadge(hiddenUnread)}
-                    needsYou={hiddenAsking}
                     arrivalIds={hiddenItems.map((item) => item.id)}
                     onToggle={sectionsCollapsible ? () => toggleSection(id) : undefined}
                     onDragStart={(event) => {
@@ -2143,7 +2182,6 @@ export function Sidebar({
       <Presence open={archivedBotsOpen}>
         {(closing) => (
           <ArchivedBotsPanel
-            bots={archivedBots}
             closing={closing}
             onClose={() => setArchivedBotsOpen(false)}
             onRestored={(message) => setTeamFeedback({ error: false, text: message })}
@@ -2227,4 +2265,4 @@ export function Sidebar({
         )}
     </aside>
   );
-}
+});

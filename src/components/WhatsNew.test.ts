@@ -247,7 +247,7 @@ describe("whats new slot", () => {
     const { sceneOf } = await import("./ChatScene");
     chat.render("m2");
     await chat.settle();
-    for (const skin of ["astra", "astra-dark", "lagoon", "snow-night", "neon-grid", "samurai-ink", "night-rain", "warp", "circuit", "glass-waves"] as const) {
+    for (const skin of ["astra", "astra-dark", "lagoon", "snow-night", "neon-grid", "samurai-ink", "night-rain", "warp", "glass-waves"] as const) {
       expect(sceneOf(skin)).toBeDefined();
       act(() => applySkin(skin));
       await chat.settle();
