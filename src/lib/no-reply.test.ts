@@ -151,6 +151,7 @@ describe("no reply hint", () => {
     ["antigravityAgent", "Gemini"],
     ["grokAgent", "Grok"],
     ["museAgent", "Muse"],
+    ["glimmerAgent", "Jennova"],
     ["cursor", "The model"],
     [undefined, "The model"],
   ])("names %s as %s", async (driverKind, name) => {

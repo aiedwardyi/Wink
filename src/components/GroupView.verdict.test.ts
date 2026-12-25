@@ -92,9 +92,11 @@ it("shows one verdict under the last reply and keeps both replies and settled ro
 
 const delta = (slot: string, text: string) => frame({ kind: "runtime", event: { type: "content.delta", threadId: slot, turnId: slot, streamKind: "assistant_text", delta: text } });
 
-it("shows every working bot once: its face until its text runs, then its text", async () => {
-  await mount({ messages: [question], busyBotId: "a", working: true, replying: ["a", "b", "c"].map((id) => ({ id, since: 2, slot: `room-reply-${id}` })) });
-  const working = (name: string) => [...host.querySelectorAll(".turn-presence")].filter((row) => row.textContent?.includes(`${name} is working`)).length;
+const working = (name: string) => [...host.querySelectorAll(".turn-presence")].filter((row) => row.textContent?.includes(`${name} is working`)).length;
+const replying = (...ids: string[]) => ids.map((id) => ({ id, since: 2, slot: `room-reply-${id}` }));
+
+it("shows every bot at work in one row while more than one works, also once its text runs", async () => {
+  await mount({ messages: [question], busyBotId: "a", working: true, replying: replying("a", "b", "c") });
   expect(["Atlas", "Bolt", "Cleo"].map(working)).toEqual([1, 1, 1]);
   expect(host.textContent).not.toContain("Preparing");
 
@@ -104,11 +106,20 @@ it("shows every working bot once: its face until its text runs, then its text", 
     expect(host.querySelector('[data-mid="room-reply-a"]')?.textContent).toContain("Train so far");
     expect(host.querySelector('[data-mid="room-reply-b"]')?.textContent).toContain("Bus so far");
   }));
-  expect(["Atlas", "Bolt", "Cleo"].map(working)).toEqual([0, 0, 1]);
+  expect(["Atlas", "Bolt", "Cleo"].map(working)).toEqual([1, 1, 1]);
 
   await frame({ kind: "message", threadId: "gt", message: reply("r1", bots[0]!, "Train so far. Done.", { roomReplyId: "a" }) });
   expect(host.querySelector('[data-mid="room-reply-a"]')).toBeNull();
   expect(host.querySelector('[data-mid="r1"]')?.textContent).toContain("Train so far. Done.");
   expect(host.querySelector('[data-mid="room-reply-b"]')?.textContent).toContain("Bus so far");
   expect(host.textContent).not.toContain("Verdict");
+});
+
+it("shows the one bot at work once: its face until its text runs, then its text", async () => {
+  await mount({ messages: [question], busyBotId: "a", working: true, replying: replying("a") });
+  expect(working("Atlas")).toBe(1);
+
+  await delta("room-reply-a", "Train so far.\n\n");
+  await act(() => vi.waitFor(() => expect(host.querySelector('[data-mid="room-reply-a"]')?.textContent).toContain("Train so far")));
+  expect(working("Atlas")).toBe(0);
 });

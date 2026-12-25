@@ -22,6 +22,7 @@ import { closeAsksDb, configureRoomAsks, roomAskHooks, type HostedGroup } from "
 import { appendRoomEntry, closeRoomsDb, recentRoomEntries, roomPeople } from "./db.ts";
 import { broadcastDoorEntry } from "./door-streams.ts";
 import { configureRoomDoor, handleRoomDoor, removeRoomPerson } from "./door.ts";
+import { linkedFileGrant } from "../linked-files.ts";
 import { hostFileRoute } from "./file-routes.ts";
 import { GuestClient } from "./guest-client.ts";
 import { closeInvitesDb, createInvite } from "./invites.ts";
@@ -75,6 +76,8 @@ let access: PhoneAccess;
 let store: Store;
 let engine: Record<"sendTurn" | "generateText" | "generateReview" | "answerWords", ReturnType<typeof vi.fn>>;
 let client: GuestClient | null = null;
+// Each test's teammate calls from an address of its own, as the door counts joins by address.
+let address = 0;
 let served: Promise<void> = Promise.resolve();
 
 const hop = {
@@ -136,7 +139,7 @@ beforeAll(async () => {
     config: () => ({ base: BASE, enabled: true }),
     saveEnabled: () => {},
     start: () => relay,
-    loadClient: async () => ({ start: () => relay, enroll: async () => {}, googleEnroll: async () => ({ ok: true }), peer: () => "203.0.113.7" }),
+    loadClient: async () => ({ start: () => relay, enroll: async () => {}, googleEnroll: async () => ({ ok: true }), peer: () => `203.0.113.${address}` }),
     room: handleRoomDoor,
   });
   await access.start(app);
@@ -178,6 +181,7 @@ function hostUp() {
 }
 
 beforeEach(() => {
+  address++;
   close();
   removeTestData(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
@@ -433,15 +437,23 @@ describe("pictures and files in a team room, through the real door", () => {
     expect((await call("GET", `/api/rooms/${roomId}/files/${file.id}`)).body).toEqual(bytes);
   });
 
-  it("accepts 50 files in one message and refuses 51", async () => {
+  it("keeps all 51 files in order for both guest and host posts", async () => {
     const { c, roomId } = await joinedTeam();
     const files = [];
     for (let n = 0; n < 50; n++) files.push((await guestUpload(roomId, pdf(20), `plan-${n}.pdf`)).json.file);
     expect(files.every(Boolean)).toBe(true);
     const ids = files.map((file) => file.id);
-    expect(await c.send(roomId, "fifty", undefined, undefined, ids)).toMatchObject({ ok: true });
-    expect(await c.send(roomId, "fifty-one", undefined, undefined, [...ids, ids[0]])).toMatchObject({ ok: false, status: 400 });
-    expect((await call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "fifty-one", fileIds: [...ids, ids[0]] })))).status).toBe(400);
+    expect(await c.send(roomId, "fifty", undefined, undefined, ids)).toMatchObject({ ok: true, value: { files } });
+    const many = [...ids, ids[0]];
+    expect(await c.send(roomId, "fifty-one", undefined, undefined, many)).toMatchObject({ ok: true, value: { files: [...files, files[0]] } });
+    expect(recentRoomEntries(roomId, 1)[0]?.files?.map((file) => file.id)).toEqual(many);
+    const post = (fileIds: unknown[]) => call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "fifty-one", fileIds })));
+    expect(await post(many)).toMatchObject({ status: 404, json: { error: "no such file in this room" } });
+    const mine = await hostUpload(roomId, pdf(20), "mine.pdf");
+    expect((await post([mine.id, 1])).status).toBe(400);
+    const batch = Array.from({ length: 51 }, () => mine.id);
+    expect((await post(batch)).status).toBe(200);
+    expect(recentRoomEntries(roomId, 1)[0]?.files?.map((file) => file.id)).toEqual(batch);
   });
 
   it("fetches a room picture once per id, persists it and refuses removed or unrelated pictures", async () => {
@@ -566,6 +578,33 @@ describe("pictures and files in a team room, through the real door", () => {
     );
     expect(direct.status).toBe(401);
     expect((await guestUpload(roomId, png(100), "late.png")).status).toBe(409);
+  });
+
+  it.each(["host", "member"])("opens a web page a person attached for the %s, in the closed frame of a linked one", async (side) => {
+    const { group, roomId } = await joinedTeam();
+    const page = await hostUpload(roomId, Buffer.from("<!doctype html><h1>Trip</h1>"), "trip.html");
+    const plan = await hostUpload(roomId, pdf(100), "plan.pdf");
+    hostedSend(group, { kind: "host" }, "the trip", undefined, undefined, [page.id, plan.id]);
+    await until(() => filesOf(roomId, "the trip").length === 2);
+    const base = `/api/${side === "host" ? "" : "joined/"}rooms/${roomId}/files`;
+    const opened = await call("GET", `${base}/${page.id}/page`);
+    expect(opened.status).toBe(302);
+    const address = opened.headers.location!;
+    const frame = { "sec-fetch-dest": "iframe" };
+    const shown = await call("GET", address, undefined, frame);
+    expect([shown.status, shown.headers["content-type"], shown.body.toString().endsWith("<h1>Trip</h1>")]).toEqual([200, "text/html; charset=utf-8", true]);
+    const policy = shown.headers["content-security-policy"] as string;
+    // an origin of its own: no cookie, no storage, and no request leaves it
+    expect(policy).toMatch(/^sandbox allow-scripts; default-src data:; /);
+    expect(policy).toContain("connect-src 'none'; frame-src 'none'");
+    expect(policy).not.toContain("allow-same-origin");
+    // without a sign-in its address opens the page, and nothing else of Wink
+    const admits = (path: string) => linkedFileGrant("GET", path, () => true);
+    expect([address, address.replace(page.id, plan.id), `${base}/${page.id}`, `${base}/${plan.id}`, "/api/bots"].map(admits)).toEqual([true, false, false, false, false]);
+    expect((await call("GET", `${base}/${plan.id}/page`)).status).toBe(404);
+    const gone = await call("GET", address.replace(/[^/]+$/, "second.html"), undefined, frame);
+    expect([gone.status, gone.headers["content-type"]]).toEqual([404, "text/html; charset=utf-8"]);
+    expect(gone.body.toString()).toContain("The file it goes to wasn't shared");
   });
 
   it("the local send route carries the uploaded files", async () => {
@@ -718,6 +757,18 @@ describe("a teammate on 1.0.256 and video or audio files", () => {
 });
 
 describe("room file writes and retries, through the real door", () => {
+  it("a file no app here can show reaches the other side with its bytes, both ways", async () => {
+    const { roomId } = await joinedTeam();
+    const [archive, photo] = [Buffer.from("377abcaf271c0004", "hex"), Buffer.from("\0\0\0\x18ftypheic\0\0\0\0")];
+    const mine = await hostUpload(roomId, archive, "photos.7z");
+    expect((await call("POST", `/api/rooms/${roomId}/send`, Buffer.from(JSON.stringify({ text: "archive", fileIds: [mine.id] })))).status).toBe(200);
+    await until(() => filesOf(roomId, "archive").length === 1);
+    expect((await call("GET", `/api/joined/rooms/${roomId}/files/${mine.id}`)).body.equals(archive)).toBe(true);
+    const theirs = (await guestUpload(roomId, photo, "IMG_0001.HEIC")).json.file;
+    expect(theirs).toMatchObject({ name: "IMG_0001.HEIC", type: "application/zip" });
+    expect((await call("GET", `/api/rooms/${roomId}/files/${theirs.id}`)).body.equals(photo)).toBe(true);
+  });
+
   it("the teammate's copy keeps every byte when the disk takes a write short", async () => {
     const { roomId } = await joinedTeam();
     const bytes = pdf(4096);

@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import type { Translate } from "@/lib/i18n";
 import { chartProvider, effortRank, fitLogTicks, formatCost, linearTicks, logTicks, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
 import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
-import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
+import { alignLabel, BADGE, effortRadius, effortSegments, FREE_ROOM, nearestEffort, plotCost, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
 import { brandInk, ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
 
@@ -15,6 +15,7 @@ export const PROVIDER_NAME = {
   google: "Google",
   xai: "xAI",
   meta: "Meta",
+  glimmer: "Jennova",
 } satisfies Record<Exclude<ChartProvider, "other">, string>;
 
 const DRIVER = {
@@ -23,6 +24,7 @@ const DRIVER = {
   google: "geminiAgent",
   xai: "grokAgent",
   meta: "museAgent",
+  glimmer: "glimmerAgent",
 } satisfies Record<Exclude<ChartProvider, "other">, string>;
 
 // Best value looks only at the top of the list, so a cheap low scorer never takes it.
@@ -227,7 +229,7 @@ export function PhoneRanked({
                       >
                         {point.effort !== "all" && `${point.effort} `}
                         <b className="font-semibold text-ink">{valueText(point)}</b>
-                        {point.cost ? ` · ${formatCost(point.cost)}` : ""}
+                        {point.cost ? ` · ${formatCost(point.cost)}` : point.cost === 0 ? ` · ${t("model.free")}` : ""}
                       </span>
                     ))}
                   </span>
@@ -235,13 +237,13 @@ export function PhoneRanked({
                 {expanded && tierText(row.best) && (
                   <span data-mi-tier className="mt-1.5 block text-[12px] text-ink-secondary">{tierText(row.best)}</span>
                 )}
-                {expanded && row.best.index === "cost" && (
+                {expanded && row.best.index === "cost" && row.best.price && (
                   <span className="mt-1.5 block text-[12px] text-ink-secondary">{t("modelIndex.blendedLine", { value: `$${Number(row.best.score.toPrecision(3))}` })}</span>
                 )}
               </span>
               <span data-mi-value className="self-start text-right tabular-nums">
                 <span className="block text-[18px] font-semibold leading-[22px] text-ink">{valueText(row.best)}</span>
-                {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perUnit", { cost: formatCost(row.best.cost), unit })}</span> : null}
+                {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perUnit", { cost: formatCost(row.best.cost), unit })}</span> : row.best.cost === 0 ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("model.free")}</span> : null}
                 {row.model === value && <span className="block whitespace-nowrap text-[11.5px] font-semibold lowercase text-accent-text">{t("modelIndex.bestValue")}</span>}
               </span>
             </button>
@@ -389,7 +391,7 @@ export function ChartDetails({
   if (!active || !model) return null;
   const cost = (point: ModelIndexPoint) => point.cost
     ? t("modelIndex.chart.perUnit", { cost: formatCost(point.cost), unit })
-    : t("modelIndex.chart.noPrice");
+    : t(point.cost === 0 ? "modelIndex.free" : "modelIndex.chart.noPrice");
   const effort = effortLabel(active, t);
   return (
     <div data-mi-details className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-hairline bg-raised p-2.5" style={seriesStyle(model.provider)}>
@@ -468,15 +470,17 @@ export function PhoneChart({
   const H = CHART_HEIGHT;
   const [left, right, top, bottom] = [PLOT.left, W - PLOT.right, PLOT.top, H - PLOT.bottom];
   const all = rows.flatMap((row) => row.priced);
-  const costs = all.map((point) => point.cost!);
+  const costs = all.flatMap((point) => point.cost || []);
   const scores = all.map((point) => point.score);
-  const [x0, x1] = costs.length ? [Math.log10(Math.min(...costs) / 1.6), Math.log10(Math.max(...costs) * 1.6)] : [-2, 2];
+  const [x0, x1]: [number, number] = costs.length ? [Math.log10(Math.min(...costs) / 1.6), Math.log10(Math.max(...costs) * 1.6)] : [-2, 2];
   const x = (usd: number) => left + ((Math.log10(usd) - x0) / (x1 - x0 || 1)) * (right - left);
   const candidates = Math.floor(x1) - Math.ceil(x0) >= 2
     ? logTicks(10 ** x0, 10 ** x1, [1])
     : fitLogTicks(10 ** x0, 10 ** x1, right - left, (usd) => `$${usd}`.length * 7);
+  const free = all.find((point) => point.cost === 0);
+  const freeX = free ? x(plotCost(free, [x0, x1])) : -Infinity;
   const xTicks: number[] = [];
-  for (const usd of candidates) {
+  for (const usd of candidates.filter((usd) => x(usd) > freeX + FREE_ROOM)) {
     const prev = xTicks.at(-1);
     if (!prev || x(usd) - x(prev) >= (`$${usd}$${prev}`.length * 7) / 2 + 8) xTicks.push(usd);
   }
@@ -491,13 +495,14 @@ export function PhoneChart({
   const y = (score: number) => bottom - ((score - y0) / (y1 - y0 || 1)) * (bottom - top);
 
   const badges = new Set(rows.map((row) => row.dot.key));
-  const positions = new Map(all.map((point) => [point.key, { x: x(point.cost!), y: y(point.score) }]));
+  const positions = new Map(all.map((point) => [point.key, { x: x(plotCost(point, [x0, x1])), y: y(point.score) }]));
   const drawn = spreadEfforts(positions, badges, { left, top, right, bottom });
   const tracks = rows.map((row) => row.priced.map((point) => ({
     point, ...drawn.get(point.key)!, radius: effortRadius(point === row.dot, row.model === active?.model),
   })));
   const series = rows.map((row, i) => ({ ...row, at: drawn.get(row.dot.key)!, track: tracks[i]! }));
-  const quad = rows.length >= 3 ? { x: x(10 ** median(rows.map((row) => Math.log10(row.dot.cost!)))), y: y(median(rows.map((row) => row.dot.score))) } : undefined;
+  const paid = rows.filter((row) => row.dot.cost);
+  const quad = paid.length >= 3 ? { x: x(10 ** median(paid.map((row) => Math.log10(row.dot.cost!)))), y: y(median(paid.map((row) => row.dot.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
   const names = placeNames(
     series.map((row) => ({ id: row.model, text: shortLabel(row.label), at: row.at })),
@@ -516,7 +521,7 @@ export function PhoneChart({
   const action = (point: ModelIndexPoint) => ({
     role: "button",
     tabIndex: 0,
-    "aria-label": `${point.label} ${effortLabel(point, t)}, ${tick(Number(point.score.toFixed(1)))}, ${formatCost(point.cost!)}`,
+    "aria-label": `${point.label} ${effortLabel(point, t)}, ${tick(Number(point.score.toFixed(1)))}, ${point.cost ? formatCost(point.cost) : t("modelIndex.free")}`,
     "aria-pressed": point === active,
     "data-mi-stop": point.key,
     className: "cursor-pointer outline-none focus-visible:stroke-focus focus-visible:stroke-[3px]",
@@ -583,11 +588,11 @@ export function PhoneChart({
               )}
             </g>
           ))}
-          {xTicks.map((usd) => (
-            <g key={`x${usd}`}>
-              <line x1={x(usd)} x2={x(usd)} y1={top} y2={bottom} className="stroke-hairline" strokeOpacity={0.5} />
-              <text x={x(usd)} y={bottom + 16} textAnchor="middle" className="fill-ink-secondary text-[11px] tabular-nums">
-                {`$${usd}`}
+          {[...(free ? [{ at: freeX, label: t("model.free") }] : []), ...xTicks.map((usd) => ({ at: x(usd), label: `$${usd}` }))].map(({ at, label }) => (
+            <g key={`x${label}`}>
+              <line x1={at} x2={at} y1={top} y2={bottom} className="stroke-hairline" strokeOpacity={0.5} />
+              <text x={at} y={bottom + 16} textAnchor="middle" className="fill-ink-secondary text-[11px] tabular-nums">
+                {label}
               </text>
             </g>
           ))}

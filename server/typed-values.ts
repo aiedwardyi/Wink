@@ -1,5 +1,7 @@
+import { takenBack } from "../shared/open-question.ts";
 import { secretLike, userTyping } from "./memory-pass.ts";
 import type { Message } from "./store.ts";
+import { webhookWork } from "./webhook-work.ts";
 
 export const TYPED_VALUES_HEADER =
   "[Values the user typed, copied by Wink from their own messages, oldest first. A later line replaces an earlier one about the same thing.]";
@@ -207,7 +209,7 @@ export function typedValueLines(messages: readonly Message[], excludeIds: Readon
       recent = undefined;
       return;
     }
-    if (message.from || message.comm || message.origin || message.quick) return;
+    if (webhookWork(message) || takenBack(message) || message.from || message.comm || message.origin || message.quick) return;
     const date = new Date(message.at);
     const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     for (const sentence of sentences(userTyping(message.text, false))) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { MapDiff, MapDiffLine } from "../../shared/map-pane";
+import { Kept } from "./kept";
 import { LIGHT_SKIN_IDS, useSkin } from "./skins";
 
 export type MapToken = { content: string; color?: string };
@@ -9,7 +10,7 @@ export type MapTokens = { file: string; path: string; theme: string; diff?: MapD
 const MAX_LINES = 10_000;
 const MAX_CHARS = 1_000_000;
 const CACHE_MAX = 40;
-const done = new Map<string, MapToken[][]>();
+const done = new Kept<MapToken[][]>();
 const replies = new Map<number, (reply: Reply) => void>();
 let worker: Worker | undefined;
 let broken = false;
@@ -42,7 +43,7 @@ function tokensFor(path: string, theme: string, diff: MapDiff | undefined, last?
   const order = file && diff && !diff.binary && !tooBig(diff) ? diff.lines.filter(line => line.kind !== "fold") : [];
   const key = order.length ? keyOf(file, order) : "";
   const lines = new Map<MapDiffLine, MapToken[]>();
-  done.get(key)?.forEach((tokens, i) => lines.set(order[i], tokens));
+  done.get(key)?.shown.forEach((tokens, i) => lines.set(order[i], tokens));
   // Until a line's own tokens land, the same text keeps its last colors, so a live edit doesn't flash plain.
   const text = new Map<string, MapToken[]>();
   if (last?.file === file && !lines.size) {

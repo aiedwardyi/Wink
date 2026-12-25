@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store, type Message } from "../store.ts";
-import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, startersMay, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, renameRoomPerson, setPersonWorks, ROOM_TEXT_MAX, type RoomEntry, type RoomPerson } from "./db.ts";
+import { setTeamBotsWorking } from "./door-streams.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
-import { hostedSend, hostRoomFiles, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
+import { hostedSend, hostRoomFiles, hostSend, liveBotChain, runEarlyTags, stopBotChain, teamBotSend } from "./send.ts";
 import { addTeamBot, type TeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { composeMessage, pasteAttachment } from "../../src/lib/composer-attachments.ts";
@@ -77,6 +78,46 @@ describe("hostedSend", () => {
     expect(store.bot(korean.botId)!.name).toBe("위키");
     const answer = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: korean.botId, name: "위키" }, text: "done", replyToId: korean.entryId });
     expect(hostedSend(group, person("minjun"), "and the rest?", answer.id).ask).toMatchObject({ botId: korean.botId, quoteId: answer.id });
+  });
+
+  it("gives a choice a bot offered to that bot, also when its words tag someone", () => {
+    addTeamBot(group.hosted.roomId, people.sora.id, "스타줌", "teal", []);
+    const list = () => appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: wink, name: "Wink" }, text: "Who draws it?\n\n1. Let @위키 draw\n2. Let @스타줌 draw" });
+    let offer!: ReturnType<typeof list>;
+    for (const pick of ["Let @위키 draw", "Let @스타줌 draw"]) {
+      offer = list();
+      const sent = hostedSend(group, person("sora"), pick, offer.id);
+      expect(roomAsks(group.hosted.roomId, ["queued", "running"]).filter((ask) => ask.entryId === sent.entry.id).map((ask) => ask.botId)).toEqual([wink]);
+      expect(sent.entry.typed).toBe("");
+    }
+    expect(hostedSend(group, person("sora"), "@위키 draw it", offer.id).ask!.botId).not.toBe(wink);
+  });
+
+  it.each(["Already done", "@Mina please check"])("lets a name a guest picks or types win over a quoted list the talk has left with %j", (first) => {
+    const wiki = store.group(group.id)!.memberIds.find((id) => store.bot(id)!.name === "위키")!;
+    const roomId = group.hosted.roomId;
+    const offer = appendRoomEntry(roomId, { author: { kind: "bot", id: wink, name: "Wink" }, text: "Who checks it?\n\n1. @Mina please check\n2. @위키 please check" });
+    hostedSend(group, { kind: "host" }, first, offer.id);
+    expect(hostedSend(group, person("sora"), "@Mina please check", offer.id, undefined, [], undefined, undefined, [people.mina.id]).ask).toBeNull();
+    expect(hostedSend(group, person("sora"), "@위키 please check", offer.id, undefined, [], undefined, undefined, [wiki]).ask).toMatchObject({ botId: wiki });
+    expect(hostedSend(group, person("sora"), "@위키 please check", offer.id).ask).toMatchObject({ botId: wiki });
+  });
+
+  it("gives a choice a guest types to the bot whose list still waits", () => {
+    const wiki = store.group(group.id)!.memberIds.find((id) => store.bot(id)!.name === "위키")!;
+    const roomId = group.hosted.roomId;
+    store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: wink } });
+    // SAFETY: the group under test is a hosted one, and patching its default responder leaves it so.
+    const current = () => store.group(group.id) as HostedGroup;
+    appendRoomEntry(roomId, { author: { kind: "bot", id: wiki, name: "위키" }, text: "Which one?\n\n1. Round\n2. Square" });
+    const sent = hostedSend(current(), person("sora"), "Round");
+    expect(sent.ask).toMatchObject({ botId: wiki });
+    expect(sent.entry.replyToId).toBeUndefined();
+    expect(hostedSend(current(), person("sora"), "Square").ask).toMatchObject({ botId: wink });
+    // a teammate's bot is found by the quote, as with a tap
+    const list = appendRoomEntry(roomId, { author: { kind: "bot", id: "bot-far", name: "Far", owner: people.mina.id }, text: "Which one?\n\n1. Oval\n2. Flat" });
+    const far = hostedSend(current(), person("sora"), "Oval");
+    expect([far.ask, far.entry.replyToId]).toEqual([null, list.id]);
   });
 
   it("wakes no bot for a picked owner or person, even in a reply to a bot", () => {
@@ -153,7 +194,7 @@ describe("hostedSend", () => {
     const note = `${"x".repeat(19_965)} BOOK`;
     const text = composeMessage("", [pasteAttachment(note)]);
     expect(text.length).toBeGreaterThan(ROOM_TEXT_MAX);
-    await expect(hostRoomFiles(group, text)).resolves.toEqual([]);
+    await expect(hostRoomFiles(group, text)).resolves.toEqual({ text: note, ids: [] });
     const { entry, message } = hostSend(group, text);
     expect(entry.text).toBe(note);
     expect(message.text).toBe(text);
@@ -173,7 +214,7 @@ describe("hostedSend", () => {
     store.onChange((change) => {
       if (change.type === "message") writes.push(change.message);
     });
-    hostSend(group, "@Wink look", undefined, "s1", [], { mentionIds: [wink], waited: true });
+    hostSend(group, "@Wink look", undefined, "s1", undefined, { mentionIds: [wink], waited: true });
     expect(writes).toEqual([expect.objectContaining({ text: "@Wink look", sendId: "s1", mentionIds: [wink], waited: true })]);
   });
 
@@ -293,6 +334,49 @@ describe("teamBotSend", () => {
     expect([forEntry(spoofed.id), forEntry(legitimate.id)]).toEqual([false, true]);
   });
 
+  /** What a host bot may do on the last of these lines, and whether it may search as the host's own request. */
+  const rights = (line: RoomEntry) => [asksWork([asks().find((ask) => ask.entryId === line.id)!]), startersMay(group.hosted.roomId, [line.id], (seat) => seat === "host")];
+  const passes = (bot: TeamBot, text: string, from: RoomEntry) => teamBotSend(group, people.sora, bot, text, from.id, undefined, [], false);
+
+  it.each([1, 2, 3])("never passes on the host's rights from a line that woke none of a teammate's bots, %i bots on", (steps) => {
+    const twin = addTeamBot(group.hosted.roomId, people.sora.id, "Twin", "blue", ["Wink", "위키", "스타줌"]);
+    const [first, second] = steps === 2 ? [twin, star] : [star, twin];
+    const chain = (text: string) => {
+      let last = hostedSend(group, { kind: "host" }, text).entry;
+      for (let step = 1; step <= steps; step++) {
+        const [bot, other] = step % 2 ? [first, second] : [second, first];
+        last = passes(bot, step === steps ? "@Wink run the build" : `@${other.name} go on`, last);
+      }
+      return rights(last);
+    };
+    expect(chain("@Sora see you at three")).toEqual([false, false]);
+    expect(chain(`@${first.name} start the build`)).toEqual([true, true]);
+  });
+
+  it("passes nothing on from a line older than the bot it names", () => {
+    const old = hostedSend(group, { kind: "host" }, "@Twin the build is yours").entry;
+    vi.setSystemTime(Date.now() + 1000);
+    const twin = addTeamBot(group.hosted.roomId, people.sora.id, "Twin", "blue", ["Wink", "위키", "스타줌"]);
+    expect(rights(passes(twin, "@Wink run the build", old))).toEqual([false, false]);
+    expect(rights(passes(twin, "@Wink run the build", hostedSend(group, { kind: "host" }, "@Twin the build is yours").entry))).toEqual([true, true]);
+  });
+
+  it("passes on the host's rights from any line that woke the bot, whoever is renamed after it", () => {
+    const room = group.hosted.roomId;
+    const host = (text: string, extra: Partial<RoomEntry> = {}) => appendRoomEntry(room, { author: { kind: "host", id: "host", name: "Edward" }, text, ...extra });
+    const answer = said("Which one?\n- Notes\n- Drafts");
+    const picture = { id: "f".repeat(24), name: "chart.png", type: "image/png", bytes: 72, sha256: "0".repeat(64) };
+    const lines = [
+      host("and the rest?", { replyToId: answer.id }),
+      host("Notes", { replyToId: answer.id, typed: "" }),
+      host("@스타줌 what is on this?", { files: [picture] }),
+      host("@스타줌 read [the page](C:/made/up/page.html)"),
+    ];
+    renameRoomPerson(room, people.mina.id, "Minnie", ["Wink", "위키", "스타줌"]);
+    store.patchBot(group.memberIds.find((id) => id !== wink)!, { name: "Relay" });
+    expect(lines.map((line) => rights(passes(star, "@Wink run the build", line)))).toEqual(lines.map(() => [true, true]));
+  });
+
   it("starts no turn from a picture's caption", async () => {
     mkdirSync(DATA_DIR, { recursive: true });
     const path = join(DATA_DIR, "chart.png");
@@ -319,6 +403,38 @@ describe("teamBotSend", () => {
     expect(asks().map((ask) => ask.botId)).toHaveLength(2);
   });
 
+  it("keeps a waiting tag from another person's turn until its bot finishes", () => {
+    const { roomId } = group.hosted;
+    const asked = hostedSend(group, person("mina"), "@스타줌 draft it").entry;
+    setTeamBotsWorking(roomId, people.sora.id, [star.id], () => asked.id);
+    said("@Wink check it");
+    stopBotChain(roomId);
+    setTeamBotsWorking(roomId, people.sora.id, []);
+    runEarlyTags(roomId);
+    expect(asks()).toMatchObject([{ botId: wink }]);
+  });
+
+  it("starts a bot tagged in the middle of a teammate's bot's turn once, after that turn", () => {
+    const { roomId } = group.hosted;
+    const works = (on: boolean) => {
+      setTeamBotsWorking(roomId, people.sora.id, on ? [star.id] : []);
+      runEarlyTags(roomId);
+    };
+    const asked = hostedSend(group, person("mina"), "@스타줌 draft it").entry;
+    works(true);
+    said("Draft to follow. @Wink check it, @위키 print it");
+    expect(asks()).toEqual([]);
+    const answer = said("Draft 73. @Wink check it", asked.id);
+    expect(asks()).toEqual([expect.objectContaining({ botId: group.memberIds[1] }), expect.objectContaining({ botId: wink, entryId: answer.id })]);
+    works(false);
+    expect(asks()).toHaveLength(2);
+    works(true);
+    said("@Wink one more");
+    stopBotChain(roomId);
+    works(false);
+    expect(asks()).toHaveLength(2);
+  });
+
   it("ends the chain on a line that tags no bot", () => {
     said("@Wink your turn");
     winkLine("@스타줌 7:30 works?");
@@ -337,6 +453,34 @@ describe("teamBotSend", () => {
     hostedSend(group, person("mina"), "keep going");
     said("@Wink again");
     expect(asks()).toHaveLength(2);
+  });
+
+  it("accepts a teammate's earlier answer and its handoff after host Stop and restart", () => {
+    const { roomId } = group.hosted;
+    const host = hostSend(group, "@스타줌 check mine").entry;
+    const other = hostedSend(group, person("mina"), "@스타줌 check hers").entry;
+    stopBotChain(roomId);
+    closeRoomsDb();
+    expect(() => teamBotSend(group, people.sora, star, "late", host.id)).toThrow(expect.objectContaining({ status: 409 }));
+    const answer = teamBotSend(group, people.sora, star, "@Wink check too", other.id);
+    expect(asks().some(ask => ask.entryId === answer.id)).toBe(true);
+  });
+
+  it("never hands on work that began before Stop, also after people wrote and after a restart", () => {
+    store.patchGroup(group.id, { defaultResponder: { kind: "mentions" } });
+    const { roomId } = group.hosted;
+    const reply = (text: string, to: RoomEntry) => teamBotSend(group, people.sora, star, text, to.id);
+    const before = hostedSend(group, { kind: "host" }, "@스타줌 prepare the invoice").entry;
+    stopBotChain(roomId);
+    closeRoomsDb();
+    const lunch = hostedSend(group, person("mina"), "lunch at noon").entry;
+    expect(() => reply("@Wink send the invoice", before)).toThrow(expect.objectContaining({ status: 409 }));
+    expect(recentRoomEntries(roomId, 1)[0]?.id).toBe(lunch.id);
+    expect(asks()).toEqual([]);
+    expect(liveBotChain(group)).toBe(0);
+    const again = hostedSend(group, { kind: "host" }, "@스타줌 prepare the invoice").entry;
+    reply("@Wink send the invoice", again);
+    expect(asks()).toHaveLength(1);
   });
 
   it("counts the live handoff until a line tags no bot, Stop, or a person speaks", () => {

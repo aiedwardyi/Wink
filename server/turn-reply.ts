@@ -14,18 +14,18 @@ export function ownTurnReply(stale: (threadId: string, turnId: string | undefine
   let final = false;
   const retained: string[] = [];
   // a failed start completes before dispatch returns the id to claim
-  const ended = new Set<string>();
+  const ended = new Map<string, Extract<RuntimeEvent, { type: "turn.completed" }>>();
   return {
     claim(turnId: string | undefined) {
       own ??= turnId;
-      return Boolean(turnId && turnId === own && ended.has(turnId));
+      return turnId && turnId === own ? ended.get(turnId) : undefined;
     },
     fold(e: RuntimeEvent): TurnReplyStep {
       // the fold settles its own turn before collectors run, so completion
       // is matched by id, never by the stale rule
       if (e.type === "turn.completed") {
         if (!e.turnId || e.turnId === own) return "completed";
-        ended.add(e.turnId);
+        if (!own) ended.set(e.turnId, e);
         return null;
       }
       if (stale(e.threadId, e.turnId)) return null;
@@ -50,7 +50,11 @@ const numbers = (text: string) => new Set(text.match(/\p{N}+(?:[.,:]\p{N}+)*/gu)
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
 
-type Said = { id: string; text: string; words: string[]; numbers: Set<string> };
+const SHOWS = [/https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]/g, /\]\(([^)\s]+)\)/g, /\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]\w{1,4}\b/g];
+/** The links, link or image targets and file names a text shows. */
+const shows = (text: string) => SHOWS.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1] ?? match[0]));
+
+type Said = { id: string; text: string; words: string[]; numbers: Set<string>; stays?: boolean };
 
 /** Most of an answer's content words come back together in a later text of
  * the same turn, and every link, path, code and number it had. */
@@ -76,12 +80,13 @@ export function unrestated(texts: string[]): string[] {
 
 /** Per thread, the turn's engine summaries. A turn that wrote no other text
  * shows them at its end, or it would look empty; one with a final answer
- * hides its commentary, and a text a later one restates. */
+ * hides its commentary, except the last to show a link, file name or picture,
+ * and a text a later one restates. */
 export function turnSummaries(hide?: (threadId: string, ids: string[], restated?: true) => void) {
   const turns = new Map<string, { turnId?: string; ids: string[]; replied: boolean; commentary: string[]; final: boolean; said: Said[] }>();
   return {
-    /** `text` only for a row a later restatement may hide. */
-    note(threadId: string, turnId: string | undefined, messageId: string, summarized: boolean, phase?: Phase, text?: string) {
+    /** `stays` for a row no restatement hides, or is hidden by. */
+    note(threadId: string, turnId: string | undefined, messageId: string, summarized: boolean, phase?: Phase, text?: string, stays?: boolean) {
       let turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) turns.set(threadId, (turn = { turnId, ids: [], replied: false, commentary: [], final: false, said: [] }));
       turn.turnId ??= turnId;
@@ -89,41 +94,62 @@ export function turnSummaries(hide?: (threadId: string, ids: string[], restated?
       else turn.replied = true;
       if (phase === "commentary") turn.commentary.push(messageId);
       else if (phase === "final_answer") turn.final = true;
-      if (!summarized && text) turn.said.push(said(text, messageId));
+      if (!summarized && text) turn.said.push({ ...said(text, messageId), stays });
     },
     settle(threadId: string, turnId: string | undefined, quiet = false): string[] {
       const turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return [];
       turns.delete(threadId);
-      // commentary a final hides cannot stand in for an earlier row
       const hidden = new Set(turn.final ? turn.commentary : []);
-      const restated = new Set(turn.said.filter((row, i) => turn.said.slice(i + 1).some((later) => !hidden.has(later.id) && restates(later, row))).map((row) => row.id));
-      const commentary = [...hidden].filter((id) => !restated.has(id));
-      if (commentary.length) hide?.(threadId, commentary);
-      if (restated.size) hide?.(threadId, [...restated], true);
+      const restated: string[] = [];
+      // commentary a final hides cannot stand in for an earlier row
+      const later: Said[] = [];
+      const shown = new Set<string>();
+      for (const row of turn.said.reverse()) {
+        const own = shows(row.text);
+        if (!row.stays && later.some((other) => !other.stays && restates(other, row))) {
+          restated.unshift(row.id);
+          if (hidden.delete(row.id)) continue;
+        } else if (hidden.has(row.id)) {
+          if (own.every((part) => shown.has(part))) continue;
+          hidden.delete(row.id);
+        }
+        later.push(row);
+        for (const part of own) shown.add(part);
+      }
+      if (hidden.size) hide?.(threadId, [...hidden]);
+      if (restated.length) hide?.(threadId, restated, true);
       return turn.replied || quiet ? [] : turn.ids;
     },
   };
 }
 
-export function turnAddedMessage(messages: readonly Message[], start: number): boolean {
+/** Rows that bring their own mark, or that somebody else wrote while the turn ran. */
+function notTheTurns(message: Message, botId?: string): boolean {
+  return Boolean(message.posted || message.routineRun || message.roomEcho || message.takenHome || message.comm?.mailKey || message.comm?.peer === "from"
+    || (botId && message.from && message.from.botId !== botId));
+}
+
+/** Whether a turn left the person something to see. Failed steps and unshown screen frames show only with Work Steps on. */
+export function turnAddedMessage(messages: readonly Message[], start: number, workSteps = false, botId?: string): boolean {
   return messages.slice(start).some((message) => {
     if (message.role !== "bot" || message.summarized || message.kind === "compaction" || message.quick || isWakeCard(message)) return false;
-    if (message.kind === "launch") return false;
+    if (message.kind === "launch" || notTheTurns(message, botId)) return false;
     if (message.kind === "note" && (message.workerSessionId || message.workerPermission || message.text?.startsWith("[pane "))) return false;
     if (message.kind === "activity") {
-      return Boolean(message.comm || message.tool?.ok === false || message.tool?.name.startsWith("error:"));
+      return Boolean(message.comm || (workSteps && message.tool?.ok === false) || message.tool?.name.startsWith("error:"));
     }
     if (message.kind === "text") return Boolean(message.text?.trim());
-    if (message.kind === "options") return Boolean(message.card);
-    if (message.kind === "connector") return Boolean(message.connector);
-    if (message.kind === "secret") return Boolean(message.secret);
-    if (message.kind === "screen") return Boolean(message.image || message.png || message.hasImage || message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")));
+    // a card the person has answered is nothing new
+    if (message.kind === "options") return Boolean(message.card && !message.card.answered && !message.card.dismissed);
+    if (message.kind === "connector") return Boolean(message.connector && message.connector.status !== "connected" && !message.connector.dismissed && !message.connector.resumed);
+    if (message.kind === "secret") return Boolean(message.secret && !message.secret.provided && !message.secret.dismissed && !message.secret.resumed && !message.secret.retired);
+    if (message.kind === "screen") return (message.shown || workSteps) && Boolean(message.image || message.png || message.hasImage || message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")));
     return true;
   });
 }
 
-export function turnUnread() {
+export function turnUnread(workSteps: () => boolean = () => false) {
   const turns = new Map<string, { turnId?: string; start: RowMark }>();
   return {
     start(threadId: string, turnId: string | undefined, start: RowMark) {
@@ -131,11 +157,11 @@ export function turnUnread() {
       if (turn && turn.turnId === turnId) return;
       turns.set(threadId, { turnId, start });
     },
-    settle(threadId: string, turnId: string | undefined, since: (start: RowMark) => readonly Message[]): boolean {
+    settle(threadId: string, turnId: string | undefined, since: (start: RowMark) => readonly Message[], botId?: string): boolean {
       const turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return false;
       turns.delete(threadId);
-      return turnAddedMessage(since(turn.start), 0);
+      return turnAddedMessage(since(turn.start), 0, workSteps(), botId);
     },
     forget(threadId: string) {
       turns.delete(threadId);

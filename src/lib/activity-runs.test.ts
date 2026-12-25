@@ -153,8 +153,11 @@ describe("activityVisibleInChat", () => {
   });
 
   it("hides an owner-chat search row while work steps are off", () => {
-    expect(activityVisibleInChat(tool("Searched your 1:1: launch plan"), false)).toBe(false);
-    expect(activityVisibleInChat(tool("Searched your 1:1: launch plan"), true)).toBe(true);
+    for (const name of ["Searched your chats: launch plan", "Searched your 1:1: launch plan"]) {
+      expect(activityVisibleInChat(tool(name), false)).toBe(false);
+      expect(activityVisibleInChat(tool(name), true)).toBe(true);
+      expect(groupActivityRuns([tool("Edit"), tool(name), tool("Write")]).map((item) => item.kind)).toEqual(["message", "message", "message"]);
+    }
   });
 });
 
@@ -475,6 +478,8 @@ describe("localizeServerLine", () => {
     ["Message to @Atlas", "@Atlas에게 보낸 메시지"],
     ["Message from @Atlas", "@Atlas에게서 온 메시지"],
     ["Reply from @Atlas", "@Atlas의 답장"],
+    ["Searched your chats: launch plan", "내 대화 검색: launch plan"],
+    ["Searched your 1:1: launch plan", "내 대화 검색: launch plan", "Searched your chats: launch plan"],
     ["Queued for @Atlas, sends when this reply ends", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요"],
     ["Queued for @Atlas, sends when this reply ends: check the build", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: check the build"],
     ["error: delegation failed \u2014 Atlas is offline", "봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요."],
@@ -534,6 +539,9 @@ describe("localizeServerLine", () => {
       expect(localizeServerLine(line, en)).toBe("Agentic Mode is paused because the last two tries didn't get anywhere. You can give the bot a nudge, or turn Agentic Mode back on.");
       expect(localizeServerLine(line, ko)).toBe("최근 두 번 시도해도 나아지지 않아서 에이전트 모드를 잠시 멈췄어요. 봇에게 방향을 알려 주거나 에이전트 모드를 다시 켤 수 있어요.");
     }
+    const need = "Agentic Mode needs your help before it can keep going: Which repo?";
+    expect(localizeServerLine(need, en)).toBe(need);
+    expect(localizeServerLine(need, ko)).toBe("에이전트 모드가 이어서 일하려면 도움이 필요해요: Which repo?");
     expect(localizeServerLine("delegation failed \u2014 Atlas is offline", ko)).toBe("다른 봇에게 넘기지 못했어요. Atlas is offline");
   });
 
@@ -565,7 +573,7 @@ describe("localizeServerLine", () => {
   });
 
   it("keeps the raw English bots-paused notices for a reader without their lines", () => {
-    const known = SERVER_LINES.splice(0, SERVER_LINES.length, ...SERVER_LINES.filter((line) => line.file !== "comms-notice.ts"));
+    const known = SERVER_LINES.splice(0, SERVER_LINES.length, ...SERVER_LINES.filter((line) => !line.re.source.startsWith("^Bot messaging ")));
     try {
       for (const line of ["Bot messaging limit reached. Send a message to reset it.", "Bot messaging paused. Send a message to reset it."]) expect(localizeServerLine(line, ko)).toBe(line);
     } finally {

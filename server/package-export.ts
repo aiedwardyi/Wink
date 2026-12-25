@@ -98,8 +98,8 @@ export function createBotPackageExport(input: {
       agent,
       prompt: routine.prompt,
       runOn: routine.runOn,
-      schedule: routine.schedule.type === "once"
-        ? { type: "once", at: routine.schedule.at }
+      schedule: routine.schedule.type !== "daily"
+        ? { ...routine.schedule }
         : { type: "daily", time: routine.schedule.time, weekdays: [...routine.schedule.weekdays] },
       durationMinutes: routine.durationMinutes,
       enabledAfterInstall: false as const,

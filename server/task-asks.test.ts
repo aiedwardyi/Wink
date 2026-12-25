@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
-import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
+import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksHeardBy, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
 import { withClosed } from "./ask-prs.ts";
 import { readTaskResumePacket, taskStateUpdateSchema, writeTaskResumePacket } from "./task-state.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
@@ -28,7 +28,66 @@ const DAY = 24 * HOUR;
 const listed = (block: string) => block.split("\n").filter((line) => line.startsWith("- A"));
 const record = (asks: TaskAsk[]) => ({ goal: "Ship", plan: [], completed: [], blockers: [], nextAction: "", asks });
 
+it("shows a skipped question to the bot that asked it alone, and to none of a group in what they share", () => {
+  const card = (botId: string, subtitle: string): Message => ({ id: subtitle, at: 1, role: "bot", kind: "options", from: { botId, name: botId, color: "blue" }, card: { title: "Q", subtitle, options: [], askUser: true } });
+  const long = `Which hall ${"and which day ".repeat(12)}?`;
+  const rows = [card("one", "Which menu?"), card("two", long)];
+  const asks = [ask(1), ...rows.flatMap((row) => addQuestionAsk(undefined, row.card!.subtitle, [], NOW)!.asks)];
+  const heard = (botId?: string) => asksHeardBy(asks, rows, botId)!.map((each) => each.ask.slice(0, 10));
+  expect([heard("one"), heard("two"), heard()]).toEqual([["ask number", "Which menu"], ["ask number", "Which hall"], ["ask number"]]);
+});
+
 describe("task asks", () => {
+  it.each([
+    ["Fix src/Header.ts", "Fix src/header.ts"],
+    ["Update README.md in .", "Update README.md in .."],
+    ["Add shortcut Ctrl+.", "Add shortcut Ctrl+?"],
+    ["Update docs/Help", "Update docs/Help!"],
+    ["Document Ruby Array.sort", "Document Ruby Array.sort!"],
+    ["Add .gitignore pattern logs/run", "Add .gitignore pattern logs/run?"],
+    ["Replace ' with ’", "Replace ’ with '"],
+    ["Update docs/What's-New.md", "Update docs/What’s-New.md"],
+  ])("keeps %s open when closing %s before and after clipping", (first, second) => {
+    for (const prefix of ["", "Review the updated launch graphics and adjust the export settings before cutting the "]) {
+      const threadId = "literal-endings";
+      const packet = seedTaskResumePacket({ botId: "fixture", threadId, text: first, messageId: "m1", now: NOW, turnsAtWrite: 0 });
+      const parse = (ask: string, status: string) =>
+        taskStateUpdateSchema([]).parse({ fromBotId: packet.botId, fromThreadId: threadId, asks: [{ ask: prefix + ask, status }] }).asks!;
+      const book = saved(mergeTaskAsks(packet, parse(first, "open"), NOW));
+      writeTaskResumePacket({ ...packet, asks: book.asks, lastAskId: book.lastAskId });
+      const closed = saved(mergeTaskAsks(readTaskResumePacket(threadId)!, parse(second, "done"), NOW + 1));
+      expect.soft(closed.asks.map(({ status }) => status), prefix + first).toEqual(["open", "done"]);
+      const exact = saved(mergeTaskAsks(closed, parse(first, "done"), NOW + 2));
+      expect(exact.asks.map(({ status }) => status)).toEqual(["done", "done"]);
+    }
+  });
+
+  it("matches the new literal ending after a rename by id", () => {
+    const book = saved(mergeTaskAsks(undefined, [{ ask: "Update docs/Help", status: "open" }], NOW));
+    const edited = saved(mergeTaskAsks(book, [{ id: "A1", ask: "Update docs/Help!", status: "building" }], NOW + 1));
+    const closed = saved(mergeTaskAsks(edited, [{ ask: "UPDATE docs/Help!", status: "done" }], NOW + 2));
+    expect(closed.asks).toMatchObject([{ id: "A1", ask: "Update docs/Help!", status: "done" }]);
+  });
+
+  it.each(["Could you update docs/Help", "Could you review the launch documentation and the keyboard shortcuts for the desktop app in docs/Help"])(
+    "keeps a filed ask's prose deduplication separate from closing %s", (text) => {
+      const filed = fileLeftovers(undefined, [{ ask: text + "?" }], NOW)!;
+      expect(fileLeftovers(filed, [{ ask: text }], NOW)).toBeNull();
+      const other = saved(mergeTaskAsks(filed, [{ ask: text, status: "done" }], NOW));
+      expect(other.asks.map(({ status }) => status)).toEqual(["open", "done"]);
+      const exact = saved(mergeTaskAsks(other, [{ ask: text + "?", status: "done" }], NOW));
+      expect(exact.asks.map(({ status }) => status)).toEqual(["done", "done"]);
+    },
+  );
+
+  it("recognizes the full request after an id renames a filed ask to a clipped label", () => {
+    const filed = fileLeftovers(undefined, [{ ask: "Could you review the launch documentation?" }], NOW)!;
+    const ask = "Could you review the launch documentation and the keyboard shortcuts for the desktop app in docs/Help?";
+    const renamed = saved(mergeTaskAsks(filed, [{ id: "A1", ask, status: "building" }], NOW));
+    expect(fileLeftovers(renamed, [{ ask }], NOW)).toBeNull();
+    expect(fileLeftovers(renamed, [{ ask: ask.slice(0, -1) }], NOW)).toBeNull();
+  });
+
   it("adds each ask with an id and the time it was asked", () => {
     const { asks, note } = saved(mergeTaskAsks(undefined, [
       { ask: "Fix the login redirect", status: "open" },

@@ -3,11 +3,12 @@ import { useCallback, useRef, useState, type Dispatch } from "react";
 import { shownModelSelection, visibleMessages, type Action, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { withPickerEffort } from "./cross-model-picker";
 import { useI18n } from "./i18n";
+import { wasTyped } from "../../shared/live-call";
 
 type SwitchStage = "saving" | "rerunning" | null;
 
 export function noReplySource(bot: Bot) {
-  return [...visibleMessages(bot)].reverse().find((message) => message.role === "user" && message.kind === "text" && !message.queued);
+  return [...visibleMessages(bot)].reverse().find((message) => wasTyped(message) && !message.queued);
 }
 
 export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: string | undefined, instances: InstanceInfo[], hasFollowUp: () => boolean, dispatch: Dispatch<Action>, onSwitching?: (stage: SwitchStage) => void, onRerunSettled?: () => void) {

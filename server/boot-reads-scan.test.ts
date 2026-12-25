@@ -1,12 +1,15 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { performance } from "node:perf_hooks";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { findBootRows, type BootReadInput } from "./boot-reads.ts";
+import { bootReads, findBootRows, startBootReads, type BootReadInput } from "./boot-reads.ts";
+import { indexChats } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { MAILBOX_RECEIPT_WINDOW_MS } from "./mailbox-receipts.ts";
 import { closeMessageDb, messageDatabase } from "./message-db.ts";
+import { startupTiming } from "./startup-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
 
@@ -32,6 +35,31 @@ describe("findBootRows indexed reads and bounded pane wakes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     closeMessageDb();
+  });
+
+  it("finishes copying old worker steps before even an early search builds its first block", async () => {
+    const db = messageDatabase();
+    db.exec(`
+      INSERT INTO messages(rowid, thread_id, id, at, role, kind, text, json)
+        VALUES (4096, 'chat', 'a', 1, 'bot', 'launch', 'open', '{"id":"a","kind":"launch"}');
+      DELETE FROM worker_step_rows;
+      INSERT INTO worker_steps_unfilled VALUES ('chat');
+    `);
+    const starts: unknown[] = [];
+    const send = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, message, transfer) {
+      if (message.unindexed) starts.push([db.prepare("SELECT count(*) AS n FROM worker_step_rows").get()!.n, db.prepare("PRAGMA wal_autocheckpoint").get()!.wal_autocheckpoint]);
+      send.call(this, message, transfer);
+    });
+    startupTiming.afterPaint("bootReads", () => startBootReads({
+      dataDir: DATA_DIR, now: Date.now(), askThreads: [], reportThreads: [], cutoverAt: null,
+      notices: { migration: "", conflict: [] }, paneWakes: { deviceId: "local", chats: [] },
+    }));
+    const early = indexChats();
+    startupTiming.paint();
+    await bootReads();
+    await Promise.all([early, startupTiming.waitFor("bootReads")]);
+    expect(starts).toEqual([[1, 1000]]);
   });
 
   it("uses partial indexes instead of per-thread scans or unbounded PK tail walks on an interleaved multi-chat DB", () => {

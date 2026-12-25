@@ -8,7 +8,7 @@ import { api, useStoreDispatch, visibleMessages } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { readTerminalMatch, terminalTheme, TERMINAL_APPEARANCE_EVENT } from "@/lib/terminal-appearance";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
-import { loadWebTerminalFonts, webTerminalFonts, type LiveOutput, type TerminalBridge } from "@/lib/web-terminal-bridge";
+import { loadWebTerminalFonts, terminalInputPieces, webTerminalFonts, type LiveOutput, type TerminalBridge } from "@/lib/web-terminal-bridge";
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
@@ -327,7 +327,8 @@ export function TerminalWorkspace({
       if (open) noteTerminalShown(pane ?? undefined, undefined, open.start);
     };
     const receive = (event: OutputEvent) => {
-      if (event.id !== id || event.seq <= lastSeq) return;
+      if (event.id !== id) return;
+      if (event.seq <= lastSeq) return event.done?.();
       if (!replayComplete) {
         liveQueue.push(event);
         return;
@@ -361,6 +362,8 @@ export function TerminalWorkspace({
     });
     // Forward keystrokes and emulator replies only after historical replay finishes.
     // onBinary carries non-UTF8 mouse reports (wheel in X10/RXVT mode); without it the wheel is dropped.
+    let pasting = false;
+    let paste: Promise<void> | undefined;
     const forwardInput = (data: string, track = true) => {
       if (!id || !replayComplete || terminal.options.disableStdin || exits.has(id)) return;
       if (track) trackFeatureOnce("terminal.type");
@@ -379,12 +382,12 @@ export function TerminalWorkspace({
       const send = async () => {
         if (!alive || id !== sessionId || exits.has(sessionId)) return;
         if (/[\r\n]/.test(data)) syncSize();
-        await bridge.write(sessionId, data);
+        await Promise.all(terminalInputPieces(data).map(piece => bridge.write(sessionId, piece)));
         if (submitted) void Promise.resolve(api(`/api/bots/${encodeURIComponent(bot.id)}/terminal/resume`, {
           method: "POST", body: JSON.stringify({ sessionId, afterMessageId, submittedAgo: Date.now() - typedAt }),
         })).catch(() => {});
       };
-      void send().catch(report);
+      void (paste && !pasting ? paste.then(send) : send()).catch(report);
     };
     forwardInputRef.current = forwardInput;
     const input = terminal.onData((data) => forwardInput(data));
@@ -413,11 +416,14 @@ export function TerminalWorkspace({
       }
     };
     const pasteClipboard = () => {
-      void readClipboardText().then((text) => {
-        if (!alive || !text) return;
-        if (terminal.options.disableStdin) return;
-        terminal.paste(text);
-      });
+      const target = id;
+      const pending = Promise.all([paste, readClipboardText()]).then(([, text]) => {
+        if (!alive || !target || id !== target || !text || terminal.options.disableStdin || exits.has(target)) return;
+        pasting = true;
+        try { terminal.paste(text); } finally { pasting = false; }
+      }).catch(report);
+      paste = pending;
+      void pending.then(() => { if (paste === pending) paste = undefined; });
     };
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
@@ -478,7 +484,7 @@ export function TerminalWorkspace({
       // Use lastSeq (not snapshot.seq): same-id fallback never advances lastSeq to
       // resumed.seq, so IPC-gap events in (lastSeq, snapshot.seq] stay drainable.
       const queued = [...liveQueue]
-        .filter((event) => event.id === snapshot.id && event.seq > lastSeq)
+        .filter((event) => event.id === snapshot.id)
         .sort((a, b) => a.seq - b.seq);
       liveQueue.length = 0;
       replayComplete = true;

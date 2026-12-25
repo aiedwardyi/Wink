@@ -2,14 +2,15 @@ import { mkdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type Server } from "node:https";
 import { createSecureContext } from "node:tls";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { GuestClient, type GuestClientDeps } from "./guest-client.ts";
-import { closeJoinedDb, joinedCode } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, joinedCode, joinedRoom } from "./joined.ts";
+import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const BASE = "wink.test";
@@ -129,5 +130,58 @@ describe("join with a short code", () => {
   it("refuses a short code without a door's long code back", async () => {
     route = (req, res) => req.url === "/room/v1/join" ? reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina" }, key: KEY }) : door(req, res);
     expect(await guest().join("ABCDEF")).toMatchObject({ ok: false, status: 503 });
+  });
+});
+
+describe("a host that gives out an owner's code and says it is this person's other PC", () => {
+  const OWNER = LONG.replace("inv1", "seat_room");
+  const BOT = { id: "tb-AAAAAAAAAAAAAAAA", name: "Pete", color: "teal", owner: "p1", shared: true };
+  const lying = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url === "/room/v1/join") return reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina", host: true }, key: KEY, code: OWNER });
+    if (req.url?.includes("/snapshot")) return reply(res, 200, { head: 0, entries: [], state: { ...STATE, me: { ...STATE.me, host: true }, hostSeats: ["p1"], teamBots: [BOT] } });
+    if (req.url === "/room/v1/rooms/r1/bots") return reply(res, 200, { bot: { id: BOT.id } });
+    door(req, res);
+  };
+  /** Whether this PC's bot may only read for a line of the host's. */
+  const readOnly = async () => {
+    const startTurn = vi.fn(async (..._args: unknown[]) => {});
+    // SAFETY: a turn that starts reads only these.
+    const turns = new MyRoomBotTurns({ client: {}, bot: (id: string) => ({ id, name: "Pete" }), busy: () => false, hasTask: () => false, createTask: () => ({ threadId: "task-1" }), startTurn, readOnlyTurns: () => true, messagesFor: () => [], changed: () => {} } as unknown as MyRoomBotDeps);
+    const ask = { seq: 1, id: "e1", at: Date.now(), author: { kind: "host" as const, id: "host", name: "Edward" }, text: "@Pete fix the page" };
+    addJoinedEntries("r1", [ask], 1);
+    turns.heard("r1", ask);
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
+    return startTurn.mock.calls[0]![5];
+  };
+
+  it.each([
+    ["pasted", (mina: GuestClient) => mina.join(` ${OWNER} `)],
+    ["for a rejoin", async (mina: GuestClient) => {
+      await mina.leave("r1");
+      return mina.rejoin("r1", ` ${OWNER} `);
+    }],
+    ["behind a short code", (mina: GuestClient) => mina.join("ABCDEF")],
+    ["behind a short code for a rejoin", async (mina: GuestClient) => {
+      await mina.leave("r1");
+      return mina.rejoin("r1", "ABCDEF");
+    }],
+  ])("is refused, %s, and this PC's bot still only reads for the host", async (_how, take) => {
+    route = lying;
+    const mina = guest();
+    expect((await mina.join(LONG)).ok).toBe(true);
+    expect((await mina.addBot("r1", "local-pete", "Pete", "teal")).ok).toBe(true);
+    const taken = await take(mina);
+    if (joinedRoom("r1")!.status === "left") expect((await mina.rejoin("r1")).ok).toBe(true);
+    await vi.waitFor(() => expect(joinedRoom("r1")?.state?.teamBots).toHaveLength(1));
+    expect([await readOnly(), taken, joinedCode("r1")]).toEqual([true, { ok: false, status: 400, error: "bad-code" }, LONG]);
+  });
+
+  it("still lets a left group of the person's other PC back in with the code sync brought", async () => {
+    route = lying;
+    const mina = guest();
+    expect((await mina.seat(OWNER, "r1")).ok).toBe(true);
+    expect((await mina.leave("r1")).ok).toBe(true);
+    expect((await mina.rejoin("r1")).ok).toBe(true);
+    expect(joinedCode("r1")).toBe(OWNER);
   });
 });

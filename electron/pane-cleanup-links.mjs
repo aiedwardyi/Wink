@@ -1,6 +1,18 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+/** A repository's main checkout as a root of its own link index; null for a bare one. */
+export async function primaryRoot(git, common, directory, home) {
+  const list = await git(common, ["worktree", "list", "--porcelain", "-z"]);
+  const [line, ...fields] = list.split("\0\0", 1)[0].split("\0");
+  if (!list.endsWith("\0\0") || !line.startsWith("worktree ") || !path.isAbsolute(line.slice(9))) throw new Error("invalid primary checkout");
+  if (fields.includes("bare")) return null;
+  const file = path.resolve(line.slice(9));
+  const name = await directory(file);
+  if (!name || path.dirname(name) === name || name === home || home.startsWith(name + path.sep)) throw new Error("unsafe primary checkout");
+  return { file, primary: true };
+}
+
 // A junction can lead through a checkout even when its far end is missing or loops back.
 export async function resolveLink(file, destination, canonical, normalize) {
   let real = null;
@@ -22,6 +34,7 @@ export async function resolveLink(file, destination, canonical, normalize) {
         if (!error.code) throw error;
         // A missing suffix has no more hops. A new link along it triggers the same watcher as a direct path.
         if (error.code === "ENOENT") return { real: real ?? next, hops };
+        if (error.code === "EACCES" || error.code === "EPERM") return { real, hops, unreadable: true };
         return { real, hops };
       }
       if (!stat.isSymbolicLink()) continue;
@@ -74,6 +87,7 @@ export function forgetMissing(index, name, previous, names, drop) {
 // Without recursive watches, refresh ordinary folders and known links, reusing the package scan.
 export async function refreshUnwatched(context, inspect) {
   const { index } = context;
+  if (context.primary) index.modules.clear();
   for (const root of index.roots) await inspect(context, root.file, root.normalized, root);
   for (const [name, link] of index.links) {
     if (name.split(path.sep).includes("node_modules")) await inspect(context, link.file, name, null, false);

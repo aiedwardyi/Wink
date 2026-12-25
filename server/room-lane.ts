@@ -3,6 +3,10 @@ export const laneKey = (botId: string) => `${botId}\0room`;
 /** Both chats share the bot's notes and folder. The private chat keeps saving as always and gets only this line more. */
 export const GROUP_BUSY_LINE = "Your group chat is working right now too. Read a note or file again right before you change it, and change only those lines.";
 
+/** The same warning for a bot that starts beside others already working in its folder. */
+export const groupFolderLine = (names: readonly string[]) =>
+  `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} working in this folder right now too. Read a note or file again right before you change it, and change only those lines.`;
+
 export function createRoomLanes() {
   const lanes = new Map<string, { threadId: string; joined: boolean; running: boolean; ending: boolean; settled: boolean }>();
   return {

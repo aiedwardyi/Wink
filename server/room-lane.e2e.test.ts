@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
-import { voteInstruction } from "./rooms/verdict.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { GROUP_BUSY_LINE } from "./room-lane.ts";
@@ -117,11 +116,12 @@ beforeAll(async () => {
       claude: instance({ FAKE_CLAUDE_DUMP: dump }),
       train: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("train", "**Train**\nIt arrives early.") }),
       bus: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("bus", "**Bus**\nIt costs less.") }),
-      toBee: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-bee", "@Bee over to you") }),
-      toAce: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-ace", "@Ace back to you") }),
-      toAstra: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-astra", "@Astra your turn") }),
-      toCarbon: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-carbon", "@Carbon your turn") }),
-      toLead: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-lead", "@Lead back to you") }),
+      looksUp: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("looks-up", "LOOKUP"), FAKE_CLAUDE_HOLD_DIR: "" }),
+      toBee: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-bee", "@Bee over to you{{step}}") }),
+      toAce: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-ace", "@Ace back to you{{step}}") }),
+      toAstra: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-astra", "@Astra your turn{{step}}") }),
+      toCarbon: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-carbon", "@Carbon your turn{{step}}") }),
+      toLead: instance({ FAKE_CLAUDE_TAGS: join(home, "tags"), FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-lead", "@Lead back to you{{step}}") }),
     },
   }));
   await boot();
@@ -211,6 +211,13 @@ describe("room lane", () => {
   }, 90_000);
 
   const original = JSON.parse(readFileSync(join(SERVER_DIR, "testing/golden/single-turns.json"), "utf8"));
+  const keepOrder = (threadId: string, messageId: string) => {
+    const dir = join(home, ".orbit", "task-state");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, threadId + ".order.json"), JSON.stringify({
+      messageId, at: Date.now(), quote: "keep the harbor map first", jobMessageId: messageId, job: "harbor map", readTo: messageId,
+    }));
+  };
   for (const [engine, model] of [["claude", "claude-fake"], ["soloCodex", "gpt-fake-default"], ["soloGrok", "grok-4.6"], ["soloGemini", "gemini-3-pro"], ["soloMuse", "muse-spark-1.3"]] as const) {
     it(engine + " matches single private and group turns on f1156e784", async () => {
       for (const side of ["private", "room"]) {
@@ -229,6 +236,22 @@ describe("room lane", () => {
         const normalized = JSON.stringify({ ...turns[0], events }).replaceAll(JSON.stringify(home).slice(1, -1), "<home>").replaceAll(JSON.stringify(ROOT).slice(1, -1), "<repo>").replaceAll(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi, "<id>");
         expect(signature(JSON.parse(normalized), events)).toEqual({ ...original[side], events: original.events[engine + side] });
       }
+    }, 60_000);
+
+    it(engine + " sees the main order above the private message only", async () => {
+      const bot = await newBot(engine, "Skipper", model);
+      await say(bot.id, "keep the harbor map first");
+      await poll(async () => replies((await botOf(bot.id)).messages)).toBeGreaterThan(0);
+      await settled(bot.id);
+      const first = (await botOf(bot.id)).messages.find((m: any) => m.text === "keep the harbor map first");
+      keepOrder(bot.threadId, first.id);
+      await say(bot.id, "single-check tide");
+      await poll(async () => replies((await botOf(bot.id)).messages)).toBeGreaterThan(1);
+      await settled(bot.id);
+      const turn = readFileSync(join(home, "single.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line)).find(t => t.threadId === bot.threadId);
+      expect(turn.text).toMatch(/\[The user's main order of [^\n]+\n"keep the harbor map first"\n[^\n]+\n\n(?:Current message:\n\n)?single-check tide$/);
+      expect(turn.system).not.toContain("main order of");
+      expect(JSON.stringify(await botOf(bot.id))).not.toContain("main order of");
     }, 60_000);
   }
 
@@ -459,6 +482,24 @@ describe("room lane", () => {
     expect(replies((await groupOf(rooms.y6.id)).messages)).toBe(1);
   }, 90_000);
 
+  it("keeps Stop where a turn only waits for its bot, and Stop ends it", async () => {
+    const bot = await newBot("claude", "Sketch");
+    const first = await newRoom("Paint", [bot.id]);
+    const next = await newRoom("Frames", [bot.id]);
+    try {
+      await post(first.id, "@Sketch hold:paintRoom");
+      await poll(() => sent("hold:paintRoom").length).toBe(1);
+      await post(next.id, "@Sketch measure the frames");
+      await poll(async () => { const { working, stoppable } = await groupOf(next.id); return { working, stoppable }; }).toEqual({ working: false, stoppable: true });
+      expect((await api("POST", `/api/groups/${next.id}/interrupt`, { threadId: next.threadId })).status).toBe(200);
+      await poll(async () => (await groupOf(next.id)).stoppable).toBe(false);
+    } finally {
+      open("paintRoom");
+    }
+    await settled(bot.id, first.id);
+    expect(sent("measure the frames")).toHaveLength(0);
+  }, 60_000);
+
   it("reads a later pause when a go waits behind another group", async () => {
     const bot = await newBot("claude", "Draft");
     const first = await newRoom("Plans", [bot.id], true);
@@ -629,57 +670,93 @@ describe("room lane", () => {
     }
   }, 45_000);
 
-  it("ends a two-bot ping-pong at the first repeated pair when both 1:1s are busy", async () => {
+  it("keeps a two-bot ping-pong going for 60 turns, until one tags nobody, when both 1:1s are busy", async () => {
     const ace = await newBot("toBee", "Ace");
     const bee = await newBot("toAce", "Bee");
     const room = await newRoom("Chain room", [ace.id, bee.id]);
     await holdOneOnOne(ace, "a7");
     await holdOneOnOne(bee, "b7");
 
+    writeFileSync(join(home, "tags"), "59");
     await post(room.id, "@Ace start the chain");
-    await poll(async () => replies((await groupOf(room.id)).messages)).toBe(3);
+    await poll(async () => replies((await groupOf(room.id)).messages), 120_000).toBe(60);
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
+    rmSync(join(home, "tags"));
     open("a7");
     open("b7");
     await settled(ace.id);
     await settled(bee.id, room.id);
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
-    expect(lines.map((message: any) => message.text)).toEqual(["@Bee over to you", "@Ace back to you", "@Bee over to you"]);
-  }, 90_000);
+    expect(lines.map((message: any) => message.text)).toEqual([...Array.from({ length: 59 }, (_, turn) => (turn % 2 ? "@Ace back to you" : "@Bee over to you") + " step " + (59 - turn)), "Ace back to you step 0"]);
+  }, 150_000);
 
-  it("holds two tagged answers open together and settles one ballot on their room", async () => {
+  it("holds two tagged short answers open together, seats them on their question, and tells the next normal turn what was said", async () => {
     const east = await newBot("train", "East");
     const west = await newBot("bus", "West");
     const room = await newRoom("Travel", [east.id, west.id]);
-    await post(room.id, "@East @West Train or Bus? hold:travel");
+    await post(room.id, "@East @West hold:travel Train or Bus?");
     try {
       await poll(() => sent("hold:travel").length).toBe(2);
-      expect(sent("hold:travel").every(prompt => prompt.text.includes(voteInstruction))).toBe(true);
+      expect(sent("hold:travel").every(prompt => prompt.text.includes("[Newest lines in the group]"))).toBe(true);
+      expect((await groupOf(room.id)).councils).toEqual([expect.objectContaining({ seats: { [east.id]: "asked", [west.id]: "asked" } })]);
     } finally {
       open("travel");
     }
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
     const { messages } = await groupOf(room.id);
     expect(replies(messages)).toBe(2);
-    const cards = messages.flatMap((row: any) => row.verdict ?? []);
-    expect(cards).toHaveLength(1);
-    expect(cards[0].votes).toEqual(expect.arrayContaining([
-      { respondentId: east.id, answerId: "train" }, { respondentId: west.id, answerId: "bus" },
+    const question = messages.find((row: any) => row.council);
+    expect(question.council.seats.map((seat: any) => seat.botId)).toEqual([east.id, west.id]);
+    expect(messages.filter((row: any) => row.vote).map((row: any) => [row.turnLineId, row.from.botId, row.vote.decision, row.vote.reason])).toEqual(expect.arrayContaining([
+      [question.id, east.id, "Train", "It arrives early."], [question.id, west.id, "Bus", "It costs less."],
     ]));
+    await post(room.id, "@East why that one? travel-why");
+    await poll(() => sent("travel-why").length).toBe(1);
+    expect(sent("travel-why")[0]!.text).toMatch(/It arrives early\.[\s\S]*why that one\?/);
+    await settled(east.id, room.id);
   }, 45_000);
 
-  it("runs a four-turn chain from one message, the lead answering twice", async () => {
+  it("is free again when a look-up ended before a short answer did", async () => {
+    const slow = await newBot("train", "Rail");
+    const looks = await newBot("looksUp", "Lea");
+    const room = await newRoom("Look-ups", [slow.id, looks.id]);
+    await post(room.id, "@Rail @Lea hold:rail Train or Bus?");
+    try {
+      await poll(async () => replies((await groupOf(room.id)).messages)).toBe(1);
+      // a short answer never takes the busy sign, so the group cannot get stuck on it
+      await poll(async () => (({ busyBotId, working, councils }) => [busyBotId ?? null, working, councils[0]?.seats[slow.id]])(await groupOf(room.id))).toEqual([null, true, "asked"]);
+    } finally {
+      open("rail");
+    }
+    await poll(async () => replies((await groupOf(room.id)).messages)).toBe(2);
+    await poll(async () => (await groupOf(room.id)).working).toBe(false);
+  }, 45_000);
+
+  it("gives a question with a file to the normal turns, since a short answer cannot open it", async () => {
+    const east = await newBot("train", "Mira");
+    const west = await newBot("bus", "Nils");
+    const room = await newRoom("Files", [east.id, west.id]);
+    await post(room.id, `@Mira @Nils Is this plan good? <attached-file path="${join(home, "plan.txt").replaceAll("\\", "/")}" name="plan.txt" size="4" /> file-ask`);
+    await poll(() => sent("file-ask").length).toBe(2);
+    await poll(async () => (await groupOf(room.id)).working).toBe(false);
+    expect(sent("file-ask").some((prompt) => prompt.text.includes("[Newest lines in the group]"))).toBe(false);
+    expect(replies((await groupOf(room.id)).messages)).toBe(2);
+  }, 45_000);
+
+  it("runs a chain of three bots from one message, the lead answering again each round", async () => {
     const lead = await newBot("toAstra", "Lead");
     const astra = await newBot("toCarbon", "Astra");
     const carbon = await newBot("toLead", "Carbon");
     const room = await newRoom("Forum room", [lead.id, astra.id, carbon.id]);
 
+    writeFileSync(join(home, "tags"), "59");
     await post(room.id, "@Lead go");
-    await poll(async () => replies((await groupOf(room.id)).messages), 30_000).toBe(4);
+    await poll(async () => replies((await groupOf(room.id)).messages), 120_000).toBe(60);
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
+    rmSync(join(home, "tags"));
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
-    expect(lines.map((message: any) => message.text)).toEqual(["@Astra your turn", "@Carbon your turn", "@Lead back to you", "@Astra your turn"]);
-  }, 90_000);
+    expect(lines.map((message: any) => message.text)).toEqual([...Array.from({ length: 59 }, (_, turn) => ["@Astra your turn", "@Carbon your turn", "@Lead back to you"][turn % 3] + " step " + (59 - turn)), "Lead back to you step 0"]);
+  }, 150_000);
 
   it("keeps a private approval open while the room answers", async () => {
     const bot = await newBot("approve", "Review", "gpt-fake-default");
@@ -814,6 +891,7 @@ describe("room lane", () => {
       expect(await status(after)).toEqual([["working"], ["working"]]);
       expect(after.threads[room.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-room", botId: bot.id, script: false }]);
       expect(after.threads[bot.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-private", script: false }]);
+      for (const chat of [await botOf(bot.id), await groupOf(room.id)]) keepOrder(chat.threadId, chat.messages.find((m: any) => m.role === "user").id);
       await terminal.report(after.threads[room.threadId][0].sessionId, "DONE helper-room branch=x sha=y dirty=no\nroom-proof");
       await poll(() => sent("room-proof")).toHaveLength(1);
       await settled(bot.id, room.id);
@@ -822,6 +900,8 @@ describe("room lane", () => {
       await terminal.report(after.threads[bot.threadId][0].sessionId, "DONE helper-private branch=x sha=y dirty=no\nprivate-proof");
       await poll(() => sent("private-proof")).toHaveLength(1);
       await settled(bot.id, room.id);
+      expect(sent("room-proof")[0]!.text).not.toContain("main order of");
+      expect(sent("private-proof")[0]!.text).toContain("main order of");
       expect(await status(after)).toEqual([["done"], ["done"]]);
       for (const [chat, marker] of [[await botOf(bot.id), "private-proof"], [await groupOf(room.id), "room-proof"]]) {
         const reports = chat.messages.filter((m: any) => m.kind === "note" && m.text?.includes("-proof"));

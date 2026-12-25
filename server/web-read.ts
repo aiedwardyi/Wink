@@ -252,7 +252,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     // However many of these requests run, one read spends one unit of youtube.com's budget.
     const admitted = new Set<string>();
     const watch = new URL(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}&hl=en`);
-    // robots.txt is checked for the video's own page; the player API and caption links under it are the reads Edward approved (11-22).
+    // The robots.txt check for the video page also covers the player API and caption links.
     const held = gate.admit(watch.hostname);
     if (held) return { ok: false, route: "youtube", text: "", tried: [`${label}: ${held}`] };
     admitted.add(siteKey(watch.hostname));

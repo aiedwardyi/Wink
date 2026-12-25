@@ -128,3 +128,13 @@ describe("busy room Enter", () => {
     expect(ui.holds()).toBe(0);
   });
 });
+
+it("remembers Always allow for the bot that asked, not the one in the main chat", async () => {
+  const card = { title: "@Pixel wants to contact @Clover", subtitle: "check this", options: ["Allow", "Deny", "Always allow"], requestId: "r1", tool: "ask_bot", allowKey: "ask_bot:clover", askerId: pixel.id };
+  const group = { ...room(scout.id, [scout.id, pixel.id]), messages: [{ id: "ask", at: 1, role: "bot" as const, kind: "options" as const, card }] };
+  const ui = await mount([scout, { ...pixel, busy: true }], group);
+  const always = [...ui.host.querySelectorAll("button")].find((button) => button.textContent === "Always allow")!;
+  await act(async () => always.click());
+  const patched = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH").map(([path]) => String(path));
+  expect(patched).toEqual(["/api/bots/pixel"]);
+});

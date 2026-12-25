@@ -1,7 +1,7 @@
 // Saved paths resolve through the attachment route before loading.
 import { useEffect, useMemo, useState } from "react";
 import { ImageOff, Maximize2 } from "lucide-react";
-import { CHAT_IMAGE, chatImageBox, rememberChatImage } from "@/lib/chat-image";
+import { CHAT_IMAGE, chatImageBox, rememberChatImage, rememberSentImage, sentImageBox } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { usePresence } from "@/lib/use-presence";
@@ -26,9 +26,11 @@ function Thumbnail({ image, onPreview }: { image: PreviewImage; onPreview: (open
       </button>
     );
   }
+  const { width, aspectRatio } = sentImageBox(image.src);
   return (
     <button
       onClick={(event) => onPreview(event.currentTarget)}
+      style={{ width }}
       className="group/image relative block max-w-[260px] overflow-hidden rounded-lg border border-hairline/40 bg-inset text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       aria-label={`Preview attached image ${image.name}`}
       title={`Preview ${image.name}`}
@@ -37,7 +39,9 @@ function Thumbnail({ image, onPreview }: { image: PreviewImage; onPreview: (open
         src={retry.src}
         alt={image.name}
         loading="lazy"
+        onLoad={(event) => rememberSentImage(image.src, event.currentTarget)}
         onError={retry.onError}
+        style={{ aspectRatio }}
         className="block max-h-[220px] w-full object-cover transition-transform group-hover/image:scale-[1.015]"
       />
       <span className="absolute right-1.5 top-1.5 flex size-7 items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover/image:opacity-100 group-focus-visible/image:opacity-100">

@@ -1,4 +1,4 @@
-import { fetchResponse, responseBody } from "./api-request";
+import { fetchResponse, repeatRead, responseBody } from "./api-request";
 
 export type ReadAnswer = { status: number; body: any };
 
@@ -26,8 +26,10 @@ export function orderedReads() {
       const controller = new AbortController();
       out.set(at, controller);
       try {
-        const res = await fetchResponse(path, { signal: controller.signal });
-        const answer = { status: res.status, body: await responseBody(res) };
+        const answer = await repeatRead({ signal: controller.signal }, async (init) => {
+          const res = await fetchResponse(path, init);
+          return { status: res.status, body: await responseBody(res) };
+        });
         if (at <= shown) return null;
         show(at);
         return answer;

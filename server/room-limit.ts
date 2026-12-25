@@ -140,9 +140,9 @@ export function createRoomLimits(deps: RoomLimitDeps) {
       }
     },
 
-    cancelThread(roomThreadId: string, botId?: string): void {
+    cancelThread(roomThreadId: string, keep?: (askId: string) => boolean): void {
       for (const [id, entry] of entries) {
-        if (entry.roomThreadId === roomThreadId && (!botId || entry.botId === botId)) cancelEntry(id);
+        if (entry.roomThreadId === roomThreadId && !keep?.(id)) cancelEntry(id);
       }
     },
 

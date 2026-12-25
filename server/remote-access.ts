@@ -5,26 +5,43 @@
 // ORBIT_REMOTE_HOST to a tailnet hostname (served via Tailscale Serve)
 // widens exactly three checks to that one hostname: the Host gate, the
 // Origin gate, and /api/* auth, which also accepts a cookie minted by a
-// one-time GET /remote?key=<remote key> handshake. The key is generated
-// once, kept in DATA_DIR/remote-key.json, and never logged; setting
-// ORBIT_REMOTE_ROTATE_KEY at boot regenerates it, invalidating old cookies.
+// one-time GET /remote?key=<link key> handshake. Each phone, browser or PC
+// window gets its own cookie, kept as a hash in phone-devices.json. The link
+// key is kept in DATA_DIR/remote-link.json, never logged, and replaced once a
+// new phone used it; setting ORBIT_REMOTE_ROTATE_KEY at boot regenerates it
+// and signs every one of them out. remote-key.json is 1.0.351's, only read here.
 // Unset, a running logged-in Tailscale supplies the hostname and its Serve
 // rule instead; ORBIT_REMOTE_AUTO=0 turns that off. Never Funnel.
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import type { IncomingHttpHeaders } from "node:http";
 import { join, resolve } from "node:path";
 
 import { z } from "zod";
 
-import { writeFileAtomic } from "./atomic.ts";
-import { parseJson, type JsonValue } from "./schema.ts";
+import { retryingBusy, writeFileAtomic } from "./atomic.ts";
+import type { PhoneAccess } from "./phone-access.ts";
+import { TAILNET_PREFIX, mintToken, sameText, sha256, type PublicPhone } from "./phone-devices.ts";
+import { parseJson } from "./schema.ts";
 import { loginText, signInTailscale, tailnetDevices, tailscaleCommands, tailscaleStatusSchema, winkPeers } from "./tailscale-setup.ts";
 
+/** The one key every phone shared up to 1.0.351. Never written, so going back there keeps its phones in. */
 const REMOTE_KEY_FILE = "remote-key.json";
+const REMOTE_LINK_FILE = "remote-link.json";
 const REMOTE_COOKIE = "orbit_remote";
 const REMOTE_KEY_RE = /^[a-f0-9]{64}$/;
-const remoteKeyFileSchema = z.object({ key: z.string().regex(REMOTE_KEY_RE) });
+const remoteKeyFileSchema = z.object({
+  key: z.string().regex(REMOTE_KEY_RE),
+  shared: z.object({ hash: z.string().regex(REMOTE_KEY_RE), until: z.number() }).nullable().optional(),
+});
+
+export interface RemoteKeys {
+  /** The link's key, good for one new phone. */
+  key: string;
+  /** The one key every phone held before each got its own, while a browser can still hold it. */
+  shared: { hash: string; until: number } | null;
+}
 // Anything a DNS hostname cannot contain; such a value fails closed to off.
 const NOT_A_HOSTNAME = /[\s/:?#@[\]]/;
 
@@ -60,24 +77,37 @@ export function originAllowedByRemote(origin: string | undefined | null, remoteH
   return origin.trim().toLowerCase() === `https://${remoteHost}`;
 }
 
-function storedKey(value: JsonValue): string | undefined {
-  const parsed = remoteKeyFileSchema.safeParse(value);
-  return parsed.success ? parsed.data.key : undefined;
+const newLinkKey = () => randomBytes(32).toString("hex");
+
+function readRemoteKeys(dataDir: string, file: string) {
+  try {
+    return remoteKeyFileSchema.parse(parseJson(retryingBusy(() => readFileSync(join(dataDir, file), "utf8"))));
+  } catch {
+    return null;
+  }
 }
 
-/** Stable remote key, generated once and reused across boots. */
-export function loadOrCreateRemoteKey(dataDir: string): string {
-  const path = join(dataDir, REMOTE_KEY_FILE);
+/** A failed save never stops this PC: the keys work from memory, and the next start or save writes them. */
+function saveRemoteKeys(dataDir: string, keys: RemoteKeys): RemoteKeys {
   try {
-    const key = storedKey(parseJson(readFileSync(path, "utf8")));
-    if (key) return key;
-  } catch {
-    // Missing, unreadable, or corrupt: fall through and mint a fresh key.
+    mkdirSync(dataDir, { recursive: true });
+    writeFileAtomic(join(dataDir, REMOTE_LINK_FILE), `${JSON.stringify(keys)}\n`, { mode: 0o600 });
+  } catch (error) {
+    console.error("Could not save the phone link:", error);
   }
-  mkdirSync(dataDir, { recursive: true });
-  const key = randomBytes(32).toString("hex");
-  writeFileAtomic(path, `${JSON.stringify({ key })}\n`, { mode: 0o600 });
-  return key;
+  return keys;
+}
+
+/** The link key, reused across boots until a phone uses it. */
+export function loadOrCreateRemoteKeys(dataDir: string, now = Date.now()): RemoteKeys {
+  const saved = readRemoteKeys(dataDir, REMOTE_LINK_FILE);
+  const old = readRemoteKeys(dataDir, REMOTE_KEY_FILE);
+  const hash = old && sha256(old.key);
+  if (saved && (!hash || saved.shared?.hash === hash)) return { key: saved.key, shared: saved.shared ?? null };
+  // From now on no reply hands this key out, so by `until` every browser has moved or dropped its cookie itself.
+  // A clock before the release is wrong and must not end it sooner.
+  const shared = hash ? { hash, until: Math.max(now, SHARED_KEY_RELEASE) + REMOTE_COOKIE_MAX_AGE_S * 1000 } : null;
+  return saveRemoteKeys(dataDir, { key: saved?.key ?? newLinkKey(), shared });
 }
 
 /** Constant-time handshake-key compare. */
@@ -100,6 +130,10 @@ function remoteCookieValue(cookieHeader: string | undefined): string | undefined
 }
 
 const REMOTE_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
+/** The day the first version that gives each phone its own sign-in came out. */
+const SHARED_KEY_RELEASE = Date.UTC(2026, 11, 24);
+/** Phones in daily use have moved a week after the update, so from then on Remove ends the shared key too. */
+const SHARED_KEY_KEPT_S = 7 * 24 * 60 * 60;
 
 /** Set-Cookie value minting remote access. Max-Age so it outlives the phone browser. */
 export function buildRemoteSetCookie(key: string): string {
@@ -118,9 +152,114 @@ export function remoteCookieAuthorized(cookieHeader: string | undefined, remoteK
   return remoteKeyMatches(remoteCookieValue(cookieHeader), remoteKey);
 }
 
-/** Re-mint for a request the cookie already authorizes, so its Max-Age slides with use. */
-export function remoteCookieRefresh(cookieHeader: string | undefined, remoteKey: string | undefined): string | undefined {
-  return remoteKey !== undefined && remoteCookieAuthorized(cookieHeader, remoteKey) ? buildRemoteSetCookie(remoteKey) : undefined;
+/** Set-Cookie dropping a sign-in this PC no longer knows, so its page leaves once instead of on every reply. */
+export function endedRemoteCookie(cookieHeader: string | undefined): string | undefined {
+  return remoteCookieValue(cookieHeader)?.startsWith(TAILNET_PREFIX) ? `${REMOTE_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` : undefined;
+}
+
+/** What the browser says it runs on, in its own language: the names phoneName() in public/pair.html gives. */
+function browserName(headers: IncomingHttpHeaders): string {
+  const ua = headers["user-agent"] ?? "";
+  const ko = /^ko\b/i.test(headers["accept-language"] ?? "");
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua)) return "iPad";
+  if (/Android/.test(ua)) return ko ? "Android 휴대폰" : "Android phone";
+  if (/Windows/.test(ua)) return "Windows PC";
+  if (/Macintosh/.test(ua)) return "Mac";
+  if (/Linux/.test(ua)) return "Linux PC";
+  return ko ? "휴대폰" : "Phone";
+}
+
+/** Who a request's remote cookie belongs to; no phone while it still holds the old shared key. */
+export interface RemoteSignIn {
+  key: string;
+  phone: PublicPhone | null;
+}
+
+/** Sign-ins over the Tailscale link: one per phone, browser or PC window, let in by a link that works once. */
+export class RemoteSignIns {
+  private readonly dataDir: string;
+  private readonly phones: Pick<PhoneAccess, "tailnetPhone" | "admitTailnet" | "signOutTailnet">;
+  private readonly onLink: () => void;
+  private readonly now: () => number;
+  private keys: RemoteKeys | null = null;
+  /** Let in by the current link but not back yet, by name: a lost reply or a chat app's link preview uses up no link and lists no phone. */
+  private readonly waiting = new Map<string, string>();
+  /** What a phone that came with the shared key was given, by its address and browser: asking again before the first reply arrived gets the same. */
+  private readonly moved = new Map<string, string>();
+
+  constructor(dataDir: string, phones: RemoteSignIns["phones"], onLink: () => void, now: () => number = Date.now) {
+    this.dataDir = dataDir;
+    this.phones = phones;
+    this.onLink = onLink;
+    this.now = now;
+  }
+
+  use({ keys, rotated }: { keys: RemoteKeys | null; rotated?: boolean }): void {
+    this.keys = null;
+    this.waiting.clear();
+    if (rotated) this.phones.signOutTailnet();
+    this.keys = keys;
+  }
+
+  get linkKey(): string | undefined {
+    return this.keys?.key;
+  }
+
+  /** `app`: the app itself asks. A bare page load can be a link preview, which must not use the link up. */
+  open(cookieHeader: string | undefined, app = false): RemoteSignIn | null {
+    const value = remoteCookieValue(cookieHeader);
+    if (!value || !this.keys) return null;
+    const hash = sha256(value);
+    const name = app ? this.waiting.get(hash) : undefined;
+    if (name !== undefined) {
+      this.phones.admitTailnet(name, value, true);
+      this.renewLink();
+    }
+    const phone = this.phones.tailnetPhone(value);
+    if (phone) return { key: value, phone };
+    const { shared } = this.keys;
+    return shared && this.now() < shared.until && sameText(hash, shared.hash) ? { key: value, phone: null } : null;
+  }
+
+  /** Set-Cookie for a page load: the same sign-in again, so its Max-Age slides with use, or its own in place of the shared key. */
+  pageCookie(signIn: RemoteSignIn, headers: IncomingHttpHeaders): string | undefined {
+    if (signIn.phone) return buildRemoteSetCookie(signIn.key);
+    // Tailscale Serve puts the phone's own address here; without it two phones could look like one.
+    const from = headers["x-forwarded-for"];
+    const browser = from && `${from} ${headers["user-agent"]}`;
+    const given = browser && this.moved.get(browser);
+    if (given && this.phones.tailnetPhone(given)) return buildRemoteSetCookie(given);
+    const token = mintToken(TAILNET_PREFIX);
+    if (!this.phones.admitTailnet(browserName(headers), token)) return undefined;
+    if (browser) this.moved.set(browser, token);
+    return buildRemoteSetCookie(token);
+  }
+
+  /** Set-Cookie for a new phone holding the current link; undefined for any other key. */
+  redeem(key: string | null, headers: IncomingHttpHeaders): string | undefined {
+    if (!this.keys || !remoteKeyMatches(key, this.keys.key)) return undefined;
+    const token = mintToken(TAILNET_PREFIX);
+    this.waiting.set(sha256(token), browserName(headers));
+    return buildRemoteSetCookie(token);
+  }
+
+  /** A removed phone may have copied the link, opened it without coming back yet, or hold the shared key in a second browser. */
+  phoneRemoved(): void {
+    const shared = this.keys?.shared;
+    // Ended, not forgotten: the next start would take the key in remote-key.json for a new one.
+    if (this.keys && shared && this.now() >= shared.until - (REMOTE_COOKIE_MAX_AGE_S - SHARED_KEY_KEPT_S) * 1000) this.keys = { ...this.keys, shared: { ...shared, until: 0 } };
+    this.renewLink();
+  }
+
+  /** Whoever opened the old link and is not back yet has to open the new one. */
+  private renewLink(): void {
+    this.waiting.clear();
+    if (!this.keys) return;
+    this.keys = { ...this.keys, key: newLinkKey() };
+    saveRemoteKeys(this.dataDir, this.keys);
+    this.onLink();
+  }
 }
 
 /** /api/* accepts the boot token or, when remote mode is on, the cookie; /api/internal/* is for agents and refuses the cookie. */
@@ -141,13 +280,14 @@ export function initRemoteAccess(
   dataDir: string,
   log: (line: string) => void = console.log,
   host = resolveRemoteHost(env),
-): { host: string | undefined; key: string | undefined } {
-  if (host === undefined) return { host, key: undefined };
-  const path = resolve(dataDir, REMOTE_KEY_FILE);
-  if (!FALSY_FLAG.has(env.ORBIT_REMOTE_ROTATE_KEY?.trim().toLowerCase() ?? "")) rmSync(path, { force: true });
-  const key = loadOrCreateRemoteKey(dataDir);
+): { host: string | undefined; keys: RemoteKeys | null; rotated: boolean } {
+  if (host === undefined) return { host, keys: null, rotated: false };
+  const path = resolve(dataDir, REMOTE_LINK_FILE);
+  const rotated = !FALSY_FLAG.has(env.ORBIT_REMOTE_ROTATE_KEY?.trim().toLowerCase() ?? "");
+  if (rotated) for (const file of [resolve(dataDir, REMOTE_KEY_FILE), path]) rmSync(file, { force: true });
+  const keys = loadOrCreateRemoteKeys(dataDir);
   log(`Remote mode on: https://${host}/remote?key=<redacted> (key in ${path})`);
-  return { host, key };
+  return { host, keys, rotated };
 }
 
 /** stdout of a finished command; rejects with its stderr (or stdout) on failure. */

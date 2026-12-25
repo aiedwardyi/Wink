@@ -1,4 +1,4 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 const EDGE = 28;
 const PIXELS_PER_SECOND = 600;
@@ -16,8 +16,9 @@ export function useSidebarDragScroll(
   drop: (target: Element | null) => void,
 ) {
   const ref = useRef<HTMLElement | null>(null);
-  const aim = useEffectEvent(over);
-  const commit = useEffectEvent(drop);
+  // Not useEffectEvent: inside a memo component React 19.2 keeps calling the first render's callback.
+  const latest = useRef({ over, drop });
+  latest.current = { over, drop };
   useLayoutEffect(() => {
     const list = ref.current;
     if (!active || !list) return;
@@ -42,7 +43,7 @@ export function useSidebarDragScroll(
     const cancel = () => {
       if (frame === null && !scrolled) return;
       end();
-      commit(null);
+      latest.current.drop(null);
     };
     const direction = () => {
       const rect = list.getBoundingClientRect();
@@ -70,7 +71,7 @@ export function useSidebarDragScroll(
         if (!scrolled) list.style.overflowAnchor = "none";
         scrolled = true;
         const target = hit(x, y);
-        if (target !== marked) aim(target);
+        if (target !== marked) latest.current.over(target);
         marked = target;
         if (next <= 0 || next >= max) return stop();
       }
@@ -97,7 +98,7 @@ export function useSidebarDragScroll(
       // A stationary pointer can still deliver the drop to the row that scrolled away.
       event.preventDefault();
       event.stopPropagation();
-      commit(target);
+      latest.current.drop(target);
     }, { signal });
     window.addEventListener("drop", end, { signal });
     window.addEventListener("dragend", end, { signal });

@@ -316,6 +316,7 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
         submit(text) {
           if (!current() || !placed || question || sending || captureFailed || !text?.trim()) return;
           question = text.trim();
+          if (!child.stdin.destroyed) child.stdin.write('{"type":"fade"}\n');
           flush();
         },
       });

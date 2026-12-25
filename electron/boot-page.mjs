@@ -24,7 +24,7 @@ export function buildConnectingPage({ locale, fontStack, style = "", backgroundC
   return (
     "data:text/html;charset=utf-8," +
     encodeURIComponent(
-      `<html lang="${lang}" ${BOOT_MARKER(BOOT_CONNECTING)}>${style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${background};color:${ink};font:15px ${font};${inset}">${drag}<div style="text-align:center;max-width:360px"><p style="color:${muted};line-height:1.5">${copy}</p></div></body></html>`,
+      `<html lang="${lang}" ${BOOT_MARKER(BOOT_CONNECTING)}>${style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${background};color:${ink};font:15px ${font};${inset}">${drag}<div style="text-align:center;max-width:360px;will-change:transform"><p style="color:${muted};line-height:1.5">${copy}</p></div></body></html>`,
     )
   );
 }

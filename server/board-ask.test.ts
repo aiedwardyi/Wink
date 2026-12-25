@@ -256,7 +256,7 @@ describe("ask hold", () => {
   it("never credits a post it offered", () => {
     const post = gitFix();
     ask(GIT);
-    calls.turnEnded("ta", true);
+    calls.turnEnded("ta");
     expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
   });
 
@@ -272,7 +272,7 @@ describe("ask hold", () => {
     gitFix();
     expect(ask(GIT).status).toBe(200);
     expect(ask("git exit 128 not a git repository in the repo path; where is the right folder?").status).toBe(201);
-    calls.turnEnded("ta", true);
+    calls.turnEnded("ta");
     expect(ask(GIT).status).toBe(201);
   });
 

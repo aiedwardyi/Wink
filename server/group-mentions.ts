@@ -4,6 +4,9 @@ import type { LiveTurn } from "./turn-registry.ts";
 
 const posted = new WeakMap<LiveTurn, Map<string, Set<string>>>();
 
+/** The bot starts on the tag: what this turn posts from here on is new to it. */
+export const tagTaken = (source: LiveTurn, threadId: string, botId: string) => posted.get(source)?.get(threadId)?.delete(botId);
+
 /** Only explicit tags hand off work. An unaddressed progress update starts no new round. */
 export function* groupMentionTargets(store: Pick<Store, "bot">, group: GroupRecord, source: LiveTurn, text: string) {
   if (!text.includes("@") || source.roomMentionChain?.readOnly) return;

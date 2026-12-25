@@ -80,7 +80,7 @@ function noticeHistory() {
 // Group visits and phone swipes replace the view, but keep the same store.
 const histories = new WeakMap<ReturnType<typeof useStoreDispatch>, ReturnType<typeof noticeHistory>>();
 
-export function useChatNoticeHistory(state?: AppState) {
+export function useChatNoticeHistory(state?: Pick<AppState, "hydrated" | "connected" | "instances">) {
   const dispatch = useStoreDispatch();
   if (!histories.has(dispatch)) histories.set(dispatch, noticeHistory());
   const history = histories.get(dispatch)!;
@@ -129,7 +129,7 @@ function useSignOutSwitch(bot: Bot, instances: InstanceInfo[], account: Instance
 
 export function useChatNotice({ bot, state, last, question, engine, showSignIn, keyMode, paused, onRetry }: {
   bot: Bot;
-  state: AppState;
+  state: Pick<AppState, "instances" | "hydrated" | "connected" | "pendingQueued" | "acceptedSends" | "selectedId">;
   last?: Message;
   question?: Message;
   engine?: InstanceInfo;

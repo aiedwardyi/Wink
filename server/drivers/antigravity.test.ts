@@ -1478,9 +1478,9 @@ describe("Antigravity system text once per conversation (fake CLI)", () => {
       text: "three",
       system: persona,
       resumeCursor: CONV,
-      resumeFallback: { text: "durable summary\n\nthree" },
+      resumeFallback: { text: "durable summary\n\nthree", freshSystem: () => "current notes" },
     });
-    expect(text).toBe(`${persona}\n\ndurable summary\n\nthree`);
+    expect(text).toBe("current notes\n\ndurable summary\n\nthree");
   });
 
   it("re-sends on the turn after an agy checkpoint", async () => {

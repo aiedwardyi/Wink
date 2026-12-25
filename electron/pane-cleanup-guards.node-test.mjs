@@ -8,7 +8,8 @@ import { removeTempDir } from "../server/testing/cleanup.ts";
 import { processInUse } from "./pane-cleanup-procs.mjs";
 import { scratchRepoReason } from "./pane-cleanup-scratch.mjs";
 
-const scratchRoot = process.env.ORBIT_SCRATCH || os.tmpdir();
+// Cleanup works with long paths, and TEMP can be a short alias such as C:\Users\RUNNER~1.
+const scratchRoot = fs.realpathSync.native(process.env.ORBIT_SCRATCH || os.tmpdir());
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true }).trim();
 const realGit = (cwd, args) => Promise.resolve(git(cwd, ...args));
 

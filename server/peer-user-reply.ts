@@ -1,9 +1,9 @@
 import { UserTagScanner, unwrapUserTags } from "../shared/user-tags.ts";
-import type { RuntimeEvent } from "./contracts.ts";
+import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { linkedAnswerText } from "./replies.ts";
-import { foldQueuedSends } from "./steer-queue.ts";
+import { foldQueuedSends, retryAccountFor } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
@@ -60,10 +60,10 @@ export function beginPeerUserReply(botId: string, threadId: string, prompt: stri
   };
 }
 
-export function foldPeerQueuedSends(store: Store, botId: string, threadId: string, since: number, steering: boolean): string[] {
+export function foldPeerQueuedSends(store: Store, botId: string, threadId: string, since: number, steering: boolean, instance?: ProviderInstance): string[] {
   if (hasPeerWatch(threadId) && !steering) return [];
   const rows: Message[] = [];
-  const prompts = foldQueuedSends(store, botId, threadId, since, rows, steering);
+  const prompts = foldQueuedSends(store, botId, threadId, since, rows, steering, retryAccountFor(instance));
   let messages: Message[] | undefined;
   return prompts.map((prompt, index) => {
     const row = rows[index]!;
@@ -146,8 +146,14 @@ export function settlePeerUserReplies(threadId: string, turnId?: string): void {
   if (!turnId || liveTurns.get(threadId) === turnId) liveTurns.delete(threadId);
 }
 
-export function cancelPeerUserReplies(botId: string): void {
+export function peerUserJoined(threadId: string): boolean {
+  const turn = turns.get(threadId);
+  return Boolean(turn && !turn.ready && [...turn.inputs.values()].some(input => input.message && input.delivery !== "dropped"));
+}
+
+export function cancelPeerUserReplies(botId: string, stoppedThreadId?: string): void {
   for (const [threadId, turn] of turns) {
+    if (stoppedThreadId && threadId !== stoppedThreadId) continue;
     for (const [id, input] of turn.inputs) {
       if (input.botId === botId) turn.inputs.delete(id);
     }

@@ -26,7 +26,7 @@ import { captureReplyPictures } from "./reply-pictures.ts";
 import type { Message } from "./store.ts";
 import { recordEvents } from "./testing/events.ts";
 import { testHome } from "./testing/test-home.ts";
-import { ownTurnReply, turnSummaries } from "./turn-reply.ts";
+import { ownTurnReply, turnSummaries, type TurnReplyStep } from "./turn-reply.ts";
 
 const testing = join(dirname(fileURLToPath(import.meta.url)), "testing");
 const FAKE_CODEX = join(testing, "fake-codex-app-server.ts");
@@ -61,8 +61,6 @@ const fold = required(find(parsed, (node) => ts.isSwitchStatement(node)
 const clause = (type: string) => required(fold.caseBlock.clauses.find((node) => ts.isCaseClause(node) && node.expression.getText(parsed) === `"${type}"`), `${type} case`);
 const textRow = clause("item.completed");
 const settle = required(find(clause("turn.completed"), (node) => ts.isForOfStatement(node) && node.getText(parsed).includes("turnSummary.settle")), "turnSummary.settle loop");
-const roomTurn = required(parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn"), "runClaimedGroupMemberTurn");
-const roomStep = required(find(roomTurn, (node) => ts.isIfStatement(node) && node.expression.getText(parsed) === 'step === "completed"'), "room reply step");
 
 const isText = (e: RuntimeEvent): e is Extract<RuntimeEvent, { itemType: "assistant_text" }> =>
   e.type === "item.completed" && e.itemType === "assistant_text";
@@ -271,18 +269,15 @@ describe("a turn's commentary after its final answer", () => {
     expect(view.messages.map((message) => message.comm)).toEqual([undefined, comm]);
   });
 
-  it("folds a room reply to the final answer", async () => {
+  const added = (text: string, step: TurnReplyStep) => step && step !== "completed" ? `${step.replace ? "" : text}\n${step.text}` : text;
+
+  it("folds a collected reply to the final answer", async () => {
     const events = await codexTurn("t-room", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const reply = ownTurnReply(() => false);
-    const deadline = { setWaitingOnHuman: () => {} };
-    let replyText = "";
-    for (const e of events) {
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
-    }
-    expect(replyText).toBe(`\n${final}`);
+    expect(events.reduce((text, e) => added(text, reply.fold(e)), "")).toBe(`\n${final}`);
   });
 
-  it("keeps partial answers in chat and the room reply after the final answer", async () => {
+  it("keeps partial answers in chat and the collected reply after the final answer", async () => {
     const partial = "@Reviewer, check the first finding.";
     const events = await codexTurn("t-partial", [
       { text: commentary, phase: "commentary" },
@@ -292,11 +287,10 @@ describe("a turn's commentary after its final answer", () => {
     ]);
     const view = chat("t-partial");
     const reply = ownTurnReply(() => false);
-    const deadline = { setWaitingOnHuman: () => {} };
     let replyText = "";
     for (const e of events) {
       view.feed(e);
-      replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
+      replyText = added(replyText, reply.fold(e));
     }
     expect(view.shown()).toEqual([partial, final]);
     expect(replyText).toBe(`\n${partial}\n${final}`);

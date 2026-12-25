@@ -334,3 +334,168 @@ describe("one outcome for every spoken request", () => {
     expect(frames).toEqual([]);
   });
 });
+
+it("tells each of two bots' spoken requests once, by its own turn, while both also work in a group", () => {
+  const frames: { kind: string; botId?: string; sendId: string; outcome?: string }[] = [];
+  const requests = new VoiceRequests(frame => frames.push(frame));
+  const begin = (botId: string) => {
+    const row = { ...ask, id: `ask-${botId}`, sendId: `openai-${botId}-1234567890` };
+    requests.landed(botId, `private-${botId}`, row);
+    requests.dispatched(`private-${botId}`);
+  };
+  const end = (thread: string) => {
+    // SAFETY: completed reads only the type, thread, turn and ok of an event that carries no spoken answer.
+    const event = { type: "turn.completed", threadId: thread, turnId: `turn-${thread}`, ok: true } as Extract<RuntimeEvent, { type: "turn.completed" }>;
+    requests.completed(event, { interrupted: false, waits: false, asking: false });
+    requests.ended(thread, event.turnId, true, false);
+  };
+  const told = () => frames.map(({ botId, outcome }) => [botId, outcome]);
+  begin("a");
+  begin("b");
+  for (const slot of ["group", "room-reply-1"]) {
+    requests.dispatched(slot);
+    end(slot);
+  }
+  expect(told()).toEqual([]);
+  end("private-b");
+  expect(told()).toEqual([["b", "chat"]]);
+  end("private-a");
+  end("private-b");
+  expect(told()).toEqual([["b", "chat"], ["a", "chat"]]);
+});
+
+describe("a request that joins a running turn", () => {
+  const row = (id: string): Message => ({ ...ask, id, sendId: `openai-${id}-1234567890`, steered: true });
+  const typed: Message = { id: "typed", role: "user", kind: "text", at: 2, text: "also this", steered: true };
+  type Shown = { kind: string; callId?: string; sendId: string; outcome?: string; also?: string[]; answerIds?: string[]; answerHash?: string; joined?: true };
+  function busy() {
+    const frames: Shown[] = [];
+    const requests = new VoiceRequests(frame => frames.push(frame));
+    let said = 0;
+    const begin = () => void requests.stamp({ ...base, turnId: "turn", eventId: "delta", type: "content.delta", streamKind: "assistant_text", delta: "x" }, () => false);
+    const whole = (text: string, over: Partial<Message> = {}) => {
+      const id = "said-" + ++said;
+      requests.stamp({ ...base, turnId: "turn", eventId: id, type: "item.completed", itemType: "assistant_text", text, ...(over.summarized && { summarized: true as const }) }, () => false);
+      requests.landed("bot", threadId, { id, role: "bot", kind: "text", at: 3, text, replyTurnId: "turn", replySource: "answer", ...over });
+      return id;
+    };
+    const say = (text: string, over?: Partial<Message>) => { begin(); return whole(text, over); };
+    const join = (id: string, read = true) => {
+      requests.landed("bot", threadId, row(id));
+      requests.joined(threadId, row(id).sendId, read);
+      return row(id).sendId!;
+    };
+    const finish = (how = plain) => requests.completed(end(), how);
+    return { frames, requests, begin, whole, say, join, finish, told: () => frames.map(frame => [frame.sendId, frame.outcome ?? "answer"]) };
+  }
+
+  it("is answered by the first text after it, at once, and the work's end is told after it", () => {
+    const b = busy();
+    const sendId = b.join("a");
+    const id = b.say("Two checks are left.");
+    expect(b.frames).toEqual([{ kind: "voice.answer", botId: "bot", threadId, callId: ask.call!.id, sendId, questionId: "a", turnId: "turn", answerIds: [id],
+      answerHash: createHash("sha256").update(JSON.stringify([sendId, "Two checks are left."])).digest("hex"), joined: true }]);
+    b.say("All checks passed.");
+    b.finish();
+    expect(b.told()).toEqual([[sendId, "answer"], [sendId, "chat"]]);
+  });
+
+  it("has nothing more to tell when the turn ends with the text that was read out", () => {
+    const b = busy();
+    const sendId = b.join("a");
+    b.say("Two checks are left.");
+    b.finish();
+    b.requests.stopped("bot");
+    expect(b.told()).toEqual([[sendId, "answer"]]);
+  });
+
+  it("does not take a text that began before the bot read it", () => {
+    const b = busy();
+    b.begin();
+    const sendId = b.join("a");
+    b.whole("About something else.");
+    expect(b.frames).toEqual([]);
+    const id = b.say("Two checks are left.");
+    expect(b.frames).toEqual([expect.objectContaining({ sendId, answerIds: [id] })]);
+  });
+
+  it("is only told the end by an engine that does not say when it read the line", () => {
+    const b = busy();
+    const sendId = b.join("a", false);
+    b.say("About something else.");
+    b.finish();
+    expect(b.told()).toEqual([[sendId, "chat"]]);
+  });
+
+  it("skips an engine's own summary", () => {
+    const b = busy();
+    const sendId = b.join("a");
+    b.say("Summary", { summarized: true });
+    expect(b.frames).toEqual([]);
+    b.say("Two checks are left.");
+    expect(b.told()).toEqual([[sendId, "answer"]]);
+  });
+
+  it("settles two requests with the one text that follows them, and tells the end once", () => {
+    const b = busy();
+    const [first, second] = [b.join("a"), b.join("b")];
+    b.say("Two checks are left.");
+    b.say("All checks passed.");
+    b.finish();
+    expect(b.frames.map(({ sendId, also, outcome }) => [sendId, also, outcome])).toEqual([[second, [first], undefined], [second, undefined, "chat"]]);
+  });
+
+  it("tells one end for a later request and the one read out before it", () => {
+    const b = busy();
+    const first = b.join("a");
+    b.say("Two checks are left.");
+    const second = b.join("b", false);
+    b.say("All checks passed.");
+    b.finish();
+    expect(b.frames.map(({ sendId, also, outcome }) => [sendId, also, outcome])).toEqual([[first, undefined, undefined], [second, [first], "chat"]]);
+  });
+
+  it.each<[string, (b: ReturnType<typeof busy>) => void, string]>([
+    ["a typed line", b => b.requests.landed("bot", threadId, typed), "chat"],
+    ["Stop", b => b.requests.stopped("bot"), "stopped"],
+    ["a question card", b => b.requests.settle(threadId, "question"), "question"],
+  ])("is not read out once %s came before the text", (_name, between, outcome) => {
+    const b = busy();
+    const sendId = b.join("a");
+    between(b);
+    b.say("About something else.");
+    b.finish();
+    expect(b.told()).toEqual([[sendId, outcome]]);
+  });
+
+  it("the call's own lines change nothing", () => {
+    const b = busy();
+    const sendId = b.join("a");
+    b.requests.landed("bot", threadId, { id: "line", role: "user", kind: "text", at: 2, text: "How is it going?", call: { id: ask.call!.id } });
+    b.say("Two checks are left.");
+    expect(b.told()).toEqual([[sendId, "answer"]]);
+  });
+
+  it("that the turn never read is told by its own turn, once", () => {
+    const b = busy();
+    b.requests.landed("bot", threadId, row("a"));
+    b.say("All checks passed.");
+    b.finish();
+    expect(b.frames).toEqual([]);
+    b.requests.dispatched(threadId);
+    b.say("Two checks are left.");
+    b.finish();
+    expect(b.told()).toEqual([[row("a").sendId, "chat"]]);
+  });
+
+  it("goes on in the call the person took over with, also through a third device", () => {
+    const b = busy();
+    b.requests.movedOn(ask.call!.id, "c-desktop");
+    b.requests.movedOn("c-desktop", "c-tablet");
+    const sendId = b.join("a");
+    b.say("Two checks are left.");
+    b.say("All checks passed.");
+    b.finish();
+    expect(b.frames.map(({ callId, sendId }) => [callId, sendId])).toEqual([["c-tablet", sendId], ["c-tablet", sendId]]);
+  });
+});

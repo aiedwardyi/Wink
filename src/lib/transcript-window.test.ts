@@ -48,6 +48,12 @@ describe("shouldAdvanceWindow", () => {
     expect(shouldAdvanceWindow(true, 401, 400)).toBe(false);
   });
 
+  it("starts screens ahead in a long chat, never past a quarter of what is mounted", () => {
+    expect(shouldAdvanceWindow(true, 4800, 400, 100_000)).toBe(true);
+    expect(shouldAdvanceWindow(true, 4801, 400, 100_000)).toBe(false);
+    expect(shouldAdvanceWindow(true, 2001, 400, 8000)).toBe(false);
+  });
+
   it("ignores upward movement and transcripts without layout", () => {
     expect(shouldAdvanceWindow(false, 0, 400)).toBe(false);
     expect(shouldAdvanceWindow(true, 0, 0)).toBe(false);

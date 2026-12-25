@@ -19,12 +19,12 @@ import { isWakeNote } from "./pane-wake.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { roomWorkerDelivery, roomWorkerWake } from "./room-worker.ts";
 import { roomChain } from "./rooms/chain.ts";
-import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
+import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopStarts, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, setPersonWorks, type RoomFile } from "./rooms/db.ts";
-import { discardUnpostedRoomFile, listRoomFiles, MAX_MESSAGE_FILES, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
+import { discardUnpostedRoomFile, listRoomFiles, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
 import { roomFilesRoot } from "./rooms/files-folder.ts";
 import type { GuestClient } from "./rooms/guest-client.ts";
-import { addJoinedEntries, closeJoinedDb, nextBotAnswer, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry } from "./rooms/joined.ts";
+import { addJoinedEntries, closeJoinedDb, keepSentLine, nextBotAnswer, personLineKey, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry } from "./rooms/joined.ts";
 import { askAnswer, publishTurnAnswer } from "./rooms/multiplayer.ts";
 import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
 import { hostedSend } from "./rooms/send.ts";
@@ -96,11 +96,11 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
     section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
-  const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "if (!lane && !webhook) {"),
+  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks });
+  const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "\n") + section("\n  if (turnStartedByUser(opts) && !webhook)", "if (!lane && !webhook) {"),
     { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
-  const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {
-    store, roomWorkerWake, isWakeNote, paneAsk, webhookWake, paneNotesPending: () => true, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake",
+  const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (_botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {
+    store, roomWorkerWake, isWakeNote, paneAsk, webhookWake, reportWake: () => false, paneNotesPending: () => true, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake",
     joinedRoomThreads: new Set(), startTurn: async (_bot: string, _text: string, opts: { threadId: string }) => start(opts.threadId, opts), ...deps,
   })(bot.id, thread, {});
   const request = () => {
@@ -151,8 +151,9 @@ it.each([
     });
     const startChatTurn = load(section("function routineSourceOwner(", "function routineSourceThread(") +
       "\nreturn ({" + section("startChatTurn: async (run, line,", "interruptTurn: interruptRoutineTurn,") + "}).startChatTurn;", {
-      store, botWorking: () => false, threadHasLiveTurn: () => false, routineTriggerIsUnattended, markUnattended: vi.fn(), clearUnattended: vi.fn(),
-      runGroupMemberTurn: dispatch, rootForStart: () => "scheduled", guestWakes,
+      store, groupBotWorking: () => false, routineTriggerIsUnattended, markUnattended: vi.fn(), clearUnattended: vi.fn(),
+      beginGroupTurnOperation: () => ({ cancelled: false }), finishGroupTurnOperation: vi.fn(),
+      runGroupMemberTurn: dispatch, rootForStart: () => "scheduled", guestWakes, ownerRun: () => false, ownerWakes: new Set(), groupLines: { free: () => true },
     });
     const manager = new RoutineManager({
       file: join(testHome(), "alarms.json"), now: () => now, emit: vi.fn(), botState: () => "ready",
@@ -318,8 +319,8 @@ it("sends no file to a joined group, on the report of a teammate's job or when t
   let seq = 0;
   const joinedRoomThreads = new Set<string>();
   const startTurn = vi.fn(async (_bot: string, _text: string, opts: { threadId: string; paneNoteWake?: boolean }) => f.start(opts.threadId, opts));
-  const startJoined = load("return ({" + section("startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake) => {", "readOnlyTurns: (botId, threadId) => {") + "}).startTurn;",
-    { joinedRoomThreads, joinedGuestThreads, startTurn, webhookWake, store, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake" });
+  const startJoined = load("return ({" + section("startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake, next, answer) => {", "readOnlyTurns: (botId, threadId) => {") + "}).startTurn;",
+    { joinedRoomThreads, joinedGuestThreads, myRoomBotTurns: { unshared: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn, webhookWake, store, paneWakeStart: () => undefined, PANE_WAKE_PROMPT: "wake" });
   const turns = new MyRoomBotTurns({
     client: { botSend: vi.fn<GuestClient["botSend"]>(async () => ({ ok: true, value: null })), botPicture: vi.fn(), file: vi.fn() },
     bot: (id) => store.bot(id), busy: () => false, hasTask: (id, thread) => Boolean(store.taskByThread(id, thread)),
@@ -329,6 +330,7 @@ it("sends no file to a joined group, on the report of a teammate's job or when t
   const { pane, job } = worker(f, (slot) => turns.workerAsk(slot));
   const line = (who: { id: string; name: string }, text: string) => {
     const entry: JoinedEntry = { seq: ++seq, id: `e${seq}`, at: Date.now(), author: { kind: "person", id: who.id, name: who.name }, text };
+    keepSentLine(roomId, entry.id, personLineKey(text));
     addJoinedEntries(roomId, [entry], seq);
     return entry;
   };
@@ -497,7 +499,7 @@ it("does not leave the host a readable first file when a joined bot's second fil
   expect(upload).not.toHaveBeenCalled();
 });
 
-it("uses the room's count boundary on a hosted post", async () => {
+it("posts more than 50 files in one hosted group message", async () => {
   const store = new Store(() => ({ instanceId: "fake", model: "m" }));
   const bot = store.createBot({}, { seedMessages: false });
   const roomId = createRoom("Local").id;
@@ -506,11 +508,8 @@ it("uses the room's count boundary on a hosted post", async () => {
   const path = join(testHome(), "card.txt");
   writeFileSync(path, "test");
   const post = (count: number) => postFiles(deps, bot.id, { group: "Local", text: "Review", files: Array(count).fill(path) });
-  expect(MAX_MESSAGE_FILES).toBe(50);
-  expect(await post(51)).toMatchObject({ error: expect.stringContaining("50") });
-  expect(listRoomFiles(roomId, "Host").used).toBe(0);
-  expect(await post(50)).toHaveProperty("text");
-  expect(recentRoomEntries(roomId, 1)[0]?.files).toHaveLength(50);
+  expect(await post(55)).toHaveProperty("text");
+  expect(recentRoomEntries(roomId, 1)[0]?.files).toHaveLength(55);
 });
 
 it("keeps engine sign-ins, named env files, PuTTY keys and the data Start fresh set aside out of a shared post", async () => {

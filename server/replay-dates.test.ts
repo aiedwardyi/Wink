@@ -39,7 +39,7 @@ describe("replay dates", () => {
     const prepared = await prepareModelContext(input);
     expect(prepared).toMatchObject({ status: "ready", estimatedTokens: 4_084, compacted: false });
     if (prepared.status !== "ready") throw new Error(prepared.status);
-    expect(prepared.transcript[1]).toEqual({ role: "assistant", text: "ok" });
+    expect(prepared.transcript[1]).toEqual({ id: "b1", role: "assistant", text: "ok" });
   });
 
   it("uses a plain boundary label if compaction must cover an invalid timestamp", async () => {

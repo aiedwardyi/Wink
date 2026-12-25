@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-const BOT_ROUTE = /^\/api\/(?:internal\/(?:agents|ask-bot|ask-user|board-post|board-search|call-api|computer-control|connectors\/(?:mcp|request)|create-bot|create-channel|delegate-bot|delegations\/[^/]+|generate-image|goal|import-memory|keep-going|launch-note|my-chats|pc-load|post-to-group|react|request-credential|room-fix|routine-requests|routines|show-image|spawn-usage|task-state|team-report|usage|verify-site|wake|web-read|worker-playbook)|verify\/runs\/[a-z0-9-]{8,64}\/(?:live|replay))$/;
+const BOT_ROUTE = /^\/api\/(?:internal\/(?:agents|ask-bot|ask-user|board-post|board-search|call-api|computer-control|connectors\/(?:mcp|request)|create-bot|create-channel|delegate-bot|delegations\/[^/]+|generate-image|goal|group-lesson|import-memory|keep-going|launch-note|my-chats|pc-load|post-to-group|post-to-owner|react|request-credential|room-fix|routine-requests|routines|show-image|spawn-usage|task-state|team-report|usage|verify-site|wake|web-read|worker-playbook)|verify\/runs\/[a-z0-9-]{8,64}\/(?:live|replay))$/;
 
 /** A bot's own token opens only the routes its tools call (Antigravity hands them all its token), plus its own worker map; the boot token is the desktop app's and opens the rest. */
 export function botRoute(path: string, botId: string): boolean {

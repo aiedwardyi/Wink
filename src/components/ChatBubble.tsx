@@ -1,9 +1,10 @@
 import { PlayButton } from "./PlayBar";
 import { readingFor } from "@/lib/tts/reading";
+import { useLiveReply } from "@/lib/thread-stream";
 import { botFace } from "./Avatar";
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Copy, GitPullRequest, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -15,6 +16,7 @@ import { FileAttachmentRows } from "./FileAttachmentRow";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useThreadMessage } from "@/lib/message-pages";
 import { detectChatOptions } from "@/lib/chat-options";
@@ -107,7 +109,6 @@ function BubbleEditor({
           onRemove={(id) => setFiles((current) => current.filter((file) => file.attachment.id !== id))}
           onAdd={() => {}}
           onDisplayInChatBox={() => {}}
-          notice={null}
           onNotice={() => {}}
         />
       )}
@@ -145,14 +146,14 @@ function BubbleEditor({
       <div className="mt-2 flex items-center justify-end gap-2">
         <button
           onClick={onCancel}
-          className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
+          className={cn(CARD_BUTTON, "px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink")}
         >
           {t("createBot.cancel")}
         </button>
         <button
           onClick={submit}
           disabled={!draft.trim() && !tags.length}
-          className="rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40"
+          className={cn(CARD_BUTTON, "bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40")}
         >
           {t("composer.send")}
         </button>
@@ -251,10 +252,54 @@ function bubbleBot(bot: Bot) {
     threadId: bot.threadId,
     botName: bot.name,
     picture: botFace(bot),
-    botFolder: pinnedFolder === undefined ? bot.cwd : pinnedFolder,
-    busy: Boolean(bot.busy),
+    botFolder: (pinnedFolder === undefined ? bot.cwd : pinnedFolder) ?? bot.workspaceDir,
     hasMore: Boolean(bot.hasMore),
   };
+}
+
+/** Whether the chat's bot works: read by the few controls that wait for it, so a send redraws no message. */
+export const ChatBusyContext = createContext(false);
+
+function WhileIdle({ children }: { children: ReactNode }) {
+  return useContext(ChatBusyContext) ? null : children;
+}
+
+function OptionChips(props: Omit<ComponentProps<typeof ChatOptionChips>, "disabled">) {
+  const busy = useContext(ChatBusyContext);
+  return <ChatOptionChips {...props} disabled={!props.answeredText && busy} />;
+}
+
+/** "‹ 2/3 ›" under an edited message */
+function VersionSwitch({ botId, versionIndex, versionCount, prevVersionId, nextVersionId }: { botId: string } & ReturnType<typeof versionProps>) {
+  const { t } = useI18n();
+  const dispatch = useStoreDispatch();
+  const busy = useContext(ChatBusyContext);
+  const switchTo = (messageId: string | undefined) => {
+    if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
+  };
+  return (
+    <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
+      <button
+        onClick={() => switchTo(prevVersionId)}
+        disabled={versionIndex <= 0 || busy}
+        className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+        title={t("chat.previousVersion")}
+      >
+        <ChevronLeft size={14} />
+      </button>
+      <span className="tabular-nums">
+        {versionIndex + 1}/{versionCount}
+      </span>
+      <button
+        onClick={() => switchTo(nextVersionId)}
+        disabled={versionIndex >= versionCount - 1 || busy}
+        className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+        title={t("chat.nextVersion")}
+      >
+        <ChevronRight size={14} />
+      </button>
+    </div>
+  );
 }
 
 const userVersions = new WeakMap<Message[], Map<string | null, Message[]>>();
@@ -288,10 +333,9 @@ const Bubble = memo(function Bubble({
   botName,
   picture,
   botFolder,
-  busy,
   hasMore,
   pinned,
-  message,
+  message: row,
   laterAnswer = null,
   versionIndex,
   versionCount,
@@ -344,6 +388,7 @@ const Bubble = memo(function Bubble({
 }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
+  const message = useLiveReply(streaming && !row.peerTyped ? row : null, threadId) ?? row;
   const quoted = useThreadMessage(threadId, hasMore ? message.replyToId : undefined, replyTarget);
   const members = useMemo(() => [{ id: botId, name: botName }], [botId, botName]);
   const user = message.role === "user";
@@ -377,16 +422,12 @@ const Bubble = memo(function Bubble({
     );
   }
 
-  const markdown = <ChatMarkdown savedPictures={message.pictures} text={markdownText} streaming={streaming} whole={message.streamWhole} baseDir={botFolder} threadId={threadId} pictured={pictured} importOffer={importOffer} reply />;
+  const markdown = <ChatMarkdown savedPictures={message.pictures} text={markdownText} streaming={streaming} whole={message.streamWhole} baseDir={botFolder} threadId={threadId} pictured={pictured} importOffer={importOffer} row={message.id} reply />;
   const hasReactions = !message.placeholder && Boolean(message.reactions?.length);
-  // "‹ 2/3 ›" under an edited message
-  const switchTo = (messageId: string | undefined) => {
-    if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
-  };
 
   const reading = readingFor(message, threadId, botName, picture, streaming || dock?.live);
   const menuTarget =
-    message.kind === "text" && (!message.placeholder || user)
+    message.kind === "text" && (!message.placeholder || user || message.peerTyped === "ended")
       ? {
         threadId,
         message,
@@ -443,15 +484,17 @@ const Bubble = memo(function Bubble({
           >
             {/* editing rewinds the thread, so it waits for the turn to end -
                 same rule as the version switcher below */}
-            {message.kind === "text" && !webhookView && !busy && !message.placeholder && (
-              <button
-                onClick={() => onStartEdit(message.id)}
-                aria-label={t("chat.editMessage")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-                title={t("chat.editMessage")}
-              >
-                <Pencil size={14} />
-              </button>
+            {message.kind === "text" && !webhookView && !message.placeholder && (
+              <WhileIdle>
+                <button
+                  onClick={() => onStartEdit(message.id)}
+                  aria-label={t("chat.editMessage")}
+                  className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                  title={t("chat.editMessage")}
+                >
+                  <Pencil size={14} />
+                </button>
+              </WhileIdle>
             )}
             <CopyButton text={visibleText} className="opacity-100" />
             {!message.placeholder && (
@@ -469,7 +512,7 @@ const Bubble = memo(function Bubble({
           </div>
         )}
         {!choicesOnly && (
-        <MessageSurface user={user} webhook={Boolean(webhookView)}>
+        <MessageSurface user={user} webhook={Boolean(webhookView && !webhookView.pull)}>
           {quoted && (
             <div className="mb-2">
               <ReplyQuote
@@ -482,7 +525,16 @@ const Bubble = memo(function Bubble({
               />
             </div>
           )}
-          {user && webhookView ? (
+          {user && webhookView?.pull ? (
+            <>
+              <div>{webhookView.task}</div>
+              <a href={webhookView.pull.url} target="_blank" rel="noopener noreferrer" className={cn("mt-[7px] flex min-w-0 cursor-default items-center gap-2 whitespace-nowrap border border-ink/14 px-2.5 py-1.5 text-[13px] leading-5 text-ink no-underline", CARD_BUTTON)}>
+                <GitPullRequest size={14} className="flex-none text-ink-secondary" aria-hidden />
+                <span className="min-w-0 truncate">{webhookView.pull.title}</span>
+                <small className="ml-auto flex-none text-[12.5px] text-ink-secondary">#{webhookView.pull.number}</small>
+              </a>
+            </>
+          ) : user && webhookView ? (
             <div className="min-w-[300px] max-w-[520px]">
               <div className="flex items-center gap-2 border-b border-accent/15 bg-accent/[0.055] px-4 py-2.5 text-[11.5px] font-medium text-accent">
                 <Webhook size={13} />
@@ -530,20 +582,22 @@ const Bubble = memo(function Bubble({
             // the wrapper is w-fit, so right-0 would grow it off the left edge
             className="pointer-events-none absolute bottom-0 left-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100"
           >
-            {message.kind === "text" && <ReactionBar threadId={threadId} message={message} />}
+            {message.kind === "text" && !message.placeholder && <ReactionBar threadId={threadId} message={message} />}
             <CopyButton text={text} className="opacity-100" />
             <PlayButton item={reading} />
-            {isLastBotText && !busy && onRegenerate && (
-              <button
-                onClick={onRegenerate}
-                aria-label={t("chat.regenerate")}
-                title={t("chat.regenerate")}
-                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-              >
-                <RefreshCw size={14} />
-              </button>
+            {isLastBotText && onRegenerate && (
+              <WhileIdle>
+                <button
+                  onClick={onRegenerate}
+                  aria-label={t("chat.regenerate")}
+                  title={t("chat.regenerate")}
+                  className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                >
+                  <RefreshCw size={14} />
+                </button>
+              </WhileIdle>
             )}
-            {!quick && (
+            {!quick && !message.placeholder && (
               <button
                 type="button"
                 onClick={() => onReply(message)}
@@ -567,11 +621,10 @@ const Bubble = memo(function Bubble({
         )}
       </div>
       {optionChoices && (
-        <ChatOptionChips
+        <OptionChips
           options={optionChoices.options}
           question={optionChoices.question}
           answeredText={answeredChoice}
-          disabled={!answeredChoice && busy}
           onPick={(option) => dispatch({ type: "send", botId, text: option })}
         />
       )}
@@ -583,27 +636,7 @@ const Bubble = memo(function Bubble({
         </div>
       )}
       {!message.placeholder && versionCount > 1 && (
-        <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
-          <button
-            onClick={() => switchTo(prevVersionId)}
-            disabled={versionIndex <= 0 || busy}
-            className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-            title={t("chat.previousVersion")}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <span className="tabular-nums">
-            {versionIndex + 1}/{versionCount}
-          </span>
-          <button
-            onClick={() => switchTo(nextVersionId)}
-            disabled={versionIndex >= versionCount - 1 || busy}
-            className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-            title={t("chat.nextVersion")}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
+        <VersionSwitch botId={botId} versionIndex={versionIndex} versionCount={versionCount} prevVersionId={prevVersionId} nextVersionId={nextVersionId} />
       )}
     </div>
   );

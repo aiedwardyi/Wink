@@ -6,7 +6,7 @@ import { useStore } from "@/state/store";
 import { ErrorDetails } from "./ErrorDetails";
 
 export function AppErrorBanner() {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["error", "errorRaw", "notice"]);
   const holding = useRef({ over: false, open: false });
   const hold = useCallback(() => dispatch({ type: "holdError", held: holding.current.over || holding.current.open }), [dispatch]);
   // <details> toggle does not bubble, so the banner listens in the capture phase.

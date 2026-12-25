@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ProviderInstance } from "../contracts.ts";
+import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { killCliTree, spawnCli } from "../procs.ts";
 import { textUsageError } from "./rate-limits.ts";
 import { isSignOut } from "./signout.ts";
@@ -20,13 +20,14 @@ export interface CliTextSpec {
   model: string;
   timeoutMs: number;
   /** The prompt rides a file: a summary prompt on argv blows the Windows command line. */
-  command(promptFile: string): Promise<{ cli: string; args: string[]; env: Env }>;
+  command(promptFile: string, quick: boolean): Promise<{ cli: string; args: string[]; env: Env }>;
   parse(stdout: string): string;
   cleanup?(run: CliTextRun): void;
 }
 
 export interface CliText {
   generateText: NonNullable<ProviderInstance["generateText"]>;
+  keepText?: ProviderInstance["keepText"];
   textModel: string;
   textTimeoutMs: number;
   dispose(): void;
@@ -35,6 +36,7 @@ export interface CliText {
 export interface CliTextContext {
   cli(): Promise<string>;
   env(): Env;
+  owner?: { engine: string; instanceId: string; incarnation: string };
 }
 
 export function createCliText(spec: CliTextSpec): CliText {
@@ -56,7 +58,7 @@ export function createCliText(spec: CliTextSpec): CliText {
     try {
       const promptFile = join(cwd, "prompt.txt");
       writeFileSync(promptFile, prompt);
-      const { cli, args, env } = await spec.command(promptFile);
+      const { cli, args, env } = await spec.command(promptFile, Boolean(opts?.quick));
       run.env = env;
       if (controller.signal.aborted) throw failure();
       run.stdout = await new Promise<string>((resolve, reject) => {
@@ -78,6 +80,7 @@ export function createCliText(spec: CliTextSpec): CliText {
         child.on("close", (code) => {
           controller.signal.removeEventListener("abort", abort);
           if (error) reject(error);
+          else if (opts?.quick && /unexpected argument/.test(stderr)) reject(new NeedsTurn(`this ${spec.name} CLI has no answer without tools`));
           else if (code !== 0) {
             const signOut = stderr.split(/\r?\n/).reverse().find(isSignOut)?.trim();
             reject(textUsageError(stderr) ?? new Error(`${spec.name} text exited with code ${code}${signOut ? `: ${signOut}` : ""}`));
@@ -92,7 +95,11 @@ export function createCliText(spec: CliTextSpec): CliText {
           stdout += chunk;
         });
       });
-      return spec.parse(run.stdout);
+      try {
+        return spec.parse(run.stdout);
+      } catch (error) {
+        throw opts?.quick ? new NeedsTurn(`${spec.name} text wanted a tool`) : error;
+      }
     } finally {
       clearTimeout(timer);
       controllers.delete(controller);

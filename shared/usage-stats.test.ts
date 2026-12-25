@@ -18,6 +18,9 @@ import {
 const h = utcHour(Date.UTC(2026, 10, 12, 13, 59));
 const hex = (char: string) => char.repeat(32);
 
+// Older builds still send these. They keep their place in SKINS, and out of its exports: the relay reads one schema id only.
+const GONE_SKINS = ["circuit"] as const;
+
 const SAMPLES: Record<(typeof EVENT_NAMES)[number], Record<string, unknown>> = {
   state: {
     e: "state", h,
@@ -147,6 +150,11 @@ describe("events", () => {
     expect(statsEventSchema.safeParse({ ...SAMPLES.setting, key, to: "astra-dark" }).success).toBe(true);
   });
 
+  it.each(GONE_SKINS)("still accepts %s from older builds in state and setting events", (skin) => {
+    expect(statsEventSchema.safeParse(patched(SAMPLES.state, ["ui", "skin"], skin)).success).toBe(true);
+    for (const key of ["from", "to"]) expect(statsEventSchema.safeParse({ ...SAMPLES.setting, [key]: skin }).success).toBe(true);
+  });
+
   it.each(EVENT_NAMES)("accepts %s", (name) => {
     expect(statsEventSchema.safeParse(SAMPLES[name]).error?.issues).toBeUndefined();
   });
@@ -269,12 +277,13 @@ describe("envelope", () => {
 
 describe("lists", () => {
   it("cover what the app can pick, so a new id is added here before it ships", () => {
-    expect([...SKINS]).toEqual([...SKIN_IDS, "other"]);
+    expect(SKINS.filter((skin) => !GONE_SKINS.some((gone) => gone === skin))).toEqual([...SKIN_IDS, "other"]);
     expect([...EFFORTS]).toEqual([...EFFORT_LEVELS, "auto"]);
-    expect(ENGINES).toEqual(expect.arrayContaining(BUILT_IN_DRIVERS.map((driver) => driver.driverKind)));
-    // New relay model ids need a coordinated deploy; until then the app sends "custom".
+    expect(ENGINES).toEqual(expect.arrayContaining(BUILT_IN_DRIVERS.map((driver) => driver.driverKind).filter((kind) => kind !== "glimmerAgent")));
+    expect(ENGINES).not.toContain("glimmerAgent");
+    // New relay ids need a coordinated deploy; until then the app sends "custom" for a model and "other" for an engine.
     // TODO: when they join MODELS, ship the relay with them and drop `pending` and the not.toContain below.
-    const pending = new Set(["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "muse-ember-1.1", "claude-opus-5-6", "claude-sonnet-5-6"]);
+    const pending = new Set(["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "muse-ember-1.1", "claude-opus-5-6", "claude-sonnet-5-6", "glimmer-1.5"]);
     expect(MODELS).toEqual(expect.arrayContaining([...PICKER_MODEL_IDS, ...MODEL_INDEX_ENTRIES.map((entry) => entry.model)].filter((id) => !pending.has(id))));
     expect(MODELS).not.toContain("gemini-4-hydrogen");
     expect(MODELS).not.toContain("gemini-4-carbon");
@@ -283,6 +292,7 @@ describe("lists", () => {
     expect(MODELS).not.toContain("muse-ember-1.1");
     expect(MODELS).not.toContain("claude-opus-5-6");
     expect(MODELS).not.toContain("claude-sonnet-5-6");
+    expect(MODELS).not.toContain("glimmer-1.5");
     for (const site of Object.keys(ERROR_SITES)) expect(statsEventSchema.safeParse({ ...SAMPLES.error, site }).success, site).toBe(true);
     for (const code of ERROR_CODES) expect(statsEventSchema.safeParse({ ...SAMPLES.error, code }).success, code).toBe(true);
   });

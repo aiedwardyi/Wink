@@ -1,7 +1,9 @@
 import { dropSnapshotCache } from "@/state/snapshot-cache";
 
 import { dropAvatars } from "./avatar-keep";
+import { dropKept } from "./kept";
 import { LIVE_EVENTS_PATH } from "./live-events";
+import { endSignIn } from "./sign-in-stamp";
 
 /** The relay gate's 401 code once this browser's session is gone (server/phone-access.ts). */
 export const SIGNED_OUT = "SIGNED_OUT";
@@ -15,7 +17,9 @@ export function signedOutLanding(url?: string): void {
 
 /** Opening the landing page offline would strand the tab on the browser's error page; the live stream's next refusal tries again. `cleared`: the Sign Out reply itself arrived. */
 export async function leaveSignedOut(cleared = false): Promise<void> {
+  endSignIn();
   dropSnapshotCache();
+  dropKept();
   await dropAvatars();
   if (!(await reachable(landing))) return;
   // A lost Sign Out reply lost its Clear-Site-Data too; sign-out answers a gone session the same way, so ask again.
@@ -33,7 +37,8 @@ async function reachable(url: string): Promise<boolean> {
   }
 }
 
-export type SessionState = "gone" | "live" | "unknown";
+/** `refused`: the PC answered 401 to a browser that holds no session at all. */
+export type SessionState = "gone" | "refused" | "live" | "unknown";
 
 /** EventSource hides the status, so ask the stream with fetch whether the PC refused this session. Only the PC's own yes or no counts: a dropped socket or a gateway's error says nothing about it. */
 export async function sessionState(abort = new AbortController()): Promise<SessionState> {
@@ -42,7 +47,7 @@ export async function sessionState(abort = new AbortController()): Promise<Sessi
     if (res.ok && res.headers.get("content-type")?.split(";")[0] === "text/event-stream") return "live";
     if (res.status !== 401) return "unknown";
     const body = await res.json().catch(() => null);
-    return body?.code === SIGNED_OUT ? "gone" : "unknown";
+    return body?.code === SIGNED_OUT ? "gone" : "refused";
   } catch {
     return "unknown";
   } finally {

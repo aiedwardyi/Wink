@@ -181,6 +181,14 @@ describe("sharing a bot group", () => {
     expect(JSON.stringify(rows(roomId))).not.toMatch(/PRIVATE|attached/);
   });
 
+  it("carries an answer without the question only the owner was asked", () => {
+    const group = crew();
+    const ask = store.appendMessage(group.threadId, { role: "bot", kind: "options", from: { botId: wink, name: "Wink", color: "white" }, card: { title: "Q", subtitle: "Which hall?", options: ["North", "South"], askUser: true } });
+    say(group, "Re: “Which hall?”\nNorth", { answersCard: ask.id });
+    say(group, "Re: “Which hall?”\nSouth, as I said");
+    expect(rows(shareGroup(deps(), group.id).roomId).map((row) => row.text)).toEqual(["North", "Re: “Which hall?”\nSouth, as I said"]);
+  });
+
   it("carries the active task's last 200 lines, at the room's text caps", () => {
     const group = crew();
     say(group, "the other task");

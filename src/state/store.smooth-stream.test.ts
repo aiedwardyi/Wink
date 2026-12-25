@@ -224,16 +224,22 @@ describe("live reply typing", () => {
     expect(stream.streaming.t2.length).toBeLessThan(BURST.length);
   });
 
-  it("lands a reply on the thread the stopped bot is working on", async () => {
+  it("lands only the displayed chat when the same bot is working in another chat", async () => {
     await mount(async () => Response.json({ bots: [{ ...bot, workingThreadId: "t2" }], groups: [], computerControl: {} }));
     await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    await emit(started);
+    await delta(BURST);
     await emit({ kind: "runtime", event: { type: "turn.started", threadId: "t2", turnId: "turn2" } });
     await emit({ kind: "runtime", event: { type: "content.delta", threadId: "t2", turnId: "turn2", streamKind: "assistant_text", delta: BURST } });
     await advance(16);
-    expect(stream.streaming.t2.length).toBeLessThan(BURST.length);
+    const before = stream.streaming.t2.length;
+    expect(before).toBeLessThan(BURST.length);
+    expect(shown()).toBeLessThan(BURST.length);
     await act(async () => store.dispatch({ type: "interrupt", botId: "b1" }));
     await advance(16);
-    expect(stream.streaming.t2.length).toBe(BURST.length);
+    expect(shown()).toBe(BURST.length);
+    expect(stream.streaming.t2.length).toBeGreaterThan(before);
+    expect(stream.streaming.t2.length).toBeLessThan(BURST.length);
   });
 
   it("goes back to 150 ms once a steady engine's opening lump is typed", async () => {
