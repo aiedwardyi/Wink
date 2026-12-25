@@ -22,7 +22,7 @@ const GLINT_PEAK = 1.7;
 /** Pale squares clip to white and vanish into the card at the dark peak. */
 const GLINT_PEAK_LIGHT = 1.05;
 const ENGINE_NAMES: Record<string, string> = {
-  claudeAgent: "Claude", codex: "OpenAI", grok: "Grok", grokAgent: "Grok", geminiAgent: "Gemini", antigravityAgent: "Gemini", museAgent: "Muse", kimiAgent: "Kimi", qwenAgent: "Qwen",
+  claudeAgent: "Claude", codex: "OpenAI", grok: "Grok", grokAgent: "Grok", geminiAgent: "Gemini", antigravityAgent: "Gemini", museAgent: "Muse", glimmerAgent: "Jennova", kimiAgent: "Kimi", qwenAgent: "Qwen",
 };
 
 let last: ReplyActivity | null = null;

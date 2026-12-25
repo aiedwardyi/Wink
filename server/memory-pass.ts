@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { answerPrefix, stoppedBeforeRead } from "../shared/open-question.ts";
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
+import { askCard } from "./ask-user.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
@@ -57,6 +59,8 @@ const STATE_FILE = "memory-pass.json";
 // A helper limit that named no reset holds notes for the shortest subscription
 // window: a spent window is back by then, and a throttle long over.
 const BARE_LIMIT_MS = 5 * 60 * 60_000;
+
+const namesCard = rowKind((row: Message) => Boolean(row.answersCard || row.text?.startsWith("Re: “")));
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
 const factSchema = z.object({
@@ -1450,10 +1454,10 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
     // a group or joined-room Reply names whose message it answers; the bot words around it reach the helper labelled with who wrote them
     const group = deps.store.groupByThread(sourceThread(threadId));
-    const byId = eligible.some((id) => (group && rows.get(id)!.replyToId) || rows.get(id)!.repliedTo) ? new Map(messages.map((message) => [message.id, message])) : undefined;
+    const lineOf = (id: string) => messages.findLast((message) => message.id === id);
     const nameOf = (name?: string) => name?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim() || undefined;
     const authorOf = (message: Message) => nameOf(message.author?.name ?? message.from?.name ?? (!group && message.role === "bot" ? sourceBot(threadId)?.name : undefined));
-    const authorsOf = (ids: string[] = []) => [...new Set(ids.flatMap((id) => { const row = byId?.get(id); return row ? [authorOf(row)] : []; }))].filter(Boolean).join(", ") || undefined;
+    const authorsOf = (ids: string[] = []) => [...new Set(ids.flatMap((id) => { const row = lineOf(id); return row ? [authorOf(row)] : []; }))].filter(Boolean).join(", ") || undefined;
     const typed = eligible.flatMap((id) => {
       const row = rows.get(id)!;
       const first = replies.get(id);
@@ -1487,14 +1491,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.question = reply.question;
         line.choice = reply.choice;
         if (tap && onceAnswer(text, reply.question)) {
-          const card = messages.find((row) => row.id === reply.cardId);
-          const before = card && messages.slice(0, messages.indexOf(rows.get(id)!)).findLast((row) => row.answersCard === card.id || row.text?.startsWith(answerPrefix(card)));
+          const card = askCard(messages, reply.cardId!);
+          const at = messages.lastIndexOf(rows.get(id)!);
+          const before = card && pathPlaces(messages, namesCard).filter((place) => place < at).map((place) => messages[place]!).findLast((row) => row.answersCard === card.id || row.text?.startsWith(answerPrefix(card)));
           line.revises = before && !onceAnswer(cardAnswer(card!, before).answer, reply.question);
         }
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
       }
       const { replyToId, repliedTo } = rows.get(id)!;
-      const target = group && replyToId ? byId?.get(replyToId) : undefined;
+      const target = group && replyToId ? lineOf(replyToId) : undefined;
       // a local group's own rows carry no author snapshot
       const author = target ? authorOf(target) ?? (typedByHost(target) ? "themselves" : undefined) : nameOf(repliedTo);
       if (author) {

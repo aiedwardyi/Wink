@@ -91,7 +91,7 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
     rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",
-    providerReload: { started: () => ({ adapter: { sendTurn: async (input: { text: string; attended: boolean }) => { attendance.push(input.attended); sent.push(input.text); return { turnId: "room-turn" }; } } }) },
+    providerReload: { started: () => ({ adapter: { capabilities: {}, sendTurn: async (input: { text: string; attended: boolean }) => { attendance.push(input.attended); sent.push(input.text); return { turnId: "room-turn" }; } } }) },
     dispatchAdapterTurn: (_threadId: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
     armRoomTurn: vi.fn(),
     isUnattended: () => false, turnCwdByThread: new Map(), memberTurnSelection: () => ({}), bindInterruptedTurn: vi.fn(), markMailRead: vi.fn(),

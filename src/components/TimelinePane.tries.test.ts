@@ -3,9 +3,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { I18nProvider } from "@/lib/i18n";
+import * as i18n from "@/lib/i18n";
+import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { parseTry, triesByProblem } from "../../server/tries-read";
+import * as time from "../../shared/timeline-time";
 
 import { TimelinePane } from "./TimelinePane";
 
@@ -33,7 +35,7 @@ let root: ReturnType<typeof createRoot>;
 
 const phone = (on: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: on && query === PHONE_QUERY, media: query, addEventListener() {}, removeEventListener() {} }));
 const open = () => act(async () => {
-  root.render(createElement(I18nProvider, null, createElement(TimelinePane, { botId: "bot-1", threadId: "t1", maximized: false, closing: false })));
+  root.render(createElement(i18n.I18nProvider, null, createElement(TimelinePane, { botId: "bot-1", threadId: "t1", maximized: false, closing: false })));
 });
 const all = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)];
 const text = (selector: string) => all(selector).map((each) => each.textContent?.replace(/\s+/g, " ").trim());
@@ -70,6 +72,66 @@ afterEach(() => {
 });
 
 describe("Timeline tries, look B", () => {
+  it("asks for picks and tries side by side and reopens on what it drew last", async () => {
+    const held: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", (url: string) => { urls.push(url); return new Promise<Response>((done) => held.push(done)); });
+    const at = () => act(async () => root.render(createElement(i18n.I18nProvider, null, createElement(TimelinePane, { botId: "bot-again", threadId: "t1", maximized: false, closing: false }))));
+    await at();
+    expect(urls).toHaveLength(2);
+    await act(async () => { held[0](Response.json({ entries: picks })); held[1](Response.json({ project: HERE, problems })); });
+    const cards = all("[data-try-card]").length;
+    expect(cards).toBeGreaterThan(0);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await at();
+    expect(all("[data-try-card]")).toHaveLength(cards);
+    expect(urls).toHaveLength(4);
+    await act(async () => { held[2](new Response("{}", { status: 404 })); held[3](Response.json({ project: HERE, problems })); });
+    expect(all("[data-try-card]")).toHaveLength(0);
+  });
+
+  it("draws no pick again for the same props or the same answer, and measures none when the pane widens", async () => {
+    const at = (maximized: boolean) => act(async () => root.render(createElement(i18n.I18nProvider, null, createElement(TimelinePane, { botId: "bot-still", threadId: "t1", maximized, closing: false }))));
+    await at(false);
+    expect(host.querySelector("[data-won] .timeline-words")?.textContent).toBe("Top bar");
+    const drawn = vi.spyOn(i18n, "useI18n");
+    const picksDrawn = vi.spyOn(time, "pickStamp");
+    const measured = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get");
+    await at(false);
+    expect(drawn).not.toHaveBeenCalled();
+    await at(true);
+    expect(drawn).toHaveBeenCalled();
+    expect(measured).not.toHaveBeenCalled();
+    expect(picksDrawn).not.toHaveBeenCalled();
+    const asked = urls.length;
+    await act(async () => noteMemoryFrame({ kind: "memory.changed", botId: "bot-still" }, { hydrated: true, bots: [{ id: "bot-still", threadId: "t1" }] }));
+    expect(urls.length).toBe(asked + 2);
+    // one per problem read, none per pick drawn
+    expect(picksDrawn).toHaveBeenCalledTimes(problems.length);
+    vi.restoreAllMocks();
+  });
+
+  it("marks the last visit's picks as being read, and says so when that read fails", async () => {
+    const at = (project = HERE) => act(async () => root.render(createElement(i18n.I18nProvider, null, createElement(TimelinePane, { botId: "bot-fails", threadId: "t1", project, maximized: false, closing: false }))));
+    const leave = () => { act(() => root.unmount()); root = createRoot(host); };
+    const busy = () => host.querySelector(".timeline-pane")?.getAttribute("aria-busy");
+    await at();
+    expect(busy()).toBeNull();
+    leave();
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", (url: string) => url.includes("/tries") ? Promise.resolve(tries()) : new Promise<Response>((done) => { answer = done; }));
+    await at("d:\\other");
+    expect(host.textContent).not.toContain("Top bar");
+    leave();
+    await at();
+    expect(host.textContent).toContain("Top bar");
+    expect(busy()).toBe("true");
+    await act(async () => answer(new Response("{}", { status: 503 })));
+    expect(host.textContent).not.toContain("Top bar");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Wink couldn't finish that. Try again.");
+    expect(busy()).toBeNull();
+  });
+
   it("reads the tries route once on open and draws a Tries lane beside Picks with HIT, MISS and NO READING chips", async () => {
     await open();
     expect(urls).toEqual(["GET /api/bots/bot-1/memory/topics/decisions.md", "GET /api/bots/bot-1/tries?chat=t1"]);

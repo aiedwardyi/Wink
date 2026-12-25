@@ -9,7 +9,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { logReplyClaims } from "./claim-check.ts";
 import { DATA_DIR } from "./config.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
-import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { callLinesSinceLastUserTurn, callLinesTaken } from "./live-call.ts";
 import type { ModelSelection, ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { steerUntilTaken } from "./note-steer.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
@@ -148,11 +148,13 @@ export function quickAnswersSinceLastUserTurn(messages: Message[], excludeIds: R
   return pairs.length ? [[BLOCK_HEAD, ...pairs].join("\n")] : [];
 }
 
-/** Marks the carried answers noted on the turn's first model event; a turn that ends before it leaves them for the next. */
-export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event: RuntimeEvent): void {
+/** Marks the carried answers noted, and the carried spoken lines taken, on the turn's first model event; a turn that ends before it leaves them for the next. */
+export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow" | "botByThread">, event: RuntimeEvent): void {
   const ids = carried.get(event.threadId);
   const ended = event.type === "turn.completed" || event.type === "session.exited";
-  if (!ids || (!ended && !MODEL_EVENTS.has(event.type))) return;
+  if (!ended && !MODEL_EVENTS.has(event.type)) return;
+  callLinesTaken(store, event.threadId, event.threadId, !ended);
+  if (!ids) return;
   carried.delete(event.threadId);
   if (ended) return;
   for (const id of ids.toReversed()) {

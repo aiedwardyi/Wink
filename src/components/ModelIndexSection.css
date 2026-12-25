@@ -1,12 +1,13 @@
 /* Dark values are the model picker's family accents (model-chip.ts); light
-   values darken the same hues to >= 3:1. "other" is fainter so it doesn't
-   read as xAI. */
+   values darken the same hues to >= 3:1, all but Glimmer's gold. "other" is
+   fainter so it doesn't read as xAI. */
 .model-index {
   --mi-anthropic: light-dark(#e0553a, #ed6549);
   --mi-openai: light-dark(#2783f0, #3594ff);
   --mi-google: light-dark(#9a66f5, #aa7bfa);
   --mi-xai: light-dark(#7d848e, #8b929c);
   --mi-meta: light-dark(#1f9d64, #43ce8b);
+  --mi-glimmer: light-dark(#dfa200, #ffd23f);
   --mi-other: light-dark(#b3b1ab, #5f5e5a);
   --mi-ease: 560ms var(--ease-standard);
 }

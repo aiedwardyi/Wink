@@ -833,7 +833,7 @@ describe("send path wiring", () => {
     const scope = {
       opts, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra,
     };
     return { prompt: run(scope), take, scope };
@@ -867,7 +867,7 @@ describe("send path wiring", () => {
     const { prompt, take, scope } = turn(undefined, "claudeAgent", [], {
       system: "held notes", systemSeed: undefined, heldSystem: "held notes", turnMemory: "held notes", memory: () => "current notes",
       recycle: true, ownChat: true, seed: {}, privateWorkspace: true, commsDepth: 0, memoryPass: { mainOrder: () => "" },
-      store: { clearResumeCursors: vi.fn(), markProviderSessionBound: vi.fn(), toldSession: (_bot: string, _thread: string, _engine: string, cursor?: string) => cursor },
+      store: { clearResumeCursors: vi.fn(), markProviderSessionBound: vi.fn(), toldSession: (_bot: string, _thread: string, _engine: string, cursor?: string) => cursor, otherChatCards: () => [] },
       restBack: { opens: (_bot: string, _thread: string, session?: string) => session ? { text: "already in fresh notes" } : undefined },
       boardRecall: { take: forum },
     });
@@ -917,7 +917,7 @@ describe("send path wiring", () => {
     expect(run({
       opts: undefined, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
     })).toBe("hello");
     expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words");

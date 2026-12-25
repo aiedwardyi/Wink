@@ -9,6 +9,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   useStore: () => ({ state: mock.state!, dispatch: mock.dispatch }),
   useStoreDispatch: () => mock.dispatch,
+  useStoreRead: () => () => mock.state!,
+  useStoreSelect: (select: (state: AppState) => unknown) => select(mock.state!),
 }));
 vi.mock("./DesktopCapabilities", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./DesktopCapabilities")>();

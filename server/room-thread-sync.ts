@@ -42,6 +42,7 @@ export function mapRow(message: Message, map: (botId: string) => string | undefi
   const requestBot = request && map(request.botId);
   if (requestBot) next.card = { ...message.card!, routineRequest: { ...request!, botId: requestBot } };
   if (message.council) next.council = mapCouncil(message.council, map);
+  if (message.askedIds) next.askedIds = message.askedIds.map((botId) => map(botId) ?? botId);
   if (message.reactions) next.reactions = message.reactions.map((reaction) => ({ ...reaction, by: reaction.by === "user" ? "user" : map(reaction.by) ?? reaction.by }));
   return next;
 }

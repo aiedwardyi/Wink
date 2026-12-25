@@ -23,6 +23,7 @@ export interface PeerPreviewDelta {
   ended?: boolean;
   row?: string;
   passed?: boolean;
+  asked?: { row: string; text: string };
 }
 
 /** Typed to its end but still on screen; `row` is its saved row, which takes its place where it shows. */
@@ -61,6 +62,8 @@ export interface PeerPreview {
   ended?: boolean;
   /** Its saved row, once that landed. */
   row?: string;
+  /** The question it answers, while that waits to be saved here. */
+  asked?: { row: string; text: string };
   /** A row of its own beside this PC's turn, until it leaves. */
   beside?: boolean;
   /** It stopped unsaved or a row landed after it, so it is no longer the live row's text, which the glasses read. */
@@ -143,6 +146,7 @@ export function applyPeerPreviewDelta(
       ended: delta.ended,
       row: delta.row,
       passed: delta.passed,
+      asked: delta.asked,
       beside: delta.ended || Object.values(nextBucket).some((entry) => entry.beside),
     };
     return withThreadBucket(state, delta.threadId, nextBucket);

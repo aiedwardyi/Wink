@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { MapDiff, MapDiffLine } from "../../shared/map-pane";
+import { Kept } from "./kept";
 import { LIGHT_SKIN_IDS, useSkin } from "./skins";
 
 export type MapToken = { content: string; color?: string };
@@ -9,7 +10,7 @@ export type MapTokens = { file: string; path: string; theme: string; diff?: MapD
 const MAX_LINES = 10_000;
 const MAX_CHARS = 1_000_000;
 const CACHE_MAX = 40;
-const done = new Map<string, MapToken[][]>();
+const done = new Kept<MapToken[][]>();
 const replies = new Map<number, (reply: Reply) => void>();
 let worker: Worker | undefined;
 let broken = false;

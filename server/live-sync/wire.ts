@@ -19,7 +19,7 @@ import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncFeedOptions, type L
 import { livePeers } from "./peers.ts";
 import { createPeerPreviewSnapshot } from "./preview-snapshot.ts";
 import { LIVE_SYNC_MAX_PACKETS_PER_FRAME, LIVE_SYNC_PROTOCOL_VERSION, type LiveSyncDeltaFrame, type LiveSyncPreviewClearFrame, type LiveSyncProgressFrame } from "./protocol.ts";
-import { createLiveSyncReceiver, type LiveSyncReceiver, type LiveSyncReceiverOptions } from "./receiver.ts";
+import { createLiveSyncReceiver, type HeldQuestion, type LiveSyncReceiver, type LiveSyncReceiverOptions } from "./receiver.ts";
 import { createRuntimeText } from "./runtime-text.ts";
 
 /** The chat sync store as live sync uses it. */
@@ -35,7 +35,7 @@ export interface LiveSyncStore {
 
 /** What this PC's windows get: the other PC's answer so far, or the end of it. Never saved. */
 export type PeerPreviewBroadcast =
-  | { kind: "peer.preview"; threadId: string; delta: Omit<LiveSyncDeltaFrame, "v" | "kind"> & { at?: number; ended?: true; row?: string; passed?: true } }
+  | { kind: "peer.preview"; threadId: string; delta: Omit<LiveSyncDeltaFrame, "v" | "kind"> & { at?: number; ended?: true; row?: string; passed?: true; asked?: HeldQuestion } }
   /** Typed to its end but still on screen; `row` is its saved row, which takes its place where it shows; `passed`: nothing of it is saved yet. */
   | { kind: "peer.preview"; threadId: string; ended: { source: string; threadId: string; turnId?: string; itemId?: string; row?: string; passed?: true } }
   | { kind: "peer.preview"; threadId: string; clear: Omit<LiveSyncPreviewClearFrame, "v" | "kind"> };

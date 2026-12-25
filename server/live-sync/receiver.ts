@@ -63,6 +63,8 @@ const rowHintSchema = z.object({
     id: z.string().optional(),
     role: z.enum(["user", "bot"]).optional(),
     kind: z.string().optional(),
+    text: z.string().optional(),
+    from: z.unknown().optional(),
     steered: z.boolean().optional(),
     quick: z.object({ state: z.string().optional() }).optional(),
     call: callHintSchema.optional(),
@@ -100,7 +102,8 @@ export interface LiveSyncReceiverOptions {
    * Drive sync carries its changes as before.
    */
   hostWriterId(): string | null;
-  onDelta?(frame: LiveSyncDeltaFrame): void;
+  /** `asked`: the question this answer is for, while its row waits here. */
+  onDelta?(frame: LiveSyncDeltaFrame & { asked?: HeldQuestion }): void;
   onCard?(frame: LiveCardFrame): void;
   onMissing?(frame: LiveMissingFrame): void;
   onPreviewClear?(frame: LiveSyncPreviewClearFrame): void;
@@ -127,6 +130,11 @@ export interface LiveSyncReceiverOptions {
     servername?: string;
     lookup?: LookupFunction;
   };
+}
+
+export interface HeldQuestion {
+  row: string;
+  text: string;
 }
 
 export interface LiveSyncReceiver {
@@ -183,6 +191,15 @@ function readErrorCode(body: string, fallback: string): string {
 /** A finished answer. A change of a row that was already saved says nothing about the answer being typed. */
 function isNewAnswer({ baseStamp, value }: z.infer<typeof rowHintSchema>): boolean {
   return !baseStamp && value.role === "bot" && value.kind === "text" && value.quick?.state !== "answer" && !isVoiceLine({ call: value.call });
+}
+
+/** The newest typed question among packets that wait here. */
+function questionIn(packets: readonly LiveSyncPacket[]): HeldQuestion | undefined {
+  return packets.flatMap((packet) => {
+    const { data } = rowHintSchema.safeParse(parseJson(Buffer.from(packet.bytes, "base64").toString("utf8")));
+    const { id, role, kind, text, from, steered, quick } = data?.value ?? {};
+    return id && text && !data?.baseStamp && role === "user" && kind === "text" && !from && !steered && !quick ? [{ row: id, text }] : [];
+  }).at(-1);
 }
 
 function clearReasonForPackets(packets: readonly LiveSyncPacket[], held?: (id: string) => void, grown = false): LiveSyncPreviewClearReason | null {
@@ -265,6 +282,8 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   const activePreviewThreads = new Map<string, { turnId: string; itemId: string; saved?: true }>();
   // Chats whose last saved rows from the host wait in this PC's store, with the answers among them that can't show yet.
   const heldThreads = new Map<string, Set<string>>();
+  // Questions that wait here until the host's answer to them starts.
+  const heldQuestions = new Map<string, HeldQuestion>();
   // Chats with typing that ended and stays on screen until the rows that wait here have landed.
   const keptThreads = new Set<string>();
   // While a batch is being saved: the answers of its chat that came to show meanwhile.
@@ -553,7 +572,9 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         const last = activePreviewThreads.get(threadId);
         activePreviewThreads.set(threadId, { turnId, itemId });
         const replaces = last && (last.turnId !== turnId || last.itemId !== itemId) && !keepPreview(threadId, last);
-        options.onDelta?.(frame);
+        const asked = frame.offset ? undefined : heldQuestions.get(threadId);
+        if (asked) heldQuestions.delete(threadId);
+        options.onDelta?.(asked ? { ...frame, asked } : frame);
         if (replaces) options.onPreviewClear?.({ v: 1, kind: "preview.clear", source: frame.source, threadId, turnId: last.turnId, itemId: last.itemId, reason: "replaced" });
         return;
       }
@@ -612,6 +633,8 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
           return;
         }
         const shows = result.applied > 0 && !result.deferred && result.rejected === 0;
+        const question = result.deferred && !result.rejected ? questionIn(frame.packets) : undefined;
+        if (question) heldQuestions.set(frame.threadId, question);
         if (shows) heldThreads.delete(frame.threadId);
         else if (result.deferred || result.staged > 0 || result.joined?.length) {
           const held = heldThreads.get(frame.threadId) ?? new Set<string>();
@@ -934,6 +957,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     },
     landed(threadId) {
       if (heldThreads.get(threadId)?.size) return false;
+      heldQuestions.delete(threadId);
       keptThreads.delete(threadId);
       return true;
     },

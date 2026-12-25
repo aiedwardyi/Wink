@@ -303,7 +303,7 @@ describe("flags off", () => {
   });
   const scope = {
     tracePart, slimStaticText, privateWorkspace: true, canMessage: true, fullTools: true, tagged: [], opts: {}, cfg: {},
-    integrations: {}, instance: { driverKind: "claudeAgent" }, SHOW_IMAGE_GUIDANCE: "show. To create an image or logo, call generate_image first.", roomTaskThreads: () => new Set(),
+    integrations: {}, instance: { driverKind: "claudeAgent" }, live: { adapter: { capabilities: {} } }, SHOW_IMAGE_GUIDANCE: "show. To create an image or logo, call generate_image first.", roomTaskThreads: () => new Set(),
   } as Record<string | symbol, unknown>;
   const build = (body: string) => {
     const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
@@ -321,8 +321,8 @@ describe("flags off", () => {
     const image = section("      const showImagePrompt =", "\n");
     const untraced = (code: string) => code.replace(/tracePart\("\w+", (.*)\) \+$/gm, "($1) +").replace(/slimStaticText\((\w+), [\w.]+\)/, "$1");
     expect(untraced(system)).not.toContain("tracePart");
-    const wrapped = build(`${image}\nconst system = ${system};\nreturn system;`);
-    expect(wrapped).toBe(build(`${untraced(image)}\nconst system = ${untraced(system)};\nreturn system;`));
+    const wrapped = build(`${image}\nlet system = ${system};\nreturn system;`);
+    expect(wrapped).toBe(build(`${untraced(image)}\nlet system = ${untraced(system)};\nreturn system;`));
     expect(wrapped).toContain("call generate_image first.");
   });
 

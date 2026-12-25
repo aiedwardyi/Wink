@@ -9,6 +9,7 @@ import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale, t } from "@/lib/i18n";
 import {
   createContext,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -37,7 +38,7 @@ import { speaker } from "@/lib/tts";
 import { preferredStartupSelectionId } from "@/lib/sidebar-order";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
-import { nextTurnOrigins, noteRoomStep, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
+import { nextTurnOrigins, noteRoomStep, stepClock, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
 import { createBotPatchQueue } from "./bot-patch-queue";
 import { setSaveStatus } from "./description-save-status";
@@ -53,12 +54,13 @@ import { markUnreadReadAt } from "@/lib/unread";
 import { groupPresencePrediction, withGroupResponder } from "@/lib/group-routing";
 import { mainRows, mainSpeakerId } from "@/lib/group-speakers";
 import { joinedRoomIdOf, roomFileRefusal, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
-import { noteJoinedFrame, readJoinedRoom } from "@/lib/joined-rooms";
+import { askJoinedAgain, joinedRoomToKeep, noteJoinedFrame, readJoinedRoom, restoreJoinedRoom } from "@/lib/joined-rooms";
+import { firstListAsked } from "@/lib/first-list";
 import { BOARD_CHANGED_EVENT, isForumSelection } from "@/lib/board";
 import { closeGroupArchive, groupTaskTicket, showGroupTask } from "@/lib/group-archive";
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
 import { noteDispatch, reportChatSwitch } from "@/lib/chat-switch-diag";
-import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents } from "@/lib/live-events";
+import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
 import { statsSwitchMoved, trackReplyText, trackStream } from "@/lib/usage-stats";
@@ -121,7 +123,7 @@ import {
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { needsPointFlush } from "@/lib/point-stream";
 import { placedRow, settledRows, withOlderRows } from "./row-places";
-import { shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer } from "./store-transforms";
+import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -359,9 +361,13 @@ function withWorkerProjection<T extends Bot | Group>(chat: T, replacement?: Mess
   const branch = leaf ? walkVisible(tail, leaf, true) : tail;
   if (!replacement && !branch.length) return chat;
   const older = replacement
-    ? chat.workerPermissions?.map(m => m.id === replacement.id ? replacement : m)
+    ? [...(chat.workerPermissions ?? []).filter(m => m.id !== replacement.id), replacement]
     : chat.workerPermissions;
-  return { ...chat, workerPermissions: workerProjection(branch, older) };
+  const settled = new Set<string>();
+  const next = { ...chat, workerPermissions: workerProjection(branch, older, settled) };
+  // The page keeps a request that a launch above it has settled.
+  if (replacement?.workerActivity?.open === false) next.messages = chat.messages.map(m => settled.has(m.id) ? { ...m, workerPermissionSettled: true } : m);
+  return next;
 }
 
 // A long chat's worker status can follow the chat list; until then the chat keeps what it showed.
@@ -375,7 +381,9 @@ function patchMessage<T extends Bot | Group>(chat: T, message: Message): T {
   const messages = chat.messages.map(m => m.id === message.id ? message : m);
   const projected = chat.workerPermissions?.some(m => m.id === message.id);
   const next = { ...chat, messages };
-  if (projected) return withWorkerProjection(next, message);
+  // The page starts after this launch, and its pane opened or closed.
+  const above = message.kind === "launch" && !messages.some(m => m.id === message.id);
+  if (projected || above) return withWorkerProjection(next, message);
   return workerEvent(message) ? withWorkerProjection(next) : next;
 }
 
@@ -513,18 +521,16 @@ export function reducer(state: AppState, action: Action): AppState {
       if (state.selectedId !== action.groupId) return { ...state, groups };
       return { ...reducer(state, { type: "toggleSettings", open: false }), groups, selectedId: state.bots.find((b) => !b.hidden)?.id ?? state.bots[0]?.id ?? "" };
     }
-    case "instances":
-      return {
-        ...state,
-        instances: usageInstances(state.instances, action.instances, action.preserveRateLimits),
-      };
-    case "rateLimits":
-      return {
-        ...state,
-        instances: state.instances.map((instance) => usageReport(instance, action)),
-      };
+    case "instances": {
+      const instances = usageInstances(state.instances, action.instances, action.preserveRateLimits);
+      return instances === state.instances ? state : { ...state, instances };
+    }
+    case "rateLimits": {
+      const instances = heldRows(state.instances, state.instances.map((instance) => usageReport(instance, action)));
+      return instances === state.instances ? state : { ...state, instances };
+    }
     case "configStatus":
-      return {
+      return sameAnswer(state.config, action.config) ? state : {
         ...state,
         config: action.config,
       };
@@ -537,15 +543,12 @@ export function reducer(state: AppState, action: Action): AppState {
         state = consumeFocus(state);
       }
       if (state.groups.some((g) => g.id === action.id)) {
-        return {
-          ...state,
-          selectedId: action.id,
-          groups: covered ? state.groups : state.groups.map((g) => (g.id === action.id ? { ...g, unread: false } : g)),
-        };
+        const groups = covered ? state.groups : heldRows(state.groups, state.groups.map((g) => (g.id === action.id && g.unread ? { ...g, unread: false } : g)));
+        return groups === state.groups && action.id === state.selectedId ? state : { ...state, selectedId: action.id, groups };
       }
       const selected = withMascotMotion({ ...state, selectedId: action.id }, action.id, "switch");
       return covered ? selected : updateBot(selected, action.id, (b) =>
-        unseenWakeChat(state.routineRuns, b) ? b : { ...b, unread: false });
+        !b.unread || unseenWakeChat(state.routineRuns, b) ? b : { ...b, unread: false });
     }
     // optimistic card settle; the server's message.patch confirms it later
     case "answerCard":
@@ -625,7 +628,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, terminalAttention };
     }
     case "setTerminalPanes":
-      return { ...state, terminalPanes: action.panes, terminalThreads: action.threads };
+      return sameAnswer([state.terminalPanes, state.terminalThreads], [action.panes, action.threads]) ? state
+        : { ...state, terminalPanes: action.panes, terminalThreads: action.threads };
     case "setBotTerminalPanes": {
       const held = state.terminalPanes[action.botId];
       if (action.labels.length === 0 ? !held : held?.length === action.labels.length && held.every((label, i) => label === action.labels[i])) return state;
@@ -688,10 +692,10 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       const patched = updateBot(tracked, patch.id, (b) => {
         if (page) return withWorkerProjection({ ...b, ...patch, ...page });
-        const chat = { ...b, ...patch };
+        const chat = sameAnswer({ ...b, messages: 0 }, { ...b, ...patch, messages: 0 }) ? b : { ...b, ...patch };
         // A sync batch that only moved rows ends with a bot frame and no thread frame.
-        if (!switchedThread) chat.messages = settledRows(chat.messages, chat.activeLeafId, true);
-        return chat;
+        const rows = switchedThread ? chat.messages : settledRows(chat.messages, chat.activeLeafId, true);
+        return rows === chat.messages ? chat : { ...chat, messages: rows };
       });
       const reconciled = page ? reconcileSnapshotQueues(patched, [action.bot]) : patched;
       const patchedThread =
@@ -703,10 +707,9 @@ export function reducer(state: AppState, action: Action): AppState {
           acceptedSends = clearAcceptedThinking(acceptedSends, before.threadId);
         }
       }
-      return holdStopping(
-        { ...reconciled, acceptedSends, bots: applyOptimisticBusy(reconciled.bots, acceptedSends) },
-        [action.bot],
-      );
+      const bots = heldRows(reconciled.bots, applyOptimisticBusy(reconciled.bots, acceptedSends));
+      const same = bots === reconciled.bots && acceptedSends === reconciled.acceptedSends;
+      return holdStopping(same ? reconciled : { ...reconciled, acceptedSends, bots }, [action.bot]);
     }
     case "messageAdded": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
@@ -947,7 +950,9 @@ export function reducer(state: AppState, action: Action): AppState {
           messages: chat.messages.map((row) => row.workerPermissionSettled && late.open.includes(row.id) ? { ...row, workerPermissionSettled: undefined } : row),
         });
       };
-      return { ...state, bots: state.bots.map(apply), groups: state.groups.map(apply) };
+      const bots = heldRows(state.bots, state.bots.map(apply));
+      const groups = heldRows(state.groups, state.groups.map(apply));
+      return bots === state.bots && groups === state.groups ? state : { ...state, bots, groups };
     }
     case "threadActive": {
       const bot = state.bots.find((b) => b.threadId === action.threadId);
@@ -1256,6 +1261,7 @@ function saveSnapshotCache(state: AppState): void {
     // preserveRateLimits would keep a stale usage window past the live fetch.
     instances: state.instances.map(({ rateLimits: _rateLimits, ...instance }) => instance),
     profile: state.config ? state.config.profile : state.cachedProfile,
+    joinedRoom: joinedRoomToKeep(CACHED_TAIL_MESSAGES),
   });
 }
 
@@ -1263,7 +1269,8 @@ function withCachedSnapshot(state: AppState): AppState {
   const cached = readSnapshotCache();
   noteCacheLoaded(cached !== null);
   if (!cached) return state;
-  const { profile, ...snapshot } = cached;
+  const { profile, joinedRoom, ...snapshot } = cached;
+  restoreJoinedRoom(joinedRoom);
   return { ...state, ...snapshot, cachedProfile: profile };
 }
 
@@ -1438,6 +1445,49 @@ export function useStreamSelect<T>(select: (stream: TurnStreamState) => T, equal
   });
 }
 
+type StateSource = { get: () => AppState; turnOrigin: Store["turnOrigin"]; subscribe: (listener: (state: AppState) => void) => () => void };
+const StateSourceContext = createContext<StateSource | null>(null);
+
+/** Re-renders only when `select` gives a new value by `equal`; useStore re-renders on every state change. */
+export function useStoreSelect<T>(select: (state: AppState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useStoreSelect outside provider");
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const drawn = useRef<{ value: T; select: typeof select; equal: typeof equal } | null>(null);
+  const picked = select(source.get());
+  const value = drawn.current && equal(drawn.current.value, picked) ? drawn.current.value : picked;
+  useLayoutEffect(() => {
+    drawn.current = { value, select, equal };
+  });
+  // Not useSyncExternalStore: it would draw this apart from the caller's own setState, and a swiped page would be built twice.
+  useLayoutEffect(() => source.subscribe((state) => {
+    const now = drawn.current;
+    if (now && !now.equal(now.value, now.select(state))) redraw();
+  }), [source]);
+  return value;
+}
+
+/** `equal` for a selector that picks several values into one flat object. */
+export function sameFields<T extends object>(a: T, b: T) {
+  return (Object.keys(a) as (keyof T)[]).every((key) => Object.is(a[key], b[key]));
+}
+
+/** `equal` for a list: the same rows in the same order, judged by `fields` alone. */
+export function sameRows<K extends PropertyKey>(fields: readonly K[]) {
+  return <T extends Partial<Record<K, unknown>>>(a: readonly T[], b: readonly T[]) =>
+    a === b || (a.length === b.length && a.every((row, i) => row === b[i] || fields.every((key) => Object.is(row[key], b[i][key]))));
+}
+
+/** A bot list judged by how each bot looks and is named, for a reader that shows faces. */
+export const sameFaces = sameRows(["id", "name", "hidden", "color", "mascotStyle", "mascotExpression", "avatarUrl", "avatarCrop"]);
+
+/** The state at the moment of a click, for a handler whose component must not re-render with the store. */
+export function useStoreRead() {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useStoreRead outside provider");
+  return source.get;
+}
+
 const DispatchContext = createContext<React.Dispatch<Action> | null>(null);
 
 /** What an engine check came back with: the current rows, or why there are none. */
@@ -1446,7 +1496,7 @@ export type EngineCheck = InstanceInfo[] | "signedOut" | "failed";
 /** The server's last engine check, for code outside React. Screens use refreshInstances() and state.instances. */
 export const lastEngineCheck = async (): Promise<InstanceInfo[]> => (await api("/api/instances")).instances;
 
-const StoreContext = createContext<{
+interface Store {
   state: AppState;
   dispatch: React.Dispatch<Action>;
   reconnectLive: () => void;
@@ -1458,7 +1508,12 @@ const StoreContext = createContext<{
   instancesVersion: { current: number };
   /** `start` stands in for a turn whose own start this window never saw. */
   turnOrigin: (threadId: string, latestStep?: boolean, start?: number) => number | undefined;
-} | null>(null);
+}
+
+const StoreContext = createContext<Store | null>(null);
+type StoreActions = Omit<Store, "state" | "turnOrigin">;
+const StoreActionsContext = createContext<StoreActions | null>(null);
+const ConnectedContext = createContext(true);
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
@@ -1469,15 +1524,28 @@ function tracedReducer(state: AppState, action: Action): AppState {
   return next;
 }
 
+// Other chats come back as a short tail; ChatView pages the rest in when one opens.
+const chatList = async (open: string, signal?: AbortSignal) =>
+  api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": open, "x-worker-status": "later", ...firstBotsHeader() } });
+
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [confirmed, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  const [confirmed, setConfirmed] = useState(() => withCachedSnapshot(initialState));
+  const latest = useRef(confirmed);
+  const stateListeners = useRef(new Set<(state: AppState) => void>());
+  // Asked before the first drawing, which takes longer than the ask on a cold start.
+  const [firstList] = useState(() => canPrefetchChat(window.location) ? firstListAsked(chatList(confirmed.selectedId).catch(() => null)) : undefined);
   // Keep receiving changes behind a pending deletion. A refusal reveals the latest
   // row in its own place, unless another window already deleted it.
   const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
   const state = useMemo(() => deleting.reduce(reducer, confirmed), [confirmed, deleting]);
   const rawDispatch = useCallback((action: Action) => {
     noteDispatch(action);
-    reactDispatch(action);
+    const before = latest.current;
+    const next = tracedReducer(before, action);
+    latest.current = next;
+    // React may replay this on another state when a paused draw comes back.
+    setConfirmed((state) => state === before ? next : reducer(state, action));
+    for (const listener of stateListeners.current) listener(next);
   }, []);
   const stateRef = useRef(state);
   const groupQuestionAlert = useGroupQuestionAlerts(stateRef);
@@ -1491,6 +1559,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   if (stateRef.current !== state) sendStamps.current.times.clear();
   const viewedReplies = useRef(createViewedReplies());
   stateRef.current = state;
+  const turnOriginRef = useRef<Store["turnOrigin"]>(null);
+  const stateSource = useMemo<StateSource>(() => ({
+    get: () => stateRef.current,
+    turnOrigin: (...args) => turnOriginRef.current?.(...args),
+    subscribe: (listener) => {
+      stateListeners.current.add(listener);
+      return () => stateListeners.current.delete(listener);
+    },
+  }), []);
   useMascotMotionExpiry(state.mascotMotion?.nonce, rawDispatch);
   const cancelledSendsRef = useRef(new Set<string>());
   const cardAnswerGate = useRef(createCardAnswerGate());
@@ -1686,6 +1763,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const origin = origins[threadId]?.active ? origins[threadId].origin?.originMs : start;
     return latestStep ? lastStep.current.since(threadId, origin) : origin;
   }, [origins]);
+  turnOriginRef.current = turnOrigin;
+  useLayoutEffect(() => {
+    for (const listener of stateListeners.current) listener(stateRef.current);
+  }, [state, origins]);
   const lastMessageIdFor = (threadId: string): string => {
     if (streamTails.current[threadId]) return streamTails.current[threadId];
     const bot = stateRef.current.bots.find((candidate) => candidate.threadId === threadId);
@@ -3005,14 +3086,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [abandonedSends, state.hydrated, state.connected, opened]);
 
   // ── initial load + SSE fold ──────────────────────────────────────────
-  useEffect(() => {
+  // A layout effect: the list and the stream take their connections before any view asks for its own.
+  useLayoutEffect(() => {
     let alive = true;
     const prefetchAbort = new AbortController();
-    // Other chats come back as a short tail; ChatView pages the rest in when one opens.
-    const chatSnapshot = (signal?: AbortSignal) =>
-      api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": stateRef.current.selectedId, "x-worker-status": "later", ...firstBotsHeader() } });
-    const snapshots = createChatSnapshotLoad(() => chatSnapshot(prefetchAbort.signal), () => alive);
-    let prefetchStarted = false;
+    const snapshots = createChatSnapshotLoad(() => chatList(stateRef.current.selectedId, prefetchAbort.signal), () => alive, firstList);
+    let prefetchStarted = Boolean(firstList);
     let snapshotBoundary: string | undefined;
     let appliedSnapshot: Pick<AppState, "bots" | "groups"> & { cursor?: string } = { bots: [], groups: [] };
     type PeripheralKey = "instances" | "config" | "routines" | "workerStatus";
@@ -3203,6 +3282,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let snapshotBoundaries = 0;
     let handleFrame: (frame: any) => void;
     const receivedAt = new WeakMap<object, number>();
+    const olderList = () => snapshotBoundary && appliedSnapshot.cursor && !snapshotCoversHello(appliedSnapshot.cursor, snapshotBoundary) ? appliedSnapshot.cursor : undefined;
     const hydrate = (cursor?: string): Promise<boolean> => {
       snapshotBoundary = cursor;
       if (hydrationPromise) {
@@ -3219,8 +3299,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         } while (alive && rehydrateRequested);
         if (!alive || !loaded) return false;
         hydrated = true;
+        const older = olderList();
         const covered: any[] = [];
         for (const frame of pendingFrames.splice(0)) {
+          // the stream sends it again once it opens from the older list
+          if (older && frame.seq !== undefined) continue;
           if (chatFrameAfterSnapshot(frame, appliedSnapshot.cursor)) handleFrame(frame);
           else { covered.push(frame); reconcileCoveredChatFrame(frame, clearStream, clearReasoning, botPatchQueue.cancel); }
         }
@@ -3571,6 +3654,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         setOpened((count) => count + 1);
         pictureLanded();
+        askJoinedAgain(lost);
         usageBoardReconnected();
         if (!prefetchStarted && !hydrated && !hydrationPromise) snapshots.prefetch();
         prefetchStarted = true;
@@ -3600,7 +3684,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (snapshotBoundaries++ > 0 && instances) {
           void loadPeripheral(instances).catch((error) => schedulePeripheralRetry(instances, error));
         }
-        return hydrate(cursor);
+        return hydrate(cursor).then((ready) => ready && (olderList() ?? true));
       },
       onFrame: (frame) => {
         receivedAt.set(frame, Date.now());
@@ -3625,10 +3709,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     reconnectLiveRef.current = stopLive.reconnect;
     loseLiveRef.current = stopLive.lost;
-    if (canPrefetchChat(window.location)) {
-      prefetchStarted = true;
-      snapshots.prefetch();
-    }
     // rAF never fires while hidden, so text streamed meanwhile would miss the
     // restored window's first frame, and a reply waiting on its tail would never settle.
     const flushOnVisibility = () => {
@@ -3816,8 +3896,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!state.hydrated) return;
-    const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
-    return () => clearTimeout(timer);
+    let idle: number | undefined;
+    const save = () => saveSnapshotCache(stateRef.current);
+    // Turning every chat's tail to text can take longer than a frame, so it never runs into a click.
+    const timer = setTimeout(() => {
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(save);
+      else save();
+    }, 1500);
+    return () => {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+    };
   }, [state.hydrated, state.selectedId]);
 
   // A phone keeps these for its next open; the desktop app loads them from its own PC.
@@ -3830,18 +3919,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (botId: string) => botPatchQueue.flush(botId),
     [botPatchQueue],
   );
-  const value = useMemo(
-    () => ({ state, dispatch, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, turnOrigin }),
-    [state, dispatch, reconnectLive, flushBotPatches, refreshInstances, turnOrigin],
+  const actions = useMemo(
+    () => ({ dispatch, reconnectLive, flushBotPatches, refreshInstances, instancesVersion }),
+    [dispatch, reconnectLive, flushBotPatches, refreshInstances],
   );
+  const value = useMemo(() => ({ state, turnOrigin, ...actions }), [state, turnOrigin, actions]);
   return (
     <StoreContext.Provider value={value}>
       <DispatchContext.Provider value={dispatch}>
         <StreamSourceContext.Provider value={streamSource}>
           <StreamContext.Provider value={peerPreviews.shown}>
-            <ReconnectingCueProvider connected={state.connected} hasConnected={state.hasConnected} chatOpen={Boolean(shownChat) || (chatOnScreen && joinedRoomIdOf(state.selectedId) !== null)}>
-              {children}
-            </ReconnectingCueProvider>
+            <StateSourceContext.Provider value={stateSource}>
+              <StoreActionsContext.Provider value={actions}>
+                <ConnectedContext.Provider value={state.connected}>
+                  <ReconnectingCueProvider connected={state.connected} hasConnected={state.hasConnected} chatOpen={Boolean(shownChat) || (chatOnScreen && joinedRoomIdOf(state.selectedId) !== null)}>
+                    {children}
+                  </ReconnectingCueProvider>
+                </ConnectedContext.Provider>
+              </StoreActionsContext.Provider>
+            </StateSourceContext.Provider>
           </StreamContext.Provider>
         </StreamSourceContext.Provider>
       </DispatchContext.Provider>
@@ -3849,19 +3945,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useStore() {
-  const ctx = useContext(StoreContext);
-  if (!ctx) throw new Error("useStore outside provider");
-  return ctx;
+const NO_FIELDS: readonly (keyof AppState)[] = [];
+
+/** With `fields` the component re-renders only when one of them changes; without, on every state change. */
+export function useStore<K extends keyof AppState>(fields: readonly K[]): StoreActions & { state: Pick<AppState, K> };
+export function useStore(): Store;
+export function useStore(fields?: readonly (keyof AppState)[]) {
+  const actions = useContext(StoreActionsContext);
+  if (!actions) throw new Error("useStore outside provider");
+  const picked = useStoreSelect((state) => Object.fromEntries((fields ?? NO_FIELDS).map((key) => [key, state[key]])), sameFields);
+  const whole = fields ? null : use(StoreContext);
+  return whole ?? { ...actions, state: picked };
+}
+
+/** What this chat's working line counts from; a turn in another chat does not re-render the reader. */
+export function useTurnClock(threadId: string) {
+  const source = useContext(StateSourceContext);
+  if (!source) throw new Error("useTurnClock outside provider");
+  const start = useStoreSelect(() => source.turnOrigin(threadId));
+  return useMemo(() => stepClock(source.turnOrigin, threadId, start), [source, threadId, start]);
 }
 
 /** Whether the PC being viewed answers now; true for a screen shown outside the store. */
 export function useConnected() {
-  return useContext(StoreContext)?.state.connected ?? true;
+  return useContext(ConnectedContext);
 }
 
 export function useEngineLoginRefresh(waiting: boolean, onRefresh: (instances: InstanceInfo[]) => void) {
-  const store = useContext(StoreContext);
+  const store = useContext(StoreActionsContext);
   const refreshRef = useRef(onRefresh);
   refreshRef.current = onRefresh;
   useEffect(() => {

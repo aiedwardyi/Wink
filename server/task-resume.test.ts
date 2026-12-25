@@ -182,7 +182,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
       interrupts.bind(bot.threadId, `turn-${starts.length}`, bot.id, turnEpoch);
       return {};
     },
-    turnStartClaims: claims,
+    turnStartClaims: claims, preparingSends: new Map(),
     takeStartingHold: () => () => {},
     queueMicrotask,
     continueQueuedDrainIfIdle,

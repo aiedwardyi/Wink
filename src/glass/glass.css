@@ -5,6 +5,7 @@
   /* clip, not hidden: a focused field would scroll a hidden box */
   overflow: clip;
   background: #000;
+  color-scheme: dark;
   color: #fff;
   font-family: "Geist", -apple-system, "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -399,6 +400,7 @@
 .glass-badge.antigravityAgent { background: rgba(170, 123, 250, 0.2); }
 .glass-badge.grokAgent { background: rgba(255, 255, 255, 0.11); }
 .glass-badge.museAgent { background: rgba(67, 206, 139, 0.15); }
+.glass-badge.glimmerAgent { background: rgba(255, 210, 63, 0.15); }
 .glass-minfo { flex: 1; min-width: 0; }
 .glass-mname { font-size: 20px; font-weight: 580; line-height: 1.2; letter-spacing: -0.018em; color: #e8ebf4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .glass-row.on .glass-mname { font-size: 23px; font-weight: 650; color: #fff; }

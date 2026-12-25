@@ -22,7 +22,9 @@ export function withTypedRows(mounted: Message[], lines: readonly PeerPreview[] 
     const at = Math.max(mounted.findLastIndex((row) => row.at <= line.at), mounted.findLastIndex((row) => row.replyTurnId === line.turnId));
     if ((at < 0 && older) || (at === mounted.length - 1 && newer)) continue;
     const row: Message = { id: typedId(line), role: "bot", kind: "text", text: line.text, at: line.at, streamWhole: 0, placeholder: true, peerTyped: line.ended ? "ended" : "typing" };
-    after.set(at, [...(after.get(at) ?? []), row]);
+    const question: Message[] = line.asked && !shown.some((row) => row.id === line.asked!.row)
+      ? [{ id: line.asked.row, role: "user", kind: "text", text: line.asked.text, at: line.at, placeholder: true, peerTyped: "ended" }] : [];
+    after.set(at, [...(after.get(at) ?? []), ...question, row]);
   }
   return [...(after.get(-1) ?? []), ...mounted.flatMap((row, i) => [row, ...(after.get(i) ?? [])])];
 }

@@ -10,6 +10,7 @@ import { basename, isAbsolute, join, relative } from "node:path";
 
 import { saidWords } from "../shared/github-prompt.ts";
 import { webhookWork } from "../shared/open-question.ts";
+import { pathRows, rowKind } from "../shared/path-rows.ts";
 import { validateBotCwd, validateBotCwdAsync } from "./bot-cwd.ts";
 import { scoutProject } from "./project-scout.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
@@ -596,6 +597,18 @@ export function projectPathsFromRecords(input: {
   return paths;
 }
 
+type TypedRow = { role?: string; kind?: string; text?: string; at?: number };
+const saidByRow = new WeakMap<TypedRow, string>();
+
+/** What a typed row says, or "" for one from a webhook or with no words. */
+function saidIn(row: TypedRow): string {
+  let said = saidByRow.get(row);
+  if (said === undefined) saidByRow.set(row, (said = !webhookWork(row) && row.text?.trim() ? saidWords(row.text) : ""));
+  return said;
+}
+
+const isTypedRow = rowKind((row: TypedRow) => row.role === "user" && row.kind === "text", saidIn);
+
 /** User chat lines that may name a folder, oldest first, plus the current send.
  *  Lines at or before `since` (Settings Clear) are spent and never re-read. */
 export function userProjectTexts(
@@ -604,11 +617,11 @@ export function userProjectTexts(
   opts: { since?: number } = {},
 ): string[] {
   const spent = (at?: number) => opts.since !== undefined && at !== undefined && at <= opts.since;
-  const texts = messages.flatMap((message) =>
-    message.role === "user" && message.kind === "text" && !webhookWork(message) && message.text?.trim() && !spent(message.at)
-      ? [saidWords(message.text)]
-      : [],
-  );
+  const texts: string[] = [];
+  for (const message of pathRows(messages, isTypedRow)) {
+    const said = saidIn(message);
+    if (said && !spent(message.at)) texts.push(said);
+  }
   const current = currentText && saidWords(currentText).trim();
   if (current && texts.at(-1) !== current) texts.push(current);
   return texts;

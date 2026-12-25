@@ -36,7 +36,7 @@ export function createPeerPreviewSnapshot() {
       }
       delete prior.ended;
       const priorEnd = prior.offset + prior.text.length;
-      if (delta.replace) shown.set(key, { ...delta, at, replace: true });
+      if (delta.replace) shown.set(key, { ...delta, at, asked: prior.asked, replace: true });
       else if (delta.offset <= priorEnd && delta.offset + delta.text.length > priorEnd) prior.text += delta.text.slice(priorEnd - delta.offset);
       return stamped;
     },

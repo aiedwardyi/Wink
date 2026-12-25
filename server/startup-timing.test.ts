@@ -10,6 +10,7 @@ import { applyPendingModel } from "./pending-model.ts";
 import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { isSendCancelled, queueMark, queueSteeredMessage, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
 import { DATA_DIR } from "./config.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
@@ -105,6 +106,28 @@ describe("startup timing", () => {
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("settles while a lookup on the internet is still out, and logs once that is in too", async () => {
+    let finish!: () => void;
+    let answer!: () => void;
+    const write = vi.fn();
+    const startup = createStartupTiming({ write });
+    startup.afterPaint("accounts", () => new Promise<void>((resolve) => { finish = resolve; }));
+    startup.afterPaint("unlanded", () => new Promise<void>((resolve) => { answer = resolve; }), "lookup");
+    const idle = vi.fn();
+    void startup.settled().then(idle);
+    startup.serving();
+    startup.paint();
+    await new Promise(setImmediate);
+    expect(idle).not.toHaveBeenCalled();
+    finish();
+    await new Promise(setImmediate);
+    expect(idle).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    answer();
+    await new Promise(setImmediate);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it("releases hidden or empty chats after the fallback", async () => {
     vi.useFakeTimers();
     const write = vi.fn();
@@ -183,6 +206,11 @@ describe("startup timing", () => {
     expect(startup.beforeRequest("PUT", "/api/internal/terminal-bridge")).toBeUndefined();
     expect(startup.beforeRequest("POST", "/api/attachments")).toBeUndefined();
     expect(startup.beforeRequest("PATCH", "/api/bots/b1")).toBeUndefined();
+    for (const path of ["bots/b1/messages", "bots/b1/prewarm", "bots/b1/read", "groups/g1/messages", "groups/g1/prewarm", "groups/g1/read", "bots/b1/interrupt", "groups/g1/interrupt", "joined/rooms/r1/stop", "joined/rooms/r1/read", "team/active", "diag/chat-switch"]) {
+      expect(startup.beforeRequest("POST", `/api/${path}`), path).toBeUndefined();
+    }
+    expect(startup.beforeRequest("DELETE", "/api/bots/b1/queue/send-1")).toBeUndefined();
+    expect([startup.starting("accounts", "models"), startup.starting("models")]).toEqual([true, false]);
     expect(startup.beforeRequest("PATCH", "/api/bots/b1/tasks/t1")).toBeDefined();
     expect(startup.beforeRequest("POST", "/api/accounts/acct_1/default")).toBeDefined();
     const action = vi.fn();
@@ -192,6 +220,7 @@ describe("startup timing", () => {
     expect(action).not.toHaveBeenCalled();
     release();
     await pending;
+    expect(startup.starting("accounts", "models")).toBe(false);
     expect(action).toHaveBeenCalledOnce();
   });
 
@@ -415,8 +444,8 @@ describe("startup timing", () => {
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
       async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
-      startupTiming, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
-      notesOff: new Set(),
+      startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      notesOff: new Set(), preparingSends: new Map(),
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
@@ -454,7 +483,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
       currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;

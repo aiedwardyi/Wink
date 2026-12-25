@@ -46,7 +46,7 @@ describe("PaneWakeScheduler", () => {
     const startTurn = vi.fn().mockResolvedValue({});
     if (failure === "rejected start") startTurn.mockRejectedValueOnce(new Error("offline"));
     const { scheduler, wake } = harness();
-    const scope = { startTurn, webhookWake, reportWake: () => false, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
+    const scope = { startTurn, webhookWake, reportWake: () => false, paneWake: scheduler, store: { groupByThread: () => null, activePathBack: () => [], taskByThread: () => undefined },
       joinedRoomThreads: new Set(), paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false,
       console: { warn: vi.fn() }, teamSnags: undefined };
     wake.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).wake; }`)(scope));
@@ -181,7 +181,7 @@ describe("PaneWakeScheduler", () => {
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     const scope = { startTurn, warmLinks: () => {}, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
-      store: { activePath: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
+      store: { activePathBack: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
     wake.mockImplementation((bot, thread) => {
@@ -249,7 +249,7 @@ describe("PaneWakeScheduler", () => {
     const turns: string[][] = [];
     wake.mockImplementation(() => {
       const rows = store.activePath(threadId);
-      const webhook = webhookWake(rows, task);
+      const webhook = webhookWake(rows.toReversed(), task);
       const skip = new Set<string>();
       store.holdPaneNotes(id, threadId, holdOtherNotes(rows, task, skip, webhook));
       const plan = planPaneDelivery(rows, skip, task, 8192);

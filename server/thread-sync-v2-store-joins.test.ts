@@ -155,6 +155,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       share([c], [a]);
       await c.peer.call("pull");
       await a.peer.call("batch", { count: 20 });
+      await a.peer.call("append", { role: "bot", text: "note", patch: { kind: "note" } });
       await a.peer.call("flush");
       const main = (await a.peer.snapshot()).leaf;
       const sent = await c.peer.call<Message>("branch", { id: base.id, text: "edited" });
@@ -326,6 +327,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("flush");
     await c.call("pull");
     await a.call("batch", { count: 20 });
+    await a.call("append", { role: "bot", text: "note", patch: { kind: "note" } });
     await a.call("flush");
     const main = (await a.snapshot()).leaf;
     await c.call("branch", { id: base.id, text: "edited" });
@@ -454,6 +456,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       share(all, [a]);
       for (const item of all.slice(1)) await item.peer.call("pull");
       await a.peer.call("batch", { count: 2 });
+      await a.peer.call("append", { role: "bot", text: "note", patch: { kind: "note" } });
       await a.peer.call("flush");
       const main = (await a.peer.snapshot()).leaf;
       await c.peer.call("branch", { id: base.id, text: "edited" });
@@ -530,6 +533,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("flush");
     await c.call("pull");
     await a.call("batch", { count: 20 });
+    await a.call("append", { role: "bot", text: "note", patch: { kind: "note" } });
     await a.call("flush");
     const main = (await a.snapshot()).leaf!;
     const side = await c.call<Message>("branch", { id: base.id, text: "side" });

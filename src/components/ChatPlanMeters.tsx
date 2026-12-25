@@ -107,7 +107,7 @@ function TodayMeter({ windows, now, onOpenUsage }: ChatPlanMetersProps) {
 }
 
 function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, onOpenUsage }: ChatPlanMetersProps & { instanceId: string }) {
-  const { state } = useStore();
+  const { state } = useStore(["instances", "config"]);
   const board = useUsageBoard();
   const target = meterTarget(board.board, state.instances, instanceId);
   const at = now ?? Date.now();

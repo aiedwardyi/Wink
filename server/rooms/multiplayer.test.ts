@@ -41,7 +41,6 @@ import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { evalSlice, sliceBetween } from "../testing/source-slice.ts";
 import { activePeerTurn, resolveForumTurnAccess, sharedTurn } from "./guards.ts";
-import { createStartupTiming } from "../startup-timing.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
@@ -392,7 +391,7 @@ describe("a teammate's line in a shared bot group", () => {
     const actualClaimed = load("runClaimedGroupMemberTurn", {
       store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, laneKey: (id: string) => id, roomTurnInstruction: new Map(),
       roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select, PANE_WAKE_PROMPT,
-      startupTiming: createStartupTiming({ write: () => {} }),
+      engineReady: async () => {},
       appendDispatchError: (_botId: string, thread: string, _wake: boolean, message: string, from?: Message["from"]) =>
         store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${message}`, ok: false } }),
     });

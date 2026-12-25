@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OPENAI_SEND_PREFIX, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome } from "../../../shared/live-call";
+import { OPENAI_SEND_PREFIX, VOICE_REFUSALS, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome, type VoiceRefusal } from "../../../shared/live-call";
 import { answersQuestion, askStates, isAskUserCard, isOpenRequest, isSentByPerson } from "../../../shared/open-question";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
@@ -14,6 +14,7 @@ export type VoicePost = { threadId: string; sdp: string; callId: string } | Plai
   { threadId: string; sendId: string; text: string; deliver: "after"; call: { id: string; order: true } };
 type Update = { delegation_id: string | null; content: string };
 const answerSchema = z.object({ sdp: z.string().min(1) });
+const refusedSchema = z.object({ why: z.enum(VOICE_REFUSALS) });
 type Setup = {
   botId: string;
   threadId: string;
@@ -22,7 +23,7 @@ type Setup = {
   delivery?: (sendId: string, notice: CallState["notice"]) => void;
   korean?: boolean;
   /** Hands a call that never got going to the other voice. False keeps it here, failed. */
-  fallBack?: (muted: boolean) => boolean;
+  fallBack?: (muted: boolean, why: VoiceRefusal) => boolean;
   /** Has the server end this call at OpenAI, or only forget it when it is already `closed`. Must also get through while the page closes. */
   hangUp?: (callId: string, closed?: boolean) => void;
   /** The chat's latest rows, for an answer whose rows a lost connection kept away. */
@@ -195,6 +196,7 @@ export class OpenAICall {
   private released = false;
   /** The server may hold this call open. */
   private offered = false;
+  private noCall?: VoiceRefusal;
   private goodbye = false;
   private hushed = "";
 
@@ -279,6 +281,7 @@ export class OpenAICall {
       const answer = answerSchema.safeParse(reply.data);
       // Lost access or another chat ends the call. Any other refusal is OpenAI's.
       if (reply.status === 403 || reply.status === 409) this.used = true;
+      this.noCall = refusedSchema.safeParse(reply.data).data?.why;
       if (!this.offered || !answer.success) return this.fail();
       await rtc.setRemoteDescription({ type: "answer", sdp: answer.data.sdp });
     } catch (err) {
@@ -806,7 +809,7 @@ export class OpenAICall {
 
   private fail(message?: string) {
     if (this.ended) return;
-    if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted)) {
+    if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted, this.noCall ?? "other")) {
       this.send("session.close");
       this.stop();
       this.release();

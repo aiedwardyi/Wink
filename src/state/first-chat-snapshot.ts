@@ -10,11 +10,10 @@ export function canPrefetchChat(location: Pick<Location, "protocol" | "hostname"
   return location.protocol === "http:" || location.protocol === "https:";
 }
 
-export function createChatSnapshotLoad<T extends { cursor?: string }>(fetchSnapshot: () => Promise<T>, alive: () => boolean) {
-  let prefetched: Promise<T | null> | null = null;
+export function createChatSnapshotLoad<T extends { cursor?: string }>(fetchSnapshot: () => Promise<T>, alive: () => boolean, prefetched: Promise<T | null> | null = null) {
   return {
     prefetch() {
-      prefetched ??= fetchSnapshot().catch(() => null);
+      return prefetched ??= fetchSnapshot().catch(() => null);
     },
     async load(boundary: () => string | undefined): Promise<T | null> {
       let pending = prefetched;
@@ -27,6 +26,8 @@ export function createChatSnapshotLoad<T extends { cursor?: string }>(fetchSnaps
         if (!alive() || (fresh && !snapshot)) return null;
         const current = boundary();
         if (snapshot && (current === undefined || snapshotCoversHello(snapshot.cursor, current)
+          // a first list from just before the hello is kept: the stream opens again from its cursor
+          || (!fresh && snapshotCoversHello(current, snapshot.cursor))
           || (fresh && before === current && snapshot.cursor === undefined))) return snapshot;
         if (fresh && before === current) throw new Error("Chat snapshot is older than the live stream");
       }

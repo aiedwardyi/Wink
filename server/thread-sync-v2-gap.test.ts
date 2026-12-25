@@ -296,6 +296,27 @@ describe("a turn nobody waits for", () => {
     expect((await home.snapshot()).looks).toBe(1);
   });
 
+  it("takes in the lines that came while the folder's read of the same chat waits its turn", async () => {
+    const [home, other] = await chat(`import { ThreadSyncV2 } from "${worker}"; import { parentPort } from "node:worker_threads";
+      const merge = ThreadSyncV2.prototype.merge; let held;
+      ThreadSyncV2.prototype.merge = function (...args) { return held ? merge.apply(this, args) : new Promise((done) => { held = done; }).then(() => merge.apply(this, args)); };
+      parentPort.on("message", ({ method }) => method === "allowCursor" && held?.());`, laptop);
+    await home.call("append", { role: "bot", text: "Mine", at: T + 5 });
+    await other!.call("append", { role: "bot", text: "Laptop", at: T + 10 });
+    const first = takes(home, other!);
+    await vi.waitFor(async () => expect((await home.snapshot()).endsAsked).toBe(1), { timeout: 30_000 });
+    const read = home.call("pull");
+    await home.call("snapshot");
+    const { seq } = (await other!.call<LivePacketBatch>("packets")).packets.at(-1)!;
+    await other!.call("append", { role: "bot", text: "Again", at: T + 20 });
+    const again = home.call("ingest", { batch: await other!.call<LivePacketBatch>("packets", { after: seq }) });
+    const start = home.call("letIn").then(() => lines(home));
+    await home.call("snapshot");
+    await home.call("allowCursor");
+    expect([...await start].sort()).toEqual(["Again", "Laptop", "Mine", "Start"]);
+    await Promise.all([first, read, again]);
+  });
+
   it("lets in what only the folder brought during the turn before", async () => {
     const [home, other] = await chat("", laptop);
     await home.call("live", { value: true });

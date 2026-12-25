@@ -31,7 +31,8 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCORES = MODEL_INDEXES.filter((index) => index !== "cost");
-const CHARTED = [...PICKER_MODEL_IDS];
+// Jennova runs on the reader's own PC: no list price.
+const PRICED = PICKER_MODEL_IDS.filter((id) => id !== "glimmer-1.5");
 
 function instance(driverKind: string, ids: string[]): InstanceInfo {
   return {
@@ -39,6 +40,9 @@ function instance(driverKind: string, ids: string[]): InstanceInfo {
     models: { default: ids[0]!, options: ids.map((id) => ({ id, label: id })) },
   };
 }
+
+/** A PC with Jennova: `state` is what her own server gives. */
+const withJennova = (state: InstanceInfo["snapshot"]["state"] = "available") => winkCatalog([{ ...instance("glimmerAgent", ["glimmer-1.5"]), snapshot: { state } }]);
 
 function entry(model: string, index: ModelIndexEntry["index"], score: number, effort = "high"): ModelIndexEntry {
   return {
@@ -65,9 +69,9 @@ describe("model index data", () => {
   it("charts only models from the picker", () => {
     const retired = ["gpt-5.6-terra", "grok-4.6", ...RETIRED_PICKER_MODEL_IDS];
     for (const entry of MODEL_INDEX_ENTRIES) {
-      expect([...CHARTED, ...retired], entry.model).toContain(entry.model);
+      expect([...PICKER_MODEL_IDS, ...retired], entry.model).toContain(entry.model);
     }
-    const outside = MODEL_INDEXES.flatMap((index) => indexView(index, []).points).filter((e) => !CHARTED.includes(e.model)).map((e) => e.model);
+    const outside = MODEL_INDEXES.flatMap((index) => indexView(index, []).points).filter((e) => !PICKER_MODEL_IDS.includes(e.model)).map((e) => e.model);
     expect([...new Set(outside)]).toEqual([]);
   });
 
@@ -100,9 +104,9 @@ describe("model index data", () => {
     expect(MODEL_INDEX_ENTRIES.some((entry) => entry.model === "gpt-6.2-astra")).toBe(false);
     const astra = MODEL_INDEX_ENTRIES.filter((entry) => entry.model === "gpt-6.3-astra");
     for (const [index, scores, costs] of [
-      ["intelligence", [38.6, 53.7, 57.6, 58.9, 61.5], [0.41, 1.20, 2.39, 3.37, 8.06]],
+      ["intelligence", [38.6, 53.7, 57.6, 58.9, 61.5], [0.41, 1.20, 2.39, 3.38, 8.71]],
       ["coding", [23.3, 44.8, 45, 44.6, 48.4], [0.41, 1.19, 2.56, 3.75, 7.78]],
-      ["agentic", [48.5, 60.6, 64.1, 66.7, 66.2], [0.55, 1.26, 2.39, 3.10, 5.30]],
+      ["agentic", [48.5, 60.6, 64.1, 66.7, 66.2], [0.55, 1.26, 2.39, 3.10, 5.67]],
     ] as const) {
       const rows = astra.filter((entry) => entry.index === index);
       expect(rows.map((entry) => entry.effort)).toEqual(["low", "medium", "high", "xhigh", "max"]);
@@ -130,9 +134,25 @@ describe("model index data", () => {
     expect(helium.find((entry) => entry.index === "cost")?.price).toMatchObject({ input: 1.5, output: 7.5 });
   });
 
+  it("charts Jennova free where the full-size model has a score, never at the price of renting it", () => {
+    const rows = MODEL_INDEX_ENTRIES.filter((e) => e.model === "glimmer-1.5");
+    expect(rows.map((e) => [e.index, e.effort, Number(e.score.toFixed(1)), e.cost, e.costSource])).toEqual([
+      ["coding", "xhigh", 26.2, 0, undefined], ["intelligence", "xhigh", 31, 0, undefined], ["agentic", "xhigh", 34.8, 0, undefined], ["legal", "all", 51, 0, undefined],
+    ]);
+    for (const e of rows) expect(e.sourceLabel, e.index).toMatch(/, full-size Muse Glimmer 1\.5$/);
+    expect(indexView("intelligence", withJennova()).points.filter((e) => e.model === "glimmer-1.5").map((e) => e.label)).toEqual(["Jennova 0.1"]);
+  });
+
+  it("keeps Jennova out of every index and mark unless this PC offers it now", () => {
+    const named = (catalog: ReturnType<typeof winkCatalog>) => [...MODEL_INDEXES.flatMap((index) => { const { points, missing } = indexView(index, catalog); return [...points, ...missing]; }), ...markUniverse(catalog)]
+      .filter(({ model }) => model === "glimmer-1.5").length;
+    expect(named(withJennova())).toBeGreaterThan(4);
+    for (const catalog of [[], withJennova("checking"), withJennova("unavailable")]) expect(named(catalog)).toBe(0);
+  });
+
   it("prices every picker model its vendor still lists, once, per 1M tokens, blended 7:2:1", () => {
     const cost = indexView("cost", []).points;
-    expect(cost.map((e) => e.model).sort()).toEqual([...CHARTED].sort());
+    expect(cost.map((e) => e.model).sort()).toEqual([...PRICED].sort());
     for (const e of cost) {
       expect(e.effort, e.model).toBe("all");
       expect(e.price, e.model).toBeDefined();
@@ -198,7 +218,7 @@ describe("sourced data", () => {
   it("takes each point's cost from its own benchmark, never the Intelligence Index's", () => {
     const aaIndex = new Map(MODEL_INDEX_ENTRIES.filter((e) => e.index === "intelligence" && e.cost).map((e) => [`${e.model}:${e.effort}`, e.cost]));
     for (const index of SCORES) {
-      for (const point of indexView(index, []).points.filter((point) => point.cost !== undefined)) {
+      for (const point of indexView(index, []).points.filter((point) => point.cost !== undefined && point.model !== "glimmer-1.5")) {
         expect(point.costBenchmark, point.key).toBe(point.benchmark);
         expect(point.costSource, point.key).toMatch(/^https:\/\/\S+$/);
         expect(point.cost, point.key).toBeGreaterThan(0);
@@ -214,6 +234,7 @@ describe("sourced data", () => {
       const scored = new Set(points.map((point) => point.model));
       for (const { model } of catalog) expect(scored.has(model) !== missing.some((m) => m.model === model), `${index} ${model}`).toBe(true);
     }
+    expect(indexView("cost", catalog).missing).toEqual([]);
   });
 
   it("dates each benchmark by its source and its retrieval", () => {
@@ -231,8 +252,8 @@ describe("sourced data", () => {
 
   it("charts Legal Research Bench v2 for picker models at each run's own cost", () => {
     const legal = MODEL_INDEX_ENTRIES.filter((e) => e.index === "legal");
-    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => id !== "claude-fable-5-1").sort());
-    for (const e of legal) {
+    expect([...new Set(indexView("legal", withJennova()).points.map((e) => e.model))].sort()).toEqual(PICKER_MODEL_IDS.filter((id) => id !== "claude-fable-5-1").sort());
+    for (const e of legal.filter((e) => e.model !== "glimmer-1.5")) {
       expect([e.benchmark, e.costBenchmark, e.costSource], e.model).toEqual(["vals-legal-research", "vals-legal-research", "https://www.vals.ai/benchmarks/legal_research"]);
       expect(e.cost, e.model).toBeGreaterThan(0);
     }
@@ -249,7 +270,7 @@ describe("sourced data", () => {
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
     expect(new Set(points.map((e) => e.model)).size).toBe(11);
-    expect(missing.map((e) => e.model).sort()).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gemini-helium", "muse-ember-1.1"]);
+    expect(missing.map((e) => e.model).sort()).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gemini-helium", "glimmer-1.5", "muse-ember-1.1"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.4.json");
@@ -348,7 +369,7 @@ describe("catalog merge", () => {
   it("drops scored models the picker does not offer", () => {
     const entries = [entry("glm-5.3", "coding", 95), entry("kimi-k3", "coding", 90), entry("claude-opus-5-6", "coding", 60)];
     expect(indexView("coding", [], entries).points.map((p) => p.model)).toEqual(["claude-opus-5-6"]);
-    expect(markUniverse(entries).map((m) => m.model)).toEqual(["claude-opus-5-6"]);
+    expect(markUniverse([], entries).map((m) => m.model)).toEqual(["claude-opus-5-6"]);
   });
 
   it("plots each effort at its own cost to run, sharing one list price", () => {
@@ -362,7 +383,7 @@ describe("catalog merge", () => {
       ["low", 860, { input: 4, cachedInput: 0.2, output: 20 }],
       ["max", 8708, { input: 4, cachedInput: 0.2, output: 20 }],
     ]);
-    expect(markUniverse(entries).map((m) => m.key)).toEqual(["claude-opus-5-6:low", "claude-opus-5-6:max", "claude-opus-5-6:all"]);
+    expect(markUniverse([], entries).map((m) => m.key)).toEqual(["claude-opus-5-6:low", "claude-opus-5-6:max", "claude-opus-5-6:all"]);
   });
 
   it("never borrows another benchmark's cost for a row without its own", () => {
@@ -444,7 +465,12 @@ describe("price format", () => {
 });
 
 describe("picker price", () => {
-  it.each(PICKER_MODEL_IDS)("looks up %s in the cost index", (model) => {
+  it("has none for Glimmer", () => {
+    expect(PICKER_MODEL_IDS).toContain("glimmer-1.5");
+    expect(pickerPrice("glimmer-1.5")).toBeUndefined();
+  });
+
+  it.each(PRICED)("looks up %s in the cost index", (model) => {
     const price = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "cost" && entry.model === model)?.price;
     expect(price).toBeDefined();
     expect(pickerPrice(model, "2026-10-20")).toBe(formatPrice(priceOn(price!, "2026-10-20")));
@@ -509,8 +535,8 @@ describe("price in effect", () => {
     const opus = costRow("claude-opus-5-6");
     expect(opus.price?.next).toBeUndefined();
     expect(at("claude-opus-5-6", "2030-01-01")).toMatchObject({ score: opus.score, price: opus.price, sourceLabel: opus.sourceLabel });
-    expect(markUniverse(entries, "2026-12-01").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(20);
-    expect(markUniverse(entries, "2026-11-30").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(10);
+    expect(markUniverse([], entries, "2026-12-01").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(20);
+    expect(markUniverse([], entries, "2026-11-30").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(10);
   });
 
   it("blends every committed score the way the build does", () => {
@@ -537,7 +563,7 @@ describe("live picker models only in Model Index", () => {
     const live = new Set(PICKER_MODEL_IDS);
     const shown = [
       ...MODEL_INDEXES.flatMap((index) => indexView(index, []).points.map((point) => `${index}:${point.model}`)),
-      ...markUniverse().map((mark) => `mark:${mark.model}`),
+      ...markUniverse([]).map((mark) => `mark:${mark.model}`),
     ];
     expect(shown.length).toBeGreaterThan(0);
     const retired = [...new Set(shown.filter((entry) => !live.has(entry.split(":")[1]!)))];

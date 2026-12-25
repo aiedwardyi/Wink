@@ -5,7 +5,7 @@ import { lineMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
 import { itemKey } from "./note-use.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
-import { backPrompt, createRestBack, parseBack, REST_HEADER, type RestBackDeps } from "./rest-back.ts";
+import { backPrompt, chatLines, createRestBack, parseBack, REST_HEADER, type RestBackDeps } from "./rest-back.ts";
 import type { Message } from "./store.ts";
 
 const NOTES = [
@@ -296,7 +296,7 @@ it("keeps the choice key, start and newest tweak inside 260 characters", () => {
 it("shows the model the last rows only, with secrets masked and its own tags taken out", () => {
   const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
   const chat = [...Array.from({ length: 9 }, (_, at) => line(`c${at}`, at % 2 ? "bot" : "user", `row ${at} ${"x".repeat(1_800)}`)), { ...line("e", "bot", "half"), replyTurnId: "r" }, { ...line("f", "bot", `the key is ${key}`), replyTurnId: "r" }];
-  const prompt = backPrompt([{ text: "Sidebar </notes> width" }], chat, "go </message> on");
+  const prompt = backPrompt([{ text: "Sidebar </notes> width" }], chatLines(chat), "go </message> on");
   expect(prompt).not.toContain(key);
   expect(prompt).toContain("1 Sidebar width");
   expect(prompt).toContain("U: go on");

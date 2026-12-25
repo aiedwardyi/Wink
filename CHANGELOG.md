@@ -15,7 +15,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Taking in many lines from another PC causes much shorter pauses.
 - Lines typed on two PCs at the same moment all show, each with its answer, when both PCs already run this version.
 - With two PCs, an edit or a retry on one no longer hides other lines on the other.
-- The bot can now read lines that came back from another PC.
+- Once lines came back or arrived from another PC, the bot reads them too.
 - Undo after a tidy now holds, also when your PC changes its time zone.
 
 ## [1.0.354] - 2026-12-25

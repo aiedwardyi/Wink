@@ -61,6 +61,7 @@ html[data-orbit-caption="win32"] .model-cross-backdrop:has(.model-chart) .model-
 .chart-controls h3 { margin: 0 0 12px; font: 500 var(--cap) var(--font); letter-spacing: var(--track); text-transform: uppercase; color: var(--ink-3); }
 
 .chart-labs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.chart-labs:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .chart-lab { position: relative; display: flex; height: 84px; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--r); color: var(--ink-3); font-size: 11px; transition: border-color var(--mod) var(--ease), color var(--mod) var(--ease), background var(--mod) var(--ease); }
 .chart-lab .chart-mk { height: 28px; opacity: .5; transition: opacity var(--mod) var(--ease); }
 .chart-lab-name { max-width: 100%; overflow: hidden; padding: 0 2px; text-overflow: ellipsis; white-space: nowrap; }
@@ -118,7 +119,7 @@ svg.chart-tier { color: var(--ink-3); }
 .chart-rname { display: flex; margin-top: 6px; align-items: center; gap: 14px; font: 500 44px/1.16 var(--font); letter-spacing: -.022em; white-space: nowrap; }
 .chart-rname > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chart-tag { padding: 4px 10px; border: 1px solid var(--edge); border-radius: var(--r-chip); font: 500 var(--cap)/1.3 var(--font); letter-spacing: var(--track); text-transform: uppercase; color: var(--ink); }
-.chart-delta { display: flex; grid-area: delta; height: 16px; margin-top: 10px; gap: 1.2em; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.chart-delta { display: flex; grid-area: delta; height: 16px; margin-top: 10px; gap: 1.2em; font-size: 12.5px; color: var(--ink-3); text-wrap: balance; }
 .chart-delta b { font: 500 1em var(--mono); color: var(--ink); }
 .chart-stats { display: flex; grid-area: stats; gap: 40px; }
 .chart-stats dt { font-size: var(--cap); font-weight: 500; letter-spacing: var(--track); text-transform: uppercase; color: var(--ink-3); }

@@ -1355,6 +1355,16 @@ export function findConcurrentMerge(
       // Comparing two parents of a moved answer must not switch it back onto the edit.
       if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !tail.some(independent) && !stay.length) continue;
       if (!edit || !tail.length || picked(split.setA, split.setB, split.fork)) continue;
+      // a later question goes with the original only once the author of the edit had seen the end of all of it
+      if (!stay.length && !tail.some(independent) && ![...edited, ...tail].some(isAskUserCard)) {
+        const asked = tail.findIndex(isPrompt);
+        const unseen = tail.findIndex((row, at) => {
+          const added = asked >= 0 && at >= asked ? creationOf(row.id) : null;
+          const head = added && creationHead(added);
+          return head && !versionSaw(edit.version, edit.writer, added.writer, head.seq);
+        });
+        if (unseen >= 0) stay.push(...tail.slice(tail.findLastIndex((row, at) => at <= unseen && isPrompt(row))));
+      }
       // the author of the edit can have seen the start of an answer that went on
       const late = tail.every(isBotInitiated) && tail.some((row) => {
         const added = creationOf(row.id);

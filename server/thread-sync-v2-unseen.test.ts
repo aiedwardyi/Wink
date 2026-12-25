@@ -127,6 +127,8 @@ async function correctedApart(meanwhile: string) {
   const takes = (...batches: LivePacketBatch[]) => Promise.all(batches.map((batch) => home.call("ingest", { batch })));
   await takes(await writes("Start", "Mine"));
   await home.call("branch", { id: "Mine", text: "Mine revised" });
+  // a bot's own line below the first version keeps the two apart
+  await laptop.call("append", { role: "bot", text: "Note", patch: { id: "Note", kind: "note" } });
   return { home, writes, takes };
 }
 
@@ -255,20 +257,20 @@ describe("a line written here that other PCs put out of sight", () => {
   it("is looked for once an update while this PC writes on, so the other PC's next lines do not wait", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks <= 20) does("append", { text: "Typed " + looks });');
     await takes(await writes("Theirs", "Theirs too"), await writes("Next", "And next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next", "And next", "Typed 1", "Typed 2"], notices: 1 });
   });
 
   it("gets its notice on the version that shows when a line is corrected while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) does("branch", { id: "Theirs", text: "Theirs corrected" });');
     await takes(await writes("Theirs", "Theirs too"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs corrected"], notices: 1 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs corrected"], notices: 1 });
   });
 
   it("has no notice again when the person flips through the versions while the worker looks", { timeout: 60_000 }, async () => {
     const { home, writes, takes } = await correctedApart('if (looks === 1) for (const id of ["Mine", "Theirs"]) does("head", { id });');
     await takes(await writes("Theirs", "Theirs too"));
     await takes(await writes("Next"));
-    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Theirs", "Theirs too", "Next"], notices: 0 });
+    expect(await shows(home)).toEqual({ lines: ["Start", "Mine", "Note", "Theirs", "Theirs too", "Next"], notices: 0 });
   });
 
   it("costs the same to look for however many versions the chat already has", { timeout: 60_000 }, async () => {
@@ -297,6 +299,7 @@ describe("a line written here that other PCs put out of sight", () => {
       const asked = await pcs[0].call<Message>("append", { text: `Asked ${round}` });
       await exchange();
       await pcs[0].call("branch", { id: asked.id, text: `Corrected ${round}` });
+      await pcs[1].call("append", { role: "bot", text: "Note", patch: { kind: "note" } });
       for (const pc of pcs) for (let line = 0; line < 5; line++) await pc.call("append", { text: `${pc.writer} ${round}.${line}` });
       await exchange();
       const snapshots = await Promise.all(pcs.map((pc) => pc.snapshot()));

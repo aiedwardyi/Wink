@@ -9,10 +9,10 @@ import { useWaveReady } from "./use-wave-ready";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerRow } from "@/lib/cross-model-picker";
 import { effortHeat } from "@/lib/effort-heat";
-import { DIAL_DIGITS, dialFind, dialPrice, dialRunCost, dialScore, dialScoreNote, dialShift, dialSource, dialStep, dialTier, measuredScore, type DialStat } from "@/lib/model-dial";
-import { formatUsd, pickerPrice } from "@/lib/model-index";
+import { DIAL_DIGITS, dialFind, dialPrice, dialRated, dialRunCost, dialScore, dialScoreNote, dialShift, dialSource, dialStep, dialTier, measuredScore, type DialStat } from "@/lib/model-dial";
+import { formatUsd, pickerPrice, runsFree } from "@/lib/model-index";
 import { MODEL_INDEX_AS_OF } from "../../shared/model-index-data.ts";
-import { engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
+import { besideLab, engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
 import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
@@ -249,7 +249,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
   const names = models.map((model) => {
     const option = model.cell.options[0]!;
     const contrib = !model.cell.offList && model.cell.options.length === 1 && /-contributor$/i.test(option.id);
-    return { name: contrib ? option.label.replace(/\s+contributor$/i, "") : model.cell.label, tag: contrib ? "Contrib" : "" };
+    return { name: contrib ? option.label.replace(/\s+contributor$/i, "") : model.cell.label, tag: contrib ? "Contrib" : "", builtOn: option.builtOn };
   });
   const search = models.map((model, j) => `${model.label} ${names[j]!.name}`);
   const intelligence = item ? dialScore(draft.model, effort?.effort, "intelligence") : undefined;
@@ -409,7 +409,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
       flip(squiggle.current, "w");
     }
     shown.current = { i: index, effort: effort?.label, cost: bigCost };
-    const settle = window.setTimeout(() => setLive(`${item?.label ?? ""} ${names[index]?.name ?? ""}, ${t("model.effort")}: ${effort ? modelEffortLabel(effort.label, t) : "-"}`), 220);
+    const settle = window.setTimeout(() => setLive(`${item?.label ?? ""} ${besideLab(names[index]?.name ?? "")}, ${t("model.effort")}: ${effort ? modelEffortLabel(effort.label, t) : "-"}`), 220);
     return () => clearTimeout(settle);
   }, [sized, index, effort?.id, lockStatus]);
 
@@ -647,9 +647,9 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
                   <ProviderMark driverKind={model.instance.driverKind} size={18} className="dial-mark" />
                   <span className="dial-card-text">
                     <span className="dial-card-name">{names[j]!.name}{names[j]!.tag && <em>{names[j]!.tag}</em>}</span>
-                    <span className="dial-card-line">{model.cell.offList ? t("model.offList") : option}</span>
+                    {!names[j]!.builtOn && <span className="dial-card-line">{model.cell.offList ? t("model.offList") : option}</span>}
                   </span>
-                  <span className="dial-card-badge">{locked(model) ? <Lock size={12} aria-label={engineBadgeText(model.instance.snapshot, engineBadge(model.instance), t)} /> : cost ? dialTier(cost.blend) : "-"}</span>
+                  <span className="dial-card-badge">{locked(model) ? <Lock size={12} aria-label={engineBadgeText(model.instance.snapshot, engineBadge(model.instance), t)} /> : cost ? dialTier(cost.blend) : runsFree(option) ? t("model.free") : dialRated(model) ? "-" : null}</span>
                 </button>
               );
             })}
@@ -666,7 +666,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
           {typed.i < 0 ? t("model.dial.noMatch", { query: typed.text }) : <>{typed.text} → <b>{search[typed.i]?.slice(models[typed.i]!.label.length + 1)}</b></>}
         </div>
 
-        <section className="dial-stats">
+        <section className="dial-stats" data-unrated={(item && !dialRated(item)) || undefined}>
           {lockStatus === "not-installed"
             ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
             : lockStatus === "sign-in"
@@ -690,14 +690,19 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
             <span className="dial-big"><Odometer value={coding?.score} int={DIAL_DIGITS.coding} dec={1} /></span>
             <span className="dial-src">{sourceLine("coding", coding)}</span>
           </div>
-          <div className="dial-stat-text">
+          <div className="dial-stat-text" data-dial-free={runsFree(draft.model) || undefined}>
             <span className="dial-label">{t("modelIndex.index.cost")}</span>
-            <span className="dial-big dial-cost">
+            {runsFree(draft.model) ? <span className="dial-big"><span className="word">{t("model.free")}</span></span> : <><span className="dial-big dial-cost">
               $<Odometer value={bigCost} int={DIAL_DIGITS.cost} dec={2} /><span className="unit">{runCost != null ? t("model.dial.perTask") : "/1M"}</span>
               <span ref={squiggle} className="dial-squiggle" aria-hidden><span className="wipe"><svg viewBox="0 -3 240 16"><path d={`M1 5${SQUIGGLE}`} /></svg></span></span>
             </span>
-            <span className="dial-src">{pickerPrice(draft.model) ? `${pickerPrice(draft.model)} ${t("model.pricePerMillion")}` : "-"}</span>
+            <span className="dial-src">{pickerPrice(draft.model) ? `${pickerPrice(draft.model)} ${t("model.pricePerMillion")}` : "-"}</span></>}
           </div>
+          {item?.instance.driverKind === "glimmerAgent" && <div className="dial-stat-text" data-dial-local>
+            <span className="dial-label">{t("model.dial.runsOn")}</span>
+            <span className="dial-big"><span className="word">{t("model.dial.yourPc")}</span></span>
+            {names[index]?.builtOn && <span className="dial-src">{t("model.builtOn", { name: names[index].builtOn })}</span>}
+          </div>}
         </section>
 
         <footer className="dial-footer" id={bindingsId}>
@@ -708,7 +713,7 @@ export function ModelDial({ open = false, surface, rows, current, draft, canComm
             <span><kbd>Esc</kbd>{t("createBot.cancel")}</span>
             <span>{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.style")}</span>
           </span>
-          <span>{item?.label.toUpperCase()} · <b>{names[index]?.name.toUpperCase()}</b> · {String(index + 1).padStart(2, "0")}/{String(count).padStart(2, "0")}</span>
+          <span>{item?.label.toUpperCase()} · <b>{besideLab(names[index]?.name ?? "").toUpperCase()}</b> · {String(index + 1).padStart(2, "0")}/{String(count).padStart(2, "0")}</span>
         </footer>
         <div className="sr-only" aria-live="polite">{live}</div>
         </>}

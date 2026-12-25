@@ -83,6 +83,21 @@ describe("chat list page from a thread's tail", () => {
     await expectSamePages(bot.threadId);
   });
 
+  it("hands the serving thread only the rows an off-screen chat shows", async () => {
+    const bot = fresh().createBot({}, { seedMessages: false });
+    const store = fresh();
+    for (let i = 0; i < 300; i++) store.appendMessage(bot.threadId, { role: i % 10 ? "bot" : "user", kind: "text", text: `line ${i}` });
+    const handed: number[] = [];
+    const { emit } = Worker.prototype;
+    vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      // SAFETY: the reader's replies are the only messages a worker sends here.
+      if (event === "message") handed.push((args[0] as { value: { messages: Message[] } }).value.messages.length);
+      return Reflect.apply(emit, this, [event, ...args]) as boolean;
+    });
+    expect((await chatListPage(fresh(), bot.threadId, 200, {}))?.messages).toHaveLength(30);
+    expect(handed).toEqual([30]);
+  });
+
   it("leaves a loaded thread to the store", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     const store = fresh();
@@ -462,6 +477,36 @@ describe("loading a chat off the server thread", () => {
     expect(store.activePath(threadId)).toEqual(read.activePath(threadId));
   });
 
+  it("walks the shown path once, while it loads, without a second index of every row", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    // two PCs' lines in one chat: each block's parents are stored after it
+    const order = Array.from({ length: 3_000 }, (_, i) => `m${i}`);
+    const stored = Array.from({ length: 30 }, (_, block) => order.slice(block * 100, block * 100 + 100)).toReversed().flat();
+    applySyncedRows(threadId, stored.map((id): Message => ({ id, at: 1, role: "bot", kind: "text", text: id, parentId: order[order.indexOf(id) - 1] ?? null })));
+    const saver = fresh();
+    saver.setActiveLeaf(threadId, "m2999");
+    let indexed = 0;
+    vi.stubGlobal("Map", class<K, V> extends Map<K, V> {
+      constructor(entries?: Iterable<readonly [K, V]> | null) {
+        super(entries);
+        if (this.size === stored.length) indexed++;
+      }
+    });
+    const store = fresh();
+    try {
+      await coldLoad(store, threadId);
+      let read = 0;
+      for (const row of store.messagesFor(threadId)) {
+        const { parentId } = row;
+        Object.defineProperty(row, "parentId", { enumerable: true, get: () => (read++, parentId) });
+      }
+      expect(store.activePath(threadId).map((row) => row.id)).toEqual(order);
+      expect({ read, indexed }).toEqual({ read: 0, indexed: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps each moved row's newest copy when the pages it moved to are read again", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n): Message => ({ id: `pad-${n}`, at: n, role: "user", kind: "text", text: "filler" })));
@@ -524,6 +569,18 @@ describe("loading a chat off the server thread", () => {
     const after = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent after", sendId: "sent-after-map-open" });
     expect(await sentRow(store, bot.threadId, "sent-after-map-open")).toEqual(after);
     expect(await sentRow(store, bot.threadId, "never-sent-anywhere")).toBeUndefined();
+    expect(store.loaded(bot.threadId)).toBe(false);
+  });
+
+  it.each([true, false])("finds a send by its id without loading the chat (index built: %s)", async (built) => {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    const sent = setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "sent", sendId: "sent-long-ago", at: Date.now() - 90_000 });
+    setup.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "from a clock ahead", at: Date.now() + 60_000 });
+    if (!built) messageDatabase().exec("DROP INDEX messages_sent");
+    const store = fresh();
+    expect(await sentRow(store, bot.threadId, "sent-long-ago")).toEqual(sent);
+    expect(await sentRow(store, bot.threadId, "never-sent")).toBeUndefined();
     expect(store.loaded(bot.threadId)).toBe(false);
   });
 

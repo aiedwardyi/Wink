@@ -128,7 +128,7 @@ const refreshAt = (instance: InstanceInfo, maxAge: number) => {
 };
 
 export function useAutoRefresh(board?: UsageBoard | null, surface?: "desk" | "quick") {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["instances"]);
   const latest = useRef({ instances: state.instances, dispatch });
   latest.current = { instances: state.instances, dispatch };
   useEffect(() => {

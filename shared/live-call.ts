@@ -67,6 +67,10 @@ export function voiceAnswerContent(sendId: string, parts: readonly string[]) {
   return JSON.stringify([sendId, ...parts]);
 }
 
+/** Why OpenAI took no call, as a kind only: its own words can quote the key. */
+export const VOICE_REFUSALS = ["key", "credit", "access", "other"] as const;
+export type VoiceRefusal = (typeof VOICE_REFUSALS)[number];
+
 export const CALL_ID = /^c-[0-9a-f]{12}$/;
 
 /** Who answers a 1:1 call: the Gemini voice with its own brief, or the bot itself with the voice only reading its replies. */

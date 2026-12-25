@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 
 import { MAILBOX_RECEIPT_LIMIT, MAILBOX_RECEIPT_WINDOW_MS, type ReceiptRow } from "./mailbox-receipts.ts";
-import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, storedHeadOn, storedPathOn, unfilledStepChats } from "./message-db.ts";
+import { activePathIdsOn, buildOptionalIndexes, fillWorkerSteps, missingIndexes, notesBackOn, quickAsksOn, readUnfilledSteps, saveJumps, storedHeadOn, storedPathOn, unfilledStepChats, unreadJumpsOn, type ChatJumps } from "./message-db.ts";
 import { bootPaneWakes, endsNoteWindow, isWakeNote, type PaneWakeChat } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { reportNotes } from "./unlanded.ts";
@@ -244,6 +244,18 @@ export function readForMissingIndexes(dataDir: string): boolean {
   }
 }
 
+/** Where chats older than worker_steps branch, for saveJumps. */
+export function readUnreadJumps(dataDir: string): ChatJumps[] {
+  const file = join(dataDir, "messages.db");
+  if (!existsSync(file)) return [];
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return unreadJumpsOn(db);
+  } finally {
+    db.close();
+  }
+}
+
 let settle!: (found: BootRows) => void;
 let started: Promise<void> | undefined;
 const rows = new Promise<BootRows>((resolve) => { settle = resolve; });
@@ -279,7 +291,7 @@ function runWorker(input: BootReadInput): Promise<void> {
       if (!reply.rows) console.warn("boot reads failed; this run recovers no boot rows", reply.error);
       settle(reply.rows ?? EMPTY);
       // The worker sends a second message only when there is a fill to finish.
-      worker.once("message", () => resolve(buildOptionalIndexes().then(fillWorkerSteps)));
+      worker.once("message", ({ jumps }: { jumps: ChatJumps[] }) => resolve(buildOptionalIndexes().then(fillWorkerSteps).then(() => saveJumps(jumps))));
     });
     worker.once("error", reject);
     worker.once("exit", () => answered ? resolve() : reject(new Error("the boot reads stopped before they finished")));

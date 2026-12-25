@@ -31,6 +31,7 @@ import type { LiveCouncil } from "../../shared/council.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
+import { RoomReplies } from "./question-replies.ts";
 import { hostedSend, stopBotChain } from "./send.ts";
 import { linkRoomFiles, unlinkRoomFile } from "./shared-links.ts";
 import { removeTestData } from "../testing/test-home.ts";
@@ -1829,6 +1830,37 @@ describe("reactions", () => {
       live = [];
       roomCouncilsChanged(group);
       expect(cards(await stream.until((frames) => cards(frames).length >= 2))[1]).toEqual({ id: entry.id, council: { seats: [] }, answers: [] });
+    } finally {
+      await shut(stream);
+    }
+  });
+
+  it("shows a teammate the card without a bot that lost its seat, and that bot's answer as a normal line", async () => {
+    const group = peopleRoom();
+    let live: LiveCouncil[] = [];
+    configureRoomDoor({ store, hostName: () => "Edward", councils: () => live });
+    const replies = new RoomReplies(store, () => roomCouncilsChanged(group));
+    const mina = await joined(group, "Mina Park");
+    const [atlas, juno, pearl] = [{ botId: "b1", name: "Atlas" }, { botId: "b2", name: "Juno" }, { botId: "b3", name: "Pearl" }];
+    const { entry, message } = writeRoomEntry(store, group, { author: { kind: "host", id: "host", name: "Edward" }, text: "@everyone train or bus?" });
+    store.patchMessage(group.threadId, message.id, { council: { seats: [atlas, juno, pearl] } });
+    live = [{ id: message.id, seats: { b1: "asked", b2: "asked", b3: "asked" } }];
+    const stream = await openStream(group.hosted.roomId, mina.key, entry.seq, true);
+    const cards = (frames: DoorFrame[]) => frames.flatMap((frame) => (frame.kind === "councils" ? frame.lines : []));
+    const next = async (count: number) => cards(await stream.until((frames) => cards(frames).length >= count))[count - 1];
+    try {
+      expect((await next(1))!.council.seats).toEqual([atlas, juno, pearl]);
+      live = [{ id: message.id, seats: { b1: "asked", b2: "asked" } }];
+      replies.leaveCouncil(group.id, group.threadId, message.id, pearl.botId);
+      expect(await next(2)).toEqual({ id: entry.id, council: { seats: [atlas, juno] }, answers: [], live: { seats: { b1: "asked", b2: "asked" } } });
+      const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "**Bus**", from: { ...pearl, color: "blue" }, turnLineId: message.id });
+      publishTurnAnswer(store, group, group.threadId, { id: pearl.botId, name: pearl.name }, store.messagesFor(group.threadId).findIndex(({ id }) => id === row.id), undefined, entry.id, entry.id);
+      const answerId = store.row(group.threadId, row.id)!.roomEntryId!;
+      const frames = await stream.until((all) => all.some((frame) => frame.kind === "entry" && frame.entry.id === answerId));
+      expect(cards(frames)).toHaveLength(2);
+      live = [];
+      replies.leaveCouncil(group.id, group.threadId, message.id, juno.botId);
+      expect(await next(3)).toEqual({ id: entry.id, council: { seats: [] }, answers: [] });
     } finally {
       await shut(stream);
     }
