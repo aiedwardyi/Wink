@@ -49,8 +49,8 @@ it("an idle order starts a turn with the call tag and the same text", async () =
   const h = harness();
   await h.send({ text: "fix the login page", call: { ...CALL, order: true } });
   await h.send({ text: "fix the login page" });
-  expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: { ...CALL, order: true } }]);
-  expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined }]);
+  expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: { ...CALL, order: true }, onStored: expect.any(Function) }]);
+  expect(h.startTurn.mock.calls[1]).toEqual([h.bot.id, "fix the login page", { threadId: h.bot.threadId, replyTo: undefined, sendId: undefined, call: undefined, onStored: expect.any(Function) }]);
 });
 
 it("keeps a reviewed send through queue drain without accepting reply evidence from the caller", async () => {

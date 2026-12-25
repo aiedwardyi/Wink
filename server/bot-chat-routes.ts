@@ -29,7 +29,7 @@ import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
-import { sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
+import { onceStored, sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { bindQueuedInterrupt, cancelQueuedSends, cancelSteeredMessage, hasQueuedSwitch, isSendCancelled, queuedCardAnswer, queuedSteeredMessage, queueMark, queueSteeredMessage, retryAccountFor, sendPlace, withQueuedSend, type RetryAccount, type SendPromotion } from "./steer-queue.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
@@ -57,6 +57,8 @@ type BotChatRouteDeps = {
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
   afterStartup?: () => Promise<void>;
+  /** The start's wait for this bot's own engine; nothing once every engine is ready. */
+  engineReady?: (bot: BotRecord) => Promise<unknown> | undefined;
   store: Store;
   clientMessage: (message: Message) => Message;
   sendSequencer: SendSequencer;
@@ -79,6 +81,8 @@ type BotChatRouteDeps = {
   dispatchedAt: (threadId: string) => number | undefined;
   onSendNow?: (botId: string, threadId: string, sendId: string) => void;
   onStop?: (botId: string, threadId: string) => void;
+  /** A saved send still gets its turn ready; Stop ends that at once. */
+  preparing?: (botId: string) => boolean;
   dispatchKey?: (threadId: string) => string | undefined;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
@@ -91,7 +95,7 @@ type BotChatRouteDeps = {
   turnStartClaims: Map<string, string | undefined>;
   botHasActiveTurn: (botId: string, threadId?: string) => boolean;
   taskResumes: TaskResumeScheduler;
-  startTurn: (botId: string, text: string, opts?: { retryAccount?: RetryAccount; queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number }) => Promise<StartedTurn>;
+  startTurn: (botId: string, text: string, opts?: { retryAccount?: RetryAccount; queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number; onStored?: (message: Message) => void }) => Promise<StartedTurn>;
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
   startGroupCardContinuation: (groupId: string, threadId: string, botId: string, prompt: string, lineId?: string) => void;
@@ -134,13 +138,21 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
   const cardAnswers = createCardAnswers(deps.cardClaims);
   const preflights = new WeakSet<Message>();
+  /** A send reads the whole chat and its path, so one not in memory loads and is walked beside the engine, not after the send. */
+  const loadChat = (threadId: string) => {
+    const started = deps.afterStartup?.();
+    void Promise.resolve(started).then(() => store.loaded(threadId) ? undefined : coldLoad(store, threadId))
+      .then(() => { if (store.loaded(threadId)) store.activePath(threadId); });
+    return started;
+  };
   const prewarmBot = (bot: BotRecord, instance: ProviderInstance) => {
     const { model, effort } = bot.modelSelection;
     const launch = deps.prepareLaunch?.(bot, instance) ?? undefined;
     const focus = { threadId: bot.threadId, model, effort, approval: bot.autoApprove ? "auto" as const : "ask" as const, ...launch };
     const prepare = async () => instance.prepare?.(undefined, focus);
+    const started = loadChat(bot.threadId);
     // a stored session waits out the after-paint jobs, so its spawn never lands on paint or the first keystroke
-    void (launch?.resume && deps.afterStartup ? deps.afterStartup().then(prepare) : prepare()).catch(() => {});
+    void (launch?.resume && started ? started.then(prepare) : prepare()).catch(() => {});
   };
   const {
     cfg,
@@ -432,8 +444,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const body = await readBody(req);
       const { threadId } = bot;
       return cardAnswers.run(`${threadId}:${m[2]}`, async () => {
+        if (!store.loaded(threadId)) await coldLoad(store, threadId);
         const rows = store.messagesFor(threadId);
-        const existing = rows.find((msg) => msg.id === m[2]);
+        const existing = store.row(threadId, m[2]!);
         if (!existing?.card) return json(res, 404, { error: "no such card" });
         const settled = body.answered !== undefined && settledAsk(rows, existing.id, store.activePath(threadId));
         if (settled) return json(res, 409, { error: "question already settled", message: clientMessage(settled.message), answer: settled.answer && clientMessage(settled.answer) });
@@ -497,11 +510,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to
       const cap = acted === undefined ? undefined : serverClockCap();
-      // the card and a keyed send's clock read the chat: an unloaded one loads off the server thread rather than be read here
-      const loading = (cardId === undefined && (acted === undefined || !sendId)) || store.loaded(threadId) ? undefined : coldLoad(store, threadId);
-      if (loading) await loading;
-      // an unkeyed send reads only the chat's newest stamp there, so it lands before the load as a direct write did
-      const newest = acted === undefined || loading ? undefined : await coldNewestStamp(store, threadId);
+      // the card reads the chat: an unloaded one loads off the server thread rather than be read here
+      if (cardId !== undefined && !store.loaded(threadId)) await coldLoad(store, threadId);
+      // only a stamp ahead of the clock is held to the chat's newest one
+      const ahead = acted !== undefined && acted > cap!;
+      const newest = ahead ? await coldNewestStamp(store, threadId) : undefined;
       const asked = cardId === undefined ? undefined : store.messagesFor(threadId).find((message) => message.id === cardId);
       if (cardId !== undefined && (!asked || !isAskUserCard(asked))) {
         return json(res, 404, { error: "no such question card" });
@@ -530,7 +543,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return json(res, 409, { error: "question already settled", message: clientMessage(message), queueId: held.queueId });
         }
         // capped by the client's own rule, so a row stamped ahead of this clock cannot reorder the line on reload
-        const sentAt = acted === undefined ? undefined : Math.min(acted, newest === undefined ? serverSendClock(store.messagesFor(threadId), cap) : Math.max(cap!, newest + 1));
+        const sentAt = !ahead ? acted : Math.min(acted, newest === undefined ? serverSendClock([{ at: store.newestStamp(threadId) }], cap) : Math.max(cap!, newest + 1));
         // Send now on a held send: the user acted when they queued it
         const pasted = queuedSend?.pasted ?? parsePasted(body.pasted, text);
         const actedAt = queuedSend?.actedAt ?? sentAt;
@@ -575,7 +588,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             }
 
             // a busy send is routed and steered off the active branch: a chat Map is loading lands first rather than be read here
-            const busyLoad = store.bot(bot.id)?.busy ? coldLoading(threadId) : undefined;
+            const busyLoad = botHasActiveTurn(bot.id, threadId) ? coldLoading(threadId) : undefined;
             if (busyLoad) await busyLoad;
             if (latestStop.get(bot) !== stop || isSendCancelled(sendId) || isSendCancelled(queueId)) {
               return { ok: true as const, cancelled: true as const, threadId };
@@ -651,8 +664,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               markChatLatency({ sendId, threadId }, "queue.decided", { queueId: held.id });
               return { ok: true as const, queued: true as const, reason: "sync" as const, queueId: held.id, threadId, turnModel: queuedModel, actedAt, sentAfterId };
             }
-            const started = await startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}) });
-            return sendPostReceipt(started, threadId);
+            const start = (onStored?: (message: Message) => void) => startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}), onStored });
+            // a card's answer and a held send are settled by how the start ends
+            return sendPostReceipt(await (answersCard || queueId ? start() : onceStored(start)), threadId);
           }, selectedModel),
         ).catch((error) => {
           releasePreflight();
@@ -729,11 +743,15 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     activeBranch: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
-      if (bot.busy) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
-      const body = await readBody(req);
-      if (!store.messagesFor(bot.threadId).some((message) => message.id === String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
+      const working = () => bot.busy || deps.preparing?.(bot.id);
+      if (working()) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
+      const messageId = String((await readBody(req)).messageId ?? "");
+      if (!store.row(bot.threadId, messageId)) return json(res, 404, { error: "no such message" });
+      const { threadId } = bot;
+      if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      if (working() || bot.threadId !== threadId) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
       cancelUsageWait?.(bot.id);
-      const leaf = store.setActiveLeaf(bot.threadId, String(body.messageId ?? ""));
+      const leaf = store.setActiveLeaf(bot.threadId, messageId);
       if (!leaf) return json(res, 404, { error: "no such message" });
       // provider sessions still hold the other branch - next turn replays
       store.patchBot(bot.id, { rewound: true });
@@ -765,9 +783,18 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     prewarm: async (res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const starting = deps.engineReady?.(bot);
+      if (starting) {
+        void starting.then(() => {
+          const instance = store.bot(bot.id) === bot ? instanceForBot(bot) : null;
+          if (instance) prewarmBot(bot, instance);
+        });
+        return json(res, 200, { ok: true, prepared: false, reason: "the engine is starting" });
+      }
       const instance = instanceForBot(bot);
       if (!instance) return json(res, 404, { error: "no such provider instance" });
       if (typeof instance.prepare !== "function") {
+        loadChat(bot.threadId);
         return json(res, 200, { ok: true, prepared: false, reason: "driver has no prepare" });
       }
       prewarmBot(bot, instance);

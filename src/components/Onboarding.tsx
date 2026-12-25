@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useStore } from "@/state/store";
-import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { isHandPickedEngineKind, isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
@@ -50,7 +50,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   const welcomed = useRef(false);
   const claudeInstall = useClaudeInstall(instances);
   const hasReadyEngine = instances?.map(claudeInstall.check).some((row) =>
-    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
+    supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && !isHandPickedEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
     engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import type { AskEnd } from "../shared/ask-end.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { hasSeat } from "../shared/council.ts";
+import { isHandPickedEngineKind } from "../shared/model-selection.ts";
 import { readVote } from "./rooms/verdict.ts";
 import type { Message } from "./store.ts";
 
@@ -51,7 +52,7 @@ export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message |
 /** A completed group turn's stamp on its end row; `voted`: its bot has its answer to the question already. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
 export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined, line?: Message | null, voted = false): { id: string; patch: Pick<Message, "turnEnd" | "askEnd" | "vote"> } | undefined {
   const row = turnEndRow(rows, turn);
-  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}), ...(line?.council && hasSeat(line.council, turn.from.botId) && !cut && !voted ? { vote: { ...readVote([row.text ?? ""], line.text ?? ""), full: true as const } } : {}) } };
+  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}), ...(line?.council && hasSeat(line.council, turn.from.botId) && !cut && !voted && !isHandPickedEngineKind(row.engine) ? { vote: { ...readVote([row.text ?? ""], line.text ?? ""), full: true as const } } : {}) } };
 }
 
 /** A resumed session never got the words it was stopped in; carry the stopped rows since the last user turn. */

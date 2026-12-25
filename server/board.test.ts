@@ -91,6 +91,28 @@ describe("board posts", () => {
     expect(board.search({ query: "error file paging" })[0]!.id).toBe(answer.id);
   });
 
+  it("a word no post has counts in full, so a few common words of a long error are no match", () => {
+    const { board } = home("pc-a");
+    const post = board.post({ author_bot_id: "scout", kind: "stuck", title: "powershell worktree cleanup stops", body: "powershell worktree cleanup stops on windows", source_ref: "a" });
+    for (let i = 0; i < 20; i++) board.post({ author_bot_id: "scout", kind: "stuck", title: `note ${i}`, body: `note ${i} on alpha${i}`, source_ref: `b${i}` });
+    const failed = { errorQuery: true, minShare: 0.6, minHits: 3 };
+    expect(board.search({ query: "powershell worktree cleanup stops on windows", ...failed }).map((each) => each.id)).toEqual([post.id]);
+    const unknown = Array.from({ length: 36 }, (_, i) => `unseen${i}x`).join(" ");
+    expect(board.search({ query: `powershell worktree cleanup windows ${unknown}`, ...failed })).toEqual([]);
+  });
+
+  it("the words of a fix lift a match, and a long post does not win by its length", () => {
+    const { board, clock } = home("pc-a");
+    const post = (ref: string, body: string, fix: string) => {
+      clock.at++;
+      return board.post({ author_bot_id: "scout", kind: "stuck", status: "solved", title: "relay socket refused", body, fix, source_ref: ref }).id;
+    };
+    const lifted = post("a", "relay socket refused", "Restart the tunnel.");
+    const plain = post("b", "relay socket refused", "Open the port.");
+    const long = post("c", `relay socket refused ${Array.from({ length: 200 }, (_, i) => `filler${i}x`).join(" ")}`, "Restart the tunnel.");
+    expect(board.search({ query: "relay socket refused tunnel" }).map((each) => each.id)).toEqual([lifted, long, plain]);
+  });
+
   it("finds a post by its error number", () => {
     const { board } = home("pc-a");
     const answer = board.post({ author_bot_id: "scout", kind: "fix", title: "WinError 145 after a passing test", body: "WinError 145 on cleanup", fix: "Close the handle.", source_ref: "a" });
@@ -176,7 +198,7 @@ describe("board word sets", () => {
       board.search({ query: "sprocket lathe inventory bench" });
       board.search({ query: "something else entirely here" });
       expect(words.mock.calls.length - first).toBe(2);
-      expect(first).toBeLessThanOrEqual(21);
+      expect(first).toBeLessThanOrEqual(41);
     } finally {
       words.mockRestore();
     }
@@ -192,12 +214,14 @@ describe("board word sets", () => {
     expect(board.search({ query: "bearing press tonnage", minShare: 1 })).toHaveLength(1);
   });
 
-  it("a solved post matches the words of its fix", () => {
+  it("a bot's search finds a solved post by the words of its fix; what comes unasked does not", () => {
     const { board } = home("pc-a");
     const stuck = board.post({ ...STUCK, source_ref: "ref:solve" });
-    expect(board.search({ query: "rotate credential", minShare: 1 })).toHaveLength(0);
+    expect(board.search({ query: "rotate credential" })).toHaveLength(0);
     board.solve(stuck.id, "rotate credential");
-    expect(board.search({ query: "rotate credential", minShare: 1 })).toHaveLength(1);
+    expect(board.search({ query: "rotate credential" })).toHaveLength(1);
+    expect(board.search({ query: "rotate credential", minShare: 1 })).toHaveLength(0);
+    expect(board.search({ query: "rotate credential", errorQuery: true })).toHaveLength(0);
   });
 
   it("a removed post stops matching and a repost under its ref uses the new words", () => {

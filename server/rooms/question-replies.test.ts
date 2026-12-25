@@ -141,6 +141,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
   const listeners = new Set<(event: object) => void>();
   const interruptTurn = vi.fn(async (_slot: string) => {});
   const instance = { adapter: {
+    capabilities: {},
     interruptTurn,
     sendTurn: async ({ threadId, noteBack }: { threadId: string; noteBack: () => void }) => {
       calls.push(threadId);

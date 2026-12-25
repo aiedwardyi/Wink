@@ -3,8 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort } from "node:worker_threads";
 
 import { newestPaneLines, paneLines, type PaneLine } from "../shared/pane-note.ts";
+import { listPage, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import { groupHitsOn, type GroupRead } from "./group-lines.ts";
-import { activePathIdsOn, linesUpOn, newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHits, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
+import { activePathIdsOn, linesUpOn, newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
 import { addSearchBlock, checkSearchIndex, indexBusy, IndexNotReady, openSearchIndex, removeSearchIndex, SearchIndex, searchIndexFile, sweepSearchIndex } from "./search-index.ts";
 import type { Message } from "./store.ts";
 
@@ -16,8 +17,8 @@ export type SearchRead = { query: string; limit: number; chips?: boolean; skip: 
 export type PathRead = { threadId: string; head: string; ids: string[]; version?: string };
 export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
 
-/** The newest `count` rows (before the rowid `before` when given), with `lines` also linesUpOn's from there for the page of all but the oldest of them, with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, or over all chats with `openCredentials` every unanswered key card, with `search` a search's hits, with `paths` the asked ids on each chat's path (`stop` is a search's), with `unindexed` the full blocks the search index lacks, and with `index` those left once it built one. */
-export type TailRead = { openCredentials: true } | { search: SearchRead } | { paths: PathRead[]; stop?: SearchRead["stop"] } | { unindexed: true; cleanup?: boolean; file?: string } | { index: { block: number; stamp: string } } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number; lines?: string | true } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number }));
+/** The newest `count` rows (before the rowid `before` when given), with `list` cut to the chat list's page, with `lines` also linesUpOn's from there for the page of all but the oldest of them, with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `group` its hits in a group whose lines `file` holds, with `replyTo` the id of the bot's answer to the ask at that rowid, or over all chats with `openCredentials` every unanswered key card, with `search` a search's hits, with `paths` the asked ids on each chat's path (`stop` is a search's), with `unindexed` the full blocks the search index lacks, and with `index` those left once it built one. */
+export type TailRead = { openCredentials: true } | { search: SearchRead } | { paths: PathRead[]; stop?: SearchRead["stop"] } | { unindexed: true; cleanup?: boolean; file?: string } | { index: { block: number; stamp: string } } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number; lines?: string | true; list?: { offscreen?: OffscreenChat } } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { group: GroupRead; file: string } | { replyTo: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
   : R extends { media: unknown } ? MediaPage
@@ -32,7 +33,7 @@ export type TailReply<R extends TailRead> = R extends { notesSince: number } ? P
   : R extends { unindexed: true } | { index: unknown } ? number[]
   : R extends { recall: RecallRead } | { group: GroupRead } ? RecallHits
   : R extends { replyTo: number } ? { replyId?: string }
-  : R extends { release: true } ? true : ThreadRows & { options: Message[]; lines?: Message[] };
+  : R extends { release: true } ? true : Tail;
 
 // one read-only handle per burst of requests, kept while a chat load reads its pages: an idle close leaves the file free to be replaced or removed
 let open: { file: string; db: DatabaseSync; loads: Set<string> } | undefined;
@@ -91,8 +92,9 @@ parentPort!.on("message", (request: TailRequest) => {
   if (!open?.loads.size) idle = setImmediate(close);
 });
 
-function withLines(db: DatabaseSync, { threadId, count, lines }: { threadId: string; count: number; lines?: string | true }, page: ThreadRows & { options: Message[] }) {
-  return lines ? { ...page, lines: linesUpOn(db, threadId, lines, count - 1, page.messages.slice(1 - count)) } : page;
+function withLines(db: DatabaseSync, { threadId, count, lines, list }: { threadId: string; count: number; lines?: string | true; list?: { offscreen?: OffscreenChat } }, page: Tail): Tail {
+  const found = lines ? { ...page, lines: linesUpOn(db, threadId, lines, count - 1, page.messages.slice(1 - count)) } : page;
+  return list ? listPage(found, count - 1, list.offscreen) : found;
 }
 
 function searchAll(db: DatabaseSync, file: string, { query, limit, chips, skip, stop }: SearchRead): SearchHit[] {

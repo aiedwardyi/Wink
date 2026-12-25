@@ -13,7 +13,7 @@ import { sendInput } from "@/lib/usage-stats";
 import { callPost, publish, useAnswerSwitch, useCallEnd, useCallEntry } from "./LiveCallBar";
 
 export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["config"]);
   const entry = useCallEntry(bot.id);
   const target = useRef(bot);
   target.current = bot;

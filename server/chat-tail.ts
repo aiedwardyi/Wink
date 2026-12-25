@@ -2,7 +2,11 @@
 // screen needs it. The rest page in when opened (ChatView's fill paging).
 import { askStates } from "../shared/open-question.ts";
 import { isWakeCard } from "../shared/routine-run.ts";
+import type { ThreadRows } from "./message-db.ts";
 import type { Message } from "./store.ts";
+
+export type OffscreenChat = { unread?: boolean; readAt?: number };
+export type Tail = ThreadRows & { options: Message[]; lines?: Message[]; hasMore?: boolean };
 
 export const OPEN_CHAT_HEADER = "x-open-chat";
 /** "later" from a page that asks for the worker status of chats off screen after the list. Older pages do not, and get it all in the list. */
@@ -21,7 +25,7 @@ const isPreview = (message: Message) =>
 export function offscreenLimit(
   messages: readonly Message[],
   limit: number,
-  chat: { unread?: boolean; readAt?: number },
+  chat: OffscreenChat,
   activeLeafId?: string | null,
   /** Ask cards older than `messages`, when `messages` is only a thread's tail. */
   earlier: readonly Message[] = [],
@@ -49,4 +53,22 @@ export function offscreenLimit(
     read ||= chat.readAt === undefined ? user : message.at <= chat.readAt;
   }
   return read ? rows : limit;
+}
+
+/** The newest `count` rows, chained as Store.thread() chains legacy rows; the oldest stays unchained unless all rows came back. */
+export function chained(tail: Tail, count: number): Tail {
+  let previous: string | null | undefined = tail.messages.length < count ? null : undefined;
+  for (const message of tail.messages) {
+    if (message.parentId === undefined && previous !== undefined) message.parentId = previous;
+    previous = message.id;
+  }
+  return tail;
+}
+
+/** The chat list's page of the newest `limit` + 1 rows; the row past the page is what offscreenLimit compares the first one's parent with. */
+export function listPage(tail: Tail, limit: number, offscreen?: OffscreenChat): Tail {
+  const { messages, options, activeLeafId } = chained(tail, limit + 1);
+  const rows = offscreen && messages.length ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
+  const start = Math.max(0, messages.length - rows);
+  return { ...tail, messages: messages.slice(start), options: [], hasMore: start > 0 };
 }

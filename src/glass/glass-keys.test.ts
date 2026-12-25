@@ -30,6 +30,11 @@ describe("glasses keys", () => {
     for (const page of [indexSource, pairSource]) expect(page).toContain('<meta name="mrbd-web-app-capable" content="yes" />');
   });
 
+  it("the lens is black in every theme, so two-tone colors take their dark half", () => {
+    const css = readFileSync(new URL("./glass.css", import.meta.url), "utf8");
+    expect(css).toMatch(/^\.glass \{[^}]*\bcolor-scheme: dark;/m);
+  });
+
   it.each(["../../public/pair.html", "./glass.css"])("%s draws every text field, since the lens never opens dictation on an opacity 0 one", (path) => {
     const unseen = [...readFileSync(new URL(path, import.meta.url), "utf8").matchAll(/([^{}]+)\{([^}]*)\}/g)]
       .filter(([, selector, body]) => /\binput\b/.test(selector!) && /opacity:\s*0(?![.\d])/.test(body!))

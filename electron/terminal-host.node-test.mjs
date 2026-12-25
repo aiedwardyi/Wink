@@ -4215,6 +4215,24 @@ test("a second Codex capacity hit within ten minutes posts STALLED, then the coo
   assert.equal(f.notes.length, 1);
 });
 
+test("the chat hears that a stuck helper waits, once per note", async (t) => {
+  const shared = [];
+  const f = stallFixture({ workerLaunch: async (input) => {
+    if (input.activity) shared.push(input.activity.state);
+    return input.mode ? { kind: "pane" } : { kind: "unrouted" };
+  } });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  f.children[0].data("Stuck here\r\n");
+  await f.settle();
+  assert.deepEqual(shared, []);
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.deepEqual(shared, ["waiting"]);
+  await f.advance(60_000);
+  assert.deepEqual(shared, ["waiting"]);
+});
+
 test("a worker pane that goes quiet without a report sends one stall note with its last lines", async () => {
   const f = stallFixture();
   const pane = await f.host.openForBot("bot-1", { label: "TAP-AUDIT | Astra | high", command: "codex --model gpt-6-astra 'Read card.md and do it.'" });

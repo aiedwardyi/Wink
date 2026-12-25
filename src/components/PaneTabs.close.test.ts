@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
-import { applyLocale, type Translate } from "@/lib/i18n";
+import { applyLocale, I18nProvider, useI18n, type LocalePreference, type Translate } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { closeShow, closeTab, onTab, PANE_TAB_KEY, PANE_TABS_KEY, paneTabs, showGroupTab, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useFoldersThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread, type ShowItem } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
@@ -113,8 +113,10 @@ afterEach(() => {
 });
 
 it("right-clicking a closable tab opens the shared menu with Close, Close others, Close all in English and Korean", async () => {
+  let setLanguage!: (next: LocalePreference) => void;
+  const Language = () => { setLanguage = useI18n().setPreference; return null; };
   await seedFour();
-  await render();
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(Language), createElement(LivePane))));
   await contextMenu(tabByName("a.png"));
   const menu = menuEl();
   expect(menu).not.toBeNull();
@@ -124,8 +126,7 @@ it("right-clicking a closable tab opens the shared menu with Close, Close others
   for (const row of rows) {
     for (const token of MENU_ITEM_HOVER.split(" ")) expect(row.className).toContain(token);
   }
-  applyLocale("ko");
-  await render();
+  await act(async () => setLanguage("ko"));
   expect(menuRows().map((row) => row.textContent?.trim())).toEqual(["닫기", "다른 탭 닫기", "모든 탭 닫기"]);
 });
 

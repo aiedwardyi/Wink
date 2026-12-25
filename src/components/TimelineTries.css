@@ -15,7 +15,7 @@
 .timeline-pane[data-tries] .timeline-option { min-width: 0; width: 70px; }
 .timeline-pane[data-tries] .timeline-option[data-won] { width: 88px; }
 .timeline-pane[data-tries] .timeline-option > .timeline-pic[data-text] { min-height: 40px; padding: 6px; font-size: 11.5px; }
-.timeline-pane[data-tries] .timeline-options[data-quoted] [data-won]:only-child > .timeline-pic[data-text] > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.timeline-pane[data-tries] .timeline-options[data-quoted] [data-won]:only-child > .timeline-pic[data-text] > .timeline-words { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .timeline-pane[data-tries] .timeline-label { padding: 5px 10px; background: light-dark(var(--color-app), var(--color-card)); font-size: 12px; }
 .timeline-pane[data-tries] .timeline-notes { width: auto; margin-top: 6px; }
 .timeline-pane[data-tries] .timeline-note { padding: 6px 9px; border: 1px solid color-mix(in srgb, var(--color-hairline) 70%, transparent); background: light-dark(var(--color-app), var(--color-card)); }

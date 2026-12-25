@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { createBoard, type NewBoardPost } from "./board.ts";
-import { createBoardCalls, type ForumHold } from "./board-calls.ts";
+import { createBoard, errorSig, type NewBoardPost } from "./board.ts";
+import { createBoardCalls, solvedMatches, type ForumHold } from "./board-calls.ts";
 import { createBoardRecall, RECALL_BYTES, RECALL_MAX_CHARS, withBoardRecall } from "./board-recall.ts";
 import type { MemoryLookup } from "./memory-lookup.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -100,6 +100,43 @@ describe("forum recall", () => {
       }
     },
   );
+
+  describe("on a Board of other fixes", () => {
+    const busy = () => {
+      const kit = setup();
+      for (let i = 0; i < 20; i++) kit.solved(`Rebuild alpha${i} with a clean manifest.`, { title: `Build note ${i} for the alpha${i} module`, body: `alpha${i} stopped while bundling assets.`, source_ref: `note:${i}` });
+      const shot = kit.solved("Set the viewport scale to 1 before stitching preview slices.", { title: "Desktop screenshot export clips canvas tiles at a high scale factor", body: "Capturing a tall preview clips the footer banner and the mobile layout padding.", source_ref: "shot" });
+      const csv = kit.solved("Check the delimiter before unpacking header columns.", { title: "ValueError: delimiter token not present in header chunk", body: "The CSV splitter raised ValueError on legacy archive header rows.", source_ref: "csv" });
+      return { ...kit, shot, csv };
+    };
+
+    it.each([
+      "Our quarterly invoice PDF table alignment failed review yesterday; please adjust the summary card margins, mobile layout padding, typography hierarchy, currency column widths, tax subtotal labels, customer address block, and print stylesheet page breaks.",
+      "the screenshot export is missing the footer banner and the mobile layout padding, clips canvas tiles",
+      "that error again, EVERY desktop screenshot export clips canvas tiles at a high scale factor",
+    ])("gives an ordinary request nothing: %s", (text) => {
+      expect(busy().recall.take("ada", "t1", text)).toEqual([]);
+    });
+
+    it("never takes an unrelated failure for a match because both are a ValueError", () => {
+      const { board, recall } = busy();
+      const failure = "python scripts/import_ledger.py --quarter Q4 --strict --validate-balances: ValueError: negative amortization schedule rate -0.0425 in archive batch ledger_2026_q4.parquet during portfolio reconciliation check";
+      expect(solvedMatches(board, "wink", failure, true, true)).toEqual([]);
+      expect(recall.takeForError("ada", "t1", failure)).toBeNull();
+      expect(recall.take("ada", "t1", "I keep getting a ValueError")).toEqual([]);
+    });
+
+    it("never matches on an exception's bare name, also when a post is titled just that", () => {
+      const { recall, solved } = busy();
+      solved("Pass a number.", { title: "ValueError", body: "ValueError", error_sig: errorSig("ValueError"), source_ref: "bare" });
+      expect(recall.takeForError("ada", "t1", "ValueError")).toBeNull();
+    });
+
+    it.each(["ValueError: delimiter token not present in header", "it broke:\nerror: delimiter token not present in header chunk"])("still answers a pasted error a fix is about: %s", (text) => {
+      const { recall, csv } = busy();
+      expect(recall.take("ada", "t1", text)).toEqual([expect.stringContaining(csv.id)]);
+    });
+  });
 
   it("gives a same-project match one line of 120 tokens or less", () => {
     const { recall, solved } = setup();

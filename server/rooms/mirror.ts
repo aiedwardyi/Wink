@@ -9,7 +9,7 @@ import { teamBot, teamBots } from "./team-bots.ts";
 
 type MirrorStore = Pick<Store, "appendMessage" | "messagesFor" | "bot">;
 
-export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "steered" | "pasted" | "sendSeq" | "sentAfterId" | "posted" | "council">;
+export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "askedIds" | "steered" | "pasted" | "sendSeq" | "sentAfterId" | "posted" | "council">;
 
 function mirrorRoomEntry(store: MirrorStore, roomId: string, threadId: string, entry: RoomEntry, sendId?: string, local: LocalRow = {}): Message {
   const { text: _text, replyToId: _replyToId, ...marks } = local;

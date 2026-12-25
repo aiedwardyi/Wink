@@ -6,8 +6,8 @@ export { webhookWork };
 
 type Notes = Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds" | "paneNotesSkippedId">;
 
-export function webhookWake(rows: Message[], task?: Notes) {
-  for (const row of paneNoteWindow(backwards(rows), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
+export function webhookWake(newestFirst: Iterable<Message>, task?: Notes) {
+  for (const row of paneNoteWindow(newestFirst, task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
     if (isWakeNote(row) && !isForeignReport(row)) return webhookWork(row);
   }
   return false;

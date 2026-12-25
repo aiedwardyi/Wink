@@ -1124,7 +1124,7 @@ const reviveServer = createServerRevival({
     if (serverReady && !verifyProbe) {
       const mailboxUrl = `http://127.0.0.1:${SERVER_PORT}`;
       const published = terminalBridgeAccess ? publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog) : Promise.resolve();
-      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).catch(slog);
+      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).then(() => terminalHost.shareOpen()).catch(slog);
     }
     livePackagedWindow()
       ?.loadURL(state === "restarting" ? connectingPageHref(undefined, "packaged.restarting") : packagedWindowHref())
@@ -2498,6 +2498,7 @@ app.whenReady().then(async () => {
       };
       await recoverWorkers({ runs, host: terminalHost, mailbox: paneMailbox, notePane: postPaneNote, warn: slog, kept });
       if (serverReady) await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns);
+      await terminalHost.shareOpen();
     } }).catch(slog);
     workerHost.onDisconnect((ids, fenced) => {
       if (fenced) return paneRuns.fence();

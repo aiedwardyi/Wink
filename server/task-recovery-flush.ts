@@ -61,6 +61,8 @@ export function shutdownStampsForClose(input: {
   /** Bots answering beside a group's named one. */
   replying?: (threadId: string) => ReadonlyArray<{ id: string }>;
   routineThreadByBotId?: Readonly<Record<string, string>>;
+  /** Answered lines whose turn has not begun. */
+  owed?: ReadonlyArray<{ threadId: string; botId: string }>;
   packetFor: (threadId: string) => { flushReason: string; goal?: string; botId?: string } | null;
 }): ShutdownStamp[] {
   const stamps: ShutdownStamp[] = [];
@@ -98,6 +100,8 @@ export function shutdownStampsForClose(input: {
     if (!group.busyBotId) continue;
     add(group.threadId, group.busyBotId, "shutdown");
   }
+
+  for (const { threadId, botId } of input.owed ?? []) add(threadId, botId, "shutdown");
 
   for (const bot of input.bots) {
     if (bot.busy) continue;

@@ -348,3 +348,47 @@ it("drops a list that a file outside the folder brought when the task changes", 
   await release("t2");
   expect(host.querySelector(".pr-repo")?.textContent).toBe("harbor-shop");
 });
+
+it("shows the last visit's list without acting on it until the server answers, and says how old it is when that fails", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "revisit", botName: "Skye", threadId: "t1" })));
+  const leave = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+  const audit = () => act(async () => host.querySelector<HTMLElement>(".pr-audit")!.click());
+  const busy = () => host.querySelector(".code-pane")?.getAttribute("aria-busy");
+  await at();
+  await snapshot([]);
+  await leave();
+  await wait(5 * MIN);
+
+  vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+  await at();
+  expect(rows()).toHaveLength(1);
+  expect(busy()).toBe("true");
+  expect(host.querySelector(".pr-rows")?.hasAttribute("inert")).toBe(true);
+  await audit();
+  await snapshot([]);
+  await audit();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(host.querySelector(".pr-old")?.textContent).toContain("Can't reach GitHub. List from 5 min ago.");
+  expect(busy()).toBeNull();
+
+  vi.mocked(fetch).mockImplementation(async path => Response.json(String(path).includes("/prs?") ? list([row(2)]) : null));
+  await act(async () => host.querySelector<HTMLElement>(".pr-old button")!.click());
+  await settle();
+  expect(rows().map(each => each.querySelector(".pr-title")?.textContent)).toEqual(["Change 2"]);
+  expect(host.querySelector(".pr-rows")?.hasAttribute("inert")).toBe(false);
+  await audit();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("opens on a helper that started since the last visit, not on the list that was open", async () => {
+  const at = () => act(async () => root.render(createElement(CodePane, { botId: "started", botName: "Skye", threadId: "t1" })));
+  await at();
+  await snapshot([]);
+  expect(host.querySelector(".pr-page")).toBeTruthy();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await at();
+  await snapshot([helper]);
+  expect(host.querySelector(".pr-page")).toBeNull();
+  expect(host.querySelector(".code-changes")?.hasAttribute("data-kept")).toBe(false);
+});

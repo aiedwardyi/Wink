@@ -97,7 +97,7 @@
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-people-scroll, .show-workers-empty { background: var(--tray-recess); }
 /* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
-.show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }
+.show-workers > ul > li:not(:last-child) > .border-b { border-bottom-width: 1px; }
 .show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */

@@ -92,6 +92,39 @@ describe("side pane", () => {
     expect(openTab()).toBe("media");
   });
 
+  it("draws the pane again for its own chat only, not for a line in another one", async () => {
+    let drawn = 0;
+    vi.doMock("@/components/TimelinePane", () => ({ TimelinePane: () => { drawn++; return null; } }));
+    try {
+      vi.stubGlobal("EventSource", FakeEventSource);
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).startsWith("/api/bots") ? Response.json({ ...chats, computerControl: {} }) : new Promise<Response>(() => {})));
+      vi.resetModules();
+      ({ default: App } = await import("./App"));
+      pane = await import("@/lib/show-pane");
+      watch = await import("@/lib/verify-watch");
+      await act(async () => root.render(createElement(App)));
+      await until(() => FakeEventSource.last?.onmessage);
+      await live({ kind: "hello", resumed: false, cursor: "s:0" });
+      await act(async () => pane.showTimeline("t1"));
+      expect(await onTab("timeline")).toBeTruthy();
+      await until(() => drawn);
+      await act(async () => vi.dynamicImportSettled());
+      const say = (threadId: string, id: string) => live({ kind: "message", threadId, message: { id, at: 2, role: "bot", kind: "text", text: id } });
+      drawn = 0;
+      await say("t2", "elsewhere");
+      expect(drawn).toBe(0);
+      await say("t1", "here");
+      expect(drawn).toBeGreaterThan(0);
+      await act(async () => watch.openVerifyWatch({ threadId: "t1", owner: "b1", live: false }));
+      expect(await until(() => watchPanel()?.dataset.tab !== "timeline")).toBeTruthy();
+      drawn = 0;
+      await say("t2", "elsewhere again");
+      expect(drawn).toBe(0);
+    } finally {
+      vi.doUnmock("@/components/TimelinePane");
+    }
+  });
+
   it("keeps each chat's last tab across hops, and the header toggle reopens a chat on it", async () => {
     await act(async () => root.render(createElement(App)));
     await act(async () => pane.showMap("t1"));

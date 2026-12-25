@@ -14,6 +14,8 @@ const paneSchema = z.object({
   activity: paneActivity.optional(),
 });
 export type PaneRequest = z.infer<typeof paneSchema>;
+const openPanesSchema = z.object({ mode: z.literal("panes"), at: z.number().int().nonnegative(), open: z.array(z.string()) });
+export type OpenPanes = z.infer<typeof openPanesSchema>;
 
 const inputSchema = z.object({
   threadId: z.string().optional(),
@@ -55,7 +57,7 @@ export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter
   return { known: false, reason: "error" };
 }
 
-export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: (input: z.infer<typeof inputSchema>) => Promise<T>, claim?: (request: PaneRequest) => string | undefined) {
+export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: (input: z.infer<typeof inputSchema>) => Promise<T>, claim?: (request: PaneRequest) => string | undefined, started?: (panes: OpenPanes) => Promise<void>) {
   if (typeof token !== "string" || !access) return { status: 401, body: { error: "Unauthorized worker launch" } };
   const received = Buffer.from(token);
   const expected = Buffer.from(access.token);
@@ -67,6 +69,11 @@ export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | nul
     } catch (error) {
       return { status: 409, body: { error: error instanceof Error ? error.message : "Terminal unavailable" } };
     }
+  }
+  const panes = openPanesSchema.safeParse(input);
+  if (panes.success && started) {
+    await started(panes.data);
+    return { status: 200, body: { launch: null } };
   }
   const parsed = inputSchema.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "Invalid worker launch" } };

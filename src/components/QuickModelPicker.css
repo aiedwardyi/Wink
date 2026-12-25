@@ -162,6 +162,7 @@
 @media (hover: hover) and (pointer: fine) { .quick-lab-btn:hover { color: var(--color-ink); } }
 .quick-lab-btn[data-locked] { opacity: 0.52; }
 .quick-lab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-labs[data-tight] .quick-lab-lock { position: absolute; right: 3px; bottom: 2px; }
 .quick-lab-live { position: absolute; top: 4px; right: 5px; width: 4px; height: 4px; border-radius: 999px; background: var(--quick-dot); }
 
 .quick-models-scroll { position: relative; z-index: 1; min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 2px 12px 9px; }
@@ -379,6 +380,8 @@
 
 @media (max-width: 640px) {
   .quick-lab-btn { gap: 4px; padding: 0 3px; font-size: 11px; }
+  .quick-labs[data-tight] .quick-lab-btn { flex-direction: column; height: 40px; padding: 0; }
+  .quick-labs[data-tight] .quick-lab-lock { inset: 5px auto auto 3px; }
   .quick-effort-btn { font-size: 11px; padding: 0 2px; }
   .quick-effort-btn span { overflow: hidden; text-overflow: ellipsis; }
 }

@@ -94,7 +94,7 @@ describe("phone memory glow", () => {
 
 describe("phone memory motion", () => {
   it.each([
-    ["Resting", { choices: 1, back: 0 }, "Left out of new chats. Nothing is deleted, and a note comes back when it is needed.Sign color: Creamchoice"],
+    ["Resting", { choices: 1, back: 0 }, "Your bot skips these in new chats to stay sharp. Nothing is deleted, and a note comes back when it is needed.Sign color: Creamchoice"],
     ["Back in use", { choices: 0, back: 1 }, "Needed again, so new chats load them.Sign color: Creamchoice · back"],
   ])("opens the night's list in place, right under its line, as the other lists open: %s", async (name, counts, words) => {
     const rest = { goAheads: 0, notes: 0, ...counts, beforeBytes: 9_000, afterBytes: 8_000, kept: 1, items: [{ text: "Sign color: Cream", back: counts.back > 0, kind: "choice" as const }] };

@@ -127,6 +127,7 @@ async function startup(overrides = {}) {
   const calls = [];
   const deps = { app: { isPackaged: true, getPath: () => "profile" }, SERVER_PORT: 8799, serverReady: true, terminalBridgeAccess: null, publishTerminalDiscovery() {}, deliverMailboxOutbox: async () => { calls.push("drain"); return { reports: [], pendingReports: [] }; }, paneRuns: { restarted: () => new Map(), heldBy: () => [] }, recoverWorkers: async () => { calls.push("recover"); }, adoptWorkers: async ({ recover }) => recover(new Map()), workerHost: {}, paneBotNames() {}, terminalHost: {}, paneMailbox() {}, postPaneNote() {}, slog(error) { throw error; }, ...overrides };
   deps.workerHost.onDisconnect = () => {};
+  deps.terminalHost.shareOpen = async () => { calls.push("share"); };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   await new AsyncFunction(...Object.keys(deps), body)(...Object.values(deps));
   return calls;
@@ -182,9 +183,9 @@ it("never starts a finished helper again when its host could not be asked and is
 it("drains once more after recovery writes a report beyond the first snapshot", async () => {
   const f = await fixture();
   const calls = await startup({ app: { isPackaged: true, getPath: () => f.profile }, SERVER_PORT: Number(new URL(f.url).port), deliverMailboxOutbox, recoverWorkers: async () => { await f.write(); } });
-  expect(calls).toEqual([]);
+  expect(calls).toEqual(["share"]);
   expect(await fs.readdir(f.dir)).toEqual([]);
-  expect(await startup()).toEqual(["drain", "recover", "drain"]);
+  expect(await startup()).toEqual(["drain", "recover", "drain", "share"]);
 });
 
 it("holds unfinished report panes during recovery and retries them in the follow-up pass", async () => {
@@ -236,7 +237,7 @@ it.each([undefined, { pendingReports: [], unreadable: true }])("holds prior pane
   const held = new Set();
   const calls = await startup({ paneRuns: { restarted: excluded => new Map(excluded?.has("pane") ? [] : [["bot", [{ id: "pane", botId: "bot" }]]]) }, deliverMailboxOutbox: async () => result, recoverWorkers: async ({ runs }) => { for (const panes of runs.restarted().values()) for (const pane of panes) held.add(pane.id); } });
   expect(held.size).toBe(0);
-  expect(calls).toEqual([]);
+  expect(calls).toEqual(["share"]);
 });
 
 it.skipIf(process.platform !== "win32")("does not send an authentication rejection to fallback ports without a new published URL", async () => {
@@ -261,7 +262,7 @@ async function revival(overrides = {}) {
   const start = source.indexOf("const reviveServer = createServerRevival({");
   // A Windows checkout ends lines with CRLF, so the end marker cannot include the trailing newline.
   const block = source.slice(start, source.indexOf("\n});", start) + "\n});".length);
-  const deps = { createServerRevival, quitting: false, verifyProbe: false, childEnvCredentials: null, absorbPackagedPlaintextSecrets() {}, secureCredentials: {}, startServerPackaged: async () => true, slog() {}, serverReady: false, serverKeptStopping: false, packagedBootPhase: null, BOOT_CONNECTING: 0, BOOT_READY: 1, BOOT_FAILED: 2, pushGoogleSession: async () => {}, livePackagedWindow: () => null, connectingPageHref() {}, packagedWindowHref() {}, app: { getPath: () => "profile" }, SERVER_PORT: 8799, terminalBridgeAccess: null, publishTerminalDiscovery: async () => {}, deliverMailboxOutbox: async () => ({}), paneRuns: { restarted: () => new Map(), heldBy: () => [] }, ...overrides };
+  const deps = { createServerRevival, quitting: false, verifyProbe: false, childEnvCredentials: null, absorbPackagedPlaintextSecrets() {}, secureCredentials: {}, startServerPackaged: async () => true, slog() {}, serverReady: false, serverKeptStopping: false, packagedBootPhase: null, BOOT_CONNECTING: 0, BOOT_READY: 1, BOOT_FAILED: 2, pushGoogleSession: async () => {}, livePackagedWindow: () => null, connectingPageHref() {}, packagedWindowHref() {}, app: { getPath: () => "profile" }, SERVER_PORT: 8799, terminalBridgeAccess: null, publishTerminalDiscovery: async () => {}, deliverMailboxOutbox: async () => ({}), terminalHost: { shareOpen: async () => {} }, paneRuns: { restarted: () => new Map(), heldBy: () => [] }, ...overrides };
   return new Function(...Object.keys(deps), `${block}return reviveServer;`)(...Object.values(deps));
 }
 
@@ -278,7 +279,16 @@ it("delivers reports queued while the server was down once it revives", async ()
 
 it("does not run a follow-up drain when the server is unavailable", async () => {
   const calls = await startup({ serverReady: false });
-  expect(calls).toEqual(["recover"]);
+  expect(calls).toEqual(["recover", "share"]);
+});
+
+it("the real terminal host has every call the app makes on it", async () => {
+  const source = await fs.readFile(new URL("./main.mjs", import.meta.url), "utf8");
+  const used = new Set([...source.matchAll(/\bterminalHost\??\.(\w+)/g)].map(([, name]) => name));
+  expect(used).toContain("shareOpen");
+  const host = createTerminalHost({ authorize() {}, resolveCwd: async () => testHome() });
+  try { expect([...used].filter(name => typeof host[name] !== "function")).toEqual([]); }
+  finally { host.dispose(); }
 });
 
 it("a fresh terminal host authenticates a surviving pane against its saved launch", async () => {

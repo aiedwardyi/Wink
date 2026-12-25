@@ -125,7 +125,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!rows.length && store.oldFileWaits(threadId)) return json(res, 500, { error: "Could not read chat history." });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
-      if (before && !rows.some((msg) => msg.id === before)) {
+      if (before && rows.findLastIndex((msg) => msg.id === before) < 0) {
         return json(res, 404, { error: "no such message" });
       }
       return json(res, 200, messagePage(threadId, count, before, missing));
@@ -158,7 +158,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(m[1]) && !group) {
         return json(res, 404, { error: "no such conversation" });
       }
-      const message = store.messagesFor(m[1]).find((msg) => msg.id === m![2]);
+      const message = store.row(m[1]!, m[2]!);
       if (message?.kind === "screen" && message.roomFiles) {
         const file = message.roomFiles.find((each) => !each.deleted && each.type.startsWith("image/"));
         if (file && group?.hosted && await serveRoomFile(req, res, group.hosted.roomId, file.id, true)) return;
@@ -212,8 +212,10 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         if (!store.loaded(threadId)) return store.row(threadId, messageId);
         let rows = threadRows.get(threadId);
         if (!rows) {
-          const found = new Set(page.map((hit) => hit.messageId));
-          threadRows.set(threadId, (rows = new Map(store.messagesFor(threadId).filter((m) => found.has(m.id)).map((m) => [m.id, m]))));
+          const found = new Set(page.filter((hit) => hit.threadId === threadId).map((hit) => hit.messageId));
+          threadRows.set(threadId, (rows = new Map()));
+          const all = store.messagesFor(threadId);
+          for (let i = all.length - 1; i >= 0 && found.size; i--) if (found.delete(all[i]!.id)) rows.set(all[i]!.id, all[i]!);
         }
         return rows.get(messageId);
       };

@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isAskUserCard, isSentByPerson, scanQuestion, selectedAskStates, type AskState } from "../shared/open-question.ts";
+import { pathPlaces } from "../shared/path-rows.ts";
 import { cardAnswer, QUOTED, spoken } from "./pick-sources.ts";
 import { linkedAnswerText, replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
@@ -221,10 +222,10 @@ export function askTurnTexts() {
   };
 }
 
-/** Resolve only the buffered card IDs, once per thread for this synchronous replay. */
+/** Resolve only the buffered card IDs, once per thread for this synchronous replay. `rowsFrom` reads a chat from the first of them on: no earlier line answers one. */
 export function settledReplayQuestions(
   frames: readonly { question?: { threadId: string; cardId?: string } }[],
-  messagesFor: (threadId: string) => readonly Message[],
+  rowsFrom: (threadId: string, ids: ReadonlySet<string>) => readonly Message[],
 ) {
   const byThread = new Map<string, Set<string>>();
   for (const { question } of frames) {
@@ -235,7 +236,7 @@ export function settledReplayQuestions(
   }
   for (const [threadId, ids] of byThread) {
     const settled = new Set<string>();
-    for (const [card, state] of selectedAskStates(messagesFor(threadId)).states) {
+    for (const [card, state] of selectedAskStates(rowsFrom(threadId, ids)).states) {
       if (ids.delete(card.id) && state.state !== "waiting") settled.add(card.id);
       if (!ids.size) break;
     }
@@ -289,10 +290,13 @@ function closedNote(messages: readonly Message[], end: number, text: string, bot
   return [];
 }
 
+const asksOrAnswers = (row: Message) => isAskUserCard(row) || answersQuestion(row);
+
 // full questions, not excerpts: closing one needs its exact text
 function openAsksNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
   const typed: Message = { id: "", at: 0, role: "user", kind: "text", text, answersCard: messages[end]?.answersCard };
-  const states = [...askStates(messages, end, typed)];
+  const rows = pathPlaces(messages, asksOrAnswers).filter((at) => at < end).map((at) => messages[at]!);
+  const states = [...askStates(rows, rows.length, typed)];
   // `by` is the row itself, so identity marks what the typed message answered
   if (states.some(([, state]) => state.state === "answered" && state.by === typed)) return [];
   const open = states.filter(([card, state]) => state.state === "waiting" && (!botId || card.from?.botId === botId)).map(([card]) => `"${card.card!.subtitle.trim()}"`);

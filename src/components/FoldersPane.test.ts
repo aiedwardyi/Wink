@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderEntry } from "../../shared/folders-pane";
 import { useFileDrop } from "@/lib/use-file-drop";
 import { folderRowDrop } from "@/lib/folder-row-drop";
-import { applyLocale } from "@/lib/i18n";
+import * as i18n from "@/lib/i18n";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
+import * as folders from "@/lib/folders-pane";
 import * as pane from "@/lib/verify-watch";
 import { FoldersPane } from "./FoldersPane";
 
@@ -99,7 +101,7 @@ async function dropFile(target: Element, file: File) {
 describe("Folders tab", () => {
   it.each([["en", "Add to chat"], ["ko", "채팅에 추가"]] as const)("adds only files through this chat's drop handler on phones (%s)", async (locale, label) => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PHONE_QUERY }));
-    applyLocale(locale);
+    i18n.applyLocale(locale);
     const close = vi.spyOn(pane, "closePane");
     const accept = vi.fn(() => true);
     const other = vi.fn(() => true);
@@ -134,8 +136,116 @@ describe("Folders tab", () => {
       stop();
       discard();
       close.mockRestore();
-      applyLocale("en");
+      i18n.applyLocale("en");
     }
+  });
+
+  it("reopens on what it listed last and draws only the row that changed, none when it closes", async () => {
+    const at = (active: boolean) => act(async () => root.render(createElement(FoldersPane, { botId: "again", botName: "도담", active, binSlot: active ? slot : null })));
+    await at(true);
+    await flush();
+    const drawn = vi.spyOn(folders, "dateText");
+    const words = vi.spyOn(i18n, "useI18n");
+    await at(true);
+    expect(words).not.toHaveBeenCalled();
+    await at(false);
+    expect(drawn).toHaveBeenCalledTimes(0);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => { answer = done; })));
+    await at(true);
+    expect(paths()).toHaveLength(TOP.length);
+    expect(slot.textContent).toContain("2");
+    drawn.mockClear();
+    await act(async () => answer(Response.json({ entries: TOP.map((each) => each.name === "Brief.pdf" ? { ...each, size: 9 } : each), more: false, pin, bin: 2 })));
+    await flush();
+    expect(drawn).toHaveBeenCalledTimes(1);
+    drawn.mockRestore();
+    words.mockRestore();
+  });
+
+  it("marks the last visit's rows as being read, and drops the ones that can't be read any more", async () => {
+    const at = (project: string) => act(async () => root.render(createElement(FoldersPane, { key: project, botId: "gone", botName: "도담", project, active: true, binSlot: slot })));
+    const leave = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+    const busy = () => host.querySelector(".folders-pane")?.getAttribute("aria-busy");
+    const expand = () => act(async () => part<HTMLElement>(row("2_제출서류"), ".folders-expander").click());
+    await at("C:/Lake");
+    await flush();
+    await expand();
+    await flush();
+    const whole = paths();
+    expect(whole.length).toBeGreaterThan(TOP.length);
+    expect(busy()).toBeNull();
+    await leave();
+
+    const answers = new Map<string, (response: Response) => void>();
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((done) => { answers.set(decodeURIComponent(url.slice(url.indexOf("path=") + 5)), done); })));
+    const gone = async (path: string) => { await act(async () => answers.get(path)!(Response.json({ error: "missing" }, { status: 404 }))); await flush(); };
+    await at("C:/Hills");
+    expect(paths()).toEqual([]);
+    expect(host.querySelector(".folders-pins")).toBeNull();
+    await leave();
+
+    await at("C:/Lake");
+    expect(paths()).toHaveLength(TOP.length);
+    expect(busy()).toBe("true");
+    await act(async () => answers.get("")!(Response.json({ entries: TOP, more: false, pin, bin: 2 })));
+    await flush();
+    expect(busy()).toBeNull();
+    await expand();
+    expect(paths()).toEqual(whole);
+    expect(busy()).toBe("true");
+    await gone("2_제출서류");
+    expect(paths()).toHaveLength(TOP.length);
+    expect(busy()).toBeNull();
+    await leave();
+
+    await at("C:/Lake");
+    await gone("");
+    expect(paths()).toEqual([]);
+    expect(host.querySelector(".folders-pins")).toBeNull();
+    expect(host.querySelector(".folders-empty")?.textContent).toBe("This folder can't be opened right now.");
+    expect(busy()).toBeNull();
+  });
+
+  it("skips what is inside a row's buttons out of view, never the buttons or their names", async () => {
+    const css = readFileSync("src/components/FoldersPane.css", "utf8");
+    expect(css).toMatch(/^\.folders-entry \{[^}]*contain: strict;/m);
+    expect(css.match(/^.*content-visibility.*$/gm)).toEqual([".folders-name, .folders-action { content-visibility: auto; }"]);
+    await show();
+    const buttons = [...host.querySelectorAll(".folders-name, .folders-action")];
+    expect(buttons.length).toBeGreaterThan(TOP.length);
+    expect(buttons.filter((button) => !button.getAttribute("aria-label"))).toEqual([]);
+    expect(row("Brief.pdf").querySelector(".folders-name")?.getAttribute("aria-label")).toBe("Brief.pdf");
+  });
+
+  it("makes one date tool and one name order for all rows", async () => {
+    const Real = Intl.DateTimeFormat;
+    const made = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (...args) { return new Real(...args); });
+    for (let day = 1; day < 29; day++) folders.dateText(Date.UTC(2019, 1, day), "fr");
+    expect(made).toHaveBeenCalledTimes(1);
+    made.mockRestore();
+    const compared = vi.spyOn(String.prototype, "localeCompare");
+    folders.sorted(TOP, { key: "name", dir: 1 });
+    expect(compared).not.toHaveBeenCalled();
+    compared.mockRestore();
+  });
+
+  it("searches on each letter and drops an answer that comes late", async () => {
+    await show();
+    const answers: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => answers.push(done))));
+    const box = part<HTMLInputElement>(host, ".folders-search input");
+    await type(box, "a");
+    await type(box, "ab");
+    expect(answers).toHaveLength(2);
+    const found = (name: string) => Response.json({ results: [{ ...entry(name, false), path: name }], more: false });
+    await act(async () => answers[1](found("ab.txt")));
+    await flush();
+    await act(async () => answers[0](found("a.txt")));
+    await flush();
+    expect(paths()).toEqual(["ab.txt"]);
   });
 
   it("keeps drag and the original options button on desktop", async () => {

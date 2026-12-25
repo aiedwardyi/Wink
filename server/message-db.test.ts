@@ -671,6 +671,7 @@ describe("message-db", () => {
       "messages_quick_ask",
       "messages_quick_answer",
       "messages_wake_reply",
+      "messages_sent",
       "messages_turn_end",
     ];
     insertMessage("t-full", msg("m1", "saved before upgrade"));

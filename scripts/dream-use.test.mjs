@@ -86,7 +86,7 @@ it("runs on a copy of a folder, writes the list and leaves the copy as it was", 
   db.exec("CREATE TABLE messages (thread_id TEXT, id TEXT, at INTEGER, role TEXT, kind TEXT, text TEXT, json TEXT)");
   const add = db.prepare("INSERT INTO messages VALUES ('one', ?, ?, 'user', 'text', 'hello', '{}')");
   add.run("a", Date.now() - 40 * 86_400_000);
-  for (let days = 1; days <= 7; days++) for (let i = 0; i < 20; i++) add.run(`${days} ${i}`, Date.now() - days * 86_400_000);
+  for (let days = 1; days <= 7; days++) for (let i = 0; i < 20; i++) add.run(`${days} ${i}`, new Date().setDate(new Date().getDate() - days));
   db.close();
   // a stand-in for the model: node runs it in place of the CLI
   const stub = join(home, "stub.cjs");

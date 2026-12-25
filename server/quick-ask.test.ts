@@ -139,7 +139,7 @@ describe("quick route", () => {
     const b = await without.send({ text: QUESTION });
     expect({ ...a.data, threadId: undefined }).toEqual({ ...b.data, threadId: undefined });
     expect(a.status).toBe(b.status);
-    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined }]]);
+    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined, onStored: expect.any(Function) }]]);
     expect(withRouter.ask).not.toHaveBeenCalled();
     expect(withRouter.rows().some((row) => row.quick)).toBe(false);
   });

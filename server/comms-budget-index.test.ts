@@ -24,7 +24,7 @@ it("hands the wake's own admission to startTurn and re-arms a busy wake", async 
   expect(compact(property("admit").initializer.getText(source))).toBe("(_botId, threadId) => store.groupByThread(threadId) || joinedRoomThreads.has(threadId) ? { rootId: null } : admitPaneWake(store, threadId)");
   const startTurn = vi.fn(async (..._args: unknown[]) => undefined);
   const defer = vi.fn();
-  const store = { taskByThread: () => undefined, groupByThread: () => undefined, activePath: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
+  const store = { taskByThread: () => undefined, groupByThread: () => undefined, activePathBack: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
   const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", "reportWake",
     `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { defer }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store, new Set(), webhookWake, () => false);
   const rootStart = { kind: "scheduled", fireKey: "pane:note-1" };
