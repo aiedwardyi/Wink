@@ -11,8 +11,10 @@ function fixture(options: Partial<WarmPoolOptions> = {}) {
   let now = 1_000_000;
   let tick: (() => void) | undefined;
   const mem = { total: 32 * GiB, free: 16 * GiB, cpus: 16 };
+  const net = { addresses: "192.168.0.7" };
   const pool = createWarmPool({
     now: () => now,
+    network: () => net.addresses,
     timers: { setInterval: (fn) => { tick = fn; return 1; }, clearInterval: () => { tick = undefined; } },
     totalmem: () => mem.total,
     freemem: () => mem.free,
@@ -22,6 +24,7 @@ function fixture(options: Partial<WarmPoolOptions> = {}) {
   return {
     pool,
     mem,
+    net,
     skip(ms: number) { now += ms; },
     pass(ms: number) {
       for (let spent = 0; spent < ms; spent += 60_000) {
@@ -320,6 +323,36 @@ describe("warm pool", () => {
     skip(151_000);
     expect(pool.take(key("t1"), "fp", captured, undefined)).toBe("miss");
     expect(made.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a kept child at the next take once the network changed", () => {
+    const { pool, reserve, net } = fixture();
+    const { child: made } = ready(reserve("t1"));
+    net.addresses = "10.8.0.2,192.168.0.7";
+    expect(pool.take(key("t1"), "fp", captured, undefined)).toBe("miss");
+    expect(made.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("opening a chat replaces a child kept from before a network change", () => {
+    const { pool, reserve, net } = fixture();
+    const { lease: old, child: made } = ready(reserve("t1"));
+    expect(reserve("t1")).toBe(old);
+    net.addresses = "10.0.0.4";
+    const { lease: next } = ready(reserve("t1"));
+    expect(next).not.toBe(old);
+    expect(made.close).toHaveBeenCalledTimes(1);
+    expect(pool.take(key("t1"), "fp", captured, undefined)).toEqual({ hit: next });
+  });
+
+  it("a network change leaves a running turn's child alone and keeps it for the next", () => {
+    const { pool, reserve, net } = fixture();
+    const { lease, child: made } = ready(reserve("t1"));
+    expect(pool.take(key("t1"), "fp", captured, undefined)).toEqual({ hit: lease });
+    net.addresses = "10.0.0.4";
+    expect(reserve("t1")).toBe("busy");
+    expect(pool.offer(lease)).toBe(true);
+    expect(pool.take(key("t1"), "fp", captured, undefined)).toEqual({ hit: lease });
+    expect(made.close).not.toHaveBeenCalled();
   });
 
   it("closes idle children after 10 minutes", () => {

@@ -15,6 +15,7 @@ import { LIVE_SYNC_PROTOCOL_VERSION, LIVE_SYNC_SCOPE, liveSyncIdSchema } from ".
 
 export const LIVE_SYNC_CHALLENGE_PATH = "/api/live-sync/challenge";
 export const LIVE_SYNC_FEED_PATH = "/api/live-sync/feed";
+export const LIVE_SYNC_LINK_PATH = "/api/live-sync/link";
 export const LIVE_SYNC_AUTH_HEADER = "x-wink-live-sync";
 export const LIVE_SYNC_OWNER_PROOF_HEADER = "x-wink-live-sync-owner";
 export const LIVE_SYNC_CHALLENGE_TTL_MS = 30_000;
@@ -34,8 +35,10 @@ const CLIENT_DOMAIN = "wink-live-sync/client/1";
 const HOST_DOMAIN = "wink-live-sync/host/1";
 const HEADER_PREFIX = "wls1";
 const MAX_CHALLENGES = 64;
+const MAX_LINK_CHALLENGES = 4096;
 const TOKEN_RE = /^[A-Za-z0-9_-]{22,64}$/;
 const HASH_RE = /^[A-Za-z0-9_-]{43}$/;
+const LINK_SCOPE_RE = /^link:[A-Za-z0-9_-]{43}$/;
 const HEADER_RE = /^wls1\.([A-Za-z0-9][A-Za-z0-9._-]{0,95})\.([A-Za-z0-9_-]{22,64})\.([A-Za-z0-9_-]{22,64})\.([A-Za-z0-9_-]{43})$/;
 
 const challengeRequestSchema = z.object({
@@ -50,7 +53,7 @@ const challengeRequestSchema = z.object({
 
 const challengeResponseSchema = z.object({
   v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
-  scope: z.literal(LIVE_SYNC_SCOPE),
+  scope: z.string().min(1).max(64),
   hostDeviceId: liveSyncIdSchema,
   challenge: z.string().regex(TOKEN_RE),
   expiresAt: z.number().int().positive(),
@@ -77,7 +80,7 @@ export interface VerifiedPeerSession {
   workspaceId: string;
   ownerHash: string;
   peerPublicKey: string;
-  scope: typeof LIVE_SYNC_SCOPE;
+  scope: string;
   establishedAt: number;
 }
 
@@ -103,7 +106,7 @@ export interface LiveSyncAuth {
   issueChallenge(input: LiveSyncChallengeRequest):
     | { ok: true; response: LiveSyncChallengeResponse }
     | { ok: false; status: 400 | 401 | 403; error: LiveSyncAuthError };
-  verifyHandshake(header: string | undefined, ownerProof?: string): Promise<
+  verifyHandshake(header: string | undefined, ownerProof?: string, scope?: string): Promise<
     | { ok: true; session: VerifiedPeerSession }
     | { ok: false; status: 401 | 403; error: LiveSyncAuthError }
   >;
@@ -125,7 +128,7 @@ export interface LiveSyncPeerClientOptions {
 export interface LiveSyncPeerClient {
   readonly deviceId: string;
   readonly hostDeviceId: string;
-  createChallengeRequest(): LiveSyncChallengeRequest | null;
+  createChallengeRequest(scope?: string): LiveSyncChallengeRequest | null;
   completeChallenge(
     request: LiveSyncChallengeRequest,
     response: LiveSyncChallengeResponse,
@@ -136,6 +139,7 @@ export interface LiveSyncPeerClient {
 }
 
 interface PendingChallenge {
+  scope: string;
   peerDeviceId: string;
   workspaceId: string;
   ownerHash: string;
@@ -149,6 +153,11 @@ function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("base64url");
 }
 
+/** A proof for one question to another PC's links is good for that question alone. */
+export const linkScope = (query: URLSearchParams): string => `link:${digest(query.toString())}`;
+
+const knownScope = (scope: string) => scope === LIVE_SYNC_SCOPE || LINK_SCOPE_RE.test(scope);
+
 function sameText(a: string, b: string): boolean {
   const left = Buffer.from(a, "utf8");
   const right = Buffer.from(b, "utf8");
@@ -160,6 +169,7 @@ function proofMac(
   otherPublicKey: string,
   domain: string,
   fields: {
+    scope: string;
     ownerHash: string;
     workspaceId: string;
     hostDeviceId: string;
@@ -174,7 +184,7 @@ function proofMac(
     const key = deviceSharedKey(dataDir, otherPublicKey, HKDF_CONTEXT);
     const transcript = JSON.stringify([
       domain,
-      LIVE_SYNC_SCOPE,
+      fields.scope,
       fields.ownerHash,
       fields.workspaceId,
       fields.hostDeviceId,
@@ -201,9 +211,12 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
   liveSyncIdSchema.parse(host.deviceId);
   const clock = host.clock ?? realClock;
   const challengeTtlMs = host.challengeTtlMs ?? LIVE_SYNC_CHALLENGE_TTL_MS;
-  const challenges = new Map<string, PendingChallenge>();
+  // Apart, since a page asks once for each of its files and would push the chat line's question out.
+  const chatChallenges = new Map<string, PendingChallenge>();
+  const linkChallenges = new Map<string, PendingChallenge>();
+  const challengesFor = (scope: string) => scope === LIVE_SYNC_SCOPE ? chatChallenges : linkChallenges;
 
-  function pruneExpired(now: number): void {
+  function pruneExpired(challenges: Map<string, PendingChallenge>, now: number): void {
     for (const [key, entry] of challenges) {
       if (entry.expiresAt <= now) challenges.delete(key);
     }
@@ -233,7 +246,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     const parsed = challengeRequestSchema.safeParse(input);
     if (!parsed.success) return { ok: false, status: 400, error: "bad-request" };
     const req = parsed.data;
-    if (req.scope !== LIVE_SYNC_SCOPE) return { ok: false, status: 401, error: "bad-scope" };
+    if (!knownScope(req.scope)) return { ok: false, status: 401, error: "bad-scope" };
     if (req.hostDeviceId !== host.deviceId || req.peerDeviceId === host.deviceId) {
       return { ok: false, status: 401, error: "bad-device" };
     }
@@ -248,12 +261,14 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     if (!peerPublicKey || !isSeatKey(peerPublicKey)) return { ok: false, status: 403, error: "revoked" };
 
     const now = clock.now();
-    pruneExpired(now);
-    if (challenges.size >= MAX_CHALLENGES) challenges.delete(challenges.keys().next().value!);
+    const challenges = challengesFor(req.scope);
+    pruneExpired(challenges, now);
+    if (challenges.size >= (challenges === chatChallenges ? MAX_CHALLENGES : MAX_LINK_CHALLENGES)) challenges.delete(challenges.keys().next().value!);
 
     const challenge = randomBytes(32).toString("base64url");
     const expiresAt = now + challengeTtlMs;
     const hostProof = proofMac(host.dataDir, peerPublicKey, HOST_DOMAIN, {
+      scope: req.scope,
       ownerHash: expectedOwnerHash,
       workspaceId,
       hostDeviceId: host.deviceId,
@@ -266,6 +281,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     if (!hostProof) return { ok: false, status: 403, error: "unauthorized" };
 
     challenges.set(digest(challenge), {
+      scope: req.scope,
       peerDeviceId: req.peerDeviceId,
       workspaceId,
       ownerHash: expectedOwnerHash,
@@ -278,7 +294,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
       ok: true,
       response: {
         v: LIVE_SYNC_PROTOCOL_VERSION,
-        scope: LIVE_SYNC_SCOPE,
+        scope: req.scope,
         hostDeviceId: host.deviceId,
         challenge,
         expiresAt,
@@ -288,7 +304,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
   }
 
   function isSessionEligible(session: VerifiedPeerSession): boolean {
-    if (session.scope !== LIVE_SYNC_SCOPE) return false;
+    if (!knownScope(session.scope)) return false;
     if (session.hostDeviceId !== host.deviceId || session.peerDeviceId === host.deviceId) return false;
     const ownerSub = host.ownerSub();
     const workspaceId = host.workspaceId();
@@ -299,7 +315,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
       && sameText(peerPublicKey, session.peerPublicKey);
   }
 
-  async function verifyHandshake(header: string | undefined, ownerProof?: string): Promise<
+  async function verifyHandshake(header: string | undefined, ownerProof?: string, scope: string = LIVE_SYNC_SCOPE): Promise<
     | { ok: true; session: VerifiedPeerSession }
     | { ok: false; status: 401 | 403; error: LiveSyncAuthError }
   > {
@@ -308,6 +324,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     if (!match) return { ok: false, status: 401, error: "bad-proof" };
     const [, peerDeviceId, challenge, clientNonce, clientProof] = match;
     const key = digest(challenge);
+    const challenges = challengesFor(scope);
     const entry = challenges.get(key);
     if (!entry) return { ok: false, status: 401, error: "no-challenge" };
     // Consume the challenge immediately so it can never be replayed or raced.
@@ -315,6 +332,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
 
     const now = clock.now();
     if (entry.expiresAt <= now) return { ok: false, status: 401, error: "expired" };
+    if (entry.scope !== scope) return { ok: false, status: 401, error: "bad-scope" };
     if (!sameText(entry.peerDeviceId, peerDeviceId) || !sameText(entry.clientNonce, clientNonce)) {
       return { ok: false, status: 401, error: "bad-proof" };
     }
@@ -330,6 +348,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     }
 
     const expected = proofMac(host.dataDir, peerPublicKey, CLIENT_DOMAIN, {
+      scope,
       ownerHash: entry.ownerHash,
       workspaceId: entry.workspaceId,
       hostDeviceId: host.deviceId,
@@ -353,7 +372,7 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
       workspaceId: entry.workspaceId,
       ownerHash: entry.ownerHash,
       peerPublicKey,
-      scope: LIVE_SYNC_SCOPE,
+      scope,
       establishedAt: now,
     };
     if (!isSessionEligible(session)) return { ok: false, status: 403, error: "revoked" };
@@ -366,7 +385,10 @@ export function createLiveSyncAuth(host: LiveSyncAuthHost): LiveSyncAuth {
     issueChallenge,
     verifyHandshake,
     isSessionEligible,
-    clear: () => challenges.clear(),
+    clear() {
+      chatChallenges.clear();
+      linkChallenges.clear();
+    },
   };
 }
 
@@ -383,7 +405,7 @@ export function createLiveSyncPeerClient(options: LiveSyncPeerClientOptions): Li
     }
   }
 
-  function createChallengeRequest(): LiveSyncChallengeRequest | null {
+  function createChallengeRequest(scope: string = LIVE_SYNC_SCOPE): LiveSyncChallengeRequest | null {
     if (options.deviceId === options.hostDeviceId) return null;
     const ownerSub = options.ownerSub();
     const workspaceId = options.workspaceId();
@@ -391,7 +413,7 @@ export function createLiveSyncPeerClient(options: LiveSyncPeerClientOptions): Li
     if (!ownerSub || !workspaceId || !hostPublicKey || !isSeatKey(hostPublicKey) || !ownPublicKey()) return null;
     return {
       v: LIVE_SYNC_PROTOCOL_VERSION,
-      scope: LIVE_SYNC_SCOPE,
+      scope,
       peerDeviceId: options.deviceId,
       hostDeviceId: options.hostDeviceId,
       workspaceId,
@@ -423,7 +445,7 @@ export function createLiveSyncPeerClient(options: LiveSyncPeerClientOptions): Li
     const parsed = challengeResponseSchema.safeParse(response);
     if (!parsed.success) return null;
     const res = parsed.data;
-    if (res.hostDeviceId !== options.hostDeviceId || res.scope !== LIVE_SYNC_SCOPE) return null;
+    if (res.hostDeviceId !== options.hostDeviceId || res.scope !== request.scope) return null;
     const ownerSub = options.ownerSub();
     const workspaceId = options.workspaceId();
     const hostPublicKey = options.hostPublicKey();
@@ -433,6 +455,7 @@ export function createLiveSyncPeerClient(options: LiveSyncPeerClientOptions): Li
     if (!sameText(ownerHash, request.ownerHash) || !sameText(workspaceId, request.workspaceId)) return null;
 
     const fields = {
+      scope: request.scope,
       ownerHash,
       workspaceId,
       hostDeviceId: options.hostDeviceId,

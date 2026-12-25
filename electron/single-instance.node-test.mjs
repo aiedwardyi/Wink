@@ -7,9 +7,11 @@ import { buildConnectingPage, shouldDeliverPackageInstall } from "./boot-page.mj
 import { parseNotificationTargetFromCommandLine } from "./desktop-notify.mjs";
 import { packageUrlFromCommandLine, packageUrlFromDeepLink } from "./package-link.mjs";
 import * as singleInstance from "./single-instance.mjs";
+import windowState from "./window-state.cjs";
 import { channelFromCommandLine } from "./update-channel.mjs";
 
 const { activateExistingWindow } = singleInstance;
+const { revealWindow } = windowState;
 
 function fakeWindow({ destroyed = false, minimized = false, focused = false, loading = false } = {}) {
   const calls = [];
@@ -79,6 +81,7 @@ function activationHarness(mainWindow, windows, { startupWindowCreated = true } 
   const channels = [];
   const context = vm.createContext({
     ...singleInstance,
+    revealWindow,
     mainWindow,
     startupWindowCreated,
     pendingPackageInstallUrl: null,

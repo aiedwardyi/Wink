@@ -128,11 +128,12 @@ describe("TimelinePane demo", () => {
     expect(canvas().hasAttribute("data-grabbing")).toBe(false);
   });
 
-  it("has nothing to open, and the demo makes no request beyond the pick list", () => {
+  it("has nothing to open, and the demo makes no request beyond the picks and tries it opens with", () => {
     expect(canvas().querySelector(".timeline-open, img")).toBeNull();
     act(() => { canvas().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
-    expect(urls).toHaveLength(1);
+    expect(urls).toHaveLength(2);
     expect(urls[0]).toContain("/memory/topics/decisions.md");
+    expect(urls[1]).toContain("/tries");
   });
 
   it("the first real pick starts from the default view, not where the demo was panned", async () => {

@@ -892,6 +892,29 @@ test("background: a failed background download falls back to Download, never an 
   assert.equal(h.getState().background, false);
 });
 
+test("background: an update macOS refuses after its download is offered with Download, never as ready", async () => {
+  const h = harness({ background: true });
+  backgroundFeed(h, "2.0.0");
+  const refused = new Error("Code signature did not pass validation");
+  h.updater.downloadUpdate = async () => {
+    h.updater.emit("update-downloaded", { version: "2.0.0" });
+    h.updater.emit("error", refused);
+    throw refused;
+  };
+
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  assert.equal(h.states.some((entry) => entry.status === "downloaded"), false);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "2.0.0");
+
+  await h.coordinator.download();
+  assert.equal(h.getState().status, "error");
+  await h.coordinator.check(true);
+  assert.equal(h.states.some((entry) => entry.status === "downloaded"), false);
+});
+
 test("background: an offline background download stays quiet and retries", async () => {
   const retries = [];
   const h = harness({ background: true, schedule: (_run, ms) => retries.push(ms) });

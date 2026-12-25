@@ -154,7 +154,7 @@ export function GroupActivity(props: Props) {
   const tasks = useMemo(() => groupTasks(input, t), [input, t]);
   const [selected, select] = useState("");
   const [choice, setChoice] = useState<"plan" | "replies">();
-  const view = choice ?? (tasks ? "plan" : "replies");
+  const view = choice ?? (tasks?.saved ? "plan" : "replies");
   return (
     <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined} role="tabpanel" aria-label={t("show.activity")}>
       <div className="shrink-0 px-4 pt-3">
@@ -269,11 +269,11 @@ function Plan({ tasks, source, onClose, selected, onSelect }: Omit<Props, "maxim
         <div className="activity-head">
           <h2 title={tasks.goal} className="line-clamp-2 min-w-0">{tasks.goal}</h2>
           <span className="activity-pills">
-            <span key={mode} className="activity-pill" data-state={mode} data-swap="pill">
+            {(tasks.saved || mode === "ask") && <span key={mode} className="activity-pill" data-state={mode} data-swap="pill">
               {mode === "done" && <Check size={12} strokeWidth={2.5} aria-hidden />}
               {mode === "run" ? <span>{before}<Swap name="at" value={steps} /><span className="opacity-80">{after}</span></span>
                 : mode === "rest" ? t("groupJobs.progress", { done, total }) : t(mode === "ask" ? "groupJobs.needsYou" : "groupJobs.allDone")}
-            </span>
+            </span>}
             <i aria-hidden />
           </span>
         </div>
@@ -506,7 +506,7 @@ function Replies({ input, source, onClose }: Props & { input: GroupJobsInput }) 
         <section key={heading} aria-label={heading}>
           <h3>{heading}</h3>
           <ul className="activity-log">
-            {items.map((row, i) => <ActivityItem key={row.id} {...row} line={i < items.length - 1} selected={selectedId === row.id} time={row.live ? time : 0} onPick={pick} />)}
+            {items.map(row => <ActivityItem key={row.id} {...row} selected={selectedId === row.id} time={row.live ? time : 0} onPick={pick} />)}
           </ul>
         </section>
       ))}
@@ -515,7 +515,7 @@ function Replies({ input, source, onClose }: Props & { input: GroupJobsInput }) 
   );
 }
 
-type Item = ReturnType<typeof activityRows>["rows"][number] & { line: boolean; selected: boolean; time: number; onPick: (job: GroupJob, target: string) => void };
+type Item = ReturnType<typeof activityRows>["rows"][number] & { selected: boolean; time: number; onPick: (job: GroupJob, target: string) => void };
 
 /** A page that is read again brings new file objects: a row changes only when they show something else. */
 function sameItem({ files: had, ...before }: Item, { files, ...after }: Item) {
@@ -523,7 +523,7 @@ function sameItem({ files: had, ...before }: Item, { files, ...after }: Item) {
   return had.length === files.length && files.every((file, i) => file.src === had[i]!.src && file.name === had[i]!.name) && Object.values(after).every((value, i) => value === old[i]);
 }
 
-const ActivityItem = memo(function ActivityItem({ line, selected, time, onPick, ...job }: Item) {
+const ActivityItem = memo(function ActivityItem({ selected, time, onPick, ...job }: Item) {
   const { t, locale } = useI18n();
   const { live, target, words, step, tool, color, mascotStyle, avatarUrl, avatarCrop, portrait } = job;
   const said = step ?? (job.hasLine ? sentences(job.text ?? "", job.files.length > 0) : t("groupJobs.noAnswer"));
@@ -538,7 +538,6 @@ const ActivityItem = memo(function ActivityItem({ line, selected, time, onPick, 
   const Icon = tool ? STEP_ICONS[tool] : Ellipsis;
   return (
     <li>
-      {line && <span aria-hidden className="plan-line" />}
       <button type="button" data-activity-row={job.id} data-job-state={job.state} data-target={target} aria-current={selected || undefined}
         aria-disabled={!target || undefined} aria-label={[`${job.bot} ${words}`, text, ...brought, when].filter(Boolean).join(", ")} title={[`${job.bot} ${words}`, text].filter(Boolean).join("\n")}
         className={cn("activity-row", target && "hover:bg-raised/50")}

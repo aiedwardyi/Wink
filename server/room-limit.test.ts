@@ -274,3 +274,16 @@ it("encodes, parses, validates, and formats ask limit reasons cleanly", () => {
   expect(askLimitLine("RAG", reset)).toBe(`RAG can't reply right now: its AI plan is used up until ${formatAskReset(reset, "en")}.`);
   expect(askLimitLine("RAG", null)).toBe("RAG can't reply right now: its AI plan is used up. Try again later.");
 });
+
+it("stopping one bot of a group leaves another bot's wait for a sign-in alone", () => {
+  const h = harness(["claude", "claude-2"]);
+  h.setUsage(() => new Promise(() => {}));
+  for (const [ask, slotId] of [["ask-1", "room-1"], ["ask-2", "room-reply-2"]] as const) {
+    h.startRoom(ask, "room-1", slotId);
+    h.waits.failed(slotId, "t1", { resetsAt: h.state.now + 3_600_000 }, ask, ["five_hour"], "key-claude", "opus");
+    h.waits.settled(slotId, "t1", false, false);
+  }
+  expect([h.rooms.holdingId("ask-1"), h.rooms.holdingId("ask-2")]).toEqual([true, true]);
+  h.rooms.cancelSlot("room-reply-2");
+  expect([h.rooms.holdingId("ask-1"), h.rooms.holdingId("ask-2")]).toEqual([true, false]);
+});

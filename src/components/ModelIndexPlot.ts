@@ -1,4 +1,5 @@
-import type { ChartProvider, ModelIndexPoint } from "@/lib/model-index";
+import type { Translate } from "@/lib/i18n";
+import { runsFree, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
 
 export interface PhoneModel {
   model: string;
@@ -15,12 +16,19 @@ export type Segment = [Spot, Spot];
 
 export function chartModels(rows: PhoneModel[]) {
   return rows.flatMap((row) => {
-    const priced = row.efforts.filter((point) => point.cost && point.cost > 0);
+    const priced = row.efforts.filter((point) => point.cost !== undefined);
     if (!priced.length) return [];
     const dot = priced.reduce((top, point) => (point.score > top.score ? point : top));
     return [{ ...row, priced, dot }];
   });
 }
+
+/** Free has no place on a log scale: such a point stands at the left edge. */
+export const plotCost = (point: ModelIndexPoint, [lo, hi]: [number, number]) => point.cost || 10 ** (lo + (hi - lo) * 0.03);
+/** Its name says it there, since the axis cannot. */
+export const freeNote = (model: string, t: Translate) => (runsFree(model) ? ` · ${t("modelIndex.free")}` : "");
+/** A phone has no room for that note: its axis says Free, and the first price stays this far off. */
+export const FREE_ROOM = 40;
 
 type ChartModel = ReturnType<typeof chartModels>[number];
 export type ChartSelection = {

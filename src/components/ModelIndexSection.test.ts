@@ -9,9 +9,14 @@ import { formatCost, indexView } from "@/lib/model-index";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { MODEL_INDEX_ENTRIES, MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 
+const JENNOVA = {
+  instanceId: "glimmer", driverKind: "glimmerAgent", displayName: "Jennova", snapshot: { state: "available" },
+  models: { default: "glimmer-1.5", options: [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }] },
+};
+const pc = vi.hoisted(() => ({ instances: [] as object[] }));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
-  useStore: () => ({ state: { instances: [] }, dispatch: () => undefined }),
+  useStore: () => ({ state: { instances: pc.instances }, dispatch: () => undefined }),
 }));
 
 import { ModelIndexSection } from "./ModelIndexSection";
@@ -43,6 +48,7 @@ const press = (target: EventTarget, init: KeyboardEventInit = {}) => {
 };
 
 beforeEach(async () => {
+  pc.instances = [];
   savedCosts = MODEL_INDEX_ENTRIES.map((entry) => entry.cost);
   // Layout tests need priced fixtures even when a live refresh leaves costs pending.
   MODEL_INDEX_ENTRIES.forEach((entry, i) => {
@@ -81,6 +87,20 @@ describe("benchmark hotkey", () => {
     expect(reached).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
     expect(tab()).toBe("Coding");
+  });
+
+  it("switches on Option+Shift+I in a text box on a Mac, unless this keyboard types something else there", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const box = document.body.appendChild(document.createElement("textarea"));
+    try {
+      box.focus();
+      expect(press(box, { key: "È" }).defaultPrevented).toBe(false);
+      expect(tab()).toBe("Intelligence");
+      press(box, { key: "ˆ" });
+      expect(tab()).toBe("Coding");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("leaves Alt+I and other chords alone", () => {
@@ -534,6 +554,70 @@ describe("score hover card", () => {
     expect(host.textContent).not.toContain("GPT-5.6 Terra");
   });
 
+  it("shows Jennova free at the left edge and in Ranked, scored at full size, never at the price of renting it", async () => {
+    pc.instances = [JENNOVA];
+    await mount();
+    const left = (dot: Element) => Number(dot.closest<SVGElement>("[data-mi-move]")!.style.transform.match(/translate\(([\d.]+)px/)?.[1]);
+    const dots = [...host.querySelectorAll('circle[tabindex="0"][aria-label]')];
+    const own = dots.find((dot) => dot.getAttribute("aria-label") === "Jennova 0.1 xhigh")!;
+    for (const dot of dots) if (dot !== own) expect(left(dot), dot.getAttribute("aria-label")!).toBeGreaterThan(left(own));
+    const texts = [...host.querySelectorAll("svg[role=img] text")].map((el) => el.textContent);
+    expect(texts).toContain("Jennova 0.1 · free, on your PC");
+    expect(texts).not.toContain("Free");
+    const chart = hoverTip("Jennova 0.1 xhigh");
+    pick("Chart", "Ranked");
+    for (const tip of [chart, rowTip("Jennova 0.1xhigh")]) {
+      expect(tip).toContain("31.0");
+      expect(tip).toContain("Cost per taskfree, on your PC");
+      expect(tip).toContain("Price per 1M, in / outFree");
+      expect(tip).toContain("full-size Muse Glimmer 1.5");
+      expect(tip).not.toMatch(/2\.77|\$/);
+    }
+  });
+
+  it.each([false, true])("names Jennova only while this PC offers it, also when that changes with the page open (phone %s)", async (phone) => {
+    // SAFETY: isPhone only reads .matches
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: phone && query.includes("max-width") }) as MediaQueryList);
+    const offer = async (...instances: object[]) => {
+      pc.instances = instances;
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(ModelIndexSection))));
+    };
+    const named = () => [...group("Benchmark")!.querySelectorAll('[role="radio"]')].map((el) => el.textContent!).flatMap((benchmark) => {
+      pick("Benchmark", benchmark);
+      return ["Ranked", group("Chart")!.textContent!.replace("Ranked", "")].filter((chart) => {
+        pick("Chart", chart);
+        return /jennova|glimmer/i.test(host.innerHTML);
+      }).map((chart) => `${benchmark} ${chart}`);
+    });
+    try {
+      await mount();
+      expect(named()).toEqual([]);
+      await offer(JENNOVA);
+      const shown = named();
+      expect(shown.length).toBeGreaterThan(3);
+      await offer({ ...JENNOVA, snapshot: { state: "unavailable" } });
+      expect(named()).toEqual([]);
+      await offer(JENNOVA);
+      expect(named()).toEqual(shown);
+    } finally {
+      media.mockRestore();
+    }
+  });
+
+  it("puts Jennova first on the Cost tab, free, with no price and no source of its own", async () => {
+    const rows = () => [...host.querySelectorAll<HTMLElement>("[data-mi-move]")].filter((row) => row.style.opacity !== "0");
+    pick("Benchmark", "Cost");
+    const others = [rows().length, host.querySelector("details")!.textContent];
+    pc.instances = [JENNOVA];
+    await mount();
+    pick("Benchmark", "Cost");
+    const own = rows().find((row) => row.textContent!.includes("Jennova"))!;
+    expect(own.textContent).toBe("Jennova 0.1free, on your PC");
+    expect(own.style.transform).toBe("translateY(0px)");
+    expect([rows().length - 1, host.querySelector("details")!.textContent]).toEqual(others);
+    expect(rowTip("Jennova 0.1")).not.toMatch(/\$|Source|Artificial/);
+  });
+
   it("names the harness when the benchmark row has one", () => {
     const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "design" && entry.model === "grok-4.7")!;
     const harness = row.harness;
@@ -729,6 +813,21 @@ describe("full screen chart", () => {
     act(() => button("Exit Full Screen")!.click());
     expect(button("Exit Full Screen")).toBeNull();
     expect(svg().getAttribute("height")).toBe(inline);
+  });
+
+  it.each([false, true])("stands Jennova by name on a Free line clear of the prices, full screen %s", async (full) => {
+    pc.instances = [JENNOVA];
+    await rebuild(true, { width: 360, height: 640 });
+    if (full) act(() => button("Full Screen")!.click());
+    const left = (el: Element) => Number(el.getAttribute("x") ?? /translate\(([\d.]+)/.exec(el.closest("[data-mi-dot], [data-mi-move]")!.outerHTML)![1]);
+    const texts = [...svg().querySelectorAll("text")];
+    const free = texts.find((el) => el.textContent === "Free");
+    expect(free, "the axis says Free").toBeTruthy();
+    expect(left(svg().querySelector('[data-mi-stop="glimmer-1.5:xhigh"]')!)).toBeCloseTo(left(free!), 0);
+    const prices = texts.filter((el) => el.textContent!.startsWith("$"));
+    expect(prices.length).toBeGreaterThan(1);
+    for (const price of prices) expect(left(price) - left(free!), price.textContent!).toBeGreaterThan(40);
+    expect(texts.map((el) => el.textContent)).toContain("Jennova 0.1");
   });
 
   it("closes when Back leaves full screen before the request settles", async () => {
@@ -1243,7 +1342,7 @@ describe("phone model index", () => {
 
   const intelligence = () => {
     const models = new Map<string, string>();
-    for (const entry of MODEL_INDEX_ENTRIES) if (entry.index === "intelligence") models.set(entry.model, entry.label);
+    for (const point of indexView("intelligence", []).points) models.set(point.model, point.label);
     return models;
   };
   afterEach(() => {
@@ -1275,6 +1374,20 @@ describe("phone model index", () => {
     act(() => row.click());
     expect(row.getAttribute("aria-expanded")).toBe("true");
     for (const entry of efforts) expect(row.textContent).toContain(entry.effort === "all" ? entry.score.toFixed(1) : `${entry.effort} ${entry.score.toFixed(1)}`);
+  });
+
+  it("lists Jennova with its score and Free where the others have a price", async () => {
+    pc.instances = [JENNOVA];
+    await rebuild();
+    const row = rows().find((el) => el.dataset.miRow === "glimmer-1.5")!;
+    expect(row.querySelector("[data-mi-value]")!.textContent).toBe("31.0Free");
+    act(() => row.click());
+    expect(row.textContent).toContain("xhigh 31.0 · Free");
+    expect(row.textContent).not.toContain("$");
+    pick("Benchmark", "Cost");
+    expect(rows()[0]!.textContent).toContain("Jennova 0.1");
+    expect(rows()[0]!.querySelector("[data-mi-value]")!.textContent).toBe("free, on your PC");
+    expect(rows()[0]!.textContent).not.toContain("$");
   });
 
   it("filters by lab and keeps every lab's chip, with no retired models in list or chart", async () => {

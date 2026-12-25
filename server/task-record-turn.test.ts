@@ -7,6 +7,7 @@ import { DATA_DIR } from "./config.ts";
 import * as context from "./context-compaction.ts";
 import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
+import { orderPrompt } from "./main-order.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
@@ -75,17 +76,18 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
     expect(ready.compaction).toBeUndefined();
     const prepared = landed ? { ...ready, compaction: store.activePath(threadId).find((row) => row.id === summary.id)!.compaction } : ready;
     const turn = prepare({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
+      orderPrompt,
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, unsettledLines: () => [], priorTaskPacket: null, routineTurn: false, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
       supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text, userMessage, activeMessages, skipTranscript, prepared,
-      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt,
+      latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt, ownChat: false, chatLost: false, shortened: undefined,
       currentTurnEpoch: () => 1, epoch: 1, ownsSend: () => true, claimMark: 0, foldPeerQueuedSends: () => [],
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
-      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
-      webhook: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
+      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
+      webhook: false, reportTurn: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] }, lane: false, myRoomBotTurns: { workerAsk: () => undefined }, crossChatPause: { orderOf: () => undefined, pauseFor: () => null },
     });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
@@ -104,7 +106,7 @@ it.each([...turns.ENGINE_NAMES])("sends quiet asks alongside the sprint on %s (%
   const { send, threadId } = summarizedChat(driver, taskRecord, true);
   const inRoom = () => room({
     asksNudge: taskAsks.asksNudge, taskRecord, typed: false, latestUser: undefined, prepared: { transcript: [] },
-    roomMail: [], workers: { text: [] }, member: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
+    roomMail: [], workers: { text: [] }, vote: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
     memberClosedAskNotes: () => [], closes: { notes: () => [] },
   });
   const dispatched = (sent: string) => stamp({

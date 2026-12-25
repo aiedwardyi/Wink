@@ -21,10 +21,10 @@ function pictureSrc(file: AttachedFile, threadId?: string): string | null {
   return threadId && showKind(file.path) === "image" ? linkedFileSrc(threadId, file.path) : null;
 }
 
-/** A picture shows a thumbnail that opens the viewer; a PC without the file shows the plain row. */
-export function FileAttachmentRow({ file, threadId }: { file: AttachedFile; threadId?: string }) {
+/** A picture shows a thumbnail that opens the viewer; a PC without the file shows the plain row. `drawing` is a room's copy of one. */
+export function FileAttachmentRow({ file, threadId, drawing }: { file: AttachedFile; threadId?: string; drawing?: string }) {
   const { t } = useI18n();
-  const src = pictureSrc(file, threadId);
+  const src = drawing ?? pictureSrc(file, threadId);
   const [broken, setBroken] = useState<string | null>(null);
   const picture = src && broken !== src ? src : null;
   const size = file.size === undefined ? "" : formatSize(file.size);

@@ -24,9 +24,10 @@ import {
   systemTurnInput,
   TurnSeeds,
   turnSeedsSession,
+  withoutRolledNotes,
   withSystemChanges,
 } from "./turn-context.ts";
-import { ensureWorkspace, memorySystemPrompt } from "./workspace.ts";
+import { ensureWorkspace, loadMemory, memorySystemPrompt, savedNotes } from "./workspace.ts";
 
 vi.mock("./drivers/warm-pool.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./drivers/warm-pool.ts")>();
@@ -129,7 +130,8 @@ describe("system text on a resumed session", () => {
     });
     const { turnText: base, resume } = context(recycled ? "session-fat" : undefined);
     let resumeCursor = resume ? task.resumeCursors[instanceId] : undefined;
-    const delivered = resumeCursor === undefined ? undefined : store.sessionSystem(instanceId, resumeCursor);
+    const held = resumeCursor === undefined ? undefined : store.sessionSystem(instanceId, resumeCursor);
+    const delivered = held && withoutRolledNotes(held, systemText, savedNotes(bot.id).all);
     const unknown = resumeCursor !== undefined && delivered === undefined;
     let turnText = instance.adapter.capabilities.pinnedSystem === true
       ? (unknown ? null : withSystemChanges(base, delivered, systemText))
@@ -212,6 +214,22 @@ describe("system text on a resumed session", () => {
       [...reminder("[Removed:]", "- Pet: a cat named Mochi", "[Added:]", "- Pet: a dog named Mochi"), "", "what pet do I have?"].join("\n"),
     );
     expect(second.pid).toBe(first.pid);
+  });
+
+  it("tells a running session a new note past the limit, and never that the notes it pushed out are gone", async () => {
+    await start();
+    const notes = Array.from({ length: 230 }, (_, i) => `- rule ${i} stands`);
+    await send("hi", remember(...notes));
+    const before = loadMemory(bot.id, { owner: true })!;
+    const next = await send("and now?", remember(...notes, "- Pet: a dog named Mochi"));
+    const after = loadMemory(bot.id, { owner: true })!;
+    expect(before.text.split("\n").filter((line) => !after.text.split("\n").includes(line))).not.toEqual([]);
+    expect(next.text).toContain("[Added:]");
+    expect(next.text).toContain("- Pet: a dog named Mochi");
+    expect(next.text).not.toMatch(/- rule \d+ stands/);
+    const gone = await send("and then?", remember(...notes.slice(1), "- Pet: a dog named Mochi"));
+    expect(gone.text).toContain("[Removed:]");
+    expect(gone.text).toContain("- rule 0 stands");
   });
 
   it("sends no reminder when nothing changed", async () => {
@@ -437,6 +455,8 @@ describe("system text on a resumed session", () => {
 
 describe("startClaimedTurn's system step", () => {
   it("recycles a resumed session with no system record, or sends it the whole text", () => {
+    expect(indexSource).toContain("const delivered = held && withoutRolledNotes(held, system, allNotes);");
+    expect(indexSource).toContain('const allNotes = privateWorkspace && ownerTurn ? savedNotes(bot.id).all : "";');
     expect(indexSource).toContain("const unknown = resumeCursor !== undefined && delivered === undefined;");
     expect(indexSource).toContain("const updated = (unknown ? null : withSystemChanges(text, delivered, system))");
     expect(indexSource).toContain('withSystemChanges(text, delivered ?? "", system, Infinity)');

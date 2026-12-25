@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { RoomLine } from "@/lib/team-rooms";
+import { closeShow, lastShown } from "@/lib/show-pane";
 import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 
@@ -192,6 +193,58 @@ it("renders a bot line's markdown and makes web links clickable on every line", 
   const person = host.querySelector<HTMLElement>('[data-mid="person"]')!;
   expect(person.textContent).toContain("**not bold**");
   expect([...person.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/b"]);
+});
+
+it("opens a file a bot linked from the group's copy, in the pane of this chat", async () => {
+  const fetched = vi.fn();
+  vi.stubGlobal("fetch", fetched);
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const copy = (id: string, name: string, type = "text/plain") => ({ id, name, type, bytes: 9 });
+  const show = (links?: RoomLine["links"]) => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, color: "blue", text: "[The page](C:/work/plan.html)\n\nSee [notes](C:/work/notes.md) and [key](C:/work/.env)\n\n![](C:/work/a.png)", files: [], links }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  await show();
+  expect(host.querySelector("[data-show-card], [data-file-link], [data-team-room-content] img")).toBeNull();
+  await show({ "C:/work/plan.html": copy("f1", "plan.html"), "C:/work/notes.md": copy("f2", "notes.md"), "C:/work/a.png": copy("f3", "a.png", "image/png") });
+  const card = host.querySelector<HTMLElement>("[data-show-card]")!;
+  expect(card.textContent).toContain("plan.html");
+  await act(async () => card.click());
+  expect(lastShown("joined:r1")).toEqual({ threadId: "joined:r1", path: "plan.html", kind: "page", src: "/api/joined/rooms/r1/files/f1/page" });
+  expect(card.hasAttribute("data-showing")).toBe(true);
+  const links = [...host.querySelectorAll<HTMLElement>("[data-file-link]")];
+  expect(links.map((link) => link.textContent)).toEqual(["notes"]);
+  await act(async () => links[0]!.click());
+  expect(lastShown("joined:r1")).toEqual({ threadId: "joined:r1", path: "notes.md", kind: "text", src: "/api/joined/rooms/r1/files/f2" });
+  expect(host.querySelector(".chat-md img")?.getAttribute("src")).toBe("/api/joined/rooms/r1/files/f3/preview");
+  // the path is on another PC: this one is never asked for it
+  expect(fetched.mock.calls.filter(([url]) => String(url).includes("linked-file"))).toEqual([]);
+  closeShow();
+});
+
+it("opens a link with plain spaces, and shows only the words of one that was not shared", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, text: "See [notes](C:/My work/trip notes.md), [budget](C:/My work/the budget.xlsx) and [folder](C:\\My work\\all of it\\)", files: [], links: { "C:/My%20work/trip%20notes.md": { id: "f2", name: "trip notes.md", type: "text/plain", bytes: 9 } } }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  expect([...host.querySelectorAll("[data-file-link]")].map((link) => link.textContent)).toEqual(["notes"]);
+  expect(host.querySelector(".chat-md")?.textContent).toBe("See notes, budget and folder");
+  expect(host.innerHTML).not.toContain("My work/the");
+});
+
+it("shows a link to a name every object has as its words, beside a file the group holds", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, { onReply: () => {},
+    lines: [{ id: "bot", at: 1, author: { kind: "bot", id: "b1", name: "Wink" }, text: "See [notes](C:/work/notes.md), [a](__proto__), [b](constructor), [c](toString) and ![d](toString)", files: [], links: { "C:/work/notes.md": { id: "f2", name: "notes.md", type: "text/plain", bytes: 9 } } }],
+    mine: () => false, base: "/api/joined/rooms/r1", paneId: "joined:r1", label: "Design team",
+  }))));
+  expect([...host.querySelectorAll("[data-file-link]")].map((link) => link.textContent)).toEqual(["notes"]);
+  expect(host.querySelector('[data-show-card], img[src*="/files/"]')).toBeNull();
+  expect(host.querySelector(".chat-md")?.textContent).toContain("See notes, a, b, c and");
 });
 
 it("links common domains and URLs in own, teammate and bot room bubbles", async () => {

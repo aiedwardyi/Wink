@@ -1,5 +1,5 @@
 // What the last update of each AI came to, kept on disk: a window reload or a Wink restart must not turn a
-// running or failed update back into a fresh offer.
+// running or failed update back into a fresh offer, nor a half first install into an AI that is there.
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -7,10 +7,12 @@ import { UPDATE_FAILURES } from "../shared/provider-update.ts";
 import { writeFileAtomic } from "./atomic.ts";
 
 const noteSchema = z.object({
-  state: z.enum(["updating", "failed", "updated"]),
+  state: z.enum(["updating", "failed", "updated", "installing"]),
   from: z.string().nullable(),
   to: z.string(),
   reason: z.enum(UPDATE_FAILURES).optional(),
+  /** A first install that has not answered yet: the program it installs, the name of its own files, when it began, and whether it ended. */
+  first: z.object({ cli: z.string(), id: z.string(), at: z.number(), ended: z.boolean().optional() }).optional(),
   /** The copy that answered with the new version, as it was then. */
   copy: z.object({ file: z.string(), mark: z.string() }).optional(),
 });

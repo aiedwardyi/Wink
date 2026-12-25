@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
+import { GEMINI_SIGNED_OUT } from "./drivers/antigravity-auth.ts";
 import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AgyVerifyRequired, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { antigravityRateLimitWindows } from "./drivers/rate-limits.ts";
@@ -765,6 +766,12 @@ describe("antigravity /usage quota command", () => {
       rpc: async () => groups,
     });
     expect(fallback).toEqual(groups);
+  });
+
+  it("does not ask the local service when the account's sign-in is held", async () => {
+    const rpc = vi.fn(async () => groups);
+    await expect(readAntigravityQuota("agy", {}, { usage: async () => { throw new Error(GEMINI_SIGNED_OUT); }, rpc })).rejects.toThrow(GEMINI_SIGNED_OUT);
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("propagates the fallback outcome when the usage command fails", async () => {

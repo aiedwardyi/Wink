@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { liveActivityLabel } from "@/lib/live-activity";
+import { isTerminalSkin, SKIN_IDS } from "@/lib/skins";
 import { stepClock } from "@/lib/turn-origin";
 import { turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import type { Message } from "@/state/store";
@@ -338,7 +339,7 @@ describe("working ring", () => {
       const row = document.createElement("div");
       for (const driverKind of ["codex", "customAgent"]) {
         row.innerHTML = renderToStaticMarkup(createElement(TurnPresence, { avatar: null, driverKind, visible: true }));
-        const slot = row.querySelector(".term-blink > span");
+        const slot = row.querySelector(".term-blink");
         expect(slot?.classList.contains("size-[15px]")).toBe(true);
         expect(slot?.textContent).toBe(driverKind === "codex" ? "" : "C");
       }
@@ -347,12 +348,14 @@ describe("working ring", () => {
     }
   });
 
-  it.each(["terminal-gray", "terminal-ice", "terminal-dracula", "paper-tape"])("keeps the %s working glyph", (skin) => {
+  it.each(SKIN_IDS.filter(isTerminalSkin))("shows the model icon in the %s working row and reply", (skin) => {
     document.documentElement.dataset.skin = skin;
     try {
-      const props = { avatar: null, driverKind: "codex", label: "Thinking" };
-      expect(renderToStaticMarkup(createElement(TurnPresence, { ...props, visible: true }))).toContain("✽");
-      expect(renderToStaticMarkup(createElement(DockedPresence, { ...props, live: true }))).toContain("✽");
+      for (const driverKind of ["claudeAgent", "codex", "geminiAgent", "grokAgent", "museAgent"]) {
+        const props = { avatar: null, driverKind, label: "Thinking" };
+        expect(renderToStaticMarkup(createElement(TurnPresence, { ...props, visible: true }))).toContain("<svg");
+        expect(renderToStaticMarkup(createElement(DockedPresence, { ...props, live: true }))).toContain("<svg");
+      }
     } finally {
       delete document.documentElement.dataset.skin;
     }

@@ -111,6 +111,13 @@ describe("turnEndRow", () => {
     expect(turnEndStamp(rows, turn, "failed")).toEqual({ id: "r1", patch: { turnEnd: true, askEnd: "failed" } });
     expect(turnEndStamp(rows, { ...turn, ask: true }, "cancelled")).toEqual({ id: "r1", patch: { turnEnd: true } });
   });
+
+  it("counts a finished answer as its seat's vote, but none from Jennova", () => {
+    const line = row("m1", { role: "user", from: undefined, text: "Tea or coffee?", council: { seats: [{ botId: "pixel", name: "Pixel" }, { botId: "mochi", name: "Mochi" }] } });
+    const patch = (engine: string) => turnEndStamp([row("r1", { text: "Tea, for me.", engine })], turn, undefined, line)!.patch;
+    expect(patch("claudeAgent")).toEqual({ turnEnd: true, vote: { full: true } });
+    expect(patch("glimmerAgent")).toEqual({ turnEnd: true });
+  });
 });
 
 describe("stoppedRepliesSinceLastUserTurn", () => {
@@ -128,6 +135,11 @@ describe("stoppedRepliesSinceLastUserTurn", () => {
     expect(note).toMatch(/stopped before you finished/);
     expect(note).toContain("Half of the answer");
     expect(note).not.toContain("Older stop");
+  });
+
+  it("carries them past a line said on a call", () => {
+    const messages = [row("u1", { role: "user", text: "Second" }), row("s1", { text: "Half of the answer", stopped: true }), row("v1", { role: "user", text: "Hm", call: { id: "c-0123456789ab" } }), row("u2", { role: "user", text: "Go on" })];
+    expect(stoppedRepliesSinceLastUserTurn(messages, new Set(["u2"]))[0]).toContain("Half of the answer");
   });
 
   it("is empty when the last reply finished", () => {

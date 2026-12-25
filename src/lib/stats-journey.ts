@@ -12,12 +12,14 @@ const RELOADING = "omb-stats-build-reload";
 export function markBuildReload(store: Pick<Storage, "setItem">) {
   try { store.setItem(RELOADING, "1"); } catch { /* Storage can be unavailable. */ }
 }
-export function buildReload(target: Window, consume = false) {
+/** What reloaded this page by itself. public/offline.html saves "background" when the PC is back. */
+export function buildReload(target: Window, consume = false): "update-restart" | "background" | undefined {
   try {
-    if (target.sessionStorage?.getItem(RELOADING) !== "1") return false;
-    if (consume) target.sessionStorage.setItem(RELOADING, "");
-    return true;
-  } catch { return false; }
+    const saved = target.sessionStorage?.getItem(RELOADING);
+    const source = saved === "1" ? "update-restart" : saved === "background" ? saved : undefined;
+    if (source && consume) target.sessionStorage.setItem(RELOADING, "");
+    return source;
+  } catch { return undefined; }
 }
 
 // The target is a local lookup key only. Never spread arguments into a row.

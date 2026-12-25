@@ -17,10 +17,15 @@ import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { DATA_DIR } from "./config.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
+import { askCardsIndexed, openAskCards } from "./open-cards.ts";
+import { asksOrAnswers, askStates, isAskUserCard } from "../shared/open-question.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
-import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
+import { pathHolds, syncPathChanged } from "./thread-sync-path.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, pathNow, rowPlaces, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
+import { parentPlaces } from "../shared/parent-places.ts";
+import { carryPlaces, isNoteRow, pathRows, pathRuns, rowKind, trackPlaces } from "../shared/path-rows.ts";
+import { sendClock } from "../shared/send-clock.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
@@ -41,7 +46,9 @@ import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
 import { redactVerifyCard } from "./verify-message.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
+import { deleteGroupLessons, keepLessonsOf } from "./group-lessons.ts";
 import { deleteGroupPlans } from "./group-steps.ts";
+import { backwards } from "./pane-wake.ts";
 import {
   deleteTaskResumePacket,
   readTaskResumePacket,
@@ -50,8 +57,9 @@ import {
   writeTaskResumePacket,
   type TaskResumePacket,
 } from "./task-state.ts";
+import { cutOffBots, saveCutOffBots } from "./task-cut-off.ts";
 import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
-import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
+import { isRecoveringPacket, lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
 import { FailedTaskReads } from "./task-read-memory.ts";
 import { forgetTaskView, viewTaskState } from "./task-view.ts";
 import {
@@ -66,6 +74,7 @@ import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import type { CallPrefs } from "../shared/live-call.ts";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
+import { saidWords } from "../shared/github-prompt.ts";
 
 export type MausColor =
   | "green"
@@ -92,6 +101,12 @@ type MausExpression = string;
 export interface OptionCardData {
   title: string;
   subtitle: string;
+  /** permission cards: the text `subtitle` shortens; absent on older cards */
+  full?: string;
+  /** how many characters `full` leaves out of its middle */
+  fullHidden?: number;
+  /** where in `full` they were, and the long runs of blanks among them */
+  fullCut?: { at: number; lines: number; spaces: number };
   options: string[];
   /** an ask_user card: each option's one-line detail, "" for none */
   details?: string[];
@@ -117,6 +132,8 @@ export interface OptionCardData {
   held?: string;
   /** the narrow grant "always allow" remembers, e.g. "Bash:git" */
   allowKey?: string;
+  /** In a group: the bot this asks for, when the row names none. */
+  askerId?: string;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
   /** A durable chat-created routine proposal. The scheduler only applies it
@@ -171,6 +188,8 @@ export interface Message {
   helperId?: string;
   workerActivity?: import("../shared/helper-job.ts").HelperActivity;
   roomWorker?: { botId: string; ask?: string; delivered?: true };
+  /** A question a bot asked while it answered this line of a group another PC keeps. */
+  joinedAsk?: string;
   workerPermission?: "open" | "closed";
   /** Page projection only, never persisted on a live request. */
   workerPermissionSettled?: true;
@@ -220,7 +239,7 @@ export interface Message {
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;
     /** Sleep's morning line: the run it archived and how many lines */
-    tidy?: { runId: string; count?: number; undoneAt?: number };
+    tidy?: { runId: string; count?: number; undoneAt?: number; rest?: { goAheads: number; choices: number; notes: number; back: number; beforeBytes: number; afterBytes: number } };
   };
   /** Files a task-state call recorded; the record stays on this PC, the row syncs. */
   recorded?: Array<{ ref: string; label: string }>;
@@ -233,7 +252,9 @@ export interface Message {
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
-  roomEcho?: { groupId: string; noted?: true };
+  roomEcho?: { groupId: string; noted?: true; post?: string };
+  /** A bot's line posted into a group from another chat; the post marks the group itself. */
+  posted?: true;
   /** A group line its owner took home, kept under its real author. */
   takenHome?: true;
   /** Display fold. Older hidden rows do not distinguish raw text from a summary. */
@@ -242,6 +263,10 @@ export interface Message {
   replyTurnId?: string;
   roomReplyId?: string;
   verdict?: import("./rooms/verdict.ts").Verdict;
+  /** A question several bots answer in one card. */
+  council?: import("../shared/council.ts").Council;
+  /** A bot's answer to such a question: what it votes for. */
+  vote?: import("../shared/council.ts").CouncilVote;
   /** A later answer overlapped enough to hide this row in the chat. */
   restated?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */
@@ -276,6 +301,8 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the bots a question went to; a bot that joins later is not one of them. */
+  askedIds?: string[];
   /** group threads: the line the bot's turn that posted this row answers. */
   turnLineId?: string;
   /** Team room rows: an ask's line that ended it without an answer. */
@@ -304,10 +331,18 @@ export interface Message {
   /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
   repliedTo?: string;
   roomEntryId?: string;
+  /** The room lines after `roomEntryId` that hold the rest of a long answer. */
+  roomParts?: string[];
   roomFiles?: import("./rooms/db.ts").RoomFile[];
+  /** The room's copies of the files the host's own line attached, whose tags stay in its text. */
+  roomCopies?: import("./rooms/db.ts").RoomFile[];
+  /** The room's copies of files a bot's reply links, by the href as written. */
+  roomLinks?: Record<string, import("./rooms/db.ts").RoomFile>;
   quiet?: true;
   snagIds?: string[];
   reportIds?: string[];
+  /** Set at filing, from the sender's proven relay label: one of the owner's own PCs sent this report, or a member who may make bots work in a group the owner hosts. */
+  knownReport?: true;
   noteType?: "team-report" | "held-spawn";
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
@@ -364,6 +399,9 @@ export interface RoomNotice {
   /** The line's text, for viewers whose loaded lines no longer reach it. */
   text?: string;
 }
+
+/** A bot's open question card, with the chat it stands in; `group` is that group's name. */
+export type OpenCard = { threadId: string; card: Message; group?: string };
 
 export interface GroupRecord {
   picture?: string;
@@ -429,6 +467,8 @@ export interface TaskRecord {
   lastInstanceId?: string;
   /** A private chat holding lines its owner took home from one group; group turns never read it. */
   notesFrom?: { id: string; name: string };
+  /** Opened in the background, by a routine's run or a joined room. */
+  detached?: true;
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -461,6 +501,10 @@ export interface TaskRecord {
   /** Prompt sizes the engine last reported, for the session named by its
    * cursor. Says nothing once `resumeCursors` no longer holds that cursor. */
   nativePrompt?: NativePrompt;
+  /** By engine account, the session it shortened without getting the chat back. */
+  shortened?: Record<string, string>;
+  /** By engine account, what came back that its session was told in front of a message. */
+  told?: Record<string, { cursor: ResumeSeed["cursor"]; marks: string[] }>;
 }
 
 export interface TaskUsage {
@@ -479,6 +523,11 @@ export interface TaskUsage {
    * written by builds before cost existed lack the field; read as null. */
   costUsd: number | null;
   turns: number;
+}
+
+/** A tool's short labels are cut from its whole input or output, and a cut keeps all of that text in memory: a kept row holds its own copy. */
+function ownToolText<T extends Pick<Message, "tool">>(message: T): T {
+  return message.tool ? { ...message, tool: JSON.parse(JSON.stringify(message.tool)) } : message;
 }
 
 /** Everything the BOT authored is scrubbed of content-shaped secrets before
@@ -524,6 +573,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     const card = { ...out.card } as OptionCardData & { summary?: string };
     card.title = redactSecretsInText(card.title);
     if (typeof card.subtitle === "string") card.subtitle = redactSecretsInText(card.subtitle);
+    if (typeof card.full === "string") card.full = redactSecretsInText(card.full);
     if (typeof card.summary === "string") card.summary = redactSecretsInText(card.summary);
     if (typeof card.held === "string") card.held = redactSecretsInText(card.held);
     // `options` carry the model's own ask_user choices; `tool` its name for
@@ -606,7 +656,7 @@ interface SyncTaskUpdate {
 
 export type StoreChange =
   | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
-  | { type: "message.patch"; threadId: string; message: Message }
+  | { type: "message.patch"; threadId: string; message: Message; imported?: true }
   | { type: "thread"; threadId: string; activeLeafId: string }
   | { type: "thread.deleted"; threadId: string }
   | { type: "task.packet"; threadId: string }
@@ -622,7 +672,7 @@ export const UNTITLED_TASK = "New task";
 
 /** A task's name, taken from the first thing you asked it to do. */
 export function titleFromMessage(text: string): string {
-  const line = text.trim().split("\n")[0]!.trim();
+  const line = saidWords(text).trim().split("\n")[0]!.trim();
   return line.length > 48 ? `${line.slice(0, 47)}…` : line || UNTITLED_TASK;
 }
 
@@ -808,31 +858,42 @@ export function normalizeGroupDefaultResponder(
 }
 
 
-const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
-  (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || /(?:DONE|FAIL|BLOCKED) /.test(row.text ?? "")));
+const workerEvent = rowKind((row: Message) => row.kind === "launch" || !!row.workerPermission ||
+  (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || /(?:DONE|FAIL|BLOCKED) /.test(row.text ?? ""))));
 
-/** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
- * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
-function walkPath(messages: readonly Message[], leafId: string | null): Message[] {
-  const path: Message[] = [];
-  const events: Message[] = [];
-  let byId: Map<string, Message> | undefined;
-  let at = messages.length;
-  for (let id = leafId; id; ) {
-    let row: Message | undefined;
-    if (!byId) {
-      let index = at - 1;
-      while (index >= 0 && messages[index]!.id !== id) index--;
-      if (index >= 0) row = messages[(at = index)];
-    }
-    row ??= (byId ??= new Map(messages.map((m) => [m.id, m]))).get(id);
-    if (!row) break;
-    path.push(row);
-    if (workerEvent(row)) events.push(row);
-    id = row.parentId ?? null;
+const isOptionsRow = rowKind((row: Message) => row.kind === "options");
+
+// rows come and go, so a kept place counts only while its row is there
+function rowPlace(rows: readonly Message[], id: string): number | undefined {
+  const index = rowPlaces.get(rows);
+  const at = index?.places.get(id);
+  if (at !== undefined && rows[at]?.id === id) return at;
+  if (!index || index.length !== rows.length || at !== undefined) {
+    // One moved block needs just its last row. Only repeated jumps pay for an index.
+    const found = rows.findLastIndex((row) => row.id === id);
+    if (found < 0) return undefined;
+    rowPlaces.set(rows, { places: new Map([[id, found]]), length: rows.length, first: 0, last: rows.length - 1 });
+    return found;
   }
-  workerEventsByPath.set(path, events.reverse());
-  return path.reverse();
+  while (index.first <= index.last) {
+    const first = index.first++;
+    const last = index.last--;
+    index.places.set(rows[last]!.id, last);
+    index.places.set(rows[first]!.id, first);
+    if (rows[last]!.id === id) return last;
+    if (rows[first]!.id === id) return first;
+  }
+  return undefined;
+}
+
+/** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key). */
+function walkPath(messages: readonly Message[], leafId: string | null, kept = false): Message[] {
+  const runs = pathRuns(messages, messages.findLastIndex((row) => row.id === leafId));
+  const path: Message[] = [];
+  for (const [from, to] of runs) for (let at = from; at < to; at++) path.push(messages[at]!);
+  if (kept) carryPlaces(messages, Object.freeze(path), runs);
+  workerEventsByPath.set(path, pathRows(path, workerEvent));
+  return path;
 }
 
 export class Store {
@@ -855,6 +916,8 @@ export class Store {
   private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
   private failedTaskReads = new FailedTaskReads();
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  /** Answered lines still open, oldest first, each with the bot that is next on it; `marked` while the record on disk says crash for them, `cut` once it names more than one, `prior` the record from before them. */
+  private owed = new Map<string, { lines: Map<string, string>; marked: boolean; cut: boolean; prior: TaskResumePacket | null }>();
   private readonly stagedPackets = new WeakMap<TaskResumePacket, TaskResumePacket>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
@@ -1044,7 +1107,9 @@ export class Store {
     ]);
     for (const threadId of knownThreads) {
       const legacyFile = messagesFile(threadId);
-      if (existsSync(legacyFile)) mdb.readThread(threadId, legacyFile);
+      if (!existsSync(legacyFile)) continue;
+      mdb.readThread(threadId, legacyFile);
+      if (this.oldFileWaits(threadId)) console.warn(`store: ${legacyFile} does not read; its chat waits for it`);
     }
     for (const [botId, threadId] of crashedTaskThreads) {
       const target = this.crashRecoveryTarget(botId, threadId);
@@ -1114,7 +1179,7 @@ export class Store {
       return;
     }
     // a trash list that did not load may still name sessions a restore needs
-    if (this.trash.unreadable) return;
+    if (this.trash.unreadable || this.botsFile === "unreadable") return;
     const live = new Set<string>();
     for (const bot of [...this.bots, ...this.trash.entries.map((entry) => entry.record)]) {
       for (const cursors of [bot.resumeCursors, ...(bot.tasks ?? []).map((task) => task.resumeCursors)]) {
@@ -1316,6 +1381,7 @@ export class Store {
     }
     this.saveGroups();
     if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) this.repairRoomTaskPacketOwners(group);
+    if (patch.memberIds && group.hosted) keepLessonsOf(group.hosted.roomId, group.memberIds);
     this.emit({ type: "group", groupId: group.id });
     return group;
   }
@@ -1335,6 +1401,7 @@ export class Store {
     this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
     this.taskPackets.delete(threadId);
+    this.owed.delete(threadId);
     this.failedTaskReads.forget(threadId);
     this.crashMarks.delete(threadId);
     forgetTaskView(threadId);
@@ -1359,6 +1426,7 @@ export class Store {
     for (const threadId of new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])) {
       this.deleteThreadRecord(threadId);
     }
+    if (group.hosted) try { deleteGroupLessons(group.hosted.roomId); } catch {}
     this.emit({ type: "group.deleted", groupId: id, ...(group.hosted ? { hosted: true as const } : {}) });
     return true;
   }
@@ -1456,10 +1524,16 @@ export class Store {
     return this.patchMessage(threadId, messageId, { reactions: next.length ? next : undefined });
   }
 
+  /** The chat's file from before messages.db is still there and did not import: its rows are unread, not none. */
+  oldFileWaits(threadId: string): boolean {
+    return existsSync(messagesFile(threadId)) && mdb.lastMessageAt(threadId) === null;
+  }
+
   private thread(threadId: string): ThreadState {
     const cached = this.threads.get(threadId);
     if (cached) return cached;
     const { state, chars } = this.readState(threadId);
+    if (!state.messages.length && this.oldFileWaits(threadId)) return state;
     this.threads.set(threadId, state, chars);
     this.foundOnDisk.delete(threadId);
     return state;
@@ -1469,32 +1543,35 @@ export class Store {
   warm(threadId: string): void {
     if (this.threads.has(threadId)) return;
     const { state, chars } = this.readState(threadId);
+    if (!state.messages.length && this.oldFileWaits(threadId)) return;
     this.threads.offer(threadId, state, chars);
     if (this.threads.has(threadId)) this.foundOnDisk.delete(threadId);
   }
 
   /** Takes a chat read off the server thread, unless a write loaded it first. */
-  adopt(threadId: string, read: mdb.ThreadRows & { chars: number }): void {
+  adopt(threadId: string, read: mdb.ThreadRows & { chars: number; newest?: number }): void {
     if (this.threads.has(threadId)) return;
-    const { state, chars } = this.readState(threadId, this.coldRead(threadId, read));
+    const { state, chars } = this.readCold(threadId, read);
     this.threads.set(threadId, state, chars);
     this.foundOnDisk.delete(threadId);
   }
 
   /** The active path of a chat read off the server thread, kept only in spare cache room, as warm keeps it. */
-  look(threadId: string, read: mdb.ThreadRows & { chars: number }): Message[] {
+  look(threadId: string, read: mdb.ThreadRows & { chars: number; newest?: number }): Message[] {
     if (this.threads.has(threadId)) return this.activePath(threadId);
-    const { state, chars } = this.readState(threadId, this.coldRead(threadId, read));
-    const rows = walkPath(state.messages, state.activeLeafId);
-    Object.freeze(rows);
-    state.path = { leafId: state.activeLeafId, rows };
+    const { state, chars, path } = this.readCold(threadId, read);
     if (this.threads.offer(threadId, state, chars)) this.foundOnDisk.delete(threadId);
-    return rows;
+    return path;
   }
 
-  // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
-  private coldRead(threadId: string, read: mdb.ThreadRows & { chars: number }): mdb.ThreadRows & { chars: number } {
-    return this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read;
+  /** The state of a chat read off the server thread, its active path walked too. */
+  private readCold(threadId: string, read: mdb.ThreadRows & { chars: number; newest?: number }): { state: ThreadState; chars: number; path: Message[] } {
+    // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
+    const { state, chars } = this.readState(threadId, this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read);
+    const path = walkPath(state.messages, state.activeLeafId, true);
+    state.path = { leafId: state.activeLeafId, rows: path };
+    state.newest = read.newest;
+    return { state, chars, path };
   }
 
   private readState(threadId: string, read = mdb.readThread(threadId, messagesFile(threadId))): { state: ThreadState; chars: number } {
@@ -1504,15 +1581,23 @@ export class Store {
     let activeLeafId = storedLeaf;
     // legacy rows carry no parentId — chain them in array order
     let prev: string | null = null;
+    let chained = false;
     for (const m of messages) {
-      if (m.parentId === undefined) m.parentId = prev;
+      if (m.parentId === undefined) {
+        m.parentId = prev;
+        chained = true;
+      }
       prev = m.id;
     }
+    if (chained) trackPlaces(messages);
     // a find or jump from disk kept the head an earlier load fell back to, while it is still there
     const kept = this.foundOnDisk.get(threadId);
     if (!activeLeafId) activeLeafId = (kept && messages.some((m) => m.id === kept) ? kept : messages.at(-1)?.id) ?? null;
     const group = this.groupByThread(threadId);
-    if (group && !group.hosted) orderRoomRows(messages, activeLeafId);
+    if (group && !group.hosted) {
+      orderRoomRows(messages, activeLeafId);
+      trackPlaces(messages);
+    }
     return { state: { messages, activeLeafId }, chars };
   }
 
@@ -1564,28 +1649,69 @@ export class Store {
   /** Stable projection of replace-on-write rows from the root to the active leaf. */
   activePath(threadId: string): Message[] {
     const t = this.thread(threadId);
-    if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;
-    const leaf = t.messages.at(-1);
-    // a row appended under the last path's leaf extends it: a 237k-row chat's walk held the server ~110 ms per send
-    let path: Message[];
-    if (t.path && leaf && leaf.id === t.activeLeafId && leaf.parentId && leaf.parentId === t.path.leafId) {
-      path = [...t.path.rows, leaf];
-      const events = workerEventsByPath.get(t.path.rows)!;
-      workerEventsByPath.set(path, workerEvent(leaf) ? [...events, leaf] : events);
-    } else path = walkPath(t.messages, t.activeLeafId);
-    Object.freeze(path);
-    t.path = { leafId: t.activeLeafId, rows: path };
-    return path;
+    const last = t.path;
+    // rows added and patched since extend the last path: a 237k-row chat's walk held the server ~110 ms per send
+    t.path = last && pathNow(last, t.activeLeafId);
+    if (!t.path) {
+      t.path = { leafId: t.activeLeafId, rows: walkPath(t.messages, t.activeLeafId, true) };
+    } else if (t.path !== last) workerEventsByPath.set(t.path.rows, pathRows(t.path.rows, workerEvent));
+    return t.path.rows;
+  }
+
+  /** sendClock's newest stamp of a loaded chat, kept as its rows are written. */
+  newestStamp(threadId: string): number {
+    const t = this.thread(threadId);
+    return (t.newest ??= sendClock(t.messages, 0) - 1);
+  }
+
+  /** Up to `count` lines from `from` up. Most are saved right before the line below them, so each is looked for close to that one first, the first close to `near`. */
+  linesUp(threadId: string, from: string | null | undefined, count: number, near: number): Message[] {
+    const rows = this.messagesFor(threadId);
+    const lines: Message[] = [];
+    const passed = new Set<string>();
+    for (let id = from, at: number | undefined = near; id && lines.length < count && !passed.has(id); id = rows[at]!.parentId) {
+      passed.add(id);
+      let away = 0;
+      while (away <= 64 && rows[at - away]?.id !== id && rows[at + away]?.id !== id) away++;
+      at = away > 64 ? rowPlace(rows, id) : rows[at - away]?.id === id ? at - away : at + away;
+      if (at === undefined) break;
+      lines.push(rows[at]!);
+    }
+    return lines.reverse();
   }
 
   /** Which of `ids` lie on the active path; a thread not loaded walks its stored path, never reading every row. `head`, from findHead when the find began, is the head a load then would have held. */
   onActivePath(threadId: string, ids: readonly string[], head?: string | null): Set<string> {
     if (!this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
-      return mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
+      return this.nearOnPath(threadId, ids) ?? mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
     }
-    const path = new Set(this.activePath(threadId).map((m) => m.id));
-    return new Set(ids.filter((id) => path.has(id)));
+    const asked = new Set(ids);
+    const held = new Set<string>();
+    for (const { id } of backwards(this.activePath(threadId))) {
+      if (!asked.size) break;
+      if (asked.delete(id)) held.add(id);
+    }
+    return held;
+  }
+
+  /** onActivePath for a few ids near the head or on a short side branch; undefined when a row's place takes the whole path. */
+  private nearOnPath(threadId: string, ids: readonly string[]): Set<string> | undefined {
+    const leaf = this.diskHead(threadId);
+    if (!leaf || ids.length > 8 || mdb.hasFlatRow(threadId)) return undefined;
+    const held = new Set<string>();
+    for (const id of ids) {
+      const holds = !!mdb.readMessage(threadId, id) && pathHolds(mdb.messageDatabase(), threadId, leaf, new Set([id]), 2048);
+      if (holds === undefined) return undefined;
+      if (holds) held.add(id);
+    }
+    return held;
+  }
+
+  /** The head onActivePath walks a chat not loaded from, for a walk off this thread. */
+  pathHead(threadId: string, head?: string | null): string | null {
+    this.readOnDisk(threadId, head);
+    return this.diskHead(threadId) ?? null;
   }
 
   /** The rows around `messageId` read from disk for a chat not loaded, which a jump once loaded; null when it is loaded or no stored row has that id. */
@@ -1613,7 +1739,7 @@ export class Store {
 
   /** activePath newest first, read lazily from disk when the thread is not loaded. */
   activePathBack(threadId: string): Iterable<Message> {
-    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, this.foundOnDisk.get(threadId))) || this.activePath(threadId).toReversed();
+    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, this.foundOnDisk.get(threadId))) || backwards(this.activePath(threadId));
   }
 
   /** messagesFor(threadId).findLast(predicate), read newest first from disk when the thread is not loaded. */
@@ -1623,10 +1749,28 @@ export class Store {
     return undefined;
   }
 
+  /** The newest line a person typed. */
+  lastTypedId(threadId: string): string | undefined {
+    if (!this.threads.has(threadId)) return mdb.lastTypedId(threadId);
+    return this.findLast(threadId, (row) => row.role === "user" && row.kind === "text" && !row.from?.botId)?.id;
+  }
+
   /** activePath(threadId).findLast(predicate), walked back from disk when the thread is not loaded. */
   findLastOnPath(threadId: string, predicate: (message: Message) => boolean): Message | undefined {
     if (this.threads.has(threadId)) return this.activePath(threadId).findLast(predicate);
     for (const message of this.activePathBack(threadId)) if (predicate(message)) return message;
+    return undefined;
+  }
+
+  /** The active path's newest summary; a thread not loaded is walked back only when it has one, and only a short way: the summary can sit on another version. */
+  lastCompaction(threadId: string): Message | undefined {
+    if (this.threads.has(threadId)) return this.activePath(threadId).findLast((message) => message.kind === "compaction");
+    if (!mdb.hasCompaction(threadId)) return undefined;
+    let walked = 0;
+    for (const message of this.activePathBack(threadId)) {
+      if (message.kind === "compaction") return message;
+      if (++walked === 500) return mdb.lastStoredCompaction(threadId, this.foundOnDisk.get(threadId));
+    }
     return undefined;
   }
 
@@ -1651,9 +1795,20 @@ export class Store {
     return rows;
   }
 
+  /** messagesFor(threadId) from the first of `ids` on, read from disk when the thread is not loaded. */
+  rowsFrom(threadId: string, ids: ReadonlySet<string>): readonly Message[] {
+    if (this.threads.has(threadId)) {
+      const rows = this.thread(threadId).messages;
+      const from = rows.findIndex((row) => ids.has(row.id));
+      return from < 0 ? [] : rows.slice(from);
+    }
+    const cursors = [...ids].flatMap((id) => mdb.rowCursor(threadId, id) ?? []);
+    return cursors.length ? this.rowsSince(threadId, { after: Math.min(...cursors) - 1 }) : [];
+  }
+
   /** Note rows newest first, read lazily from disk when the thread is not loaded. */
   notesBack(threadId: string): Iterable<Message> {
-    return this.threads.has(threadId) ? this.thread(threadId).messages.filter((m) => m.kind === "note").toReversed() : mdb.notesBack(threadId);
+    return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isNoteRow).reverse() : mdb.notesBack(threadId);
   }
 
   ensureSecretCard(threadId: string, matches: (row: Message) => boolean, create: () => SecretRequestCardData): Message {
@@ -1672,6 +1827,7 @@ export class Store {
     // mail is matched by key against every row and a screen frame prunes older ones; both need the transcript
     const head = this.threads.has(threadId) || message.comm?.mailKey || message.kind === "screen" ? undefined : this.diskHead(threadId);
     if (head !== undefined) return this.appendRow(threadId, message, head);
+    this.importOldFile(threadId);
     const t = this.thread(threadId);
     if (message.comm?.mailKey) {
       const existing = t.messages.find((row) => row.comm?.mailKey === message.comm!.mailKey);
@@ -1680,7 +1836,7 @@ export class Store {
         return existing;
       }
     }
-    const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...redactBotAuthored(message) };
+    const full: Message = { id: newId(), at: Date.now(), parentId: t.activeLeafId, ...ownToolText(redactBotAuthored(message)) };
     const previousLeaf = t.activeLeafId;
     this.threads.push(threadId, full);
     t.activeLeafId = full.id;
@@ -1707,6 +1863,11 @@ export class Store {
     return full;
   }
 
+  /** A first row would hide an old file that does not read, so this throws while there is one. */
+  private importOldFile(threadId: string): void {
+    if (!this.threads.has(threadId)) mdb.headForAppend(threadId, messagesFile(threadId));
+  }
+
   /** appendMessage for a chat that is not loaded: writes the row and head by key and loads nothing, so a send never waits on a long chat's read. */
   private appendRow(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }, head: string | null): Message {
     const full: Message = { id: newId(), at: Date.now(), parentId: head, ...redactBotAuthored(message) };
@@ -1715,6 +1876,29 @@ export class Store {
     this.emit({ type: "message", threadId, message: full });
     if (full.role === "user" && full.kind === "text") this.dismissOnboardingCard(threadId);
     return full;
+  }
+
+  /** Rows that are saved together with `also`, or not at all: nothing is shown before that. */
+  appendTogether(threadId: string, messages: ReadonlyArray<Omit<Message, "at">>, also: () => void): void {
+    this.importOldFile(threadId);
+    let head = this.activeLeaf(threadId);
+    const rows = messages.map((message): Message => {
+      const full = { at: Date.now(), parentId: head, ...redactBotAuthored(message) };
+      head = full.id;
+      return full;
+    });
+    this.beforeWrite(threadId);
+    // a head after each row, as single appends write them: chat sync reads a row without its own as an edit
+    this.persistThread(threadId, rows.flatMap((value): SyncMutation[] => [{ kind: "row", value }, { kind: "head", value: value.id }]), () => mdb.withMessageTransaction(() => {
+      also();
+      for (const row of rows) mdb.appendMessage(threadId, row);
+    }));
+    if (this.threads.has(threadId)) {
+      const t = this.thread(threadId);
+      for (const row of rows) this.threads.push(threadId, row);
+      t.activeLeafId = head;
+    }
+    for (const message of rows) this.emit({ type: "message", threadId, message });
   }
 
   appendCompaction(threadId: string, compaction: ContextCompactionV1): Message {
@@ -1736,7 +1920,7 @@ export class Store {
   dismissOnboardingCard(threadId: string): Message | null {
     // A hosted room can receive many user lines while loaded. Look for a quiz
     // through the same options index as a cold chat instead of walking the log.
-    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? this.thread(threadId).messages : mdb.optionRows(threadId);
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,
@@ -1798,14 +1982,16 @@ export class Store {
   }
 
   private branchLeaf(t: ThreadState, messageId: string): string | null {
-    if (!t.messages.some((m) => m.id === messageId)) return null;
-    let cur = messageId;
-    for (;;) {
-      const children = t.messages.filter((m) => m.parentId === cur);
-      if (!children.length) break;
-      cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
-    }
-    return cur;
+    const rows = t.messages;
+    let at = rows.findLastIndex((m) => m.id === messageId);
+    if (at < 0) return null;
+    // each row's newest child
+    const below = new Int32Array(rows.length).fill(-1);
+    parentPlaces(rows).forEach((parent, child) => {
+      if (parent >= 0 && (below[parent] === -1 || rows[child]!.at >= rows[below[parent]!]!.at)) below[parent] = child;
+    });
+    while (below[at] !== -1) at = below[at]!;
+    return rows[at]!.id;
   }
 
   branchPath(threadId: string, messageId: string): Message[] {
@@ -1828,12 +2014,12 @@ export class Store {
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null {
     const t = this.thread(threadId);
-    const idx = t.messages.findIndex((m) => m.id === messageId);
+    const idx = t.messages.findLastIndex((m) => m.id === messageId);
     if (idx === -1) return null;
     // Same scrub as appendMessage: a patch is a durable write too, and the
     // hydrate that GET /api/bots serves reads the patched record, not the
     // frame the UI already saw.
-    this.threads.put(threadId, idx, redactBotAuthored({ ...t.messages[idx]!, ...patch, card: patch.card ?? t.messages[idx]!.card }));
+    this.threads.put(threadId, idx, ownToolText(redactBotAuthored({ ...t.messages[idx]!, ...patch, card: patch.card ?? t.messages[idx]!.card })));
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "row", value: t.messages[idx] }], () => mdb.updateMessage(threadId, t.messages[idx]));
     if (t.messages[idx].comm?.mailKey && t.messages[idx].comm?.peer === "reply") this.indexMail(threadId, t.messages[idx]);
@@ -2200,6 +2386,42 @@ export class Store {
     return task.nativePrompt;
   }
 
+  markShortened(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return;
+    task.shortened = { ...task.shortened, [instanceId]: cursor };
+    this.saveBotsSoon();
+  }
+
+  clearShortened(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const marks = this.taskByThread(botId, threadId)?.shortened;
+    if (!marks || marks[instanceId] !== cursor) return;
+    delete marks[instanceId];
+    this.saveBotsSoon();
+  }
+
+  /** What a resumed session holds: its system text and the marks it was told since. Undefined when unknown. */
+  toldSession(botId: string, threadId: string, instanceId: string, cursor: ResumeSeed["cursor"]): { system: string; told: string[] } | undefined {
+    const system = cursor === undefined ? undefined : this.sessionSystem(instanceId, cursor);
+    const told = this.taskByThread(botId, threadId)?.told?.[instanceId];
+    return system === undefined ? undefined : { system, told: told && told.cursor === cursor ? told.marks : [] };
+  }
+
+  clearTold(botId: string, threadId: string, instanceId: string, cursor: string) {
+    const told = this.taskByThread(botId, threadId)?.told;
+    if (told?.[instanceId]?.cursor !== cursor) return;
+    delete told[instanceId];
+    this.saveBotsSoon();
+  }
+
+  markTold(botId: string, threadId: string, instanceId: string, cursor: ResumeSeed["cursor"], marks: readonly string[]) {
+    const task = this.taskByThread(botId, threadId);
+    if (!task) return;
+    const before = task.told?.[instanceId];
+    task.told = { ...task.told, [instanceId]: { cursor, marks: [...new Set([...(before && before.cursor === cursor ? before.marks : []), ...marks])] } };
+    this.saveBotsSoon();
+  }
+
   /** Repoint saved bot selections and task continuity from a retired model id. */
   renameModel(instanceIds: string[], from: string, to: string, options: { resetSession?: boolean } = {}) {
     // trashed records move too, so a restore never brings back a retired id
@@ -2459,6 +2681,7 @@ export class Store {
     const packet = this.taskPackets.get(threadId);
     if (!packet) return null;
     if (group.memberIds.includes(packet.botId) && this.bot(packet.botId)) return packet;
+    if (this.ownerUnread(packet)) return null;
     const botId = group.memberIds.find((memberId) => Boolean(this.bot(memberId)));
     if (!botId) {
       this.taskPackets.set(threadId, null);
@@ -2476,6 +2699,11 @@ export class Store {
     }
     this.emit({ type: "task.packet", threadId });
     return saved;
+  }
+
+  /** The bot list did not load, so the record's bot may only be missing until the next start. */
+  private ownerUnread(packet: TaskResumePacket): boolean {
+    return this.botsFile === "unreadable" && !this.bot(packet.botId);
   }
 
   private repairRoomTaskPacketOwners(group: GroupRecord): void {
@@ -2526,9 +2754,34 @@ export class Store {
     return latestTaskAsks(records, (ask) => ask.ask).filter((ask) => isOpenAsk(ask) && !own.some((mine) => mine.at === ask.at && mine.ask === ask.ask && sameTaskAsk(mine, ask)));
   }
 
+  /** The bot's question cards still open in its other chats and its groups, each with the chat it stands in. */
+  otherChatCards(botId: string, threadId: string): OpenCard[] {
+    const bot = this.bot(botId);
+    if (!bot) return [];
+    const groups = this.groups.filter((group) => group.memberIds.includes(botId));
+    const threads = new Set([bot, ...groups].flatMap((chat) => [chat.threadId, ...(chat.tasks ?? []).map((task) => task.threadId)]));
+    threads.delete(threadId);
+    const indexed = askCardsIndexed();
+    return [...threads].flatMap((id) => {
+      const head = this.threads.has(id) ? this.thread(id).activeLeafId : this.diskHead(id);
+      if (!head) return [];
+      const group = this.groupByThread(id)?.name;
+      const open = (indexed ? openAskCards(id, head) : undefined) ?? this.openCardsUnindexed(id, head);
+      return open.filter((card) => (card.from?.botId ?? botId) === botId).map((card) => ({ threadId: id, card, group }));
+    });
+  }
+
+  private openCardsUnindexed(threadId: string, head: string): Message[] {
+    if (!mdb.optionRows(threadId).some((row) => isAskUserCard(row) && !row.card!.answered && !row.card!.dismissed)) return [];
+    const rows = this.threads.has(threadId) ? pathRows(this.activePath(threadId), asksOrAnswers) : mdb.storedAskRows(threadId, head);
+    return [...askStates(rows)].flatMap(([card, { state }]) => (state === "waiting" ? [card] : []));
+  }
+
   /** `staged` is a send's write: readers have the record at once, and settleTaskPacket pays its fsync after the dispatch. `seen` holds the asks of queued records this one replaced and the closed asks its update trimmed. */
   writeTaskPacket(packet: TaskResumePacket, opts: { staged?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket | null {
     if (!this.conversationForBot(packet.botId, packet.threadId)) return null;
+    const held = this.botsFile === "unreadable" ? this.taskPackets.get(packet.threadId) ?? this.readTaskRecord(packet.threadId) : null;
+    if (held && this.ownerUnread(held)) return null;
     const saved = this.savePacket(packet, opts, seen);
     this.emit({ type: "task.packet", threadId: packet.threadId });
     const receipt = structuredClone(saved);
@@ -2536,10 +2789,71 @@ export class Store {
     return receipt;
   }
 
+  /** The sender is about to get its receipt: until the turn begins, the record on disk offers Continue should this process end. */
+  oweTurn(threadId: string, lineId: string, botId: string): void {
+    const owed = this.owed.get(threadId) ?? { lines: new Map<string, string>(), marked: false, cut: false, prior: this.taskPackets.get(threadId) ?? null };
+    owed.lines.set(lineId, botId);
+    owed.cut ||= owed.lines.size > 1;
+    this.owed.set(threadId, owed);
+  }
+
+  /** The next bot of a group gets the owed line ready. */
+  passOwedTurn(threadId: string, lineId: string | undefined, botId: string): void {
+    const owed = this.owed.get(threadId);
+    const packet = this.taskPackets.get(threadId);
+    if (!owed || !lineId || !owed.lines.has(lineId) || !packet || (owed.marked && owed.lines.get(lineId) === botId)) return;
+    owed.lines.set(lineId, botId);
+    this.savePacket(packet, { staged: true });
+  }
+
+  /** The sender took this line back: an older unfinished one is offered again. */
+  withdrawOwedTurn(botId: string, sendId: string): void {
+    for (const [threadId, { lines, prior }] of this.owed) {
+      const packet = this.taskPackets.get(threadId);
+      const lineId = [...lines].find(([id, owner]) => {
+        const row = owner === botId ? this.row(threadId, id) : undefined;
+        return row && [row.sendId, row.queueId].includes(sendId);
+      })?.[0];
+      if (!lineId || !packet) continue;
+      const older = isRecoveringPacket(prior);
+      if (older) this.taskPackets.set(threadId, { ...prior!, asks: packet.asks, lastAskId: packet.lastAskId, checkedAt: packet.checkedAt });
+      // left unsettled, the next line's prompt would name it as unfinished
+      else if (packet.instructionId === lineId) this.taskPackets.set(threadId, { ...packet, settledInstructionId: lineId });
+      this.endOwedTurn(threadId, lineId);
+      if (older) this.emit({ type: "task.packet", threadId });
+    }
+  }
+
+  endOwedTurn(threadId: string, lineId?: string): void {
+    const owed = this.owed.get(threadId);
+    if (!owed || (lineId && !owed.lines.delete(lineId))) return;
+    if (!lineId) owed.lines.clear();
+    const packet = this.taskPackets.get(threadId);
+    try {
+      if (owed.marked && packet) this.savePacket(packet);
+    } catch (error) {
+      console.error("task state: owed turn not cleared", error);
+    }
+    if (!owed.lines.size) this.owed.delete(threadId);
+  }
+
+  owedTurns(): Array<{ threadId: string; botId: string; lineId: string }> {
+    return [...this.owed].flatMap(([threadId, { lines }]) => [...lines].map(([lineId, botId]) => ({ threadId, botId, lineId })));
+  }
+
   // every packet write comes through here, so an ask a write drops is logged, never lost silently
   private savePacket(packet: TaskResumePacket, opts: { staged?: boolean; settle?: boolean } = {}, seen: readonly TaskAsk[] = []): TaskResumePacket {
     const before = this.taskPackets.has(packet.threadId) ? this.taskPackets.get(packet.threadId) : this.readTaskRecord(packet.threadId);
-    const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
+    const owed = this.owed.get(packet.threadId);
+    const lines = [...owed?.lines ?? []].map(([lineId, botId]) => ({ botId, lineId }));
+    if (owed && !opts.settle) owed.marked = packet.flushReason === "progress" && lines.length > 0;
+    const kept: TaskResumePacket = owed?.marked ? { ...packet, botId: lines[0]!.botId, flushReason: "crash" } : packet;
+    if (owed?.cut && !opts.settle && packet.flushReason === "progress") saveCutOffBots(kept, lines);
+    // a turn that goes on after a restart updates the record: the bots it was cut off with stay named
+    const cutOff = before && before.updatedAt !== packet.updatedAt && before.instructionId === packet.instructionId && packet.flushReason !== "stop" && [before, packet].every(isRecoveringPacket) ? cutOffBots(before) : [];
+    if (cutOff.length) saveCutOffBots(packet, cutOff);
+    const written = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(kept) : writeTaskResumePacket(kept);
+    const saved = owed?.marked ? { ...written, botId: packet.botId, flushReason: packet.flushReason } : written;
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);
     this.logDoneWork(before, packet, seen);
@@ -2574,7 +2888,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"], claim?: (threadId: string) => void): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2582,13 +2896,15 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
-      ...(notesFrom ? { notesFrom } : {}),
+      ...(notesFrom ? { notesFrom } : activate ? {} : { detached: true as const }),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {
       bot.threadId = task.threadId;
       bot.resumeCursors = {}; // legacy mirror follows the active task
     }
+    // saving the title tells other PCs of the chat, unless its owner holds it by then
+    claim?.(task.threadId);
     this.persistTask(task);
     this.saveBots();
     this.emit({ type: "bot", botId });
@@ -2609,9 +2925,10 @@ export class Store {
     const bot = this.bot(botId);
     if (!bot) return null;
     const { threadId } = task;
+    if (messages.length) this.importOldFile(threadId);
     const newest = (list: Message[], floor: number) => list.reduce((max, m) => Math.max(max, m.at), floor);
     const current = bot.threadId;
-    const empty = this.messagesFor(current).length === 0;
+    const empty = this.messagesFor(current).length === 0 && !this.oldFileWaits(current);
     const followed = follow && !bot.busy && current !== threadId
       && (empty || newest(messages, -Infinity) > newest(this.messagesFor(current), this.activeTask(botId)?.createdAt ?? 0));
     const t = this.thread(threadId);
@@ -2639,10 +2956,7 @@ export class Store {
     rebuildMailIndex(record, messages);
     if (followed) bot.threadId = threadId;
     if (bot.threadId === threadId) bot.resumeCursors = {};
-    if (followed && empty) {
-      bot.tasks = bot.tasks!.filter((candidate) => candidate.threadId !== current);
-      this.deleteThreadRecord(current);
-    }
+    if (followed && empty) this.dropEmptyTask(bot, current);
     this.saveBots();
     for (const message of messages) {
       const prior = before.get(message.id);
@@ -2705,6 +3019,7 @@ export class Store {
     const questions = new Map<string, { message: Message }>();
     let metadata: Pick<TaskRecord, "title" | "createdAt"> | undefined;
     let leaf: string | null | undefined;
+    let moved = false;
     for (const change of changes) {
       if (change.kind === "metadata") {
         // SAFETY: The sync engine validates metadata before adding a change page.
@@ -2715,12 +3030,13 @@ export class Store {
         const stored = mdb.readMessage(threadId, copy.id);
         const message = syncedRow(copy, stored);
         if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
+        if (stored && (stored.parentId ?? null) !== (message.parentId ?? null)) moved = true;
         const question = questions.get(message.id);
         if (question) {
           question.message = message;
           continue;
         }
-        const event: StoreChange = stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true };
+        const event: StoreChange = stored ? { type: "message.patch", threadId, message, imported: true } : { type: "message", threadId, message, imported: true };
         if (message.card?.askUser) questions.set(message.id, event);
         events.push(event);
       } else if (change.kind === "head") {
@@ -2730,7 +3046,20 @@ export class Store {
         if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
       }
     }
-    return { events, metadata, leaf };
+    const last = events.findLast((event) => event.type === "thread");
+    const page = events.filter((event) => event.type !== "thread" || event === last);
+    if (!moved) return { events: page, metadata, leaf };
+    // New rows first and the end last: in between, a window would drop lines that are on their way.
+    const patched = new Map(page.flatMap((event) => event.type === "message.patch" ? [[event.message.id, event] as const] : []));
+    // a row's parent goes before it
+    const parents = new Map(page.flatMap((event) => "message" in event ? [[event.message.id, event.message.parentId] as const] : []));
+    const down = new Set<StoreChange>();
+    for (const id of patched.keys()) {
+      const line = new Set<string>();
+      for (let at: string | null | undefined = id; at && !line.has(at) && !(patched.has(at) && down.has(patched.get(at)!)); at = parents.get(at)) line.add(at);
+      for (const row of [...line].reverse()) if (patched.has(row)) down.add(patched.get(row)!);
+    }
+    return { events: [...page.filter((event) => event.type === "message"), ...down, ...last ? [last] : []], metadata, leaf };
   }
 
   applySyncChanges(botId: string, threadId: string, changes: SyncChange[], pathChanged?: boolean): void {
@@ -2817,6 +3146,17 @@ export class Store {
     if (leaf !== undefined) cached.activeLeafId = leaf;
   }
 
+  private dropEmptyTask(bot: BotRecord, threadId: string) {
+    const dropped = mdb.withMessageTransaction((db) => {
+      if (db.prepare("SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1").get(threadId)) return false;
+      this.deleteSyncedRows(threadId);
+      return true;
+    });
+    if (!dropped) return;
+    bot.tasks = bot.tasks!.filter((candidate) => candidate.threadId !== threadId);
+    this.forgetThreadRecord(threadId);
+  }
+
   /** Show an idle bot's task with the newest message; `skip` threads never win.
    * An empty task it leaves is dropped, like a followed import. */
   followNewestTask(botId: string, skip: ReadonlySet<string> = new Set()): boolean {
@@ -2833,9 +3173,8 @@ export class Store {
     const task = this.taskByThread(botId, newest.threadId)!;
     bot.threadId = task.threadId;
     bot.resumeCursors = { ...task.resumeCursors };
-    if (!skip.has(current) && mdb.lastMessageAt(current) === null) {
-      bot.tasks = bot.tasks.filter((candidate) => candidate.threadId !== current);
-      this.deleteThreadRecord(current);
+    if (!skip.has(current) && mdb.lastMessageAt(current) === null && !this.oldFileWaits(current)) {
+      this.dropEmptyTask(bot, current);
     }
     this.saveBots();
     this.emit({ type: "bot", botId, switched: true });

@@ -25,7 +25,7 @@ function chat() {
   return { store, bot, threadId, reply };
 }
 
-it.each(["reply", "question", "room"])("restores a folded %s before retry only if the engine missed the prompt", async kind => {
+it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account recovery"].map(resume => ({ kind, resume }))))("keeps a missed folded $kind for $resume without waking at once", async ({ kind, resume }) => {
   vi.useFakeTimers();
   const { store, bot, reply } = chat();
   const room = kind === "room";
@@ -36,18 +36,23 @@ it.each(["reply", "question", "room"])("restores a folded %s before retry only i
   const paneDeliveries = new PaneDeliveries(store);
   const pending = () => mail.hasUnreadReplyWake(store, threadId);
   const wake = vi.fn();
-  const paneWake = new PaneWakeScheduler({ enabled: pending, busy: () => false, hasNotes: pending, wake });
+  const paneWake = new PaneWakeScheduler({ enabled: pending, busy: () => false, hasNotes: pending, account: () => "main", wake });
   paneWake.noteArrived(bot.id, threadId);
   await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
   expect(wake).toHaveBeenCalledOnce();
   for (const promptAccepted of [undefined, true]) {
+    if (promptAccepted) {
+      if (resume === "account recovery") paneWake.accountReady("main");
+      else store.appendMessage(threadId, { role: "user", kind: "text", text: "Continue" });
+      expect(wake).toHaveBeenCalledTimes(resume === "account recovery" ? 2 : 1);
+    }
     const turnId = promptAccepted ? "accepted" : "starting";
     const mailParts = mail.mailForTurn(store, threadId, paneNoteIds);
     const scope = {
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
-      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { sendTurn: async () => ({ turnId }) } },
-      wordlessReply: { dispatched: vi.fn() }, typed: false, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
-      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, roomSystem: "", access: {}, webhook: false, attended: true,
+      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
+      wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
+      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
     };
@@ -70,8 +75,11 @@ it.each(["reply", "question", "room"])("restores a folded %s before retry only i
     paneWake.completed(bot.id, threadId, event);
     await vi.advanceTimersByTimeAsync(60_000);
     expect({ unread: mail.unreadMail(store, threadId).map(r => r.id), wakes: wake.mock.calls.length })
-      .toEqual({ unread: promptAccepted ? [] : [row.id], wakes: 2 });
+      .toEqual({ unread: promptAccepted ? [] : [row.id], wakes: promptAccepted && resume === "account recovery" ? 2 : 1 });
   }
+  expect(store.row(threadId, row.id)?.comm?.read).toMatchObject({ state: "read", turnId: "accepted" });
+  paneWake.accountReady("main");
+  expect(wake).toHaveBeenCalledTimes(resume === "account recovery" ? 2 : 1);
 });
 
 function liveChat() {
@@ -84,8 +92,8 @@ function liveChat() {
   const adapter = { capabilities: { queueing: true, steerConsumed: true }, steer };
   const steerer = evalSlice<NoteSteerer>({
     ...mail, store, NoteSteerer, steerUntilTaken, webhookWork: (row: Message) => "webhook" in row && row.webhook === true,
-    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]),
-    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => true,
+    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]), reportTurnThreads: new Set(),
+    botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => true, ownerNotes: () => true,
   }, section("const noteSteer = new NoteSteerer(", "\n});") + "\n}); return noteSteer;", "steer");
   const report = (text: string, webhook = false) => store.appendMessage(threadId, { role: "bot", kind: "note", text, ...(webhook && { webhook }) });
   return { store, bot, threadId, reply, report, steer, arrive: () => steerer.noteArrived(bot.id, threadId) };

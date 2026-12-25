@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { publishThreadPictures, publishUnsyncedPictures, pruneSyncedPictures, pullSyncedPicture, PICTURE_MAX_BYTES, PICTURE_MAX_AGE_MS, PICTURES_DIR } from "./picture-sync.ts";
+import { pictureArrivals, publishThreadPictures, publishUnsyncedPictures, pruneSyncedPictures, pullSyncedPicture, PICTURE_MAX_BYTES, PICTURE_MAX_AGE_MS, PICTURES_DIR } from "./picture-sync.ts";
 import { loadThreadSyncLedger, saveThreadSyncLedger, uploadThread, type LocalThread, type ThreadSyncHost } from "./thread-sync.ts";
 
 const roots: string[] = [];
@@ -423,6 +423,67 @@ describe("picture sync", () => {
       ledger = "";
     }
     expect(ledger.includes(name)).toBe(false);
+  });
+
+  it("brings in a picture asked for before its file reached the folder", async () => {
+    const folder = temp("pic-late-");
+    const attachments = join(temp("pic-late-a-"), "attachments");
+    const landed: string[] = [];
+    const arrivals = pictureArrivals(attachments, (name) => landed.push(name));
+    try {
+      arrivals.follow(folder);
+      expect(arrivals.take("late.png")).toBe(false);
+      writeFileSync(join(folder, PICTURES_DIR, "other.png"), "nobody asked");
+      writeFileSync(join(folder, PICTURES_DIR, "late.png"), "late pixels");
+      await vi.waitFor(() => expect(landed).toContain("late.png"));
+      expect(landed).not.toContain("other.png");
+      expect(readFileSync(join(attachments, "late.png"), "utf8")).toBe("late pixels");
+    } finally {
+      arrivals.follow(null);
+    }
+  });
+
+  it("brings in a picture that landed while the folder was away or another one was picked", () => {
+    const first = temp("pic-away-");
+    const second = temp("pic-picked-");
+    const attachments = join(temp("pic-away-a-"), "attachments");
+    const landed: string[] = [];
+    const arrivals = pictureArrivals(attachments, (name) => landed.push(name));
+    try {
+      arrivals.follow(join(first, "unplugged"));
+      expect(arrivals.take("late.png")).toBe(false);
+      mkdirSync(join(first, "unplugged", PICTURES_DIR), { recursive: true });
+      writeFileSync(join(first, "unplugged", PICTURES_DIR, "late.png"), "late pixels");
+      arrivals.follow(join(first, "unplugged"));
+      expect(landed).toEqual(["late.png"]);
+      expect(arrivals.take("elsewhere.png")).toBe(false);
+      mkdirSync(join(second, PICTURES_DIR));
+      writeFileSync(join(second, PICTURES_DIR, "elsewhere.png"), "other pixels");
+      arrivals.follow(second);
+      expect(landed).toEqual(["late.png", "elsewhere.png"]);
+    } finally {
+      arrivals.follow(null);
+    }
+  });
+
+  it("lets go of a pictures folder that is deleted, and brings in what lands in the new one", async () => {
+    const folder = temp("pic-deleted-");
+    const attachments = join(temp("pic-deleted-a-"), "attachments");
+    const landed: string[] = [];
+    const arrivals = pictureArrivals(attachments, (name) => landed.push(name));
+    try {
+      arrivals.follow(folder);
+      expect(arrivals.take("late.png")).toBe(false);
+      rmSync(join(folder, PICTURES_DIR), { recursive: true });
+      await vi.waitFor(() => {
+        mkdirSync(join(folder, PICTURES_DIR), { recursive: true });
+        writeFileSync(join(folder, PICTURES_DIR, "late.png"), "late pixels");
+        arrivals.follow(folder);
+        expect(landed).toEqual(["late.png"]);
+      });
+    } finally {
+      arrivals.follow(null);
+    }
   });
 
   it("never copies an attached-file tag, even one named like a picture", () => {

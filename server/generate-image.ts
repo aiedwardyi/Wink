@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 
+import { DEFAULT_IMAGE_QUALITY, IMAGE_QUALITIES } from "../shared/image-quality.ts";
 import { AVATAR_IMAGE_TIMEOUT_MS, requestOpenAiImage } from "./avatar-image.ts";
 
 export const MISSING_IMAGE_KEY =
@@ -12,7 +13,7 @@ export const generateImageRequestSchema = z.object({
   prompt: z.string().trim().min(1),
   filename: z.string().optional(),
   size: z.enum(["1024x1024", "1536x1024", "1024x1536"]).default("1024x1024"),
-  quality: z.enum(["low", "medium", "high"]).default("medium"),
+  quality: z.enum(IMAGE_QUALITIES).default(DEFAULT_IMAGE_QUALITY),
 });
 
 export type GenerateImageRequest = z.infer<typeof generateImageRequestSchema>;

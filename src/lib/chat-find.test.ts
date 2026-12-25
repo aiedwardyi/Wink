@@ -153,6 +153,13 @@ describe("current find match", () => {
     expect(findRowSelector("notice")).toBe('[data-mid="notice"], [data-find-for~="notice"]');
   });
 
+  it("marks a hit that stands in the card under the landed row", () => {
+    const root = mount('<div data-mid="q"><p id="q">What do we eat?</p></div><section data-find-for="q"><p id="card">Cook pasta</p></section>');
+    setFindCurrent({ messageId: "q", query: "pasta" });
+    expect(revealFindMatch(root, "q")?.toString()).toBe("pasta");
+    expect(marked("orbit-find-current")).toEqual(["card:5"]);
+  });
+
   it("leaves every copy soft for a query other than the landed one", () => {
     const root = mount('<div data-mid="b"><p id="b">post</p></div>');
     setFindCurrent({ messageId: "b", query: "posts" });

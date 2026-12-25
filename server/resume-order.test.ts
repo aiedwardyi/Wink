@@ -33,7 +33,7 @@ function fixture() {
     access: ACCESS,
     botId: bot.id,
     threadId: bot.threadId,
-    activePath: (threadId) => store.activePath(threadId),
+    activeLeaf: (threadId) => store.activeLeaf(threadId),
     appendMessage: (threadId, text) => store.appendMessage(threadId, { role: "bot", kind: "launch", text }),
     submittedAgo,
   }, PANE, resumed, fetchImpl);

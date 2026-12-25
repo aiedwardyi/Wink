@@ -84,6 +84,12 @@ describe("queue pressure rule", () => {
     expect(waitingAsks([...path, reply("Done, both fixed.", START + 12 * SEC)], [], 0)).toEqual([]);
   });
 
+  it("counts no line said on a call, and no voice answer as the bot's reply", () => {
+    const call = { id: "c-0123456789ab" };
+    const path = [user("build it", START), user("swap the logo", START + SEC, { steered: true }), user("and the icons?", START + 2 * SEC, { call }), reply("On it.", START + 3 * SEC, { call })];
+    expect(waitingAsks(path, [], START).map((ask) => ask.text)).toEqual(["swap the logo"]);
+  });
+
   it("keeps an order waiting past a quick helper answer", () => {
     const order = user("swap the logo", START + 10 * SEC, { steered: true });
     const asked = user("which branch are we on?", START + 20 * SEC, { quick: { state: "asked" } });

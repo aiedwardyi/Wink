@@ -8,7 +8,7 @@ import { ASK_BOT_TIMEOUT_MS, waitForPeerReply, type AskReply } from "./ask-bot.t
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import type { CommsBus } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
-import { holdWorkerNotes, paneNotesForTurn, paneNotesSinceLastUserTurn, prepareModelContext, withoutTurnNotes } from "./context-compaction.ts";
+import { holdWorkerNotes, paneNotesForTurn, prepareModelContext, withoutTurnNotes } from "./context-compaction.ts";
 import type { ProviderAdapter, RuntimeEvent } from "./contracts.ts";
 import {
   _pendingCount,
@@ -21,7 +21,7 @@ import {
 } from "./delegations.ts";
 import { hasUnreadReplyWake } from "./mail.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
-import { paneWakeEnabled, PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
+import { paneWakeEnabled, PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS, wakeNoteWaiting } from "./pane-wake.ts";
 import { hasPeerWatch, peerInputJoined, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
 import { peerTurnReplies, type PeerTurnReply } from "./peer-turn-reply.ts";
@@ -129,9 +129,7 @@ describe("worker notes while a bot answers a bot", () => {
   const deliveredId = (threadId: string) => store.taskByThread(botOf(threadId).id, threadId)?.paneNotesDeliveredId ?? undefined;
 
   function paneNotesPending(threadId: string): boolean {
-    const bot = store.botByThread(threadId);
-    const deliveredId = bot ? store.taskByThread(bot.id, threadId)?.paneNotesDeliveredId : undefined;
-    return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), deliveredId ?? undefined, true).length > 0;
+    return hasUnreadReplyWake(store, threadId) || wakeNoteWaiting(store, store.botByThread(threadId)?.id, threadId);
   }
 
   function finalizeDelegationWatch(threadId: string, ok: boolean, reply = "", failureName = "Delegated turn did not finish") {
@@ -282,7 +280,7 @@ describe("worker notes while a bot answers a bot", () => {
       "  const collected = peer ? peerReplies.start(threadId) : undefined;\n  return waitForPeerReply({",
       "sourceBotId: peer.sender.id, ask: true, reply: collected! });",
       "    if (!reply.taskId) {\n      peerTurnSource.delete(threadId);\n      collected?.release();\n    }",
-      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;",
+      "  return hasUnreadReplyWake(store, threadId) || wakeNoteWaiting(store, store.botByThread(threadId)?.id, threadId);",
     ]) expect(index, line).toContain(line);
     expect(index).not.toContain("lastReply.get(targetThreadId)");
   });

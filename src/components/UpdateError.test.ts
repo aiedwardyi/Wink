@@ -66,6 +66,11 @@ describe("update failures read plain", () => {
     expect(text).toContain("Updates aren't available in this copy of Wink.");
   });
 
+  it("Settings uses the unavailable line when Wink runs from a read-only place", async () => {
+    const text = await render(UpdatesRow, { status: "error", message: "Cannot update while running on a read-only volume" });
+    expect(text).toContain("Updates aren't available in this copy of Wink.");
+  });
+
   it("the toast subtitle is the same plain line, not a bare code", async () => {
     await render(UpdateBanner, { status: "error", message: RAW_504 });
     const details = host.querySelector("details");

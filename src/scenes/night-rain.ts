@@ -1,370 +1,283 @@
 import { flowScene } from "./flow";
-import tallUrl from "./plates/night-rain-reactor-tall.webp";
-import wideUrl from "./plates/night-rain-reactor-wide.webp";
+import tallUrl from "./plates/night-rain-street-tall.webp";
+import wideUrl from "./plates/night-rain-street-wide.webp";
 
 const PERIOD = 60;
 const BLOOM = 2.4;
 
-// The first paint is synchronous, including when the picker starts all its tiles together.
-const decode = (url: string) =>
-  fetch(url)
-    .then((r) => r.blob())
-    .then((b) => createImageBitmap(b))
-    .catch(() => null);
-const [wide, tall] = "WebGLRenderingContext" in globalThis ? await Promise.all([wideUrl, tallUrl].map(decode)) : [null, null];
-
-const CITY = {
+// Plate px. A box is [x, y, half width, half height]; signs and their light on the stones run pink, teal, purple, red.
+const STREETS = {
   wide: {
-    w: 1536, h: 1024, minAspect: 1.45, maxAspect: 1.85,
-    clouds: [[452, 85, 263, 154], [1108, 174, 234, 192]],
-    stacks: [[553, 475, 34, 207], [647, 282, -13, 265], [939, 309, -22, 190], [1020, 438, 10, 176]],
-    signs: [[32, 469, 75, 189], [262, 687, 53, 96], [458, 438, 36, 95], [1157, 673, 38, 110], [1334, 658, 56, 78], [1476, 473, 98, 265]],
+    url: wideUrl, w: 1536, h: 1024, x: 690, y: 430,
+    signs: [522, 325, 45, 130, 741, 381, 28, 73, 747, 540, 30, 70, 1380, 301, 38, 49],
+    wet: [745, 905, 45, 125, 1092, 890, 22, 140, 967, 825, 33, 110, 1160, 870, 45, 160],
+    crown: [1087, 105, 150, 95],
+    beam: [1313, 130, 80],
+    vanish: [1130, 688, 1180],
+    steam: [[984, 72, 22, 30], [1022, 38, 26, 34], [1080, 8, 40, 42], [1160, 18, 66, 46], [1228, 42, 62, 62], [900, 235, 32, 42], [925, 190, 42, 48], [955, 150, 52, 52], [275, 580, 46, 52], [388, 610, 50, 66], [590, 578, 48, 46], [622, 612, 58, 48], [682, 645, 62, 62], [706, 702, 46, 58], [1440, 790, 42, 62], [1430, 842, 46, 34], [1532, 825, 26, 42]],
+    lamps: [[105, 185, 100, 125], [110, 497, 125, 135], [192, 440, 46, 46], [340, 541, 66, 40], [365, 558, 30, 34], [422, 568, 50, 44], [595, 692, 58, 46], [1360, 402, 90, 96], [1225, 596, 36, 40], [1283, 612, 26, 28], [1062, 635, 26, 28], [972, 600, 24, 26], [917, 621, 34, 40]],
+    road: [994, 722, 1222, 722, 1228, 756, 1247, 799, 1311, 838, 1417, 877, 1536, 921, 1536, 1024, 400, 1024, 700, 892, 757, 862, 735, 835, 767, 799],
+    air: [620, 0, 1388, 0, 1385, 60, 1365, 130, 1330, 235, 1330, 360, 1335, 420, 1300, 480, 1300, 560, 1240, 700, 1225, 712, 1000, 712, 960, 640, 870, 590, 790, 560, 790, 470, 775, 300, 700, 300, 690, 200, 640, 150],
   },
   tall: {
-    w: 1024, h: 1536, minAspect: 0.621, maxAspect: 0.84,
-    clouds: [[143, 242, 165, 187], [317, 382, 123, 190], [709, 171, 203, 161]],
-    stacks: [[263, 449, -28, 197], [335, 520, 8, 126], [423, 425, -9, 202], [631, 442, 15, 246], [765, 391, 34, 148]],
-    signs: [[105, 994, 65, 163], [219, 1032, 39, 200], [767, 1070, 32, 100], [884, 990, 53, 182], [923, 595, 33, 190]],
+    url: tallUrl, w: 1024, h: 1536, x: 452, y: 736,
+    signs: [308, 645, 38, 106, 414, 682, 23, 58, 427, 804, 26, 60, 930, 612, 30, 46],
+    wet: [312, 1370, 60, 180, 668, 1250, 38, 290, 572, 1165, 34, 190, 692, 1050, 14, 110],
+    crown: [655, 320, 150, 100],
+    beam: [905, 229, 150],
+    vanish: [680, 930, 1797],
+    steam: [[552, 285, 26, 36], [578, 235, 38, 54], [650, 210, 52, 74], [735, 205, 62, 74], [690, 150, 60, 60], [790, 85, 72, 72], [860, 30, 90, 50], [776, 285, 26, 40], [452, 445, 40, 50], [462, 375, 48, 50], [520, 400, 44, 50], [205, 900, 34, 46], [255, 935, 44, 56], [415, 895, 34, 44], [445, 945, 48, 50], [482, 985, 38, 40], [918, 1040, 44, 58], [1012, 1090, 34, 40]],
+    lamps: [[83, 556, 88, 100], [101, 834, 96, 106], [160, 796, 36, 36], [256, 870, 46, 30], [276, 884, 24, 28], [317, 887, 38, 34], [434, 985, 46, 36], [867, 725, 72, 76], [807, 820, 44, 50], [774, 875, 28, 32], [636, 890, 22, 26], [523, 885, 28, 30]],
+    road: [625, 985, 755, 975, 759, 1005, 768, 1036, 831, 1084, 937, 1127, 1024, 1180, 1024, 1536, 0, 1536, 0, 1277, 275, 1202, 437, 1162, 537, 1127, 560, 1102, 544, 1077, 514, 1052, 550, 1021],
+    air: [0, 0, 1024, 0, 1024, 260, 985, 270, 960, 330, 930, 420, 900, 480, 895, 560, 895, 680, 850, 700, 840, 760, 830, 960, 755, 975, 625, 985, 590, 930, 540, 840, 470, 800, 440, 700, 440, 600, 395, 600, 390, 530, 345, 500, 270, 440, 0, 420],
   },
 };
+type View = keyof typeof STREETS;
+
+const plates: Partial<Record<View, ImageBitmap>> = {};
+const asked = new Set<View>();
+const wanted = (w: number, h: number): View => (w < h ? "tall" : "wide");
+// A turned phone keeps the street it has until the other one is here.
+const shown = (w: number, h: number): View => {
+  const view = wanted(w, h);
+  const other = view === "tall" ? "wide" : "tall";
+  return !plates[view] && plates[other] ? other : view;
+};
+
+async function load(view: View) {
+  if (asked.has(view) || !("WebGLRenderingContext" in globalThis)) return;
+  asked.add(view);
+  try {
+    plates[view] = await createImageBitmap(await (await fetch(STREETS[view].url)).blob());
+    // flow repaints when the layer's content box changes; the canvas is laid over the padding, so nothing moves.
+    for (const layer of document.querySelectorAll<HTMLElement>("[data-chat-scene], [data-mini-scene]")) layer.style.padding = layer.style.padding ? "" : "1px";
+  } catch {
+    asked.delete(view);
+    addEventListener("online", () => void load(view), { once: true });
+  }
+}
+// The first paint is synchronous, including when the picker starts all its tiles together.
+await load(wanted(innerWidth, innerHeight));
+
+// Covers the layer around the guests and the tower, which stand left of the middle.
+function fit(w: number, h: number) {
+  const street = STREETS[shown(w, h)];
+  const k = Math.max(w / street.w, h / street.h);
+  const from = (middle: number, size: number, view: number) => Math.min(Math.max(middle - view / 2, 0), size - view);
+  return { street, k, x: from(street.x, street.w, w / k), y: from(street.y, street.h, h / k) };
+}
 
 function paint(g: CanvasRenderingContext2D, w: number, h: number) {
-  const plate = w < h ? tall : wide;
+  const { street, k, x, y } = fit(w, h);
+  const plate = plates[shown(w, h)];
   if (!plate) {
     g.fillStyle = "#0a0b1a";
     g.fillRect(0, 0, w, h);
     return;
   }
-  const city = w < h ? CITY.tall : CITY.wide;
-  const top = w < h && h > 360 ? h * 0.055 : 0;
-  const width = Math.max(w, (h - top) * city.minAspect);
-  const height = Math.max(h - top, w / city.maxAspect);
   g.imageSmoothingQuality = "high";
-  g.drawImage(plate, (w - width) / 2, (h + top - height) / 2, width, height);
+  g.drawImage(plate, -x * k, -y * k, street.w * k, street.h * k);
 }
 
-// Keep the soft masks in plate coordinates so the narrowest phone crops them with the street.
+// Red: steam. Green: warm lamps. Blue: half for the open air behind the houses, full for the wet road.
 function masks(w: number, h: number) {
-  const city = w < h ? CITY.tall : CITY.wide;
+  const { street } = fit(w, h);
   const canvas = document.createElement("canvas");
-  canvas.width = city.w / 2;
-  canvas.height = city.h / 2;
+  canvas.width = street.w / 4;
+  canvas.height = street.h / 4;
   const g = canvas.getContext("2d");
   if (!g) return null;
-  g.scale(0.5, 0.5);
-  g.fillStyle = "black";
-  g.fillRect(0, 0, city.w, city.h);
-  g.globalCompositeOperation = "lighter";
-  const glow = (x: number, y: number, rx: number, ry: number, color: string) => {
-    g.save();
-    g.translate(x, y);
-    g.scale(rx, ry);
-    const fade = g.createRadialGradient(0, 0, 0, 0, 0, 1);
-    fade.addColorStop(0, color);
-    fade.addColorStop(1, "black");
-    g.fillStyle = fade;
-    g.fillRect(-1, -1, 2, 2);
-    g.restore();
-  };
-  for (const [x, y, rx, ry] of city.clouds) glow(x, y, rx, ry, "#ff0000");
-  for (const [x, y, dx, rise] of city.stacks) {
-    for (let i = 0; i < 6; i++) {
-      const t = (i + 0.5) / 6;
-      glow(x + dx * t, y - rise * t, 11 + 65 * t, rise * (0.12 + 0.24 * t), "#009900");
-    }
+  g.scale(0.25, 0.25);
+  g.fillRect(0, 0, street.w, street.h);
+  for (const [color, points] of [["#000080", street.air], ["#0000ff", street.road]] as const) {
+    g.fillStyle = color;
+    g.beginPath();
+    for (let i = 0; i < points.length; i += 2) g.lineTo(points[i], points[i + 1]);
+    g.fill();
   }
-  for (const [x, y, rx, ry] of city.signs) {
-    glow(x, y, rx, ry, "#0000ff");
-    glow(x, city.h * 0.96, rx * 1.3, city.h * 0.12, "#000085");
+  g.globalCompositeOperation = "lighter";
+  for (const [color, spots] of [["#ff0000", street.steam], ["#00ff00", street.lamps]] as const) {
+    for (const [x, y, rx, ry] of spots) {
+      g.save();
+      g.translate(x, y);
+      g.scale(rx, ry);
+      const fade = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+      fade.addColorStop(0, color);
+      fade.addColorStop(1, "#000000");
+      g.fillStyle = fade;
+      g.fillRect(-1, -1, 2, 2);
+      g.restore();
+    }
   }
   return g.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 const FRAG = `
 precision highp float;
-uniform vec2 uSize, uBuf;
-uniform float uT, uFlow, uLaneX, uLaneW;
+uniform vec2 uSize, uBuf, uPlate;
+uniform float uT, uFlow, uLaneX, uLaneW, uOut[4];
 uniform sampler2D uTex, uTex2;
-uniform vec3 uRain, uHaze, uBloom;
+uniform vec3 uRain, uHaze, uNight, uBloom, uFit, uBeam, uVanish;
+uniform vec4 uSigns[4], uWet[4], uCrown;
 const float TAU = 6.2831853;
 float phase(float turns) { return fract(uT * turns / ${PERIOD}.0); }
 float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float n2(vec2 p, float per) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  float x0 = mod(i.x, per), x1 = mod(i.x + 1.0, per);
   float y0 = mod(i.y, per), y1 = mod(i.y + 1.0, per);
-  return mix(mix(h12(vec2(x0, y0)), h12(vec2(x1, y0)), f.x), mix(h12(vec2(x0, y1)), h12(vec2(x1, y1)), f.x), f.y);
+  return mix(mix(h12(vec2(i.x, y0)), h12(vec2(i.x + 1.0, y0)), f.x), mix(h12(vec2(i.x, y1)), h12(vec2(i.x + 1.0, y1)), f.x), f.y);
 }
-// Open up the reflections above the composer without cropping the crown.
-vec2 streetView(vec2 px) {
-  float y = px.y / uSize.y;
-  float lift = uSize.x < uSize.y ? 0.108 * smoothstep(0.074, 0.49, y) : 0.102 * smoothstep(0.155, 0.67, y);
-  px.y += lift * uSize.y * (1.0 - smoothstep(0.67, 1.0, y));
-  return px;
-}
-vec3 tex(vec2 px) { return texture2D(uTex, streetView(px) / uSize).rgb; }
-float pulse(float t, float peak, float span) { return 1.0 - smoothstep(0.0, span, abs(t - peak)); }
-float rain(vec2 px, float cw, float len, float n, float thick, float seed, float slant) {
-  vec2 p = vec2(px.x + (px.y - 0.5 * uSize.y) * slant, px.y);
-  float c = floor(p.x / cw);
-  float hc = h12(vec2(c, seed));
-  float y = p.y / len - uT * n / ${PERIOD}.0 + hc * 37.0;
-  float cell = floor(y);
-  float hr = h12(vec2(c, mod(cell, n) + seed * 7.0));
-  if (hr < 0.32) return 0.0;
-  float fy = fract(y);
-  float drift = (fract(hr * 31.0) - 0.5) * 0.54 * (fy - 0.45);
-  float x = abs(fract(p.x / cw) - 0.24 - 0.52 * fract(hr * 7.9) + drift) * cw;
-  float lk = fract(hr * 13.7);
-  float tail = 0.09 + 0.37 * lk * lk;
-  float streak = smoothstep(0.0, 0.12, fy) * (1.0 - smoothstep(tail, tail + 0.1 + 0.3 * lk, fy));
-  float width = min(0.10 * cw, thick * (0.56 + 0.64 * fract(hr * 9.1)));
-  return streak * (1.0 - smoothstep(0.0, width, x)) * (0.25 + 0.75 * hr * hr);
-}
-vec3 closeRain(vec2 px, vec3 col, float gust) {
-  float span = clamp(uSize.y * 0.24, 125.0, 280.0);
-  vec2 p = vec2(px.x + (px.y - 0.5 * uSize.y) * (0.08 + 1.2 * gust), px.y) / span;
-  float column = floor(p.x);
-  float seed = h12(vec2(column, 2.1));
-  float speed = 178.0 + floor(seed * 108.0);
-  p.y += seed * 19.0 - uT * speed / ${PERIOD}.0;
-  vec2 cell = vec2(column, mod(floor(p.y), speed));
-  float z = h12(cell + 1.5);
-  vec2 center = 0.3 + 0.4 * vec2(h12(cell + 4.1), h12(cell + 9.2));
-  vec2 q = (fract(p) - center) / (0.008 + 0.061 * z * z);
-  q.x += (seed - 0.5) * q.y * 0.33;
-  q.y *= 0.35 + 0.15 * seed;
-  q.x *= 1.0 + 0.35 * q.y;
-  float d = dot(q, q);
-  if (d > 2.25 || z < 0.48) return vec3(0.0);
-  vec2 source = px - (fract(p) - center) * span;
-  vec3 glow = 0.5 * (tex(source + vec2(0.0, 0.09 * uSize.y)) + tex(source - vec2(0.0, 0.04 * uSize.y)));
-  vec3 signLight = mix(vec3(0.95, 0.14, 0.61), vec3(1.0, 0.47, 0.08), step(0.5 * uSize.x, source.x));
-  float wall = smoothstep(0.33, 0.61, px.y / uSize.y);
-  vec3 tint = glow + 0.62 * col + wall * signLight * (col.r + glow.r);
-  float edge = exp(-2.3 * d);
-  return ((0.165 - 0.11 * wall) * uRain + tint * 1.56) * (0.8 + 0.33 * q.y) * edge * z;
-}
-// Keep the splash upright even where the puddle projection skews the outer rings.
-vec3 impact(vec2 px) {
-  float scale = clamp(uSize.y / 900.0, 0.72, 1.8);
-  vec2 tile = scale * vec2(112.0, 51.0);
-  vec2 cell = floor(px / tile);
-  float id = h12(cell + 12.1);
-  float age = fract(h12(cell + 8.7) + uT * floor(38.0 + 57.0 * id) / ${PERIOD}.0);
-  if (age > 0.65 || id < 0.22) return vec3(0.0);
-  vec2 center = tile * (cell + 0.26 + 0.48 * vec2(h12(cell + 1.1), h12(cell + 3.2)));
-  vec2 d = (px - center) / scale;
-  float arc = clamp(2.72 * age, 0.0, 1.0);
-  float rise = 4.0 * arc * (1.0 - arc) * (6.0 + 8.2 * id);
-  float spray = 0.0;
-  for (int i = 0; i < 5; i++) {
-    float seed = h12(cell + float(i) + 7.6);
-    vec2 bead = d - vec2((float(i) - 2.0) * (0.99 + arc * (5.5 + 3.0 * seed)), -(0.45 + 0.55 * seed) * rise);
-    spray += (0.24 + seed * 0.76) * exp(-dot(bead, bead * vec2(0.48, 0.21)) * (0.68 + id));
-  }
-  vec2 q = d * vec2(1.0, 3.8 + id);
-  float ripple = abs(length(q) - sqrt(age) * (12.0 + 13.0 * id));
-  float rim = (1.0 - smoothstep(0.3, 3.9, ripple)) * (1.0 - smoothstep(0.11, 0.65, age));
-  float glint = smoothstep(0.01, 0.084, age) * (1.0 - smoothstep(0.20, 0.367, age));
-  vec3 tint = tex(center) + tex(center + vec2(0.0, 10.0) * scale);
-  vec3 source = mix(vec3(1.0, 0.25, 0.65), vec3(1.0, 0.61, 0.24), step(0.5 * uSize.x, center.x));
-  tint = 0.93 * tint + 0.48 * source;
-  float arcLight = smoothstep(-0.5, 0.99, sin(q.x * 0.36 + id));
-  return (0.29 * uRain + tint) * spray * glint + (tint + 0.07 * uRain) * rim * arcLight;
+vec3 tex(vec2 px) { return texture2D(uTex, px / uSize).rgb; }
+float beside(vec2 p, vec4 box, float soft) { vec2 d = max(abs(p - box.xy) - box.zw, 0.0) / soft; return exp(-dot(d, d)); }
+// Columns cw wide; a drop falls n cells of len in one loop, as straight as the painted rain.
+float rain(vec2 p, float cw, float len, float n, float thick, float seed) {
+  float x = (p.x - p.y * 0.05) / cw;
+  float column = floor(x);
+  float y = p.y / len - uT * n / ${PERIOD}.0 + h12(vec2(column, seed)) * 37.0;
+  float h = h12(vec2(column, mod(floor(y), n) + seed * 7.0));
+  float tail = 0.3 + 0.6 * fract(h * 17.0);
+  float fall = fract(y);
+  float streak = smoothstep(0.0, tail * 0.7, fall) * (1.0 - smoothstep(tail * 0.86, tail, fall));
+  float off = abs(fract(x) - 0.2 - 0.6 * fract(h * 7.9)) * cw;
+  return streak * (1.0 - smoothstep(0.0, thick, off)) * step(0.35, h) * (0.35 + 0.65 * h * h);
 }
 void main() {
   vec2 px = vec2(gl_FragCoord.x, uBuf.y - gl_FragCoord.y) * (uSize / uBuf);
-  vec2 uv = px / uSize;
-  bool tall = uSize.x < uSize.y;
-  vec2 size = tall ? vec2(${CITY.tall.w}.0, ${CITY.tall.h}.0) : vec2(${CITY.wide.w}.0, ${CITY.wide.h}.0);
-  vec2 aspect = tall ? vec2(${CITY.tall.minAspect}, ${CITY.tall.maxAspect}) : vec2(${CITY.wide.minAspect}, ${CITY.wide.maxAspect});
-  vec2 top = vec2(0.0, tall && uSize.y > 360.0 ? uSize.y * 0.055 : 0.0);
-  vec2 view = uSize - top;
-  vec2 scale = max(view, view.yx * vec2(aspect.x, 1.0 / aspect.y)) / size;
-  vec2 p = (streetView(px) - top - 0.5 * view) / scale + 0.5 * size;
-  vec2 street = (p - (tall ? vec2(514.0, 1295.0) : vec2(773.0, 864.0))) * scale;
-  float lane = 1.0 - smoothstep(uLaneW - 40.0, uLaneW + 235.0, abs(px.x - uLaneX));
-  float K = 0.11 * size.y * scale.y;
-  float l = max(street.y / (1.6 * K), 0.02);
-  float t = uT;
-  vec2 look = px;
-  float ring = 0.0;
-  if (uFlow > 0.0 && street.y > abs(street.x) * (tall ? 0.12 : 0.08) + 0.02 * K) {
-    vec2 m = vec2(street.x / (K * l), 6.0 / l);
-    vec2 cell = floor(m / 0.38);
-    vec2 key = mod(cell, 64.0);
-    float hs = h12(key + 0.5);
-    float age = fract(hs * 7.0 + t * floor(31.0 + 56.0 * h12(key + 2.0)) / ${PERIOD}.0);
-    vec2 q = m - (cell + 0.2 + 0.6 * vec2(h12(key + 4.1), h12(key + 7.3))) * 0.38;
-    vec2 mpp = vec2(1.0 / (K * l), 6.0 / (1.6 * K * l * l));
-    vec2 qp = q / mpp;
-    float big = h12(key + 6.6);
-    float spread = 0.06 + 0.12 * big;
-    vec2 rr = max(vec2(sqrt(age) * spread) / mpp, vec2(0.35));
-    float rough = n2(vec2(m.x * 2.0, m.y * 5.0 + t * 64.0 / ${PERIOD}.0), 64.0) - 0.5;
-    float fine = n2(vec2(m.x * 6.0 + 17.0, m.y * 21.0 - t * 128.0 / ${PERIOD}.0), 128.0) - 0.5;
-    qp.x += (0.52 * fine + 0.26 * rough) * rr.x;
-    float e = length(qp / rr);
-    float dpx = length(qp) * abs(1.0 - 1.0 / max(e, 0.001));
-    vec3 here = tex(px);
-    float bright = dot(here, vec3(0.3, 0.5, 0.2));
-    float live = step(0.62 - 0.36 * smoothstep(0.06, 0.31, bright), hs) * smoothstep(0.17, 0.67, l);
-    float th = 0.45 + 0.94 * big + 1.42 * age;
-    float fade = (1.0 - age) * live * (0.16 + 0.92 * smoothstep(0.42, 0.94, l)) * smoothstep(-0.39, 0.26, rough + fine);
-    ring = (1.0 - smoothstep(th * 0.4, th * 1.5, dpx)) * fade;
-    if (big > 0.6 && age > 0.15) {
-      vec2 r2 = max(vec2((age - 0.15) * spread * 0.78) / mpp, vec2(0.5));
-      float d2 = length(qp) * abs(1.0 - 1.0 / max(length(qp / r2), 0.001));
-      ring += (1.0 - smoothstep(th * 0.4, th * 1.5, d2)) * fade * 0.6;
-    }
-    look.x += (rough * 2.6 + fine * 1.2 + ring * 3.0) * min(l, 1.2) * 1.8 * uFlow;
-  }
-  vec3 col = tex(look);
-  vec2 core = p - (tall ? vec2(530.0, 464.0) : vec2(780.0, 338.0));
-  float crown = 1.0 - smoothstep(tall ? -80.0 : -24.0, tall ? 38.0 : 64.0, core.y);
-  core.y = max(0.0, abs(core.y) - (tall ? 98.0 : 50.0));
-  float radius = length(core);
-  float lamp = col.g;
-  float beat = (0.5 - 0.5 * cos(TAU * phase(12.0))) * uFlow;
-  vec3 mask = texture2D(uTex2, p / size).rgb;
-  if (mask.b > 0.0) {
-    vec2 halo = vec2(0.012, 0.0) * uSize.y;
-    vec3 spill = tex(px - halo) + tex(px + halo) + tex(px - halo.yx) + tex(px + halo.yx);
-    col += mask.b * (spill * 0.18 + col * 0.21);
-  }
+  vec2 p = uFit.xy + px * uFit.z;
+  vec3 col = tex(px);
   if (uFlow > 0.0) {
-    float flash = phase(5.0);
-    float bolt = pulse(flash, 0.16, 0.025) + 0.45 * pulse(flash, 0.19, 0.012);
-    bolt += 0.75 * pulse(flash, 0.68, 0.035);
-    float cloud = smoothstep(0.045, 0.26, col.b);
-    col += vec3(0.46, 0.31, 1.0) * mask.r * bolt * cloud * uFlow * 0.33;
+    vec3 mask = texture2D(uTex2, p / uPlate).rgb;
+    float road = clamp(mask.b * 2.0 - 1.0, 0.0, 1.0);
+    float air = 1.0 - abs(mask.b * 2.0 - 1.0);
 
-    if (mask.g > 0.0) {
-      vec2 smoke = p / vec2(45.0, 68.0);
-      float curl = n2(smoke + vec2(0.0, phase(1.0) * 16.0), 16.0);
-      float steam = n2(smoke * 2.5 + vec2(curl, phase(3.0) * 16.0), 16.0);
-      vec3 light = tall ? vec3(0.78, 0.63, 1.0) : vec3(1.0, 0.79, 0.72);
-      col += (light * 0.34 + col) * (curl + steam - 0.88) * mask.g * uFlow * cloud * 0.55;
+    vec2 look = px;
+    float puff = smoothstep(0.0, 0.6, mask.r);
+    float curl = 0.0, fine = 0.0;
+    if (mask.r > 0.0) {
+      vec2 q = p / vec2(44.0, 56.0);
+      float slow = n2(q * 0.6 + vec2(0.0, phase(1.0) * 16.0), 16.0);
+      curl = n2(q + vec2(slow * 1.7, phase(2.0) * 16.0), 16.0);
+      fine = n2(q * 2.3 + vec2(curl * 1.4, phase(5.0) * 16.0), 16.0);
+      // Only steam in front of open sky is carried along: anywhere else the wall behind it would bend.
+      vec2 drift = vec2(10.0 + 26.0 * (curl - 0.5), -34.0 - 14.0 * fine) * puff * air * uFlow / uFit.z;
+      float turn = phase(13.0), next = fract(turn + 0.5);
+      vec2 from = px - drift * (turn - 0.5), to = px - drift * (next - 0.5);
+      col = mix(tex(from), tex(to), abs(turn * 2.0 - 1.0));
+    }
+    vec2 d = p - uBeam.xy;
+    float reach = dot(d, vec2(-0.72, 0.694));
+    if (reach > 3.0 && reach < uBeam.z) {
+      float cone = 1.0 - smoothstep(0.55, 1.0, abs(dot(d, vec2(0.694, 0.72))) / reach);
+      float swing = 0.13 * sin(TAU * phase(7.0)) + 0.05 * sin(TAU * phase(17.0));
+      look += vec2(-d.y, d.x) * swing * uFlow * cone * smoothstep(3.0, 16.0, reach) * (1.0 - smoothstep(0.55 * uBeam.z, uBeam.z, reach)) / uFit.z;
+      col = tex(look);
+    }
+    // The painted streaks hang still, so they fade out of the open air while the rain falls.
+    if (air > 0.0 && puff < 1.0) {
+      vec2 e = vec2(2.6 / uFit.z, 0.0);
+      col -= clamp(col - max(tex(look - e), tex(look + e)), 0.0, 0.13) * air * (1.0 - puff) * uFlow;
     }
 
-    float bz = phase(10.0) + (p.x > 0.5 * size.x ? 0.0 : 0.53);
-    bz = fract(bz);
-    float off = pulse(bz, 0.17, 0.018) + pulse(bz, 0.21, 0.012) + 0.5 * pulse(bz, 0.28, 0.034);
-    col *= 1.0 - mask.b * off * uFlow * 0.85;
+    float pink = smoothstep(0.0, 0.08, col.b - col.g) * smoothstep(0.02, 0.15, col.r - col.g);
+    float teal = smoothstep(0.02, 0.16, min(col.g, col.b) - col.r);
+    float lost = 0.0;
+    for (int i = 0; i < 4; i++) lost = max(lost, uOut[i] * (i == 1 ? teal : pink) * max(beside(p, uSigns[i], 60.0), 0.75 * road * beside(p, uWet[i], 14.0)));
+    col *= 1.0 - 0.82 * lost * uFlow;
 
-    float lit = exp(-radius / 36.0) * beat;
-    float tube = smoothstep(0.13, 0.47, col.g - col.r);
-    col += (vec3(0.005, 0.65, 0.92) * 0.15 + col * (0.24 + 0.88 * tube)) * lit;
+    float breath = 0.6 * sin(TAU * phase(11.0) + p.x * 0.021 + p.y * 0.013) + 0.4 * sin(TAU * phase(19.0) - p.x * 0.034);
+    col *= 1.0 + 0.26 * mask.g * breath * uFlow;
 
-    float fog = n2(vec2(p.x / 320.0 + phase(1.0) * 8.0, p.y / 155.0), 8.0);
-    float deep = exp(-length(street * vec2(0.7, 1.4)) / (2.1 * K));
-    col += uHaze * fog * deep * uFlow * 0.23;
-    vec2 span = (p / size - vec2(0.5, tall ? 0.606 : 0.577)) * vec2(3.7, 8.6);
-    float backlight = (1.0 - smoothstep(0.12, 1.0, length(span))) * smoothstep(0.055, 0.21, col.r);
-    col += vec3(0.95, 0.51, 0.44) * backlight * uFlow * (0.11 + 0.32 * fog);
-    vec2 pipes = (p / size - vec2(0.5, 0.47)) * vec2(3.7, 5.1);
-    float veil = (1.0 - smoothstep(0.12, 1.0, length(pipes))) * smoothstep(0.32, 0.62, fog);
-    col = mix(col, uHaze * 0.49, veil * uFlow * 0.22);
+    vec2 c = (p - uCrown.xy) / uCrown.zw;
+    float swell = 0.45 - 0.6 * cos(TAU * phase(8.0));
+    float lit = exp(-dot(c, c)) * smoothstep(0.03, 0.25, col.g - col.r);
+    col += (col * 0.6 + vec3(0.0, 0.07, 0.04)) * lit * swell * uFlow;
 
-    float gust = 0.026 * sin(TAU * phase(7.0)) + 0.016 * sin(TAU * phase(13.0));
-    float near = rain(px, 38.0, 124.0, 620.0, 4.5, 1.0, 0.244 + 1.5 * gust);
-    float mid = rain(px, 12.0, 62.0, 900.0, 1.15, 2.0, 0.15 + 0.5 * gust);
-    float far = rain(px, 5.0, 26.0, 1260.0, 0.65, 3.0, 0.055 + 0.21 * gust);
-    float sweep = rain(px, 84.0, 156.0, 420.0, tall ? 5.9 : 8.1, 4.0, 0.34 + gust * 2.2);
-    float foreground = tall ? smoothstep(0.06, 0.46, abs(uv.x - 0.5)) : 1.0;
-    float drops = (sweep * 0.38 + near * 0.43) * foreground + mid * 0.48 + far * 0.31;
-    if (drops > 0.002) {
-      vec2 o = vec2(uSize.y * 0.024, 0.0);
-      vec3 glow = (tex(px + o) + tex(px - o) + tex(px + o.yx) + tex(px - o.yx)) * 0.25;
-      vec3 flare = mix(uRain, glow * 2.0 + col, smoothstep(0.23, 0.61, uv.y));
-      col += (flare * 0.21 + col * 0.74 + glow * 2.45) * drops * uFlow * (1.0 - 0.36 * lane);
+    // It thins out down to what is behind it, never darker.
+    float billow = (curl * 0.62 + fine * 0.38 - 0.5) * puff * uFlow;
+    col += (col + 0.03) * (max(billow, 0.0) * 1.5 + min(billow, 0.0) * smoothstep(0.3, 0.6, max(col.r, col.g)));
+
+    if (road > 0.0) {
+      float z = max(p.y - uVanish.y, 12.0);
+      float s = z / uVanish.z;
+      vec2 g = vec2((p.x - uVanish.x) / z, uVanish.z / z);
+      float glow = max(max(col.r, col.g), col.b);
+      float film = n2(vec2(g.x * 13.0, 38.0 * log(z) + phase(3.0) * 64.0), 64.0) + n2(vec2(g.x * 29.0, 83.0 * log(z) - phase(4.0) * 128.0), 128.0) - 1.0;
+      float wet = smoothstep(0.1, 0.5, glow) * smoothstep(20.0, 90.0, z) * road * uFlow;
+      col *= 1.0 + (0.5 * film + 0.3 * smoothstep(0.4, 0.8, film)) * wet;
+
+      vec2 cell = floor(g / 0.13);
+      float id = h12(cell + 0.5);
+      float turns = floor(34.0 + 50.0 * h12(cell + 2.0));
+      float beat = id * 9.0 + uT * turns / ${PERIOD}.0;
+      vec2 key = cell + mod(floor(beat), turns) * 3.7;
+      float age = fract(beat);
+      vec2 q = (g - (cell + 0.25 + 0.5 * vec2(h12(key + 4.1), h12(key + 7.3))) * 0.13) * vec2(z, s * z);
+      vec2 u = q / vec2(1.0, s);
+      float e = max(length(u), 0.001);
+      float ripple = abs(e - sqrt(age) * z * (0.03 + 0.045 * id)) * e / max(length(u / vec2(1.0, s)), 0.001);
+      float ring = (1.0 - smoothstep(0.35, 1.5, ripple)) * (1.0 - age) * (1.0 - age) + exp(-dot(q, q) * 0.5) * (1.0 - smoothstep(0.0, 0.16, age));
+      col += (col * 1.1 + uRain * 0.2) * ring * step(0.4, h12(key + 1.3)) * smoothstep(24.0, 110.0, z) * road * uFlow;
     }
-    col += closeRain(px, col, gust) * uFlow * foreground * (1.0 - 0.35 * lane);
-    if (ring > 0.0) {
-      vec3 reflection = tex(px + vec2(0.0, 0.019 * uSize.y));
-      vec3 shine = col * 1.38 + reflection * 2.26 + uRain * 0.065;
-      col += shine * ring * uFlow;
-    }
-  }
-  float skyline = 1.0 - smoothstep(0.045, 0.235, uv.y);
-  if (skyline > 0.0) {
-    vec2 outside = vec2(4.0 * sign(core.x), -2.0) * scale;
-    float rimLight = smoothstep(0.015, 0.24, tex(px + outside).b - col.b);
-    float back = exp(-abs(core.x) / 132.0) * skyline;
-    col += vec3(0.52, 0.41, 0.96) * back * (0.4 * col.b + rimLight * 0.71);
+
+    vec2 r = px / max(1.0 / uFit.z, 0.62);
+    float drops = rain(r, 6.0, 50.0, 600.0, 0.8, 1.0) * 0.34 * air + rain(r, 17.0, 104.0, 540.0, 1.1, 2.0) * 0.4 * (0.45 + 0.55 * air) + rain(r, 71.0, 190.0, 480.0, 2.0, 3.0) * 0.28;
+    col += (uRain * 0.42 + col * 0.8) * drops * uFlow;
   }
   if (uBloom.z >= 0.0) {
     float age = uBloom.z;
-    float fade = smoothstep(0.0, 0.32, age) * (1.0 - smoothstep(0.46, ${BLOOM}, age));
     float wave = (length(px - uBloom.xy) - 275.0 * age) / (80.0 + 50.0 * age);
-    col += (col * 0.56 + uHaze * 0.1) * exp(-wave * wave) * fade;
+    col += (col * 0.56 + uHaze * 0.1) * exp(-wave * wave) * smoothstep(0.0, 0.32, age) * (1.0 - smoothstep(0.46, ${BLOOM}, age));
   }
-  col *= 1.0 - 0.25 * smoothstep(0.36, 0.72, length(uv - 0.5));
-  if (top.y > 0.0) col = mix(vec3(0.039, 0.043, 0.102), col, smoothstep(0.055, 0.092, uv.y));
-  else col *= 0.65 + 0.35 * smoothstep(0.015, 0.095, uv.y);
-
-  float sides = smoothstep(0.10, 0.43, abs(uv.x - 0.5));
-  if (uFlow > 0.0 && uv.y > 0.78) {
-    float nearWater = smoothstep(0.78, 0.88, uv.y);
-    col += impact(px) * nearWater * uFlow * (1.52 - 1.02 * lane);
-  }
-  float sky = 1.0 - smoothstep(0.32, 0.65, uv.y);
-  vec3 color = max(col * 1.31 - dot(col, vec3(0.07, 0.21, 0.03)), 0.0);
-  color.b += sky * 0.08 * color.b;
-  float neon = smoothstep(0.24, 0.85, max(max(col.r, col.g), col.b));
-  float road = smoothstep(0.55, 0.84, uv.y);
-  float verge = smoothstep(0.34, tall ? 0.56 : 0.72, uv.y) * sides;
-  float quiet = road * (tall ? 0.52 - sides * 0.16 : 0.31);
-  if (tall) quiet += (1.0 - quiet) * 0.58 * smoothstep(0.71, 0.88, uv.y);
-  float rim = 1.0 - smoothstep(0.06, 0.29, abs(uv.x - 0.5));
-  color *= (1.0 + neon * 0.76 + rim * 0.25) * (1.0 - (tall ? 0.45 : 0.37) * verge) * (1.0 - quiet);
-  if (!tall) {
-    float controls = smoothstep(175.0, 410.0, abs(px.x - uLaneX)) * smoothstep(0.30, 0.64, uv.y);
-    color *= 1.0 - 0.55 * controls;
-  } else {
-    float controls = (1.0 - smoothstep(0.17, 0.50, uv.x)) * smoothstep(0.4, 0.57, uv.y) * (1.0 - smoothstep(0.64, 0.83, uv.y));
-    color *= (1.0 - 0.68 * controls) * (1.0 - 0.21 * sky * (1.0 - sides));
-  }
-  float shell = 1.0 - smoothstep(18.0, 78.0, radius);
-  float light = smoothstep(0.26, 0.83, lamp) * (0.65 + 0.30 * crown + 0.53 * beat);
-  vec3 glow = vec3(0.0, 0.25, 0.39) * exp(-radius / 32.0) * (0.38 + 0.27 * crown + 0.35 * beat);
-  vec3 tubeColor = mix(vec3(0.0, 0.23, 0.84), vec3(0.06, 0.98, 1.37), smoothstep(0.42, 0.94, lamp));
-  color = mix(color, col * 0.26 + tubeColor * light + glow, shell);
-  float pipesLit = smoothstep(0.07, 0.39, col.b) * smoothstep(10.0, 30.0, radius) * exp(-radius / 74.0);
-  if (radius < 220.0) {
-    vec2 towards = vec2(sign(core.x) * 2.0, sign(core.y)) * scale;
-    float relief = max(0.0, tex(px - towards).b - tex(px + towards).b);
-    pipesLit *= (0.46 + 6.8 * relief) * (1.0 - smoothstep(130.0, 220.0, radius));
-    color += vec3(0.02, 0.65, 0.95) * pipesLit * (0.3 + 0.7 * beat);
-  }
-  float steamRim = mask.g * smoothstep(0.065, 0.32, col.r);
-  color += vec3(0.62, 0.38, 0.57) * steamRim * (0.28 + 0.42 * beat);
-  // A soft knee keeps the brightest reflection below the contrast limit in the lane.
-  float energy = sqrt(dot(color * color, vec3(0.22, 0.69, 0.09)));
-  float ceiling = (0.52 - 0.17 * verge - 0.035 * sky) * (1.0 - 0.43 * quiet);
-  float exposure = (ceiling + 0.34 * shell * light) / (0.58 + 0.98 * energy);
-  float peak = exposure * energy;
-  float shoulder = max(peak - 0.37, 0.0);
-  float dim = exposure * (1.0 - shoulder * shoulder / ((0.045 + shoulder) * max(peak, 0.001)));
-  float metal = smoothstep(0.045, 0.27, col.b + col.r * 0.63) * (1.0 - neon);
-  float edgeFade = (0.51 - metal * 0.41 + 0.15 * neon) * smoothstep(0.17, 0.33, abs(uv.x - 0.5));
-  vec3 streetLight = col * (1.0 - edgeFade * step(41.0, uLaneW) * (1.0 - 0.84 * road));
-  vec3 reading = color * dim;
-  float bridge = 1.0 - smoothstep(0.0, 0.115, abs(p.y / size.y - (tall ? 0.653 : 0.621)));
-  reading = mix(reading, vec3(0.05, 0.043, 0.108), (0.16 + 0.46 * bridge + 0.17 * road) * (1.0 - shell) * (1.0 - sides));
-  col = mix(streetLight, reading, lane);
-  col += (h12(gl_FragCoord.xy) - 0.5) / 255.0;
+  // Under the words only the bright spots are pressed down, as far as the ink needs for 4.5:1.
+  float lane = 1.0 - smoothstep(uLaneW - 40.0, uLaneW + 100.0, abs(px.x - uLaneX));
+  float light = max(dot(col * col, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
+  col *= mix(1.0, sqrt(0.15 * (1.0 - exp(-light / 0.15)) / light), lane);
+  if (uLaneX > 0.0) col = mix(uNight, col, smoothstep(-20.0, 90.0, px.y) * (1.0 - 0.5 * lane * smoothstep(uSize.y - 190.0, uSize.y - 70.0, px.y)));
   gl_FragColor = vec4(col, 1.0);
 }`;
 
+// Seconds of the loop at which each sign stutters.
+const STUTTERS = [[5, 34], [12.5, 47], [20, 54], [8.5, 27, 41]];
+const dip = (age: number, at: number, span: number) => Math.max(0, 1 - Math.abs(age - at) / span);
+const out = new Float32Array(4);
+
 export default flowScene({
   frag: FRAG,
-  colors: { uRain: "#a7bfee", uHaze: "#ae77da" },
+  colors: { uRain: "#a7bfee", uHaze: "#ae77da", uNight: "#0a0b1a" },
   period: PERIOD,
   bloom: BLOOM,
   backdrop: paint,
   extra: masks,
-  density: (w, h) => Math.min(devicePixelRatio || 1, 2, Math.sqrt(2_800_000 / (w * h))),
+  density: (w, h) => {
+    void load(wanted(w, h));
+    // A size of its own makes flow paint again once the right street is here.
+    return Math.min(devicePixelRatio || 1, 2, Math.sqrt(2_800_000 / (w * h))) * (plates[wanted(w, h)] ? 1 : 0.75);
+  },
+  uniforms: (gl, program, api) => {
+    const at = (name: string) => gl.getUniformLocation(program, name);
+    const [uFit, uPlate, uSigns, uWet, uCrown, uBeam, uVanish, uOut] = ["uFit", "uPlate", "uSigns", "uWet", "uCrown", "uBeam", "uVanish", "uOut"].map(at);
+    let width = 0, height = 0, view: View | undefined;
+    return (seconds) => {
+      const w = api.layer.clientWidth, h = api.layer.clientHeight;
+      if (w !== width || h !== height || view !== shown(w, h)) {
+        const { street, k, x, y } = fit(w, h);
+        gl.uniform3f(uFit, x, y, 1 / k);
+        gl.uniform2f(uPlate, street.w, street.h);
+        gl.uniform4fv(uSigns, street.signs);
+        gl.uniform4fv(uWet, street.wet);
+        gl.uniform4fv(uCrown, street.crown);
+        gl.uniform3fv(uBeam, street.beam);
+        gl.uniform3fv(uVanish, street.vanish);
+        width = w;
+        height = h;
+        view = shown(w, h);
+      }
+      for (let i = 0; i < out.length; i++) {
+        out[i] = 0;
+        for (const start of STUTTERS[i]) out[i] += dip(seconds, start + 0.05, 0.06) + 0.7 * dip(seconds, start + 0.22, 0.05) + dip(seconds, start + 0.62, 0.16);
+      }
+      gl.uniform1fv(uOut, out);
+    };
+  },
 });

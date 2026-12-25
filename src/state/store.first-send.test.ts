@@ -71,7 +71,7 @@ describe("first-send hydration", () => {
   it.each([
     ["stream00:4", "stream00:4", false],
     ["stream00:5", "stream00:4", false],
-    ["stream00:3", "stream00:4", true],
+    ["stream00:3", "stream00:4", false],
     ["oldrun00:9", "stream00:4", true],
     [undefined, "stream00:4", true],
   ])("fetches at mount and validates %s against hello %s", async (cursor, boundary, refetch) => {
@@ -96,14 +96,14 @@ describe("first-send hydration", () => {
   it("asks for the snapshot on loopback without waiting for open", async () => {
     writeSnapshotCache({ bots: [bot("Saved")], groups: [], selectedId: "b1" });
     const earlier = FakeEventSource.last;
-    const reads: { streamStarted: boolean; streamOpen: boolean; openChat: string }[] = [];
+    const reads: { streamStarted: boolean; openChat: string }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (String(url) !== "/api/bots?messages=200") return Response.json({}, { status: 404 });
-      reads.push({ streamStarted: FakeEventSource.last !== earlier, streamOpen: FakeEventSource.last.opened, openChat: (init?.headers as Record<string, string>)["x-open-chat"] });
+      reads.push({ streamStarted: FakeEventSource.last !== earlier, openChat: (init?.headers as Record<string, string>)["x-open-chat"] });
       return Response.json({ bots: [bot("Prefetched")], groups: [], cursor: "stream00:4" });
     }));
     await mount(false);
-    expect(reads).toEqual([{ streamStarted: true, streamOpen: false, openChat: "b1" }]);
+    expect(reads).toEqual([{ streamStarted: false, openChat: "b1" }]);
     await act(async () => FakeEventSource.last.onopen?.());
     expect(reads).toHaveLength(1);
   });

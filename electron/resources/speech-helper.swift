@@ -29,6 +29,12 @@ func fail(_ message: String) -> Never {
   exit(1)
 }
 
+/// A refused microphone surfaces as a failed engine or an empty recognition.
+func failListening(_ reason: String) -> Never {
+  let access = AVCaptureDevice.authorizationStatus(for: .audio)
+  fail(access == .denied || access == .restricted ? "mic-not-authorized" : reason)
+}
+
 let endpointMs: Int = {
   let args = CommandLine.arguments
   guard
@@ -175,7 +181,7 @@ SFSpeechRecognizer.requestAuthorization { status in
   do {
     engine.prepare()
     try engine.start()
-  } catch { fail("mic-failed") }
+  } catch { failListening("mic-failed") }
 
   recognizer.recognitionTask(with: request) { result, error in
     if let result = result {
@@ -184,7 +190,7 @@ SFSpeechRecognizer.requestAuthorization { status in
       emit(["partial": !result.isFinal, "text": text])
       if result.isFinal { exit(0) }
     }
-    if error != nil { fail("recognition-error") }
+    if error != nil { failListening("recognition-error") }
   }
 }
 

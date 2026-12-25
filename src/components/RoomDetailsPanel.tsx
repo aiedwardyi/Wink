@@ -4,6 +4,7 @@ import { LogOut, Pencil, X } from "lucide-react";
 
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
+import { DRAWER_PANEL_HEADER } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
 import { noteJoinedRoom, useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
@@ -83,7 +84,7 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
 
   return (
     <aside ref={panelRef} data-room-details="" data-side-panel="" data-closing={closing || undefined} inert={closing} className="max-md:animate-panel-in md:animate-panel-slide relative z-20 flex h-full w-[400px] shrink-0 flex-col border-l border-hairline/40 bg-panel [&_:is(button:not(:disabled),summary)]:cursor-pointer md:data-closing:-ml-[400px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full">
-      <div className="flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0">
+      <div className={cn("flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0", DRAWER_PANEL_HEADER)}>
         <span className="text-[15px] font-semibold text-ink">{t("room.details")}</span>
         <button onClick={close} aria-label={t("room.closeDetails")} title={t("room.closeDetails")} className="flex size-7 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink max-md:size-11">
           <X size={15} />

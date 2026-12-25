@@ -14,12 +14,13 @@ import {
   ensureWorkspace,
   isMemoryTopicName,
   listMemoryTopics,
-  loadedMemory,
+  ownerMemory,
   loadMemory,
   memoryHealth,
   memoryHealthOf,
   memoryRevision,
   memorySystemPrompt,
+  memoryWords,
   pinGoal,
   readMemoryFile,
   readMemoryTopic,
@@ -85,17 +86,17 @@ describe("workspace", () => {
   });
 
   it("treats a missing or seed-only MEMORY.md as empty", () => {
-    expect(loadMemory(BOT)).toBeNull();
+    expect(loadMemory(BOT, { owner: true })).toBeNull();
     ensureWorkspace(BOT);
-    expect(loadMemory(BOT)).toBeNull();
+    expect(loadMemory(BOT, { owner: true })).toBeNull();
     writeFileSync(join(workspaceDir(BOT), "MEMORY.md"), MEMORY_SEED);
-    expect(loadMemory(BOT)).toBeNull();
+    expect(loadMemory(BOT, { owner: true })).toBeNull();
   });
 
   it("loads written memory whole when under budget", () => {
     const dir = ensureWorkspace(BOT);
     writeFileSync(join(dir, "MEMORY.md"), "# Memory\n- fact one\n- fact two\n");
-    const memory = loadMemory(BOT);
+    const memory = loadMemory(BOT, { owner: true });
     expect(memory?.text).toContain("fact two");
     expect(memory?.truncated).toBe(false);
   });
@@ -104,19 +105,19 @@ describe("workspace", () => {
     const dir = ensureWorkspace(BOT);
     const lines = Array.from({ length: MEMORY_MAX_LINES + 50 }, (_, i) => `- fact ${i}`);
     writeFileSync(join(dir, "MEMORY.md"), lines.join("\n"));
-    const memory = loadMemory(BOT);
+    const memory = loadMemory(BOT, { owner: true });
     expect(memory?.truncated).toBe(true);
-    expect(memory!.text.split("\n").length + memory!.newest!.split("\n").length).toBe(MEMORY_MAX_LINES);
+    expect(memory!.text.split("\n")).toHaveLength(MEMORY_MAX_LINES);
     expect(memory?.text).toContain("- fact 0\n");
-    expect(memory?.newest?.endsWith(`- fact ${MEMORY_MAX_LINES + 49}`)).toBe(true);
-    expect(memory?.cut).toBe(50);
+    expect(memory?.text.endsWith(`- fact ${MEMORY_MAX_LINES + 49}`)).toBe(true);
+    expect(memory?.hidden).toBe(50);
   });
 
   it("cuts at the byte budget without leaving a torn multi-byte character", () => {
     const dir = ensureWorkspace(BOT);
     // one line over budget keeps a byte cut; multi-byte chars so a naive slice would tear one
     writeFileSync(join(dir, "MEMORY.md"), "é".repeat(MEMORY_MAX_BYTES));
-    const memory = loadMemory(BOT);
+    const memory = loadMemory(BOT, { owner: true });
     expect(memory?.truncated).toBe(true);
     expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
     expect(memory!.text).not.toContain("�");
@@ -128,11 +129,15 @@ describe("workspace", () => {
     const lines = Array.from({ length: 150 }, (_, i) => `- fact ${i} ${"x".repeat(200)}`);
     for (const eol of ["\n", "\r\n"]) {
       writeFileSync(join(dir, "MEMORY.md"), lines.join(eol));
-      const memory = loadMemory(BOT);
+      const memory = loadMemory(BOT, { owner: true });
       expect(memory?.truncated).toBe(true);
       expect(Buffer.byteLength(memory!.text, "utf8")).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
       const kept = memory!.text.split(eol);
-      expect(kept).toEqual(lines.slice(0, kept.length));
+      const top = kept.findIndex((line, i) => line !== lines[i]);
+      expect(top).toBeGreaterThan(0);
+      // whole lines only: the top of the file, then its newest
+      expect(kept).toEqual([...lines.slice(0, top), ...lines.slice(top - kept.length)]);
+      expect(memory!.hidden).toBe(lines.length - kept.length);
     }
   });
 
@@ -202,7 +207,7 @@ describe("workspace", () => {
     writeMemoryFile(BOT, "# Memory\n- written from the panel\n");
     expect(readMemoryFile(BOT).text).toContain("written from the panel");
     // and the write is the same file every turn loads
-    expect(loadMemory(BOT)?.text).toContain("written from the panel");
+    expect(loadMemory(BOT, { owner: true })?.text).toContain("written from the panel");
   });
 
   it("revisions are a short hash of the text", () => {
@@ -237,10 +242,11 @@ describe("workspace", () => {
     expect(saveMemoryFile(BOT, "- first\n", memoryRevision("")).conflict).toBe(false);
   });
 
-  it("saveMemoryFile without a base writes as before", () => {
-    writeMemoryFile(BOT, "- newer from another PC\n");
+  it("saveMemoryFile without a base writes a first file and turns away a save over notes it has not seen", () => {
     expect(saveMemoryFile(BOT, "- older client\n")).toMatchObject({ conflict: false, revision: memoryRevision("- older client\n") });
-    expect(readMemoryFile(BOT).text).toBe("- older client\n");
+    writeMemoryFile(BOT, "- newer from another PC\n");
+    expect(saveMemoryFile(BOT, "- older client\n")).toMatchObject({ conflict: true, revision: memoryRevision("- newer from another PC\n") });
+    expect(readMemoryFile(BOT).text).toBe("- newer from another PC\n");
   });
 
   describe("saveMemoryFile while another process writes MEMORY.md", () => {
@@ -409,12 +415,13 @@ describe("workspace", () => {
     expect(prompt).toContain("never save passwords, keys, tokens or account numbers");
   });
 
-  it("names both load budgets in the guidance, with no size notice for a small file", () => {
+  it("says in the guidance what of a long file is shown, with no notice for a small file", () => {
     const dir = ensureWorkspace(BOT);
     writeFileSync(join(dir, "MEMORY.md"), "# Memory\n- one fact\n");
     const prompt = memorySystemPrompt(BOT);
-    expect(prompt).toContain(`first ${MEMORY_MAX_LINES} lines, up to ${MEMORY_MAX_BYTES} bytes`);
+    expect(prompt).toContain("of a long one, only the top and the newest notes, so keep standing rules at the top and read the file when a fact seems missing");
     expect(prompt).not.toContain(" bytes in ");
+    expect(prompt).not.toContain("not shown here");
   });
 
   it("tells the bot to keep one rule per line and replace a corrected line", () => {
@@ -423,7 +430,7 @@ describe("workspace", () => {
     expect(memorySystemPrompt(BOT)).toContain("for anything longer. One rule per line, about 300 bytes at most. A side file is read only when a line here says when to read it. A newer correction replaces the old line; never keep two lines that disagree. When you learn");
   });
 
-  it("puts the file's rounded size above the notes from 80% of either budget", () => {
+  it("counts above the notes what is left out, only past either budget, and never asks for a trim", () => {
     const dir = ensureWorkspace(BOT);
     const nearBytes = `# Memory\n${"- long note ".repeat(1700)}`;
     const nearLines = Array.from({ length: 170 }, (_, i) => `- fact ${i}`).join("\n");
@@ -435,43 +442,42 @@ describe("workspace", () => {
     ] as const) {
       writeFileSync(join(dir, "MEMORY.md"), text);
       const prompt = memorySystemPrompt(BOT);
-      const size = `about ${Math.ceil(Buffer.byteLength(text, "utf8") / 1_000) * 1_000} bytes`;
-      expect(prompt, size).toContain(size);
-      expect(prompt.indexOf(size)).toBeLessThan(prompt.indexOf("Your memory (MEMORY.md):"));
-      expect(prompt.includes("were not loaded"), size).toBe(cut);
+      const { hidden } = loadMemory(BOT, { owner: true })!;
+      expect(Boolean(hidden)).toBe(cut);
+      expect(prompt.includes("older notes are not shown here.")).toBe(cut);
+      if (cut) expect(prompt).toContain(`Your memory (MEMORY.md):\n[${hidden} older notes are not shown here.]\n`);
+      for (const ask of ["Trim it", "[MEMORY.md is", "budget", "too long"]) expect(prompt).not.toContain(ask);
     }
   });
 
-  it("keeps the size notice the same across a small edit", () => {
+  it("changes nothing but the new line when a note is added near the budget", () => {
     const dir = ensureWorkspace(BOT);
-    const notes = `# Memory\n${"- long note ".repeat(1700)}`;
-    const notice = (text: string) => {
+    const notes = `# Memory\n${"- long note ".repeat(1700).trimEnd()}`;
+    const prompt = (text: string) => {
       writeFileSync(join(dir, "MEMORY.md"), text);
-      const prompt = memorySystemPrompt(BOT);
-      return prompt.slice(prompt.indexOf("\n\n[MEMORY.md is"), prompt.indexOf("\n\nYour memory (MEMORY.md):"));
+      return memorySystemPrompt(BOT);
     };
-    expect(notice(notes)).toContain("[MEMORY.md is about 21000 bytes in about 10 lines, near ");
-    expect(notice(`${notes}\n- one more fact`)).toBe(notice(notes));
+    expect(prompt(`${notes}\n- one more fact`)).toBe(`${prompt(notes)}\n- one more fact`);
   });
 
-  it("starts the size notice at 80% of either budget and the cut notice past it", () => {
+  it("leaves notes out only past either budget", () => {
     const dir = ensureWorkspace(BOT);
     const bytes = (count: number) => "x".repeat(count);
     const lines = (count: number) => Array.from({ length: count }, () => "- fact").join("\n");
     for (const [text, notice] of [
-      [bytes(MEMORY_MAX_BYTES * 0.8 - 1), null],
-      [bytes(MEMORY_MAX_BYTES * 0.8), "[MEMORY.md is about 20000 bytes in about 10 lines, near "],
-      [bytes(MEMORY_MAX_BYTES), "[MEMORY.md is about 24000 bytes in about 10 lines, near "],
-      [bytes(MEMORY_MAX_BYTES + 1), "[MEMORY.md is about 25000 bytes in about 10 lines, over "],
-      [lines(MEMORY_MAX_LINES * 0.8 - 1), null],
-      [lines(MEMORY_MAX_LINES * 0.8), "[MEMORY.md is about 2000 bytes in about 160 lines, near "],
-      [lines(MEMORY_MAX_LINES), "[MEMORY.md is about 2000 bytes in about 200 lines, near "],
-      [lines(MEMORY_MAX_LINES + 1), "[MEMORY.md is about 2000 bytes in about 210 lines, over "],
+      [bytes(MEMORY_MAX_BYTES * 0.8), null],
+      [bytes(MEMORY_MAX_BYTES), null],
+      [bytes(MEMORY_MAX_BYTES + 1), "\n[MEMORY.md was cut off here.]"],
+      [lines(MEMORY_MAX_LINES * 0.8), null],
+      [lines(MEMORY_MAX_LINES), null],
+      [lines(MEMORY_MAX_LINES + 1), "[1 older note is not shown here.]\n"],
+      [lines(MEMORY_MAX_LINES + 2), "[2 older notes are not shown here.]\n"],
     ] as const) {
       writeFileSync(join(dir, "MEMORY.md"), text);
       const prompt = memorySystemPrompt(BOT);
       if (notice) expect(prompt).toContain(notice);
-      else expect(prompt).not.toContain("[MEMORY.md is");
+      else expect(prompt).not.toMatch(/not shown here|cut off here/);
+      expect(prompt).not.toContain("[MEMORY.md is");
     }
   });
 
@@ -579,21 +585,102 @@ describe("workspace", () => {
     expect(memoryHealthOf("- Builds\n", ["glasses-v1.md"])).toEqual({ longLines: 0, orphans: ["glasses-v1.md"], untriggered: [] });
   });
 
-  it("keeps the newest notes when MEMORY.md is over the budget and says what it cut", () => {
+  it("keeps the newest notes when MEMORY.md is over the budget and says how many it left out", () => {
     const lines = Array.from({ length: 163 }, (_, i) => `- note ${i} ${"x".repeat(148)}`.slice(0, 156));
     lines[162] = "- Likes running a mix of several AI models together (noted 2026-11-21)";
     const raw = `${lines.join("\n")}\n`;
     expect(Buffer.byteLength(raw)).toBeGreaterThan(MEMORY_MAX_BYTES);
-    const loaded = loadedMemory(raw);
+    const loaded = ownerMemory(raw);
     expect(loaded.text.startsWith(lines[0]!)).toBe(true);
-    expect(loaded.newest?.endsWith(lines[162]!)).toBe(true);
-    expect(Buffer.byteLength(`${loaded.text}\n${loaded.newest}`)).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
-    expect(loaded.text.split("\n").length + loaded.cut! + loaded.newest!.split("\n").length).toBe(163);
+    expect(loaded.text.endsWith(lines[162]!)).toBe(true);
+    expect(Buffer.byteLength(loaded.text)).toBeLessThanOrEqual(MEMORY_MAX_BYTES);
+    expect(loaded.text.split("\n").length + loaded.hidden!).toBe(163);
     writeMemoryFile(BOT, raw);
     const prompt = memorySystemPrompt(BOT);
     expect(prompt).toContain(lines[162]);
-    expect(prompt).toContain(`\n[${loaded.cut} older lines of MEMORY.md were cut here; its newest lines follow.]\n`);
-    expect(prompt).toContain(`so ${loaded.cut} older lines from its middle were not loaded`);
+    expect(prompt).toContain(`\n[${loaded.hidden} older notes are not shown here.]\n${lines[0]}\n`);
+  });
+
+  describe("notes an older version saved beside a full file", () => {
+    const overflow = (...rows: string[]) => {
+      const text = `# Auto notes overflow\n\nAuto Notes saved here while MEMORY.md was full.\n\n${rows.map((row) => `${row}\n`).join("")}`;
+      writeFileSync(join(ensureWorkspace(BOT), "memory", "auto-notes-overflow.md"), text);
+      return text;
+    };
+    const own = "# Memory\n- Uses pnpm (noted 2026-10-01)\n";
+    const NOTED = new Date(2026, 9, 15, 12).getTime();
+    afterEach(() => vi.useRealTimers());
+
+    it("limits short group answers to the same notes as a group turn", () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: NOTED });
+      const lines = Array.from({ length: 260 }, (_, i) => `- Paper rule ${i}`);
+      lines[160] = "- Private binding (noted 2026-10-05)";
+      writeMemoryFile(BOT, lines.join("\n"));
+      overflow("- Private printer (noted 2026-10-05)");
+      const owner = memoryWords(BOT, { owner: true, notesEnabled: true });
+      expect(owner).toContain("Private binding");
+      expect(owner).toContain("Private printer");
+      for (const notesEnabled of [true, false]) {
+        const group = memoryWords(BOT, { owner: false, notesEnabled });
+        expect(group).toContain("Paper rule 259");
+        expect(group).not.toContain("Private");
+        expect(memorySystemPrompt(BOT, false, notesEnabled, false)).toContain(group);
+      }
+      expect(memoryWords(BOT, { owner: true, notesEnabled: false })).not.toContain("Private");
+    });
+
+    it("load with MEMORY.md, each once, and the file is only read", () => {
+      writeMemoryFile(BOT, own);
+      const saved = overflow("- Uses pnpm (noted 2026-10-04)", "- Likes tea (noted 2026-10-05)");
+      const memory = loadMemory(BOT, { owner: true, now: NOTED })!;
+      expect(memory).toMatchObject({ truncated: false, text: `${own}\n## In memory/auto-notes-overflow.md\n- Likes tea (noted 2026-10-05)` });
+      vi.useFakeTimers({ toFake: ["Date"], now: NOTED });
+      expect(memorySystemPrompt(BOT)).toContain("- Likes tea (noted 2026-10-05)");
+      expect(readFileSync(join(workspaceDir(BOT), "memory", "auto-notes-overflow.md"), "utf8")).toBe(saved);
+      expect(readMemoryFile(BOT).text).toBe(own);
+    });
+
+    it("keeps the same overflow notes past midnight only for a chat that holds them", () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 24, 23, 59) });
+      writeMemoryFile(BOT, Array.from({ length: 210 }, (_, i) => `- Paper rule ${i}`).join("\n"));
+      const row = "- Printer is on floor seven (noted 2026-11-24)";
+      overflow(row);
+      const first = memorySystemPrompt(BOT);
+      expect(first).toContain(row);
+      vi.setSystemTime(new Date(2026, 11, 25, 0, 1));
+      const resume = () => memorySystemPrompt(BOT, false, true, true, first);
+      expect(resume()).toBe(first);
+      expect(memorySystemPrompt(BOT)).not.toContain(row);
+      expect(memorySystemPrompt(BOT, false, true, false, first)).not.toContain(row);
+      expect(memorySystemPrompt(BOT, false, false, true, first)).not.toContain(row);
+      overflow(row, "- New paper size (noted 2026-12-25)", "- Old tray (noted 2026-11-24)");
+      expect(resume()).toContain("New paper size");
+      expect(resume()).not.toContain("Old tray");
+      overflow("- New paper size (noted 2026-12-25)");
+      expect(resume()).not.toContain(row);
+    });
+
+    it("load while MEMORY.md is missing", () => {
+      overflow("- Likes tea (noted 2026-10-05)");
+      expect(loadMemory(BOT, { owner: true, now: NOTED })!.text).toBe("## In memory/auto-notes-overflow.md\n- Likes tea (noted 2026-10-05)");
+      // a month on they are old notes: recall has them
+      expect(loadMemory(BOT, { owner: true, now: NOTED + 40 * 86_400_000 })).toMatchObject({ text: "", truncated: true, hidden: 1 });
+    });
+
+    it("never push out a line that loads without them", () => {
+      const lines = ["# Memory", ...Array.from({ length: MEMORY_MAX_LINES - 6 }, (_, i) => `- rule ${i}`)];
+      writeMemoryFile(BOT, `${lines.join("\n")}\n`);
+      overflow(...Array.from({ length: 30 }, (_, i) => `- Likes tea number ${i} (noted 2026-10-05)`));
+      const memory = loadMemory(BOT, { owner: true, now: NOTED })!;
+      for (const line of lines) expect(memory.text.split("\n")).toContain(line);
+      expect(memory.text.match(/Likes tea number/g)).toHaveLength(30);
+    });
+
+    it("are never read when they cannot be, and MEMORY.md still loads", () => {
+      writeMemoryFile(BOT, own);
+      mkdirSync(join(workspaceDir(BOT), "memory", "auto-notes-overflow.md"), { recursive: true });
+      expect(loadMemory(BOT, { owner: true })!.text).toBe(own);
+    });
   });
 
   it("shows a goal pinned among 74 saved picks in words every turn", () => {

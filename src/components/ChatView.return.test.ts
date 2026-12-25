@@ -30,8 +30,8 @@ async function open(routineRuns: RoutineRun[] = []) {
   vi.stubGlobal("EventSource", class { onmessage?: never; close() {} constructor() { source = this; } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("IntersectionObserver", class {
-    constructor(private seen: () => void, private options?: IntersectionObserverInit) {}
-    observe(row: Element) { if (!this.options?.rootMargin) queueMicrotask(() => { if (row.isConnected) this.seen(); }); }
+    constructor(private seen: (entries: object[]) => void, private options?: IntersectionObserverInit) {}
+    observe(row: Element) { if (!this.options?.rootMargin) queueMicrotask(() => { if (row.isConnected) this.seen([{ isIntersecting: true }]); }); }
     unobserve() {} disconnect() {}
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});

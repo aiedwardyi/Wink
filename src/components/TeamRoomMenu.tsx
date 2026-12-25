@@ -12,7 +12,7 @@ import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
-import { api, useStore, useStoreDispatch, type Group } from "@/state/store";
+import { api, useStore, useStoreDispatch, useStoreRead, type Group } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 import { trackFeature } from "@/lib/usage-stats";
@@ -289,7 +289,8 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
 
 export function TeamRoomDialogs() {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const readStore = useStoreRead();
   const [removing, setRemoving] = useState(false);
   const [removeFailed, setRemoveFailed] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -334,7 +335,8 @@ export function TeamRoomDialogs() {
     try {
       await request(joinedRoomBase(joinedId), { method: "DELETE" });
       forgetJoinedRoom(joinedId);
-      if (state.selectedId === roomTarget?.id) dispatch({ type: "select", id: state.bots[0]?.id ?? "" });
+      const { selectedId, bots } = readStore();
+      if (selectedId === roomTarget?.id) dispatch({ type: "select", id: bots[0]?.id ?? "" });
       close();
     } catch {
       setRemoveFailed(true);

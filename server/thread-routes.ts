@@ -8,9 +8,9 @@ import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, findInChat } from "./cold-thread.ts";
+import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, findInChat, findInChats, hitKey } from "./cold-thread.ts";
 import { createMediaIndex } from "./media-index.ts";
-import { searchHaystack, searchMessages, searchSnippet, type SearchHit } from "./message-db.ts";
+import { searchHaystack, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { serveRoomFile } from "./rooms/files.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
@@ -32,7 +32,7 @@ type ThreadRouteDeps = {
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
   slimChatRow: (threadId: string) => (message: Message) => Message | Record<string, unknown>;
-  messagePage: (threadId: string, limit: number | undefined, before?: string | null) => { messages: unknown[]; hasMore?: boolean };
+  messagePage: (threadId: string, limit: number | undefined, before?: string | null, from?: string | null) => { messages: unknown[]; lines?: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
   requestBehavior: (value: unknown) => "allow" | "deny" | "answer" | null;
@@ -113,17 +113,22 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       }
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
       const count = (limit ?? DEFAULT_PAGE) * pages;
-      const cold = v2 ? await coldMessagePage(store, threadId, before, count)
-        : before ? await coldPageBefore(store, threadId, before, count) : null;
+      const missing = url.searchParams.get("from");
+      const from = store.groupByThread(threadId) ? null : before ? missing : true;
+      const cold = store.loaded(threadId) ? null
+        : v2 || !before ? await coldMessagePage(store, threadId, before, count, from)
+        : await coldPageBefore(store, threadId, before, count, from);
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
-      if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), hasMore: cold.hasMore });
+      if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore });
+      const rows = store.messagesFor(threadId);
+      if (!rows.length && store.oldFileWaits(threadId)) return json(res, 500, { error: "Could not read chat history." });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
-      if (before && !store.messagesFor(threadId).some((msg) => msg.id === before)) {
+      if (before && rows.findLastIndex((msg) => msg.id === before) < 0) {
         return json(res, 404, { error: "no such message" });
       }
-      return json(res, 200, messagePage(threadId, count, before));
+      return json(res, 200, messagePage(threadId, count, before, missing));
     },
     turns: async (res: ServerResponse, m: RegExpMatchArray) => {
       const threadId = m[1];
@@ -153,7 +158,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(m[1]) && !group) {
         return json(res, 404, { error: "no such conversation" });
       }
-      const message = store.messagesFor(m[1]).find((msg) => msg.id === m![2]);
+      const message = store.row(m[1]!, m[2]!);
       if (message?.kind === "screen" && message.roomFiles) {
         const file = message.roomFiles.find((each) => !each.deleted && each.type.startsWith("image/"));
         if (file && group?.hosted && await serveRoomFile(req, res, group.hosted.roomId, file.id, true)) return;
@@ -186,29 +191,32 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       }
       const needle = q.trim().toLowerCase();
       const skip = new Set([...store.trash.threadIds(), ...hidden]);
-      // one chat's find reads off the server thread: a long chat scans for seconds
-      const head = threadId ? store.findHead(threadId) : undefined;
-      let page: SearchHit[], more: boolean;
-      if (threadId) ({ hits: page, more } = await findInChat(threadId, q, limit, { before, place, chips, skip }));
-      else {
-        const found = searchMessages(q, limit + 1, threadId, { before, chips, skip });
-        page = found.slice(0, limit);
-        more = found.length > limit;
-      }
-      // whether each hit sits on its thread's visible branch - a click on
+      // the scan and the branch check are read off the server thread: a long chat scans for seconds.
+      // `shown` tells whether a hit sits on its thread's visible branch - a click on
       // one that does not has to switch versions first (and only then).
-      // A chat not in memory answers from disk: loading a long one took seconds.
-      const activePaths = new Map<string, Set<string>>();
-      const onActivePath = (threadId: string, messageId: string) => {
-        let ids = activePaths.get(threadId);
-        if (!ids) activePaths.set(threadId, (ids = store.onActivePath(threadId, page.filter((hit) => hit.threadId === threadId).map((hit) => hit.messageId), head)));
-        return ids.has(messageId);
-      };
+      let page: SearchHit[], more: boolean, shown: ReadonlySet<string>;
+      if (threadId) ({ hits: page, more, shown } = await findInChat(threadId, q, limit, { before, place, chips, skip, store, head: store.findHead(threadId) }));
+      else {
+        // typing on closes the request before it
+        const closed = new AbortController();
+        res.once?.("close", () => closed.abort());
+        try {
+          ({ hits: page, more, shown } = await findInChats(store, q, limit, { chips, skip, signal: closed.signal }));
+        } catch (error) {
+          if (closed.signal.aborted) return;
+          throw error;
+        }
+      }
       const threadRows = new Map<string, Map<string, Message>>();
       const messageIn = (threadId: string, messageId: string) => {
         if (!store.loaded(threadId)) return store.row(threadId, messageId);
         let rows = threadRows.get(threadId);
-        if (!rows) threadRows.set(threadId, (rows = new Map(store.messagesFor(threadId).map((m) => [m.id, m]))));
+        if (!rows) {
+          const found = new Set(page.filter((hit) => hit.threadId === threadId).map((hit) => hit.messageId));
+          threadRows.set(threadId, (rows = new Map()));
+          const all = store.messagesFor(threadId);
+          for (let i = all.length - 1; i >= 0 && found.size; i--) if (found.delete(all[i]!.id)) rows.set(all[i]!.id, all[i]!);
+        }
         return rows.get(messageId);
       };
       const hits = page
@@ -216,7 +224,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
           const bot = store.botByThread(hit.threadId);
           const group = bot ? undefined : store.groupByThread(hit.threadId);
           if (!bot && !group) return null;
-          const active = onActivePath(hit.threadId, hit.messageId);
+          const active = shown.has(hitKey(hit));
           const message = messageIn(hit.threadId, hit.messageId);
           const snippet = message ? searchSnippet(searchHaystack(clientMessage(message), chips), needle) : {};
           if (bot) {

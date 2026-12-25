@@ -13,7 +13,7 @@ import { EnginesSettings } from "./EnginesSettings";
 import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
 import { ReadingVoice } from "./ReadingVoice";
-import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+import { Card, NO_LONE_WORD, ROW_BUTTON } from "./SettingsPrimitives";
 import { SegmentedRow } from "./Segmented";
 import { RainbowRing } from "./RainbowRing";
 import { UsageSection } from "./UsageSection";
@@ -29,7 +29,7 @@ import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { LanguagePicker } from "./LanguagePicker";
 import { useI18n } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
-import { mobileDevices, PhoneLinkSettings } from "./PhoneLinkSettings";
+import { PhoneLinkSettings } from "./PhoneLinkSettings";
 import { AllNotificationsRow, PhoneNotificationSettings } from "./PhoneNotificationSettings";
 import { loadSidebarSide, saveSidebarSide, type SidebarSide } from "@/lib/sidebar-preferences";
 import { isPhone, PHONE_SHEET_MAX, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
@@ -99,7 +99,7 @@ function sectionNavVisible(
 
 function isMissingUpdateConfig(message?: string): boolean {
   if (!message) return false;
-  return message.includes("app-update.yml") || message.includes("dev-app-update.yml");
+  return message.includes("app-update.yml") || message.includes("dev-app-update.yml") || message.includes("read-only volume");
 }
 
 const TEAM_REFRESH_MS = 30_000;
@@ -443,7 +443,6 @@ export function SettingsModal({
   const backRef = useRef(back);
   useEffect(() => { backRef.current = back; }, [back]);
   useBackLayer(!closing && phone && page, back);
-  const fill = phone && page && (section === "models-index" || (section === "companion" && mobileDevices(phone)));
   const dialogRef = useRef<HTMLDivElement>(null);
   const activityWaved = useRef(false);
   useSettingsSwipe(dialogRef, phone && !closing, phone && page ? section : false, back);
@@ -562,7 +561,7 @@ export function SettingsModal({
     <div
       data-closing={closing || undefined}
       inert={closing}
-      className={cn("animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6 max-md:bg-transparent", fill && "p-0")}
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6 max-md:bg-transparent"
       onMouseDown={(e) => e.target === e.currentTarget && dispatch({ type: "toggleAppSettings", open: false })}
     >
       {phone && <div data-settings-scrim className="pointer-events-none absolute inset-0 bg-black/50" />}
@@ -574,12 +573,8 @@ export function SettingsModal({
         tabIndex={-1}
         // h-* alone overflows the 600x480 window floor above and below; max-h-full
         // hands the excess to the content pane, which is the only thing that scrolls.
-        className={cn(
-          "animate-pop-in flex max-h-full w-full max-w-[860px] overflow-hidden rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none max-md:relative max-md:flex-col",
-          phone && section === "account" ? "h-auto" : "h-[560px]",
-          fill && "h-full rounded-none border-0",
-        )}
-        style={phone && !fill ? { maxWidth: PHONE_SHEET_MAX } : undefined}
+        className={cn(NO_LONE_WORD, "animate-pop-in flex h-[560px] max-h-full max-md:h-[640px] w-full max-w-[860px] overflow-hidden rounded-2xl border border-hairline/50 bg-panel shadow-2xl outline-none max-md:relative max-md:flex-col")}
+        style={phone ? { maxWidth: PHONE_SHEET_MAX } : undefined}
       >
         {phone && (
           <div data-settings-underlay className={cn("flex min-h-0 min-w-0 flex-1 flex-col", page && "absolute inset-0")}>
@@ -654,7 +649,7 @@ export function SettingsModal({
           </div>
           {phone && section === "themes" && <div className="flex justify-end px-5 pb-3"><GeometryPicker /></div>}
 
-          <TabScroll tab={section} className={cn("flex flex-col gap-4 px-5 pb-5", fill && section === "models-index" && "px-4 pb-0")}>
+          <TabScroll tab={section} className={cn("flex flex-col gap-4 px-5 pb-5", phone && section === "models-index" && "px-4 pb-0")}>
             {section === "account" && (
               <>
                 <Card>

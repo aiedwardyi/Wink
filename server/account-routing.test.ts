@@ -7,6 +7,7 @@ import fs from "node:fs";
 import fsAsync from "node:fs/promises";
 import children from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AccountService } from "./accounts.ts";
@@ -14,9 +15,10 @@ import { BotAccounts } from "./bot-accounts.ts";
 import { claudeAuthStatus } from "./drivers/claude.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import * as auth from "./drivers/antigravity-auth.ts";
+import type { NoteLimits } from "./memory-pass.ts";
 import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { recordEvents } from "./testing/events.ts";
-import { chooseHandoff, recoverAccount, signedOutLogin, subscriptionLogin } from "./limit-handoff.ts";
+import { chooseHandoff, recoverAccount, recoverySelection, signedOutLogin, subscriptionLogin } from "./limit-handoff.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import { createAccountRuntime } from "./account-runtime.ts";
 import { createAccountRoutes } from "./account-routes.ts";
@@ -32,7 +34,9 @@ import { ProviderReload } from "./harness/provider-reload.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { Store, type BotRecord } from "./store.ts";
 import { readGrokModelCatalog } from "./drivers/acp/grok.ts";
+import { createStartupTiming } from "./startup-timing.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
 const registries: ProviderRegistry[] = [];
@@ -103,7 +107,7 @@ async function fixture(empty = false, of = "claude") {
   };
   const useDefault = (id: string) => request("POST", `/api/accounts/${id}/default`);
   const resolve = () => controller.bots?.resolve(bot) ?? bot.modelSelection;
-  const notes = () => controller.bots!.notes(store.bot(bot.id)!);
+  const notes = (usage?: NoteLimits) => controller.bots!.notes(store.bot(bot.id)!, usage);
   let startup: Promise<unknown> | undefined;
   const routes = createBotRoutes({ cfg: {}, store, registry, accountBots: controller.bots, wireBot: (record: BotRecord) => record,
     checkedModelSelection: (raw: unknown) => {
@@ -471,6 +475,34 @@ describe("engine default account routing", () => {
     expect(f.added.map((account) => f.registry.accountBlocked(account.id))).toEqual([false, false, false]);
   });
 
+  it("starts a bot's first message while an unfinished account still lists its models", async () => {
+    const f = await fixture();
+    expect((await f.useDefault(f.added[0].id)).status).toBe(200);
+    f.store.patchBot(f.bot.id, { modelSelection: { instanceId: "claude", model: "claudeAgent-1" } });
+    const unfinished = await f.accounts.add("codex");
+    await f.deps.reload();
+    let listed!: () => void;
+    const modelsReady = new Promise<void>((resolve) => { listed = resolve; });
+    Object.assign(f.registry.get(unfinished.id)!, { modelsReady });
+    const startupTiming = createStartupTiming({ write: () => {} });
+    startupTiming.background("models", modelsReady);
+    startupTiming.afterPaint("accounts", () => f.controller.restore());
+    const source = sliceBetween(readFileSync(new URL("./index.ts", import.meta.url), "utf8"), "function engineReady(", "async function startClaimedTurn(", "server/index.ts");
+    const engineReady = evalSlice<(bot: BotRecord) => Promise<unknown>>({
+      enginesReady: false, startupTiming, recoverySelection, registry: f.registry, botAccounts: f.controller.bots, accountRuntime: f.controller,
+    }, `${ts.transpile(source, { target: ts.ScriptTarget.ESNext })}; return engineReady;`, "engineReady");
+    const ready = vi.fn();
+    const starting = engineReady(f.store.bot(f.bot.id)!).then(ready);
+    startupTiming.paint();
+    try {
+      await vi.waitFor(() => expect(ready).toHaveBeenCalled());
+    } finally {
+      listed();
+      await starting;
+    }
+    expect(f.accounts.get(unfinished.id)).toBeUndefined();
+  });
+
   it("lets a model switch through while another account restores and holds one to the restoring account", async () => {
     const f = await fixture();
     expect((await f.useDefault(f.added[0].id)).status).toBe(200);
@@ -649,7 +681,7 @@ describe("engine default account routing", () => {
     const routes = createBotChatRoutes({ store: f.store, registry: f.registry,
       instanceForBot: (bot: BotRecord, threadId?: string) => f.controller.bots?.instance(bot, threadId) ?? null,
       answerRequest: respond, requestBehavior: () => "allow", resolveAndSendRoutine: () => false,
-      routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: () => {} },
+      routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: () => {} },
       turnStartClaims: new Map(), dispatchedAt: () => undefined,
       bumpTurnEpoch: () => 1, markThreadInterrupted: () => {}, flushInterruptedTask: () => null,
       closeOpenApprovals: () => {}, releaseInterruptedBot: () => {}, broadcast: () => {},
@@ -1297,6 +1329,15 @@ describe("account-aware notes", () => {
     const f = await fixture();
     expect((await f.useDefault(f.added[2].id)).status).toBe(200);
     await expect(f.notes()?.("notes", new AbortController().signal)).resolves.toBe(f.added[2].id);
+  });
+
+  it("asks no Claude default whose window is spent", async () => {
+    const f = await fixture();
+    const { id } = f.added[2];
+    expect((await f.useDefault(id)).status).toBe(200);
+    const spent = (resetsAt: number) => ({ limits: new Map([[id, { windows: [{ id: "seven_day", usedPercent: 100, resetsAt }], observedAt: new Date().toISOString() }]]), save: () => {} });
+    expect(f.notes(spent(Date.now() + 60_000))).toBeNull();
+    expect(f.notes(spent(Date.now() - 1))).not.toBeNull();
   });
 
   it("uses a Codex bot's own authenticated account even with Claude Main ready", async () => {

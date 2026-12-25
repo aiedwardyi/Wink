@@ -22,7 +22,7 @@ test("captures launch HEAD and persists it while tolerating older pane records",
     const head = git("rev-parse", "HEAD");
     assert.equal(await mapBase(root), head);
     const file = path.join(root, "panes.json");
-    fs.writeFileSync(file, JSON.stringify([{ id: "old", state: "running", cwd: root }]));
+    fs.writeFileSync(file, JSON.stringify([{ id: "old", botId: "bot", state: "running", cwd: root }]));
     const runs = createPaneRuns(file);
     runs.started({ id: "new", botId: "bot", cwd: root, baseHead: head, spawnedAt: Date.now() });
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));

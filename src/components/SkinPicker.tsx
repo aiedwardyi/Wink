@@ -16,18 +16,23 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { trackScreen } from "@/lib/usage-stats";
 import { startScene, type SceneHost } from "@/scenes/scene-host";
 import { sceneOf, type SceneId } from "./ChatScene";
+import { PromptBanner } from "./PromptBanner";
+import { useSeen } from "./ShowCard";
 import { useWaveCovered } from "./use-wave-ready";
 import { startTogether } from "./mini-scene-batch";
 import { Section } from "./SettingsPrimitives";
 import { Fold } from "./Fold";
 
 // New badges and featured placement are independent. A new release must not grow the front rows.
-const NEW_SKIN_IDS: readonly SkinId[] = ["sky-palace", "event-horizon", "terminal-gray", "glass-waves", "samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
+const NEW_SKIN_IDS: readonly SkinId[] = ["sky-palace", "event-horizon", "terminal-gray", "glass-waves", "samurai-ink", "night-rain", "warp", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze"];
 const FEATURED_SKIN_IDS: readonly SkinId[] = [
   "glass-waves", "samurai-ink", "warp", "snow-night",
   "precision-arcade", "github-dimmed", "astra-dark", "terminal",
   "astra", "precision-arcade-light", "atelier", "ledger",
 ];
+
+// They move by the light behind the chat, not by a scene: under Animated as well as in their own section.
+const ALSO_ANIMATED_IDS: readonly SkinId[] = ["precision-arcade", "precision-arcade-light"];
 
 const WAVE_STILLS: Partial<Record<SkinId, string>> = { astra: astraTall, "astra-dark": astraDarkTall };
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
@@ -122,8 +127,10 @@ function MiniScene({ scene }: { scene: SceneId }) {
  * accent on purpose — a skin is mostly judged by where its colour lands, and a
  * single dot was too small to judge.
  */
-function Miniature({ skin }: { skin: SkinId }) {
+function Miniature({ skin, twin }: { skin: SkinId; twin: boolean }) {
   const scene = sceneOf(skin);
+  const thread = useRef<HTMLDivElement>(null);
+  const lit = useSeen(thread, twin);
   return (
     <div
       data-skin={skin}
@@ -147,8 +154,13 @@ function Miniature({ skin }: { skin: SkinId }) {
         <span className="h-[3px] w-[74%] rounded-full bg-ink-secondary/30" />
       </div>
       {/* thread */}
-      <div data-mini-thread="" className="relative isolate flex min-w-0 flex-1 flex-col gap-[4px] p-[6px]">
+      <div ref={thread} data-mini-thread="" className="relative isolate flex min-w-0 flex-1 flex-col gap-[4px] p-[6px]">
         {scene && <MiniScene scene={scene} />}
+        {lit && (
+          <div className="absolute inset-0 -z-10">
+            <PromptBanner tileSkin={skin} transcriptKey={`tile:${skin}`} cell={14} intro={null} backdrop working />
+          </div>
+        )}
         <span className="h-[13px] w-[62%] self-end rounded-md bg-bubble-user" />
         <div className="flex w-[88%] flex-col gap-[3px] rounded-md bg-card p-[4px]">
           <span className="h-[2px] w-full rounded-full bg-ink/45" />
@@ -239,7 +251,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
   };
 
   const groups = (skins: typeof SKINS) => [
-    { key: "settings.skin.animated", skins: skins.filter((skin) => skin.animated) },
+    { key: "settings.skin.animated", skins: [...skins.filter((skin) => skin.animated), ...skins.filter((skin) => ALSO_ANIMATED_IDS.includes(skin.id))] },
     { key: "settings.skin.dark", skins: skins.filter((skin) => !skin.animated && !LIGHT_SKIN_IDS.has(skin.id)) },
     { key: "settings.skin.light", skins: skins.filter((skin) => !skin.animated && LIGHT_SKIN_IDS.has(skin.id)) },
   ] as const;
@@ -249,12 +261,15 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {skins.map((skin) => {
           const selected = skin.id === active;
+          const twin = key === "settings.skin.animated" && !skin.animated;
           const isNew = !selected && NEW_SKIN_IDS.includes(skin.id) && !tried.includes(skin.id);
           return (
             <button
               key={skin.id}
               type="button"
               data-skin-tile={skin.id}
+              // The keyboard meets each theme once, in its own section.
+              tabIndex={twin ? -1 : undefined}
               onClick={() => {
                 applySkin(skin.id);
                 setActive(skin.id);
@@ -267,7 +282,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
                   : "border-hairline/60 hover:border-hairline hover:bg-control/50",
               )}
             >
-              <Miniature skin={skin.id} />
+              <Miniature skin={skin.id} twin={twin} />
               <div className="flex items-start gap-1.5 px-0.5 pb-0.5">
                 {/* A long name wraps inside its own box, so the New tag never drops under it or covers it. */}
                 <div className="min-w-0 flex-1 break-words">

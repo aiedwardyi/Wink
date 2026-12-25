@@ -7,6 +7,7 @@ const ENGINE_DIRS = {
   antigravityAgent: "Join-Path $env:LOCALAPPDATA 'agy\\bin'",
   grokAgent: "Join-Path $HOME '.grok\\bin'",
   museAgent: "Join-Path $env:LOCALAPPDATA 'Programs\\muse'",
+  git: "@('Git-wink-*', 'Git') | ForEach-Object { Get-Item (Join-Path $env:LOCALAPPDATA \"Programs\\$_\\cmd\\git.exe\") -ErrorAction SilentlyContinue } | Select-Object -First 1 -ExpandProperty DirectoryName",
 };
 
 /** Appends $dir to the raw user PATH unless the user or machine PATH already has it; $layer does the registry I/O. */

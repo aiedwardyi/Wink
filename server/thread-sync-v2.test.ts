@@ -578,6 +578,64 @@ describe("thread sync v2", () => {
     expect((await rows(c)).map((row) => row.id)).toEqual(["base", "reply"]);
   });
 
+  it.each([[false], [true]])("saves and takes in more while an update waits for one that is still on its way (all of the other PC's updates at once: %s)", async (atOnce) => {
+    const folder = temp();
+    const [a, b, c, d] = ["a", "b", "c", "d"].map((id) => pc(folder, id).client);
+    const say = (client: ThreadSyncV2, id: string, parentId: string | null, at: number) =>
+      client.commit(scope, [{ kind: "row", value: msg(id, id, { parentId, at }) }, { kind: "head", value: id }]);
+    await say(a, "start", null, 1);
+    await converge(a, b, c, d);
+    await say(b, "b1", "start", 3);
+    await say(a, "a1", "start", 2);
+    await b.flush(scope);
+    if (!atOnce) await a.pull(scope);
+    await say(c, "c1", "start", 4);
+    await c.flush(scope);
+    await b.pull(scope);
+    await say(b, "c1", "b1", 4);
+    const dir = await writerDir(c, folder);
+    const hidden = join(temp(), "head.json");
+    renameSync(join(dir, "head.json"), hidden);
+    const shown = await topHead(a);
+    await b.flush(scope);
+    await a.pull(scope);
+    if (!atOnce) expect(await topHead(a)).toBe(shown);
+    await say(d, "d1", "start", 5);
+    await d.flush(scope);
+    await a.pull(scope);
+    expect((await rows(a)).map((row) => row.id)).toContain("d1");
+    await say(a, "a2", "a1", 6);
+    await a.flush(scope);
+    renameSync(hidden, join(dir, "head.json"));
+    await converge(a, b, c, d);
+    await converge(a, b, c, d);
+    for (const peer of [a, b, c, d]) {
+      expect((await rows(peer)).map((row) => row.id).sort()).toEqual(["a1", "a2", "b1", "c1", "d1", "start"]);
+      expect(await topHead(peer)).toBe(await topHead(a));
+    }
+  });
+
+  it("shows the head it picks when a PC restates its own below another's line", async () => {
+    const folder = temp();
+    const [a, b, c] = ["a", "b", "c"].map((id) => pc(folder, id).client);
+    const say = (client: ThreadSyncV2, id: string, parentId: string | null, at: number) =>
+      client.commit(scope, [{ kind: "row", value: msg(id, id, { parentId, at }) }, { kind: "head", value: id }]);
+    await say(a, "start", null, 1);
+    await converge(a, b, c);
+    await say(c, "c1", "start", 2);
+    await say(b, "b1", "start", 3);
+    await c.flush(scope);
+    await b.pull(scope);
+    await say(b, "b1", "c1", 3);
+    await say(c, "c2", "start", 4);
+    await c.flush(scope);
+    await a.pull(scope);
+    await b.flush(scope);
+    await a.pull(scope);
+    expect(await topHead(a)).toBe("c2");
+    expect((await a.changes(scope)).findLast(({ kind }) => kind === "head")?.value).toBe("c2");
+  });
+
   it("rolls back every version when a later mutation in the batch fails validation", async () => {
     const folder = temp();
     const a = pc(folder, "a").client;

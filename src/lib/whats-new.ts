@@ -58,9 +58,9 @@ export type WhatsNewNone = { tile: "none"; reason: string };
 
 const themesTile: WhatsNewTile = {
   clip: themesClip,
-  title: { en: "Four new themes that move", ko: "움직이는 새 테마 4개" },
-  line: { en: "Samurai Ink, Night Rain, Warp and Circuit.", ko: "사무라이 잉크, 나이트 레인, 워프, 서킷." },
-  show: { skins: ["samurai-ink", "night-rain", "warp", "circuit"] },
+  title: { en: "New themes that move", ko: "움직이는 새 테마" },
+  line: { en: "Samurai Ink, Night Rain and Warp.", ko: "사무라이 잉크, 나이트 레인, 워프." },
+  show: { skins: ["samurai-ink", "night-rain", "warp"] },
 };
 
 // One entry per release that has notes; a release with no entry shows the newest earlier one still unseen.
@@ -464,6 +464,9 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
   "1.0.351": { tile: "none", reason: "Group, helper, sign-in and reading fixes; no feature tile this release." },
+  "1.0.352": { tile: "none", reason: "Group sharing, chat, sync and startup changes; no feature tile this release." },
+  "1.0.354": { tile: "none", reason: "Memory at night, group answers, sync and speed; no feature tile this release." },
+  "1.0.355": { tile: "none", reason: "Sync, memory clock and question card fixes; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

@@ -312,6 +312,7 @@ partial class PickerTest {
         release = new EventWaitHandle(false, EventResetMode.ManualReset, desktop + "Release");
         key = new Mutex(false, desktop + "Key");
         taken = new EventWaitHandle(false, EventResetMode.AutoReset, desktop + "Taken");
+        passed = new EventWaitHandle(false, EventResetMode.AutoReset, desktop + "Passed");
     }
 
     static void CheckReturned(Point point) {
@@ -327,7 +328,7 @@ partial class PickerTest {
     }
 
     static Bitmap Pick(Rectangle target, string name, string text, bool trace = false, string accent = "#0e82f7",
-        bool slow = false, List<double> times = null, Form card = null, bool early = false) {
+        bool slow = false, List<double> times = null, Form card = null, bool early = false, bool words = true) {
         var point = new Point(target.X + target.Width / 2, target.Y + target.Height / 2);
         if (slow) {
             requested.Reset();
@@ -354,7 +355,7 @@ partial class PickerTest {
             line = picker.Line("picture");
             if (trace) Console.WriteLine(line);
             var photo = json.Deserialize<Picture>(line);
-            Check(photo.type == "picture" && photo.text == text && photo.name == name, "Wrong text " + line);
+            Check(photo.type == "picture" && (!words || photo.text == text && photo.name == name), "Wrong text " + line);
             var reader = new BinaryReader(picker.output);
             Check(photo.bytes.Length == 1, "A click sent " + photo.bytes.Length + " pictures");
             var bytes = reader.ReadBytes(photo.bytes[0]);
@@ -383,6 +384,8 @@ partial class PickerTest {
                 Until(() => Window(fixture, r => r.Location == origin) != IntPtr.Zero, "No fixture");
                 VerifyDesktop();
                 var window = Window(fixture, r => r.Location == origin);
+                // The first lookup in a window can outlast the helper's wait for the words.
+                Pick(new Rectangle(origin.X + 60, origin.Y + 70, 200, 40), "", "", words: false).Dispose();
                 if (kind == "wpf") {
                     double dpi = GetDpiForWindow(window) / 96.0;
                     Pick(new Rectangle(origin.X + (int)(60 * dpi), origin.Y + (int)(70 * dpi), (int)(230 * dpi), (int)(56 * dpi)), "Review", "Review").Dispose();
@@ -464,7 +467,7 @@ partial class PickerTest {
             return;
         }
         Connect();
-        var form = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+        var form = new WideForm { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
             Bounds = new Rectangle(origin.X, origin.Y, 2048, 420), Text = "Forecast", BackColor = Color.White };
         form.Controls.Add(new SlowButton { Text = "Stale", Bounds = new Rectangle(280, 70, 100, 40) });
         form.Controls.Add(new Button { Text = "Operating profit", Bounds = new Rectangle(60, 70, 200, 40) });
@@ -475,6 +478,7 @@ partial class PickerTest {
         var cover = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Text = "Forecast",
             Bounds = new Rectangle(origin.X + 400, origin.Y + 30, 250, 200), BackColor = Color.Red };
         form.Shown += delegate { cover.Show(); };
+        SetWindowPos(form.Handle, IntPtr.Zero, origin.X, origin.Y, 2048, 420, 0x14);
         Application.Run(form);
     }
 
@@ -523,6 +527,7 @@ partial class PickerTest {
             Check(IsWindowVisible(own.Handle), "No window to point at");
             CheckArea(new Point(own.Left + 30, own.Top + 60));
             CheckEscape(new Point(own.Left + 30, own.Top + 60));
+            CheckLeaves(new Point(own.Left + 30, own.Top + 60));
             CheckReturned(new Point(own.Left + 30, own.Top + 60));
             CheckNext(new Point(own.Left + 30, own.Top + 60));
             own.Controls.Add(new Button { Text = "Private", Bounds = new Rectangle(0, 0, 150, 60) });

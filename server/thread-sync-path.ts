@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { storedPathOn } from "./message-db.ts";
+import { activePathIdsOn, storedPathOn } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -39,14 +39,14 @@ export function storedLeaf(db: DatabaseSync, threadId: string): string | null {
 }
 
 /** Whether the path up from `leaf` holds one of `ids`, or undefined past PATH_ROWS. It reads up from the leaf and down from `ids` in turn, so an edit near the leaf and one on a short side branch both end soon. */
-export function pathHolds(db: DatabaseSync, threadId: string, leaf: string | null, ids: ReadonlySet<string>): boolean | undefined {
+export function pathHolds(db: DatabaseSync, threadId: string, leaf: string | null, ids: ReadonlySet<string>, rows = PATH_ROWS): boolean | undefined {
   const parent = db.prepare("SELECT json_extract(json, '$.parentId') AS id FROM messages WHERE thread_id = ? AND id = ?");
   const children = db.prepare("SELECT id FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ? LIMIT ?");
   const up = new Set<string>();
   const down = new Set(ids);
   const open = [...ids];
   let at = leaf;
-  for (let left = PATH_ROWS; left > 0; left--) {
+  for (let left = rows; left > 0; left--) {
     if (at === null || up.has(at)) return false;
     if (down.has(at)) return true;
     up.add(at);
@@ -64,6 +64,18 @@ export function pathHolds(db: DatabaseSync, threadId: string, leaf: string | nul
     }
   }
   return undefined;
+}
+
+/** The rows written below `from` since `at`, but for those the path up from `to` holds. Only few lie below such a row, while the way up can be the whole chat. */
+export function wroteBelow(db: DatabaseSync, threadId: string, from: string, at: number, to: string): string[] {
+  return db.prepare("SELECT id FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ? AND at >= ?").all(threadId, from, at)
+    .map((row) => String(row.id)).filter((id) => !pathHolds(db, threadId, to, new Set([id]), Number.MAX_SAFE_INTEGER));
+}
+
+/** Which of `ids` the path up from `leaf` does not hold; reads every row's index entry, so only a worker calls it. */
+export function offPath(db: DatabaseSync, threadId: string, leaf: string | null, ids: readonly string[]): string[] {
+  const path = activePathIdsOn(db, threadId, leaf);
+  return ids.filter((id) => !path.has(id));
 }
 
 /** Whether the active path holds one of `ids`; reads every row's index entry, so only a worker calls it. */

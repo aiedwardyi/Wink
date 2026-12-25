@@ -46,7 +46,7 @@ export interface ModelIndexEntry {
   /** Source precision. Blended USD per 1M tokens for \`cost\`, the benchmark's own scale otherwise. */
   score: number;
   price?: ModelPrice;
-  /** USD per task from the same run as the score. */
+  /** USD per task from the same run as the score; 0 when the model runs on the person's own PC, whatever renting it costs. */
   cost?: number;
   costBenchmark?: ModelIndexBenchmark;
   costSource?: string;
@@ -120,6 +120,7 @@ export function buildData(from = dir) {
         }
       }
       const { price } = row;
+      const bill = meta.free ? { cost_per_task: 0 } : row;
       entries.push({
         provider: meta.provider,
         model: row.model,
@@ -128,12 +129,12 @@ export function buildData(from = dir) {
         index: snap.index,
         score: price ? (7 * price.cachedInput + 2 * price.input + price.output) / 10 : row.value,
         price,
-        cost: row.cost_per_task,
-        costBenchmark: row.cost_benchmark,
-        costSource: row.cost_source,
+        cost: bill.cost_per_task,
+        costBenchmark: bill.cost_benchmark,
+        costSource: bill.cost_source,
         interval: row.interval,
         source: row.source_url,
-        sourceLabel: price ? priceLabel(row, snap.benchmark) : row.source_label ?? snap.label,
+        sourceLabel: price ? priceLabel(row, snap.benchmark) : [row.source_label ?? snap.label, meta.scored].filter(Boolean).join(", "),
         benchmark: snap.benchmark,
         version: snap.version,
         kind: row.kind,

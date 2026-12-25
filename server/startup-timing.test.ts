@@ -10,6 +10,7 @@ import { applyPendingModel } from "./pending-model.ts";
 import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { isSendCancelled, queueMark, queueSteeredMessage, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
 import { DATA_DIR } from "./config.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
@@ -35,7 +36,7 @@ describe("startup timing", () => {
     const version = vi.spyOn(procs, "cliVersion").mockImplementation((_cli, _options, callback) => callback("1.0.0"));
     const serving = vi.fn();
     const loaded = (runInNewContext(`(async () => { ${load} })()`, {
-      startupTiming: createStartupTiming({ write: () => {} }), registry, instanceConfigs: () => configs, cfg: {}, accounts: { snapshot: [] },
+      startupTiming: createStartupTiming({ write: () => {} }), registry, instanceConfigs: () => configs, cfg: {}, accounts: { snapshot: [] }, osMachineId: Promise.resolve("fixture"),
     }) as Promise<void>).then(serving);
     try {
       await new Promise(setImmediate);
@@ -105,6 +106,28 @@ describe("startup timing", () => {
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("settles while a lookup on the internet is still out, and logs once that is in too", async () => {
+    let finish!: () => void;
+    let answer!: () => void;
+    const write = vi.fn();
+    const startup = createStartupTiming({ write });
+    startup.afterPaint("accounts", () => new Promise<void>((resolve) => { finish = resolve; }));
+    startup.afterPaint("unlanded", () => new Promise<void>((resolve) => { answer = resolve; }), "lookup");
+    const idle = vi.fn();
+    void startup.settled().then(idle);
+    startup.serving();
+    startup.paint();
+    await new Promise(setImmediate);
+    expect(idle).not.toHaveBeenCalled();
+    finish();
+    await new Promise(setImmediate);
+    expect(idle).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    answer();
+    await new Promise(setImmediate);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it("releases hidden or empty chats after the fallback", async () => {
     vi.useFakeTimers();
     const write = vi.fn();
@@ -140,6 +163,38 @@ describe("startup timing", () => {
     log.mockRestore();
   });
 
+  it("holds writes and the pickers, not the chat list, for work the server started without", async () => {
+    let listed!: () => void;
+    const startup = createStartupTiming({ write: () => {} });
+    startup.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    expect(startup.beforeRequest("GET", "/api/bots")).toBeUndefined();
+    const done = vi.fn();
+    const held = [startup.waitFor("models"), ...[["POST", "/api/bots"], ["GET", "/api/instances"], ["GET", "/api/accounts"]].map(([method, path]) => startup.beforeRequest(method!, path!)!)]
+      .map((wait) => wait.then(done));
+    await new Promise(setImmediate);
+    expect(done).not.toHaveBeenCalled();
+    listed();
+    await Promise.all(held);
+    expect(done).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads another PC's changes only once the model lists are in", async () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const start = source.indexOf("async function importProfileChanges()");
+    let listed!: () => void;
+    const startupTiming = createStartupTiming({ write: () => {} });
+    startupTiming.background("models", new Promise<void>((resolve) => { listed = resolve; }));
+    const folder = vi.fn(() => null);
+    const pass: Promise<void> = runInNewContext(ts.transpile(`${source.slice(start, source.indexOf("\n}\n", start) + 2)}\nimportProfileChanges();`, { target: ts.ScriptTarget.ES2022 }), {
+      startupTiming, profileSyncSettings: { get folder() { return folder(); } },
+    });
+    await new Promise(setImmediate);
+    expect(folder).not.toHaveBeenCalled();
+    listed();
+    await pass;
+    expect(folder).toHaveBeenCalledOnce();
+  });
+
   it("holds immediate actions while snapshots and the paint signal stay available", async () => {
     let release!: () => void;
     const recovery = new Promise<void>((resolve) => { release = resolve; });
@@ -151,6 +206,11 @@ describe("startup timing", () => {
     expect(startup.beforeRequest("PUT", "/api/internal/terminal-bridge")).toBeUndefined();
     expect(startup.beforeRequest("POST", "/api/attachments")).toBeUndefined();
     expect(startup.beforeRequest("PATCH", "/api/bots/b1")).toBeUndefined();
+    for (const path of ["bots/b1/messages", "bots/b1/prewarm", "bots/b1/read", "groups/g1/messages", "groups/g1/prewarm", "groups/g1/read", "bots/b1/interrupt", "groups/g1/interrupt", "joined/rooms/r1/stop", "joined/rooms/r1/read", "team/active", "diag/chat-switch"]) {
+      expect(startup.beforeRequest("POST", `/api/${path}`), path).toBeUndefined();
+    }
+    expect(startup.beforeRequest("DELETE", "/api/bots/b1/queue/send-1")).toBeUndefined();
+    expect([startup.starting("accounts", "models"), startup.starting("models")]).toEqual([true, false]);
     expect(startup.beforeRequest("PATCH", "/api/bots/b1/tasks/t1")).toBeDefined();
     expect(startup.beforeRequest("POST", "/api/accounts/acct_1/default")).toBeDefined();
     const action = vi.fn();
@@ -160,6 +220,7 @@ describe("startup timing", () => {
     expect(action).not.toHaveBeenCalled();
     release();
     await pending;
+    expect(startup.starting("accounts", "models")).toBe(false);
     expect(action).toHaveBeenCalledOnce();
   });
 
@@ -383,7 +444,8 @@ describe("startup timing", () => {
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
       async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
-      startupTiming, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
+      notesOff: new Set(), preparingSends: new Map(),
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
@@ -421,7 +483,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, reportTurn: false, store, startupTiming, engineReady: () => startupTiming.waitFor("accounts"), turnStartedByUser, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
       currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;

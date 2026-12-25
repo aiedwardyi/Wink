@@ -205,6 +205,20 @@ describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) =>
     expect(next.child.writes.at(-1)).toBe("go on\r");
   });
 
+  it("a person typed in stays theirs on the next sign-in, one nobody typed in is finished with its report", async () => {
+    const f = await fixture(engine);
+    const theirs = await f.open("THEIRS");
+    const twin = await f.open("TWIN");
+    await f.host.inputBot("bot", { sessionId: theirs.sessionId, generation: theirs.generation, data: "Try this too\r" });
+    await f.limit(theirs, twin);
+    await f.starts(4);
+    for (const pane of [theirs, twin]) {
+      await f.show(pane, "● All done\r\n\r\n❯ \r\n");
+      f.host.attendBot("bot", pane.sessionId, "report", "DONE All good");
+    }
+    expect(f.listed().filter((row) => row.finished).map((row) => row.label)).toEqual(["TWIN"]);
+  });
+
   it("starts again on its card when the conversation may not open on the other sign-in", async () => {
     const f = await fixture(engine);
     const pane = await f.open("ONE");
@@ -219,6 +233,19 @@ describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) =>
     expect(f.notes).toEqual([]);
   });
 });
+
+for (const engine of ["antigravity", "grok"]) {
+  it(`leaves a person's ${engine} helper in place at its limit`, async () => {
+    const f = await fixture(engine);
+    const pane = await f.open("THEIRS", undefined, { cols: 120, rows: 30 });
+    await f.host.inputBot("bot", { ...pane, data: "Keep my work\r" });
+    await f.limit(pane);
+    await until(() => expect(f.notes).toHaveLength(1));
+    expect(f.notes[0].text).toMatch(/^LIMIT:/);
+    expect(f.programs).toHaveLength(1);
+    expect(f.alive()).toEqual([f.programs[0]]);
+  });
+}
 
 it("restarts a Gemini card on the next Google login in the same pane at quota", async () => {
   const f = await fixture("antigravity");
@@ -407,10 +434,11 @@ it("what a person types while the programs change places reaches the new one", a
   f.hold();
   await f.limit(pane);
   await until(() => expect(f.log).toContain("stop 0"));
-  f.host.inputBot("bot", { ...pane, data: "note this" });
+  const sent = f.host.inputBot("bot", { ...pane, data: "note this" });
   f.release();
   const next = await f.starts(2);
-  await until(() => expect(next.child.writes.at(-1)).toBe("note this"));
+  await sent;
+  expect(next.child.writes.at(-1)).toBe("note this");
   expect(f.programs[0].child.writes).not.toContain("note this");
 });
 

@@ -62,7 +62,9 @@ describe("current picks on every engine", () => {
   const dumpDir = (engine: Engine) => join(home, "dumps", engine);
   const received = (engine: Engine) => {
     const dir = dumpDir(engine);
-    return existsSync(dir) ? readdirSync(dir).map((file) => readFileSync(join(dir, file), "utf8")).join("\n") : "";
+    if (!existsSync(dir)) return "";
+    // the stand-in AI writes "<name>.tmp" first and renames it, so that name can be gone before it is read
+    return readdirSync(dir).filter((file) => !file.endsWith(".tmp")).map((file) => readFileSync(join(dir, file), "utf8")).join("\n");
   };
   const sendAndRead = async (engine: Engine, path: string, text: string) => {
     removeTestData(dumpDir(engine));

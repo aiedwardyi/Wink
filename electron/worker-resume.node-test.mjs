@@ -51,18 +51,57 @@ function fixture(t, rows = [record()]) {
 }
 
 for (const engine of ["claude", "codex"]) {
-  test(`two ${engine} panes in one cwd resume their own ids in stagger order and notify their teacher once`, async (t) => {
+  test(`two ${engine} panes in one cwd resume their own ids in stagger order and notify their teacher separately`, async (t) => {
     assert.ok(recovery);
     const rows = [record(engine, { label: "ONE" }), record(engine, { label: "TWO" })];
     const f = fixture(t, rows);
     await recovery.recoverWorkers(f.options);
     assert.deepEqual(f.launched.map((run) => run.session.nativeId), rows.map((run) => run.session.nativeId));
     assert.equal(f.waits.filter((ms) => ms === 2000).length, 1);
-    assert.equal(f.notes.length, 1);
+    assert.equal(f.notes.length, 2);
     assert.equal(f.notes[0].scope.teacher, "teacher");
-    assert.match(f.notes[0].text, new RegExp(`^RESUMED:.*ONE \\(${engine}\\).*TWO \\(${engine}\\)`, "s"));
+    assert.deepEqual(f.notes.map(note => note.text), [`RESUMED: ONE (${engine}).`, `RESUMED: TWO (${engine}).`]);
     assert.doesNotMatch(f.notes[0].text, /FRESH/);
     assert.equal(RESUME_NUDGE, NUDGE);
+  });
+}
+
+test("a helper the person typed into comes back with its conversation after a restart", async (t) => {
+  const row = record("codex", { personTyped: true });
+  const f = fixture(t, [row]);
+  await recovery.recoverWorkers(f.options);
+  assert.deepEqual(f.launched.map((run) => run.session.nativeId), [row.session.nativeId]);
+  assert.deepEqual(f.notes.map((note) => note.text), ["RESUMED: codex (codex)."]);
+});
+
+for (const [engine, screen, input, mail] of [
+  ["claude", "  ⎿  You've reached your Fable limit. Switch to another model, or manage usage credits at\r\n     https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.\r\n", /^LIMIT: Claude hit its Fable limit/, {}],
+  ["claude", "  ⎿  You've hit your session limit · resets 3am (Asia/Seoul)\r\n\r\n  What do you want to do?\r\n  ❯ 1. Stop and wait for limit to reset\r\n    2. Upgrade your plan\r\n", /^LIMIT:/, {}],
+  ["claude", "\x1b[2J\x1b[H✻ Working… (5s · esc to interrupt)\r\n───────────────────\r\n> \r\n───────────────────\r\n  ⏵⏵ bypass permissions on · 3% until auto-compact\r\n", /^Context is getting full/],
+  ["codex", "\x1b[2J\x1b[H■ Selected model is at capacity. Please try a different model.\r\n\r\n› \r\n\r\n  100% context left · ? for shortcuts\x1b[3;3H", /^continue\r$/],
+]) {
+  test(`taking back the same ${engine} screen does not repeat ${input}`, async (t) => {
+    const row = record(engine, { engine });
+    const f = fixture(t, [row]);
+    const actions = [];
+    let now = Date.now();
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    for (let start = 0; start < 2; start++) {
+      const paneRuns = start ? createPaneRuns(f.file) : f.runs;
+      const owner = { id: 7, send() {} };
+      const host = createTerminalHost({ owner: () => owner, paneRuns, now: () => now, stallCheckMs: 1000, notePane: async (_mail, _scope, text) => actions.push(text) });
+      const pty = { onData(fn) { this.data = fn; }, onExit() {}, onDetach(fn) { this.detach = fn; }, write(text) { actions.push(text); } };
+      const adopted = host.adoptPane(paneRuns.left()[0], { start: now, cols: 120, rows: 30 }, { pty, replayed: Promise.resolve() }, mail);
+      pty.data(screen);
+      await adopted;
+      now += 121_000;
+      t.mock.timers.tick(1000);
+      await new Promise(resolve => setImmediate(resolve));
+      pty.detach();
+      await host.dispose();
+      assert.equal(actions.length, 1);
+      assert.match(actions[0], input);
+    }
   });
 }
 
@@ -94,7 +133,7 @@ test("legacy templates, unconfirmed ids and missing ids keep RESTARTED guidance"
   const f = fixture(t, rows);
   await recovery.recoverWorkers(f.options);
   assert.equal(f.launched.length, 0);
-  assert.match(f.notes[0].text, /RESTARTED:.*no launch template.*no confirmed id.*no id.*FRESH/s);
+  assert.match(f.notes.map(note => note.text).join(" "), /RESTARTED:.*no launch template.*no confirmed id.*no id.*FRESH/s);
   assert.doesNotMatch(f.notes[0].text, /RESUMED:/);
 });
 
@@ -132,17 +171,15 @@ test("prior-process callbacks cannot confirm a recovery claim", (t) => {
     session_id: row.session.nativeId, cwd: ROOT, transcript_path: null, source: "resume" }), false);
 });
 
-for (const reason of ["resume failed", "unexpected menu"]) {
-  test(`${reason} stops retries after submission and keeps fallback guidance`, async (t) => {
-    assert.ok(recovery);
-    const f = fixture(t);
-    f.host.workerResumeStatus = () => reason;
-    await recovery.recoverWorkers(f.options);
-    assert.equal(f.launched.length, 1);
-    assert.match(f.notes[0].text, /RESTARTED:.*resume failed|RESTARTED:.*unexpected menu/s);
-    assert.match(f.notes[0].text, /FRESH/);
-  });
-}
+test("a failed resume stops retries after submission and keeps fallback guidance", async (t) => {
+  assert.ok(recovery);
+  const f = fixture(t);
+  f.host.workerResumeStatus = () => "resume failed";
+  await recovery.recoverWorkers(f.options);
+  assert.equal(f.launched.length, 1);
+  assert.match(f.notes[0].text, /RESTARTED:.*resume failed/s);
+  assert.match(f.notes[0].text, /FRESH/);
+});
 
 test("prelaunch failures retry finitely and a claim prevents retry after an uncertain spawn", async (t) => {
   assert.ok(recovery);
@@ -201,31 +238,38 @@ test("mixed recovery notes keep FRESH guidance confined to failed panes", async 
     return open(...args);
   };
   await recovery.recoverWorkers(f.options);
-  const [resumed, restarted] = f.notes[0].text.split("\nRESTARTED:");
+  const [resumed, restarted] = f.notes.map(note => note.text);
   assert.match(resumed, /^RESUMED: claude \(claude\)/);
   assert.doesNotMatch(resumed, /codex|FRESH/);
   assert.match(restarted, /codex \(account signed out or unavailable\)/);
   assert.doesNotMatch(restarted, /claude/);
 });
 
-for (const status of ["pending", "resume failed", "unexpected menu"]) {
-  test(`${status} closes only its replacement before FRESH guidance`, async (t) => {
-    const rows = [record("claude"), record("codex")];
-    const f = fixture(t, rows);
-    f.host.workerResumeStatus = (id) => id === `new-${rows[0].id}` ? status : "resumed";
-    let finishClose;
-    const closing = new Promise((resolve) => { finishClose = resolve; });
-    f.host.closeForBot = async (bot, id) => { f.closed.push({ bot, id }); await closing; };
-    const recovering = recovery.recoverWorkers(f.options);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.notes.length, 0);
-    assert.deepEqual(f.closed, [{ bot: "bot", id: `new-${rows[0].id}` }]);
-    finishClose();
-    await recovering;
-    assert.match(f.notes[0].text, /FRESH/);
-    assert.match(f.notes[0].text, /^RESUMED: codex/);
-  });
-}
+for (const status of ["pending", "unexpected menu"]) test("a live resume without a confirming hook stays open: " + status, async t => {
+  const f = fixture(t);
+  f.host.workerResumeStatus = () => status;
+  await recovery.recoverWorkers(f.options);
+  assert.deepEqual(f.closed, []);
+  assert.match(f.notes[0].text, /unconfirmed/i);
+  assert.doesNotMatch(f.notes[0].text, /FRESH/);
+});
+
+test("a failed resume closes only its replacement before FRESH guidance", async (t) => {
+  const rows = [record("claude"), record("codex")];
+  const f = fixture(t, rows);
+  f.host.workerResumeStatus = (id) => id === `new-${rows[0].id}` ? "resume failed" : "resumed";
+  let finishClose;
+  const closing = new Promise((resolve) => { finishClose = resolve; });
+  f.host.closeForBot = async (bot, id) => { f.closed.push({ bot, id }); await closing; };
+  const recovering = recovery.recoverWorkers(f.options);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.notes.length, 0);
+  assert.deepEqual(f.closed, [{ bot: "bot", id: `new-${rows[0].id}` }]);
+  finishClose();
+  await recovering;
+  assert.match(f.notes[0].text, /FRESH/);
+  assert.match(f.notes[1].text, /^RESUMED: codex/);
+});
 
 test("old chat that reads like a menu does not close a worker the start hook then confirms", async (t) => {
   const f = fixture(t);
@@ -247,7 +291,7 @@ test("a resume the start hook confirms during the last poll wait is kept", async
 
 test("a failed replacement close never sends FRESH guidance", async (t) => {
   const f = fixture(t);
-  f.host.workerResumeStatus = () => "pending";
+  f.host.workerResumeStatus = () => "resume failed";
   f.host.closeForBot = async () => { throw new Error("close failed"); };
   await assert.rejects(recovery.recoverWorkers(f.options), /close failed/);
   assert.equal(f.notes.length, 0);
@@ -528,8 +572,7 @@ test("recovered workers refused only while earlier ones load wait for them, and 
   assert.equal(g.children.length, 16);
   assert.equal(g.opens, 16 + 20);
   assert.equal(g.clock, 70_000);
-  assert.equal(g.notes.length, 1);
-  assert.equal(g.notes[0].text, `RESUMED: ${g.rows.map((row) => `${row.label} (claude)`).join(", ")}.`);
+  assert.deepEqual(g.notes.map(note => note.text), g.rows.map(row => `RESUMED: ${row.label} (claude).`));
 });
 
 test("a recovered worker that still does not fit once the others have loaded is listed with the memory reason", async (t) => {
@@ -538,8 +581,8 @@ test("a recovered worker that still does not fit once the others have loaded is 
   await recovery.recoverWorkers(g.options);
   assert.equal(g.children.length, 2);
   assert.equal(g.clock, 124_000);
-  const [resumed, heading, listed, guidance] = g.notes[0].text.split("\n");
-  assert.equal(resumed, "RESUMED: W1 (claude), W2 (claude).");
+  const [heading, listed, guidance] = g.notes[2].text.split("\n");
+  assert.deepEqual(g.notes.slice(0, 2).map(note => note.text), ["RESUMED: W1 (claude).", "RESUMED: W2 (claude)."]);
   assert.match(heading, /^RESTARTED: /);
   assert.match(listed, /^- W3 \(resume failed: not enough free memory\) \[pane /);
   assert.match(guidance, /Spawn a FRESH worker to continue, or tell the user\.$/);
@@ -602,9 +645,10 @@ test("a pane closed while the worker host was down is neither taken back nor res
   // The last quit left both panes running in the host.
   fs.writeFileSync(file, JSON.stringify([["CLOSED", closed], ["LIVE", live]].map(([label, id]) => ({ id, botId: "bot", teacher: "bot", label, cwd: ROOT, spawnedAt: 0, state: "running", kept: true }))));
   const start = await boot(file, "unknown");
-  assert.deepEqual(await start.app.host.closeForBot("bot", closed.slice(0, 8)), { alreadyClosed: true });
+  assert.throws(() => start.app.host.closeForBot("bot", closed.slice(0, 8)), /closure pending/);
   // The host comes back still running the closed pane; LIVE is gone from it.
   Object.assign(start.client, { reach: "kept", listed: [{ id: closed }] });
+  await until(() => start.tick);
   start.tick();
   await until(() => start.reports === 2);
   assert.deepEqual([start.resumed, start.client.dropped], [["LIVE"], [closed]]);

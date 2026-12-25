@@ -32,7 +32,8 @@
 //                     FAKE_ACP_GATE_FILE is set hold the turn open until that
 //                     file exists — a deterministic busy window for the
 //                     steer-queue e2e, with the echo pinning exactly what a
-//                     drained turn was sent)
+//                     drained turn was sent; FAKE_ACP_UNTAGGED=1 echoes it
+//                     without its @, so the echo hands work to nobody)
 //                   | read (like grok 1.0.92 over `agent stdio`: a read_file of
 //                     notes.txt in the session's cwd, or a `cat` through the
 //                     shell tool, runs unasked in every mode, plan included.
@@ -498,6 +499,21 @@ function handle(msg: any) {
             out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: msg.params.prompt[0].text } } } });
             setTimeout(() => { const id = runningPromptId; runningPromptId = undefined; result(id, { stopReason: "end_turn" }); }, 30);
           }, 10);
+        } else if (mode === "steer-one-read") {
+          // the interjection, its reply and the end of the turn arrive together
+          const { sessionId, prompt: [{ text }] } = msg.params;
+          process.stdout.write([
+            { method: "_x.ai/session/interjection", params: { sessionId, interjectionId: "injected-1", text } },
+            { id: msg.id, result: { stopReason: "cancelled", _meta: { promptId: "injected-1", completionKind: "removedFromQueue" } } },
+            { method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } },
+            { id: runningPromptId, result: { stopReason: "end_turn" } },
+          ].map((line) => JSON.stringify({ jsonrpc: "2.0", ...line }) + "\n").join(""));
+          runningPromptId = undefined;
+        } else if (mode === "steer-removed-late") {
+          // the running prompt ends and the queued one is removed unread
+          result(runningPromptId, { stopReason: "end_turn" });
+          runningPromptId = undefined;
+          setTimeout(() => result(msg.id, { stopReason: "cancelled", _meta: { promptId: "injected-1", completionKind: "removedFromQueue" } }), 30);
         } else if (mode === "steer-original-first" || (mode === "steer-env-gate" && process.env.GROK_FOLLOW_UP_BEHAVIOR !== "steer")) {
           // the running prompt ends before Grok interjects, so the queued one runs as its own prompt
           result(runningPromptId, { stopReason: "end_turn" });
@@ -787,7 +803,7 @@ function handle(msg: any) {
         // the webhook untrusted-data paragraph a steered turn must not get)
         const promptText = String(msg.params?.prompt?.[0]?.text ?? "");
         const finish = () => {
-          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `echo: ${promptText}` } } } });
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: `echo: ${process.env.FAKE_ACP_UNTAGGED ? promptText.replaceAll("@", "") : promptText}` } } } });
           complete();
         };
         const gate = process.env.FAKE_ACP_GATE_FILE;
