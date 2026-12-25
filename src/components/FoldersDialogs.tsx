@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BriefcaseBusiness, ChevronRight, FolderInput, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { sameName, validName, type BinItem } from "../../shared/folders-pane";
 import { binItems, byName, copyDropped, dateText, deleteEntry, fileType, folderTree, moveEntry, nameOf, parentOf, pathText, renameEntry, restoreEntry, sizeText, within, type Dropped } from "@/lib/folders-pane";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { serverWords } from "@/lib/server-error-text";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -195,7 +196,7 @@ export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: str
           <div key={item.id} className="folders-bin-row">
             <div className="folders-bin-line">
               <Subject name={nameOf(item.path)} dir={false} where={`${pathText(botName, parentOf(item.path))} · ${dateText(item.deleted, locale)}`} />
-              <button type="button" className="folders-restore" disabled={item.gone || busy} onClick={() => void restore(item)}><RotateCcw size={14} aria-hidden="true" />{t("folders.restore")}</button>
+              <button type="button" className={`${CARD_BUTTON} folders-restore`} disabled={item.gone || busy} onClick={() => void restore(item)}><RotateCcw size={14} aria-hidden="true" />{t("folders.restore")}</button>
             </div>
             {item.gone && !warn[item.id] && <p className="folders-message">{t("folders.restoreGone")}</p>}
             {warn[item.id] && <p className="folders-warning" role="alert">{t(warn[item.id])}</p>}

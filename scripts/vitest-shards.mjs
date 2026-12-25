@@ -40,8 +40,8 @@ export function ciShards(files, timings, count) {
     if (timings[file] > 270) throw new Error(`${file} takes ${timings[file]}s (budget 270s). Split the suite or batch fixture setup, then refresh vitest-timings.json.`);
   }
   const shards = [
-    ...packShards(serial, timings, count - 2).map(shard => ({ ...shard, workers: 1 })),
-    ...packShards(parallel, timings, 2).map(shard => ({ ...shard, workers: 2 })),
+    ...packShards(serial, timings, count - 3).map(shard => ({ ...shard, workers: 1 })),
+    ...packShards(parallel, timings, 3).map(shard => ({ ...shard, workers: 2 })),
   ];
   for (const [i, shard] of shards.entries()) {
     const seconds = Math.ceil(shard.seconds / shard.workers);

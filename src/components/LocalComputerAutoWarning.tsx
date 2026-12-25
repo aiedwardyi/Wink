@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
 
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -63,7 +64,7 @@ export function LocalComputerAutoWarning({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-xl px-4 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
+            className={`${CARD_BUTTON} px-4 py-2 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink`}
           >
             {t("bot.autoWarning.cancel")}
           </button>
@@ -71,7 +72,7 @@ export function LocalComputerAutoWarning({
             ref={confirmRef}
             type="button"
             onClick={onConfirm}
-            className="rounded-xl bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110"
+            className={`${CARD_BUTTON} bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110`}
           >
             {t("bot.autoWarning.ok")}
           </button>

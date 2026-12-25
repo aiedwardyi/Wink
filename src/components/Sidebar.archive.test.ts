@@ -67,6 +67,26 @@ function textBody(body: BodyInit | null | undefined): string {
 // oxlint-disable-next-line anti-slop/no-module-mocking -- The sidebar reads the shared store; this harness only varies bots and profile sync.
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
+  const state = () => ({
+    hydrated: true,
+    bots,
+    groups,
+    createdSections: [],
+    selectedId: "ada",
+    instances: [],
+    routineRuns: [],
+    terminalAttention: {},
+    terminalPanes: {},
+    config: {
+      composio: { configured: false },
+      box: { configured: false },
+      vps: { configured: false, sshAlias: "" },
+      rooms: { turnTimeoutMinutes: 5 },
+      localVm: { mode: "shared", maxInstances: 1 },
+      profile: { name: "Eddie", email: "" },
+    },
+    mascotMotion: null,
+  });
   return {
     ...actual,
     useStoreDispatch: () => (action: (typeof dispatched)[number]) => dispatched.push(action),
@@ -90,26 +110,10 @@ vi.mock("@/state/store", async (importOriginal) => {
       }
       return {};
     },
+    useStoreRead: () => state,
+    useStoreSelect: (select: (store: unknown) => unknown) => select(state()),
     useStore: () => ({
-      state: {
-        bots,
-        groups,
-        createdSections: [],
-        selectedId: "ada",
-        instances: [],
-        routineRuns: [],
-        terminalAttention: {},
-        terminalPanes: {},
-        config: {
-          composio: { configured: false },
-          box: { configured: false },
-          vps: { configured: false, sshAlias: "" },
-          rooms: { turnTimeoutMinutes: 5 },
-          localVm: { mode: "shared", maxInstances: 1 },
-          profile: { name: "Eddie", email: "" },
-        },
-        mascotMotion: null,
-      },
+      state: state(),
       dispatch: (action: (typeof dispatched)[number]) => dispatched.push(action),
       refreshInstances: async () => undefined,
     }),

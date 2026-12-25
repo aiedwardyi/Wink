@@ -1,17 +1,21 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotTrash } from "./bot-trash.ts";
-import { chatListPage, coldPageBefore } from "./cold-thread.ts";
+import { chatListPage, coldPageBefore, indexChats, openedOn } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
+import { lateWorkerStatus } from "./late-worker-status.ts";
 import { withoutTaker } from "./line-taker.ts";
-import { applySyncedRows, closeMessageDb, deleteThread, replaceThread, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
+import { applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceThread, searchMessages, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
+import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./rooms/joined.ts";
+import { searchIndexFile } from "./search-index.ts";
 import { redactBotAuthored, Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
@@ -26,7 +30,7 @@ function pager() {
   vi.useFakeTimers();
   const messagePage = vi.fn(() => ({ messages: [], hasMore: true }));
   const route = createThreadRoutes({
-    dataDir: DATA_DIR, store: { botByThread: () => ({}), loaded: () => true, messagesFor: () => [{ id: "cursor" }] },
+    dataDir: DATA_DIR, store: { botByThread: () => ({}), groupByThread: () => undefined, loaded: () => true, messagesFor: () => [{ id: "cursor" }], oldFileWaits: () => false },
     threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn(), DEFAULT_PAGE: 50,
     pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), messagePage, messageWindow: vi.fn(() => ({ messages: [], hasMore: false })),
   } as unknown as Parameters<typeof createThreadRoutes>[0]);
@@ -46,13 +50,13 @@ describe("older message batches", () => {
   it("returns five bounded pages in one request", async () => {
     const { request, messagePage } = pager();
     expect(await request("limit=200&before=cursor&pages=5")).toBe(200);
-    expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 1000, "cursor");
+    expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 1000, "cursor", null);
   });
 
   it("keeps ordinary pages bounded", async () => {
     const { request, messagePage } = pager();
     expect(await request("limit=1000&before=cursor")).toBe(200);
-    expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 200, "cursor");
+    expect(messagePage).toHaveBeenCalledExactlyOnceWith("thread", 200, "cursor", null);
   });
 
   it.each(["pages=0&before=cursor", "pages=6&before=cursor", "pages=1.5&before=cursor", "pages=no&before=cursor", "pages=5", "around=cursor&pages=5"])("rejects an invalid batch: %s", async (query) => {
@@ -73,7 +77,7 @@ describe("pages of an unloaded chat", () => {
   const body = sliceBetween(source, "const MESSAGE_PAGE_MAX =", "// ── SSE fan-out", "server/index.ts");
   const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 
-  function savedChat(pullSyncedThread = vi.fn(async (_id: string) => {})) {
+  function savedChat(pullSyncedThread = vi.fn(async (_id: string) => {}), v2 = true) {
     const fresh = () => new Store(() => ({ instanceId: "claude", model: "opus" }));
     const writer = fresh();
     const { threadId } = writer.createBot({ name: "Saved" }, { seedMessages: false });
@@ -83,10 +87,10 @@ describe("pages of an unloaded chat", () => {
     Object.assign(rows[400]!, { kind: "screen", png: "pixels", mime: "image/png", mailbox: { key: "private" }, pasted: [[0, 1]] });
     replaceThread(threadId, rows, "r400");
     const store = fresh();
-    const threadSyncGate = createThreadSyncV2Gate(DATA_DIR, "1");
+    const threadSyncGate = createThreadSyncV2Gate(DATA_DIR, v2 ? "1" : "0");
     const pages = evalSlice<Partial<Parameters<typeof createThreadRoutes>[0]>>({
       store, threadSyncGate, DATA_DIR, profileSyncSettings: { deviceId: "here" }, threadSyncV2: undefined,
-      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, workerRows, workerPage,
+      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, workerRows, workerPage, openedOn,
     }, js + "return { DEFAULT_PAGE, pageSize, messagePage, messageWindow, slimChatRow: id => chatRow(id, slimMessage) };", "message pages");
     // SAFETY: The slice supplies the page handlers and projection used by listMessages.
     const route = createThreadRoutes({ ...pages, store, dataDir: DATA_DIR, threadSyncGate, pullSyncedThread } as Parameters<typeof createThreadRoutes>[0]);
@@ -95,12 +99,49 @@ describe("pages of an unloaded chat", () => {
       const res = new ServerResponse(new IncomingMessage(new Socket()));
       const end = vi.spyOn(res, "end");
       await route.listMessages(res, ["", id], new URL(`http://localhost/messages?${query}`));
-      const page: { messages?: Message[]; hasMore?: boolean } = JSON.parse(String(end.mock.calls[0]![0]));
+      const page: { messages?: Message[]; lines?: Message[]; hasMore?: boolean } = JSON.parse(String(end.mock.calls[0]![0]));
       ended.push(query);
       return { status: res.statusCode, ...page, ids: page.messages?.map(row => row.id) };
     }
-    return { store, threadId, rows, request, ended, route, pullSyncedThread };
+    const list = sliceBetween(source, "const open = req.headers[OPEN_CHAT_HEADER]", 'if (typeof open === "string")', "server/index.ts");
+    const openChat = (open?: string) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
+      store, threadId, limit: 50, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
+      chatRow: pages.slimChatRow, slimMessage: undefined, permissionSnapshot: () => ({}),
+    }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId });', "chat list");
+    return { store, threadId, rows, request, ended, route, pullSyncedThread, openChat };
   }
+
+  it("looks for an older page's first line from the newest line back", async () => {
+    const { store, threadId, request } = savedChat();
+    let looks = 0;
+    for (const row of store.messagesFor(threadId)) {
+      const { id } = row;
+      Object.defineProperty(row, "id", { enumerable: true, get: () => { looks++; return id; } });
+    }
+    expect((await request("limit=10&before=r390")).ids).toEqual(Array.from({ length: 10 }, (_, i) => `r${380 + i}`));
+    expect(looks).toBeLessThan(200);
+  });
+
+  it.each(["edit", "join"])("pages back on a phone that only prepends unknown rows (%s)", async (kind) => {
+    const { store, threadId, rows, request, openChat } = savedChat();
+    const saved = rows.slice(0, 150);
+    saved[100]!.parentId = "r49";
+    if (kind === "join") saved[50]!.parentId = "r149";
+    replaceThread(threadId, saved, "r99");
+    for (const loaded of [false, true]) {
+      if (loaded) store.messagesFor(threadId);
+      expect((await openChat("chat")).messages.some((row) => row.id === "r99")).toBe(true);
+      let held = (await openChat()).messages.map((row) => row.id);
+      for (const before of ["r100", "r50"]) {
+        expect(held[0]).toBe(before);
+        const page = await request(`limit=50&before=${held[0]}`);
+        held = [...page.ids!.filter((id) => !held.includes(id)), ...held];
+        expect(page.hasMore).toBe(before === "r100");
+      }
+      expect(held).toEqual(saved.map((row) => row.id));
+      expect(store.loaded(threadId)).toBe(loaded);
+    }
+  });
 
   it("serves a committed cold page and earlier rows while a different pull is blocked", async () => {
     vi.useRealTimers();
@@ -132,6 +173,17 @@ describe("pages of an unloaded chat", () => {
     }
   });
 
+  it("reads the newest page off disk while chat sync v2 is off, the same as from the loaded chat", async () => {
+    const { store, threadId, rows, request } = savedChat(undefined, false);
+    const all = vi.spyOn(store, "messagesFor");
+    const cold = await request("limit=200");
+    expect(cold).toMatchObject({ status: 200, ids: rows.slice(201).map(row => row.id), hasMore: true });
+    expect(all).not.toHaveBeenCalled();
+    expect(store.loaded(threadId)).toBe(false);
+    store.messagesFor(threadId);
+    expect(await request("limit=200")).toEqual(cold);
+  });
+
   it("keeps the physical cursor through the final page, batches and jumps", async () => {
     const { request, store, threadId } = savedChat();
     expect(await request("limit=200&before=r1")).toMatchObject({ status: 200, ids: ["r0"], hasMore: false });
@@ -159,6 +211,63 @@ describe("pages of an unloaded chat", () => {
     expect(warn).toHaveBeenCalledWith("chat sync v2: pull failed", failure);
     expect(await request("before=missing")).toMatchObject({ status: 404 });
     expect(pullSyncedThread).toHaveBeenCalledTimes(3);
+  });
+
+  describe("with lines a join put far from where they are saved", () => {
+    const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `r${from + i}`);
+
+    function joined(...order: string[][]) {
+      const chat = savedChat();
+      const shown = order.flat();
+      replaceThread(chat.threadId, chat.rows.map((row) => ({ ...row, parentId: shown[shown.indexOf(row.id) - 1] ?? null })), shown.at(-1)!);
+      const scroll = async () => {
+        const first = await chat.request("limit=150");
+        const missing = shown.findLast((id) => !first.ids!.includes(id));
+        const next = await chat.request(`limit=150&before=${first.ids![0]}&from=${missing}`);
+        return { first: first.ids, next: next.ids, lines: next.lines?.map((row) => row.id) };
+      };
+      return { ...chat, scroll };
+    }
+
+    it.each([
+      ["saved early and shown last", [ids(0, 50), ids(100, 401), ids(50, 100)], { first: [...ids(251, 252), ...ids(50, 100), ...ids(252, 401)], next: ids(101, 251), lines: undefined }],
+      ["saved last and shown first", [ids(351, 401), ids(0, 351)], { first: [...ids(251, 252), ...ids(201, 251), ...ids(252, 401)], next: ids(101, 251), lines: ids(51, 101) }],
+    ])("sends those %s with the page that shows them, loaded or not", async (_, order, pages) => {
+      const { store, threadId, scroll } = joined(...order);
+      expect(await scroll()).toEqual(pages);
+      expect(store.loaded(threadId)).toBe(false);
+      store.messagesFor(threadId);
+      expect(await scroll()).toEqual(pages);
+    });
+
+    it("sends a group, and a window that names no line, the saved rows alone", async () => {
+      const { store, threadId, request } = joined(ids(351, 401), ids(0, 351));
+      const sent = async (query: string) => {
+        const page = await request(query);
+        return { ids: page.ids, lines: page.lines };
+      };
+      const group = vi.spyOn(store, "groupByThread");
+      for (const loaded of [false, true]) {
+        if (loaded) store.messagesFor(threadId);
+        expect(store.loaded(threadId)).toBe(loaded);
+        // SAFETY: The page only asks whether the chat is a group.
+        group.mockReturnValue({} as ReturnType<Store["groupByThread"]>);
+        expect(await sent("limit=150")).toEqual({ ids: ids(251, 401) });
+        expect(await sent("limit=150&before=r251&from=r200")).toEqual({ ids: ids(101, 251) });
+        group.mockReturnValue(undefined);
+        expect(await sent("limit=150&before=r251")).toEqual({ ids: ids(101, 251) });
+      }
+    });
+  });
+
+  it("answers with an error while an old chat file does not read", async () => {
+    const { threadId, request, rows } = savedChat();
+    deleteThread(threadId);
+    const file = join(DATA_DIR, `messages-${threadId}.json`);
+    writeFileSync(file, "[{");
+    expect(await request("limit=50")).toMatchObject({ status: 500, error: "Could not read chat history." });
+    writeFileSync(file, JSON.stringify(rows.slice(0, 3)));
+    expect(await request("limit=50")).toMatchObject({ status: 200, ids: ["r0", "r1", "r2"], hasMore: false });
   });
 
   function duringPage(write: () => void) {
@@ -475,6 +584,40 @@ describe("search", () => {
     expect(JSON.parse(body).hits.map((hit: { botId: string }) => hit.botId)).toEqual([live.id, live.id, live.id]);
   });
 
+  it("keeps room work out of search but includes routines, hidden bots and the visible answer", async () => {
+    removeTestData(DATA_DIR);
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Live" }, { seedMessages: false });
+    const hidden = store.createBot({ name: "Hidden" }, { seedMessages: false });
+    store.patchBot(hidden.id, { hidden: true });
+    const routine = store.createTask(bot.id, "Routine", false)!;
+    const room = store.createTask(bot.id, "Room work", false)!;
+    const group = store.createGroup("Team", [bot.id]);
+    const threadRoutes = createThreadRoutes({ dataDir: DATA_DIR, store, clientMessage: (message: unknown) => message } as unknown as Parameters<typeof createThreadRoutes>[0]);
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const call = sliceBetween(source, "threadRoutes.search(", ");", "search route");
+    const search = async (query: string) => {
+      let body = "";
+      const res = { writeHead: () => {}, end: (text: string) => { body = text; } };
+      const url = new URL(`http://localhost/api/search?${query}`);
+      await evalSlice({ threadRoutes, res, url, myRoomBotThreads, store, routineThreadIds: () => new Set([routine.threadId]) },
+        `return ${call});`, "search route");
+      return JSON.parse(body).hits;
+    };
+    try {
+      saveMyRoomBot("team", "seat", bot.id);
+      setMyRoomBotTurn("team", "seat", room.threadId, 1);
+      for (const [i, threadId] of [hidden.threadId, routine.threadId, room.threadId].entries()) {
+        store.appendMessage(threadId, { role: "user", kind: "text", text: "kiwi", at: 1_000 + i });
+      }
+      store.appendMessage(group.threadId, { role: "user", kind: "text", text: "Re: “Private orchard?”\nPlant lavender", answersCard: "card" });
+      expect(await search("q=kiwi&limit=2")).toMatchObject([{ threadId: routine.threadId }, { threadId: hidden.threadId }]);
+      expect(await search(`q=kiwi&threadId=${room.threadId}`)).toEqual([]);
+      expect(await search("q=orchard")).toEqual([]);
+      expect(await search("q=lavender")).toMatchObject([{ threadId: group.threadId, snippet: "Plant lavender", matchStart: 6 }]);
+    } finally { closeJoinedDb(); }
+  });
+
   it("leaves out the threads it is told to hide", async () => {
     removeTestData(DATA_DIR);
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
@@ -720,6 +863,110 @@ describe("find in a chat not in memory", () => {
       s.sync([head("staged-child")]);
       expect(marks(await s.search())).toEqual({ "staged-child": true, "staged-anchor": true });
     });
+  });
+});
+
+describe("a search over all chats", () => {
+  const selection = () => ({ instanceId: "claude", model: "claude-sonnet-5" });
+  type Page = { hits: Array<{ messageId: string; snippet: string; matches: number; onActivePath: boolean }>; more: boolean };
+  function home() {
+    removeTestData(DATA_DIR);
+    const writer = new Store(selection);
+    const bots = ["Ada", "Bea", "Cyd"].map((name) => writer.createBot({ name }, { seedMessages: false }));
+    const first = writer.appendMessage(bots[0]!.threadId, { role: "user", kind: "text", text: "kiwi first", at: 1_000 });
+    writer.appendMessage(bots[0]!.threadId, { role: "bot", kind: "text", text: "kiwi reply", at: 1_001 });
+    writer.branchMessage(bots[0]!.threadId, first.id, "kiwi edited");
+    for (let i = 0; i < 40; i++) writer.appendMessage(bots[1]!.threadId, { role: i % 2 ? "bot" : "user", kind: "text", text: `kiwi ${i}`, at: 2_000 + i });
+    writer.appendMessage(bots[2]!.threadId, { role: "bot", kind: "activity", tool: { name: "Bash", ok: true, summary: "kiwi in a tool" }, at: 9_000 });
+    const store = new Store(selection);
+    const route = createThreadRoutes({ dataDir: DATA_DIR, store, clientMessage: (message: unknown) => message } as unknown as Parameters<typeof createThreadRoutes>[0]);
+    const search = (query = "q=kiwi&limit=100") => {
+      const answer = { ended: false, body: "" };
+      const res = Object.assign(new ServerResponse(new IncomingMessage(new Socket())), { writeHead: () => {}, end: (text: string) => { answer.ended = true; answer.body = text; } });
+      const done = route.search(res as unknown as ServerResponse, new URL(`http://localhost/search?${query}`)).then(() => (answer.ended ? JSON.parse(answer.body) as Page : undefined));
+      return { done, close: () => res.emit("close") };
+    };
+    return { store, bots: bots.map((bot) => bot.threadId), first, search };
+  }
+  // runs `write` once the search worker has answered, before the route builds its answer
+  function afterScan(write: () => void) {
+    const wrote = { done: false };
+    const emit = Worker.prototype.emit;
+    const spy = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      const value = (args[0] as { value?: unknown } | undefined)?.value;
+      if (event === "message" && Array.isArray(value) && value.some((hit: { snippet?: string }) => hit?.snippet)) {
+        spy.mockRestore();
+        write();
+        wrote.done = true;
+      }
+      return emit.call(this, event, ...args);
+    });
+    return wrote;
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reads neither the rows nor a chat's branch on the thread that serves the app", async () => {
+    const { store, bots, search } = home();
+    store.messagesFor(bots[1]!);
+    const prepared = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const page = await search().done;
+    expect(page!.hits).toHaveLength(44);
+    const sql = prepared.mock.calls.map(([text]) => text);
+    expect(sql.filter((text) => text.includes("LIKE"))).toEqual([]);
+    expect(sql.filter((text) => text.includes("'$.parentId'"))).toEqual([]);
+  });
+
+  it.each(["before", "during"])("scans the chats without removing the index %s its first write", async (when) => {
+    const { search } = home();
+    const expected = searchMessages("kiwi", 100).map((hit) => hit.messageId);
+    const file = searchIndexFile(messageDbFile());
+    const writer = new DatabaseSync(file);
+    try {
+      if (when === "during") writer.exec("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE");
+      const original = statSync(file).ino;
+      const page = await search().done;
+      expect(page!.hits.map((hit) => hit.messageId)).toEqual(expected);
+      expect(statSync(file).ino).toBe(original);
+    } finally {
+      writer.close();
+      await indexChats();
+    }
+  });
+
+  it("has the hits, order and branch marks a scan on that thread gives, for loaded chats too", async () => {
+    const { store, bots, search } = home();
+    const expected = searchMessages("kiwi", 100).map((hit) => hit.messageId);
+    const unloaded = await search().done;
+    expect(unloaded!.hits.map((hit) => hit.messageId)).toEqual(expected);
+    const marks = Object.fromEntries(unloaded!.hits.filter((hit) => !/kiwi \d/.test(hit.snippet)).map((hit) => [hit.snippet, hit.onActivePath]));
+    expect(marks).toEqual({ "kiwi edited": true, "kiwi reply": false, "kiwi first": false, "Bash kiwi in a tool": true });
+    for (const threadId of bots) store.messagesFor(threadId);
+    expect(await search().done).toEqual(unloaded);
+    store.appendMessage(bots[2]!, { role: "bot", kind: "activity", tool: { name: "Bash", ok: true, summary: "ls", detail: { input: "ls", output: ["kiwi deep"] } }, at: 9_001 });
+    expect((await search().done)!.hits).toHaveLength(45);
+    expect((await search("q=kiwi&limit=100&view=chips").done)!.hits.map((hit) => hit.messageId)).toEqual(expected);
+  });
+
+  it("a closed request ends its search without an answer, and the next one answers", async () => {
+    const { search } = home();
+    const typed = search("q=kiw");
+    const next = search();
+    typed.close();
+    expect(await typed.done).toBeUndefined();
+    expect((await next.done)!.hits).toHaveLength(44);
+  });
+
+  it("a hit removed or edited after the scan is in the answer as the next search has it", async () => {
+    const { store, bots, search } = home();
+    const [newest, second] = searchMessages("kiwi", 3);
+    const wrote = afterScan(() => {
+      store.removeSyncNotices(newest!.threadId, [newest!.messageId]);
+      applySyncedRows(bots[1]!, [{ ...store.row(bots[1]!, second!.messageId)!, text: "now amber" }]);
+    });
+    const page = await search("q=kiwi&limit=2").done;
+    expect(wrote.done).toBe(true);
+    expect(page).toEqual(await search("q=kiwi&limit=2").done);
+    expect(page!.hits.map((hit) => hit.snippet)).toEqual(["kiwi 38", "kiwi 37"]);
   });
 });
 

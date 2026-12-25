@@ -14,7 +14,7 @@ class FakeEventSource {
   close = vi.fn();
 }
 
-// the row server/comms-notice.ts appends: no tool.ok, no comm, so it stays out of model context
+// the row older versions stored: no tool.ok, no comm, so it stays out of model context
 const PAUSED = "Bot messaging limit reached. Send a message to reset it.";
 const UNAVAILABLE = "Bot messaging paused. Send a message to reset it.";
 const notice = (id: string, name: string, at: number): Message => ({ id, at, role: "bot", kind: "activity", tool: { name } });

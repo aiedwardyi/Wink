@@ -9,17 +9,21 @@ import { installRendererErrorReports } from "./lib/error-reports";
 import { startPhoneSeen } from "./lib/phone-seen";
 import { startTeamActive } from "./lib/team-active";
 import { isPhone } from "./lib/phone-swipe";
+import { guardStorage } from "./lib/sign-in-stamp";
 import { startStatsJourney, startUsageStats } from "./lib/usage-stats";
 import { statsUi } from "./lib/usage-stats-ui";
 import "./styles.css";
 
+guardStorage();
 // Resolve the locale before sending the skin font to the window. Korean drops Geist.
 applyLocale(resolveLocale(readPreference(), readOsLocaleTag()));
 applySkin(readSkin());
 applyGeometry(readGeometry());
 // Windows titleBarOverlay covers the top of the renderer; stamp the platform
 // so CSS can reserve a global 32px caption inset before React mounts.
-if (window.ogb?.platform === "win32") document.documentElement.dataset.orbitCaption = "win32";
+// macOS paints its window buttons over the page's corner; headers clear it there.
+const platform = window.ogb?.platform;
+if (platform === "win32" || platform === "darwin") document.documentElement.dataset.orbitCaption = platform;
 // Before render: it strips the click time while App still reads the notification target from the url.
 startColdOpenTiming();
 installRendererErrorReports();

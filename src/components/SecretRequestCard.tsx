@@ -8,7 +8,7 @@ import {
   isOpenSecret,
   type CredentialId,
 } from "../../shared/credential-request";
-import { PRIMARY_BUTTON } from "@/lib/button-style";
+import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { credentialErrorMessage } from "@/lib/credentials";
 import { useI18n } from "@/lib/i18n";
@@ -39,7 +39,7 @@ export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, 
           href={helpUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className={cn(PRIMARY_BUTTON, "flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium")}
+          className={cn(PRIMARY_BUTTON, CARD_BUTTON, "flex w-full items-center justify-center gap-1.5 px-3 py-2 text-[12.5px] font-medium")}
         >
           {t(gemini ? "secret.getFreeKey" : target === "boxToken" ? "secret.howToGet" : "secret.whereToGet")} <ExternalLink size={12} />
         </a>
@@ -66,7 +66,7 @@ export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, 
         <button
           type="submit"
           disabled={saving || (!value.trim() && !locked)}
-          className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
+          className={cn(CARD_BUTTON, "flex items-center gap-1.5 bg-accent px-3 py-2 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50")}
         >
           {saving ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
           {submitLabel}
@@ -249,7 +249,7 @@ export function SecretRequestCard({
               <button
                 onClick={() => void retryResume()}
                 disabled={saving}
-                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
+                className={cn(CARD_BUTTON, "flex items-center gap-1.5 bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50")}
               >
                 {saving ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} {t("onboarding.tryAgain")}
               </button>

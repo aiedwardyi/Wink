@@ -84,6 +84,8 @@ export type RuntimeEvent = RuntimeEventBase &
   (
     | { type: "session.started"; sessionId: string | null; model?: string | null }
     | { type: "session.exited"; reason?: string }
+    /** The engine shortened its own session at `point` tokens; prompt: the running turn's; chatBack: it got the chat back there, false for only a part of it. */
+    | { type: "session.compacted"; sessionId: string | null; prompt?: { first: number; last: number }; point?: number; chatBack?: boolean }
     | { type: "turn.started" }
     | { type: "turn.notice"; notice: "codex-astra-update" | "codex-astra-fallback" }
     | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" | "system" }
@@ -138,6 +140,8 @@ export type RuntimeEvent = RuntimeEventBase &
         type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[]; errorCode?: string;
         /** a test, build, lint or typecheck run and its exit code, from engines that report one (drivers/shell-exit.ts): its short scrubbed name, a key for the whole command */
         shell?: { command: string; key: string; exitCode: number };
+        /** the link of the pull request this call opened */
+        pr?: string;
       }
     | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
@@ -150,6 +154,8 @@ export type RuntimeEvent = RuntimeEventBase &
         inputDigest?: string;
         choices?: string[];
         approvalScope?: "local-computer";
+        /** the whole text `summary` was cut from; absent when nothing was cut */
+        full?: string;
         /** the whole tool call the guard judges; `summary` is cut for display */
         action?: string;
         /** why a tool call carries no `action` */
@@ -224,6 +230,11 @@ export interface SendTurnInput {
   expectedIdentity?: string;
   exactModel?: string;
   onPromptSent?: () => void;
+  /** The chat for a session that shortens itself, in parts; `prompt` is what the running turn measured. */
+  chatBack?: (prompt?: { first: number; last: number }) => string[];
+  wakeChatBack?: SendTurnInput["chatBack"];
+  /** Resting notes found while the turn runs; given() counts them as handed over and returns the way to take that back. */
+  noteBack?: () => { text: string; given(): () => void } | undefined;
   trace?: TurnTrace;
   threadId: ThreadId;
   text: string;
@@ -235,7 +246,7 @@ export interface SendTurnInput {
   /** Model that opened the cursor, for a provider that can fall back before dispatch. */
   resumeModel?: string;
   /** Portable prompt used only when a remembered provider session cannot load. */
-  resumeFallback?: { text: string };
+  resumeFallback?: { text: string; freshSystem?: () => string };
   /** Prefix also carried in text for Codex app-servers without native injection. */
   nativeReplayPrefix?: string;
   /** A room turn: its native session ends with the turn. */
@@ -246,10 +257,14 @@ export interface SendTurnInput {
   system?: string;
   /** Codex only: trusted system diff prefix, separate from user text. */
   systemUpdate?: string;
+  /** Every saved note, also those `system` has no room for: a resumed session is never told one of these was removed. */
+  savedNotes?: string;
   /** The bot's Ask for approval / Auto chip. Omitted keeps the driver's own mode. */
   approval?: "ask" | "auto";
   /** No file edits or shell, whatever the approval mode. Only for drivers with capabilities.readOnlyTurns. */
   readOnly?: true;
+  /** A person wrote it, so it must not end without a word. Only for drivers with capabilities.ownToolsOnly. */
+  typed?: boolean;
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
@@ -353,6 +368,8 @@ export interface ProviderAdapter {
     /** True when the driver can mount the built-in browser MCP. Same rule:
      * a bot must never be told it has a browser its driver cannot hand it. */
     browserMcp?: boolean;
+    /** True when a turn has only its CLI's own tools: Wink's terminal and dweb stay out too. */
+    ownToolsOnly?: boolean;
     /** True when the driver forwards the account's subscription windows
      * (account.rate-limits.updated). The Usage screen tells the user an
      * engine without it does not report a limit, rather than guessing one. */
@@ -408,10 +425,15 @@ export interface ProviderAdapter {
    * After a true, `consumed` (with `capabilities.steerConsumed`) is called
    * once: true when the model took the message in, false when it never will.
    * `afterReply` is true only when the reply the steer joined had already
-   * finished before the model took the steer in. `fromUser` marks the user's
+   * finished before the model took the steer in. `unproven` is true when the
+   * engine did not say when it read the line, so a text begun after it may
+   * not have seen it. `fromUser` marks the user's
    * own words, which a Claude turn that has shown nothing may restart on;
-   * `peerTurn` skips that restart. */
-  steer?(threadId: ThreadId, text: string, consumed?: (taken: boolean, afterReply?: boolean) => void, opts?: { fromUser?: boolean; peerTurn?: boolean }): Promise<boolean>;
+   * `peerTurn` skips that restart. `typed` marks a line from Wink's own
+   * screens, which may move a running command to the background; until that
+   * command's result was told, a line for another `approval` gets false. A
+   * line for "ask" never joins a turn that runs on "auto". */
+  steer?(threadId: ThreadId, text: string, consumed?: (taken: boolean, afterReply?: boolean, unproven?: boolean) => void, opts?: { fromUser?: boolean; peerTurn?: boolean; typed?: boolean; approval?: "ask" | "auto" }): Promise<boolean>;
   /** Move the RUNNING turn on this thread to this effort. True only when the
    * turn's next model call carries it; false leaves the turn as it was. */
   applyEffort?(threadId: ThreadId, effort: EffortLevel): Promise<boolean>;
@@ -426,6 +448,8 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
+  /** The pinned system that survives a native shortening without the turn reminders. */
+  sessionSystem?(threadId: ThreadId, sessionId: string): string | undefined;
   /** True while a background task started by a webhook turn is still live on this thread. */
   hasWebhookBackgroundWork?(threadId: ThreadId): boolean;
   /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
@@ -488,6 +512,8 @@ export interface ModelCatalog extends ModelDestinations {
   options: Array<{
     id: string;
     label: string;
+    /** the open model underneath, when the name is Wink's own */
+    builtOn?: string;
     custom?: boolean;
     loaded?: boolean;
     /** total context window in tokens, when the driver knows it — sizes
@@ -534,6 +560,11 @@ export interface SideHandle {
   close(graceMs?: number): Promise<void>;
 }
 
+/** A short answer without tools on the bot's own model; no model means the engine's text model. */
+export type QuickText = { model?: string; effort?: string };
+/** This engine cannot give a `quick` answer without tools: the bot's normal turn has to. */
+export class NeedsTurn extends Error {}
+
 export interface ProviderInstance {
   readonly account?: import("./account-policy.ts").AccountContext;
   accountBusy?(): boolean;
@@ -546,12 +577,18 @@ export interface ProviderInstance {
   readonly instanceId: InstanceId;
   readonly driverKind: DriverKind;
   readonly displayName: string | undefined;
+  /** True keeps its row out of every list, unless a bot runs on it. */
+  hidden?(): boolean;
   readonly enabled: boolean;
   readonly models: ModelCatalog;
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
+  /** Its server can change the model's window while Wink runs: asked before each turn is planned. */
+  readonly refreshWindow?: () => Promise<void>;
+  /** A turn found its server gone or back: hidden() and snapshot() already say so. */
+  onServerChanged?(listener: () => void): void;
   /** Qualify a legacy bare slug with its live host. Null means a known host was lost. */
   resolveLocalModel?(model: string): Promise<string | null | undefined>;
   loginConfig?(): { cli: string; env: Record<string, string | undefined> };
@@ -578,8 +615,12 @@ export interface ProviderInstance {
   snapshot(opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot>;
   /** Cheap one-shot text call (upstream TextGeneration) — titles, summaries. */
   /** `ephemeral` asks the CLI not to keep a session transcript, `lean` to skip the owner's customizations, where it can.
-   * `system` replaces the CLI's own long instructions, where it can. */
-  generateText?(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; ephemeral?: boolean; lean?: boolean; model?: string; fallbackModel?: string; system?: string; onUsage?: UsageObserver }): Promise<string>;
+   * `system` replaces the CLI's own long instructions, where it can. `onModel` names the model that answered, where the engine says so. */
+  generateText?(prompt: string, opts?: { timeoutMs?: number; signal?: AbortSignal; ephemeral?: boolean; lean?: boolean; model?: string; fallbackModel?: string; system?: string; quick?: QuickText; onUsage?: UsageObserver; onModel?: (model: string) => void }): Promise<string>;
+  /** Starts the process a `quick` text call with this same shape will answer from, ahead of its prompt. */
+  keepText?(opts: { system?: string; quick: QuickText }): void;
+  /** Runs the engine's CLI for work nobody pressed: throws while the sign-in that made such a run wait for one is unchanged. */
+  unattended?<T>(run: () => Promise<T>): Promise<T>;
   /** the model and default deadline generateText runs on, for telemetry */
   readonly textModel?: string;
   readonly textTimeoutMs?: number;

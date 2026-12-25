@@ -90,7 +90,7 @@ function load(listeners, mode) {
 }
 
 /** Runs public/offline.html's scripts online, with the relay's status and the PC's own answer faked. */
-async function offlinePage({ status, pcAnswers, retriedAt = null, statuses = [status] }) {
+async function offlinePage({ status, pcAnswers, retriedAt = null, reloading = null, statuses = [status] }) {
   const page = readFileSync(join(ROOT, "public/offline.html"), "utf8");
   const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
   const elements = new Map();
@@ -111,6 +111,7 @@ async function offlinePage({ status, pcAnswers, retriedAt = null, statuses = [st
   };
   const ticks = [];
   const saved = new Map(retriedAt === null ? [] : [["wink-offline-retry", String(retriedAt)]]);
+  if (reloading !== null) saved.set("omb-stats-build-reload", reloading);
   const sessionStorage = { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) };
   for (const script of scripts) {
     runInNewContext(script, {
@@ -337,11 +338,24 @@ describe("service worker", () => {
     shown.ticks[0]();
     await vi.waitFor(() => expect(shown.location.reload).toHaveBeenCalledOnce());
     expect(shown.asked).not.toContain("/manifest.json");
+    expect(shown.saved.get("omb-stats-build-reload")).toBe("background");
+  });
+
+  it("marks a load only when nobody asked for it, and drops a mark left from before", async () => {
+    // The person who just opened the page is still there at the first check.
+    const opened = await offlinePage({ status: { online: true }, pcAnswers: true, reloading: "1" });
+    expect(opened.location.reload).toHaveBeenCalledOnce();
+    expect(opened.saved.get("omb-stats-build-reload")).toBe("");
+    const left = await offlinePage({ status: { online: true }, pcAnswers: true, retriedAt: Date.now() - 5_000 });
+    left.saved.delete("wink-offline-retry");
+    left.ticks[0]();
+    await vi.waitFor(() => expect(left.location.reload).toHaveBeenCalledOnce());
+    expect(left.saved.get("omb-stats-build-reload")).toBe("background");
   });
 
   it("renames the offline cache whenever the offline page changes", () => {
     // Installed workers keep their saved offline page until the cache name changes.
-    const pinned = { "wink-offline-v4": "85a6874494dfe76175a6f0eb5f3f1c32fcaabef9a6a6353d5b8c7ab3b666046a" };
+    const pinned = { "wink-offline-v5": "8d8d955a43ed02a7404bb91e0a01f6a981f95a46ecb55bc7a1f083406a38a3de" };
     const name = /const OFFLINE_CACHE = "([^"]+)"/.exec(SOURCE)[1];
     const page = readFileSync(join(ROOT, "public/offline.html"), "utf8").replace(/\r\n/g, "\n");
     const hash = createHash("sha256").update(page).digest("hex");
@@ -354,7 +368,7 @@ describe("service worker", () => {
     let done;
     listeners.activate({ waitUntil: (promise) => (done = promise) });
     await done;
-    expect([...names]).toEqual(["wink-offline-v4"]);
+    expect([...names]).toEqual(["wink-offline-v5"]);
   });
 
   it("lets a reachable PC answer the page load itself", async () => {

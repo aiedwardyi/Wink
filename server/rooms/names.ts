@@ -1,15 +1,16 @@
 // Team room names: unique per room across the host, its bots and people.
+import { cutText } from "../group-steps.ts";
 
 export const NAME_MAX = 40;
 
-/** The comparison form: NFC, then case-folded. */
-const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
+/** The comparison form, how a name reads: no invisible characters, one form of each letter, no capitals. */
+const nameKey = (name: string) => name.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFKC").trim().toLowerCase();
 
 /** The stored form, or why it can't be one. */
 export function checkedRoomName(value: unknown, taken: readonly string[]): { ok: true; name: string } | { ok: false; error: string } {
   if (typeof value !== "string") return { ok: false, error: "name must be text" };
   const name = value.normalize("NFC").trim();
-  if (!name || [...name].length > NAME_MAX) return { ok: false, error: `name must be 1-${NAME_MAX} characters` };
+  if (!nameKey(name) || [...name].length > NAME_MAX) return { ok: false, error: `name must be 1-${NAME_MAX} characters` };
   // < keeps a tag such as <attached-image path=...> out of the room lines bots read
   if (/[@<\r\n]/.test(name)) return { ok: false, error: "name can't contain @, < or a line break" };
   const key = nameKey(name);
@@ -20,8 +21,9 @@ export function checkedRoomName(value: unknown, taken: readonly string[]): { ok:
 
 /** Someone joining by the room code never types a name: theirs, made to fit, numbered once taken. */
 export function joinerName(value: unknown, taken: readonly string[]): string {
-  const own = typeof value === "string" ? [...value.normalize("NFC").replace(/[@<\r\n]/g, "").trim()].slice(0, NAME_MAX - 4).join("").trim() : "";
-  const base = own || "Guest";
+  const typed = typeof value === "string" ? value.normalize("NFC").replace(/[@<\r\n]/g, "").trim() : "";
+  const own = cutText(typed, [...typed].slice(0, NAME_MAX - 4).join("").length).trim();
+  const base = nameKey(own) ? own : "Guest";
   for (let n = 1; ; n++) {
     const checked = checkedRoomName(n === 1 ? base : `${base} ${n}`, taken);
     if (checked.ok) return checked.name;

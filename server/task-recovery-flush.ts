@@ -6,6 +6,8 @@ import {
 } from "./task-state-fold.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { lineWords } from "./replies.ts";
+import { isVoiceLine, type CallTag } from "../shared/live-call.ts";
+import { takenBack } from "../shared/open-question.ts";
 
 const RECOVERY_FLUSH_REASONS = ["crash", "shutdown", "stop"] as const;
 
@@ -58,7 +60,11 @@ export interface ShutdownStamp {
 export function shutdownStampsForClose(input: {
   bots: ReadonlyArray<{ id: string; busy?: boolean; threadId: string; activeThreadId?: string }>;
   groups: ReadonlyArray<{ threadId: string; busyBotId?: string | null; memberIds: readonly string[] }>;
+  /** Bots answering beside a group's named one. */
+  replying?: (threadId: string) => ReadonlyArray<{ id: string }>;
   routineThreadByBotId?: Readonly<Record<string, string>>;
+  /** Answered lines whose turn has not begun. */
+  owed?: ReadonlyArray<{ threadId: string; botId: string }>;
   packetFor: (threadId: string) => { flushReason: string; goal?: string; botId?: string } | null;
 }): ShutdownStamp[] {
   const stamps: ShutdownStamp[] = [];
@@ -80,7 +86,7 @@ export function shutdownStampsForClose(input: {
   };
 
   const roomBusy = new Set(
-    input.groups.flatMap((group) => (group.busyBotId ? [group.busyBotId] : [])),
+    input.groups.flatMap((group) => [...(group.busyBotId ? [group.busyBotId] : []), ...(input.replying?.(group.threadId) ?? []).map((run) => run.id)]),
   );
 
   for (const bot of input.bots) {
@@ -96,6 +102,8 @@ export function shutdownStampsForClose(input: {
     if (!group.busyBotId) continue;
     add(group.threadId, group.busyBotId, "shutdown");
   }
+
+  for (const { threadId, botId } of input.owed ?? []) add(threadId, botId, "shutdown");
 
   for (const bot of input.bots) {
     if (bot.busy) continue;
@@ -136,7 +144,7 @@ export function lastUserInstruction(
 ): { text: string; messageId: string; at: number } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id)) continue;
+    if (message.role !== "user" || (message.kind !== undefined && message.kind !== "text") || skipIds?.has(message.id) || takenBack(message)) continue;
     const text = message.text?.trim();
     if (!text) continue;
     return { text, messageId: message.id, at: message.at };
@@ -144,24 +152,30 @@ export function lastUserInstruction(
   return null;
 }
 
-/** The request no completion settled, with the lines steered into its turn.
+type RequestLine = { id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean; call?: CallTag };
+
+/** The lines of the request no completion settled, those steered into its turn too.
  *  Pass the packet from before this send: recording a send moves instructionId to it. */
-export function unsettledRequest(
+export function unsettledLines(
   packet: { instructionId?: string; settledInstructionId?: string } | null | undefined,
-  messages: ReadonlyArray<{ id: string; role: string; kind?: string; text?: string; steered?: boolean; guest?: boolean }>,
+  messages: readonly RequestLine[],
   skipIds?: ReadonlySet<string>,
-): string {
+): RequestLine[] {
   // a settled packet reads no lines: a long chat's path is not copied for it
-  if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return "";
+  if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return [];
   const lines = messages.filter((message) =>
-    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !skipIds?.has(message.id));
+    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !isVoiceLine(message) && !skipIds?.has(message.id));
   const index = lines.findIndex((line) => line.id === packet.instructionId);
   // Each local send records its instruction, so a later unsteered line synced in from another device.
-  if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return "";
+  if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return [];
   const settled = lines.findIndex((line) => line.id === packet.settledInstructionId);
   let start = settled < 0 ? index : settled + 1;
   while (start < index && lines[start]!.steered) start++;
-  return lines.slice(start).map((line) => lineWords(line, line.text!.trim())).join(" | ");
+  return lines.slice(start);
+}
+
+export function unsettledRequest(...args: Parameters<typeof unsettledLines>): string {
+  return unsettledLines(...args).map((line) => lineWords(line, line.text!.trim())).join(" | ");
 }
 
 /** Decide whether a turn.completed belongs to the live turn or to a Stop/crash
@@ -206,25 +220,33 @@ export function packetAfterInterruption(
   return stampTaskResumePacket(seedTaskResumePacket(seed), reason, stamp);
 }
 
-/** Members with a reply after a room line. */
-export function roomRepliers(messages: readonly { id: string; role: string; kind: string; from?: { botId?: string } }[], instructionId: string): Set<string> {
+type RoomRow = { id: string; role: string; kind: string; from?: { botId?: string }; turnLineId?: string; steered?: boolean };
+
+/** The person's lines from the oldest of these on. One that joined a running turn is part of that turn. */
+export function openRoomLines<M extends RoomRow>(messages: readonly M[], lineIds: readonly (string | undefined)[]): M[] {
+  const at = messages.findIndex((message) => lineIds.includes(message.id));
+  return at < 0 ? [] : messages.slice(at).filter((message) => message.role === "user" && message.kind === "text" && !message.steered);
+}
+
+/** Members that answered a room line. An old reply that names no line counts for every line before it. */
+export function roomRepliers(messages: readonly RoomRow[], instructionId: string): Set<string> {
   const at = messages.findIndex((message) => message.id === instructionId);
   return new Set(
-    (at < 0 ? [] : messages.slice(at + 1)).flatMap((message) => (message.role === "bot" && (message.kind === "text" || message.kind === "options") && message.from?.botId ? [message.from.botId] : [])),
+    (at < 0 ? [] : messages.slice(at + 1)).flatMap((message) => ((message.turnLineId ?? instructionId) === instructionId && message.role === "bot" && (message.kind === "text" || message.kind === "options") && message.from?.botId ? [message.from.botId] : [])),
   );
 }
 
-/** Members a cut-off room line still owes an answer: its responders with no reply after it, bar the one being resumed. */
-export function owedRoomResponders<T extends { id: string }, M extends { id: string; role: string; kind: string; from?: { botId?: string } }>(
+/** Members a cut-off room line still owes an answer: its responders with no reply to it, bar the ones being resumed on it. */
+export function owedRoomResponders<T extends { id: string }, M extends RoomRow>(
   messages: readonly M[],
   instructionId: string,
   respondersFor: (line: M) => T[],
-  resumedId: string,
+  ...resumedIds: string[]
 ): T[] {
   const at = messages.findIndex((message) => message.id === instructionId);
   if (at < 0) return [];
   const replied = roomRepliers(messages, instructionId);
-  return respondersFor(messages[at]).filter((bot) => bot.id !== resumedId && !replied.has(bot.id));
+  return respondersFor(messages[at]).filter((bot) => !resumedIds.includes(bot.id) && !replied.has(bot.id));
 }
 
 export interface TaskResumeEntry {

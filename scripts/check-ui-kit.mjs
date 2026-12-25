@@ -6,14 +6,17 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch", "engines", "has", "tabs"];
+const rules = ["motion", "back", "menu", "button", "pill", "switch", "segmented", "press", "row", "link", "keys", "dispatch", "engines", "has", "tabs"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
+// Filters, tabs, chips and page actions keep the full round; a text button in any other file is on a card, notice or pop-up.
+const pillPages = /^src\/components\/(?:BoardView|JumpToLatest|ModelIndexPhone|PluginsPanel|Reactions|Sidebar|SidebarConversations|TeamLibraryPanel)\.tsx$/;
 
 const fix = {
   motion: "use the --motion-* and --ease-* tokens or animate-* classes from src/motion.css, or MOTION_*_MS and EASE_* from src/lib/motion.ts (docs/ui-kit.md#motion)",
   back: "use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)",
   menu: "use MENU_CLASS from src/components/MessageMenu.tsx for the panel and MENU_ITEM_HOVER from src/lib/menu-style.ts for its rows (docs/ui-kit.md#menus)",
   button: "use PRIMARY_BUTTON from src/lib/button-style.ts (docs/ui-kit.md#buttons)",
+  pill: "take the corner from CARD_BUTTON in src/lib/button-style.ts, the theme's own up to 8px (docs/ui-kit.md#buttons)",
   switch: "use <DetailsSwitch> or <SwitchRow> from src/components/BotDetailsRows.tsx (docs/ui-kit.md#settings-row)",
   segmented: "use <Segmented> or <SegmentedRow> from src/components/Segmented.tsx (docs/ui-kit.md#settings-row)",
   row: "a list row hovers with hover:bg-raised/50 (docs/ui-kit.md#hover-and-press)",
@@ -211,6 +214,11 @@ function turns(element) {
   return [...seen.values()].some((values) => values.size > 1);
 }
 
+const fullRound = (classes) => [...classes].some((name) => utility(name) === "rounded-full");
+// Round icon buttons, counts and avatars have no side padding this wide.
+const sidePadding = (classes) => [...classes].some((name) => /^p[xlr]-(?:[2-9]|\d\d|\[\d\dpx)/.test(utility(name)));
+const exportedButton = (node) => ts.isVariableDeclaration(node) && /(?<!ICON)_BUTTON$/.test(nameOf(node.name)) && Boolean(node.parent.parent.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+
 const useStoreCall = (node) => node && ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "useStore";
 const dispatchOnly = (node) =>
   (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.name.elements.length === 1 && nameOf(node.name.elements[0].propertyName ?? node.name.elements[0].name) === "dispatch" && useStoreCall(node.initializer))
@@ -247,6 +255,7 @@ function tsHits(file, text) {
   walk(source, (node) => {
     if (done.has(node)) return;
     if (dispatchOnly(node)) hit("dispatch", node, "useStore() read only for dispatch");
+    if (exportedButton(node) && !pillPages.test(file) && fullRound(words(classText(node.initializer, consts)))) hit("pill", node, `full-round ${nameOf(node.name)}`);
     if (motion && ts.isObjectLiteralExpression(node) && (node.properties.some((prop) => nameOf(prop.name) === "easing") || (ts.isCallExpression(node.parent) && node.parent.arguments[1] === node && nameOf(node.parent.expression.name) === "animate"))) {
       if (rawTiming(node)) {
         hit("motion", node, "raw animation timing");
@@ -308,6 +317,7 @@ function tsHits(file, text) {
     const target = literal(attr("target"));
     if (tag === "a" && attr("href") && !(target && ts.isStringLiteralLike(target) && target.text === "_blank")) hit("link", node, "link that opens in place");
     if ([...classes].some((name) => /^overflow-(?:y-)?(?:auto|scroll)$/.test(utility(name))) && !attr("key") && ts.isJsxOpeningElement(node) && turns(node.parent)) hit("tabs", node, "one scroll box for every tab");
+    if ((tag === "button" || tag === "a" || role === "button") && !pillPages.test(file) && fullRound(classes) && sidePadding(classes)) hit("pill", node, "full-round text button");
     if (tag !== "button") return;
     const element = ts.isJsxOpeningElement(node) ? node.parent : undefined;
     const label = ["aria-label", "title", "onClick"].map((name) => attr(name)?.getText() ?? "").join(" ");

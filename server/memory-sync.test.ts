@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DREAMED_FILE, DREAMED_HEAD, dreamedEntry, markUndone } from "./dream-archive.ts";
 import { ensureMemorySyncDevice, isSyncedFile, markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
+import { isNight, parseResting, renderResting, restingItems, type RestLine } from "./note-rest.ts";
 import { listMemoryTopics, MEMORY_SEED, memoryHealth, memorySystemPrompt, readMemoryTopic, workspaceDir } from "./workspace.ts";
 import { applyPicks, currentPicks, parseTimeline } from "./picks.ts";
 import { syncBotMemory as syncBotMemory345 } from "./testing/memory-sync-1.0.345.ts";
@@ -164,6 +165,22 @@ describe("memory sync", () => {
     for (const pc of [a, b]) expect(read(pc)).toBe("old\r\nagain\r\nchanged\r\nsame\r\n");
   });
 
+  it("keeps a line the last writer put back after clearing all notes, however often the other PC took it out", () => {
+    const [a, b] = pcs();
+    seed("base\nmint\n", a, b);
+    for (const each of ["base\n", "base\nmint\n", "base\n"]) {
+      edit(a, each);
+      sync(a);
+    }
+    for (const each of ["", "base\nmint\nnew\n"]) {
+      edit(b, each);
+      sync(b);
+    }
+    markTalked(b.ledger, "bot-1", 9_000);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe("base\nmint\nnew\n");
+  });
+
   it.each([true, false])("keeps a changed side file and reports the other PC's deletion (delete ranked first %s)", (first) => {
     const [a, b] = pcs();
     const id = first ? "delete-first" : "edit-first";
@@ -304,6 +321,25 @@ describe("memory sync", () => {
       expect(read(pc)).toBe("base\nfrom a\n");
       expect(read(pc, "memory/work.md")).toBe("work notes\n");
       expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it.each([[19, 19], [19, 20]])("has each night once in the archive when both PCs undid one, or one did, while the other added a night (days %i and %i)", (dayA, dayB) => {
+    const [a, b] = pcs();
+    const day = (date: number) => new Date(2026, 10, date, 12).getTime();
+    const entry = (runId: string, text: string) => `\n${dreamedEntry(runId, [{ at: 3, text, by: "", why: "expired" }], day(18))}\n`;
+    const archive = `${DREAMED_HEAD}${entry("one", "- Lives in Busan")}${entry("two", "- Likes green tea")}`;
+    edit(a, archive, DREAMED_FILE);
+    settle(a, b);
+    edit(a, markUndone(archive, "one", day(dayA)) + entry("three", "- Dentist at 3pm"), DREAMED_FILE);
+    edit(b, markUndone(markUndone(archive, "one", day(dayB)), "two", day(dayB)), DREAMED_FILE);
+    settle(a, b);
+    for (const pc of [a, b]) {
+      expect(read(pc, DREAMED_FILE)!.split("\n").filter((line) => line.startsWith("## ")).sort()).toEqual([
+        `## 2026-11-18 (run one), undone 2026-11-${dayA}`, "## 2026-11-18 (run three)", `## 2026-11-18 (run two), undone 2026-11-${dayB}`,
+      ]);
+      expect(parked(pc)).toEqual([]);
+      expect(readdirSync(join(pc.workspace, "memory"))).toEqual(["dreamed.md"]);
     }
   });
 
@@ -550,6 +586,23 @@ describe("memory sync", () => {
     receive(h, w, JSON.stringify(forged));
     expect(sync(w)["MEMORY.md"]).toBe("conflict");
     expect([read(w), ...parked(w)].sort()).toEqual(["forged\n", "pnpm\n"]);
+  });
+
+  it("settles on one of two copies a PC made in one moment", () => {
+    for (const texts of [["one\n", "two\n"], ["two\n", "one\n"]]) {
+      const [w, l] = pcs();
+      seed("base\n", w, l);
+      edit(w, texts[0]!, "MEMORY.md", 3_000_000_000);
+      sync(w);
+      receive(w, l);
+      sync(l);
+      // as a PC that joined it with a third one's copy counts it
+      l.ledger.bots["bot-1"]!.files["MEMORY.md"]!.vv[l.ledger.device!] = 7;
+      sync(l);
+      edit(w, texts[1]!, "MEMORY.md", 3_000_000_000);
+      settle(w, l);
+      for (const pc of [w, l]) expect([read(pc), parked(pc)]).toEqual([texts[1], [texts[0]]]);
+    }
   });
 
   it("relays hundreds of alternating edits to a PC that was away, without a conflict", () => {
@@ -933,6 +986,52 @@ describe("memory sync", () => {
     }
   });
 
+  describe("after a stop inside a swap", () => {
+    const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const NOTES = "- Uses pnpm\n";
+    const left = (pc: PC) => readdirSync(pc.workspace, { recursive: true }).map(String).filter((name) => /\.(?:held|tmp)$/.test(name));
+
+    it.each([
+      ["a night of 1.0.352", "MEMORY.md", [`${ID}.held`]],
+      ["an editor", "MEMORY.md", [`${process.pid}.${ID}.tmp`]],
+      ["an editor just before its rename", "MEMORY.md", [`${process.pid}.${ID}.tmp`, `${process.pid}.${ID}.held`]],
+      ["the overflow file", "memory/auto-notes-overflow.md", [`${process.pid}.${ID}.held`]],
+    ])("syncs a file %s left with more than one name", (_, file, names) => {
+      const [a, b] = pcs();
+      edit(a, NOTES, file);
+      settle(a, b);
+      for (const name of names) linkSync(join(b.workspace, file), join(b.workspace, `${file}.${name}`));
+      edit(a, `${NOTES}- Lives in Lisbon\n`, file);
+      settle(a, b);
+      expect(read(b, file)).toBe(`${NOTES}- Lives in Lisbon\n`);
+      expect([left(b), parked(b)]).toEqual([[], []]);
+    });
+
+    it("sets aside words only the leftover holds, and not a line the archive has", () => {
+      const [a] = pcs(1);
+      edit(a, NOTES);
+      edit(a, `${DREAMED_HEAD}\n- Likes tea\n`, DREAMED_FILE);
+      edit(a, `${NOTES}- Likes tea\n`, `MEMORY.md.${ID}.held`);
+      sync(a);
+      expect([left(a), parked(a)]).toEqual([[], []]);
+      edit(a, `${NOTES}- Phone is 555-0100\n`, `MEMORY.md.${ID}.held`);
+      sync(a);
+      expect([left(a), parked(a), read(a)]).toEqual([[], [`${NOTES}- Phone is 555-0100\n`], NOTES]);
+    });
+
+    it("leaves a swap another running process makes, and a link that is none of ours", () => {
+      const [a] = pcs(1);
+      edit(a, NOTES);
+      for (const name of [`${process.ppid}.${ID}.held`, "backup"]) {
+        const link = join(a.workspace, `MEMORY.md.${name}`);
+        linkSync(join(a.workspace, "MEMORY.md"), link);
+        expect(sync(a)["MEMORY.md"]).toBe("skipped");
+        expect(existsSync(link)).toBe(true);
+        unlinkSync(link);
+      }
+    });
+  });
+
   it("keeps new names outside both file lists read by older PCs", () => {
     const [a] = pcs(1);
     for (const name of ["plain.md", "한글.md", "a/b.md", "Q&A.txt"]) edit(a, name, `memory/${name}`);
@@ -1212,6 +1311,173 @@ describe("memory sync", () => {
     expect(JSON.parse(capture(a)).files["memory/deploy.md"]).toEqual(before);
   });
 
+  it.each(["both", "one"])("keeps a note gone that one PC took out of two sections and the other out of one (last talked to: %s)", (talked) => {
+    const [both, one] = pcs();
+    const full = "# Memory\n## Office\n- extension 2020\n- desk A\n## Home\n- extension 2020\n- desk B\n";
+    seed(full, both, one);
+    edit(both, full.replaceAll("- extension 2020\n", ""));
+    edit(one, full.replace("- extension 2020\n", ""));
+    markTalked((talked === "one" ? one : both).ledger, "bot-1", 9_000);
+    settle(both, one);
+    for (const pc of [both, one]) expect(read(pc)).toBe(full.replaceAll("- extension 2020\n", ""));
+  });
+
+  it.each([["once", ["- extension 2020\n"]], ["twice", ["", "- extension 2020\n- extension 2020\n"]]])("keeps a note one PC took out and wrote again when the other wrote it %s more and then took all of it out", (_, more) => {
+    const [back, gone] = pcs();
+    const full = "# Memory\n- desk A\n- extension 2020\n";
+    seed(full, back, gone);
+    for (const text of ["# Memory\n- desk A\n", `${full}- desk B\n`]) {
+      edit(back, text);
+      sync(back);
+    }
+    for (const text of [...more.map((each) => (each ? `${more.length > 1 ? "# Memory\n- desk A\n" : full}${each}` : "# Memory\n- desk A\n")), "# Memory\n- desk A\n"]) {
+      edit(gone, text);
+      sync(gone);
+    }
+    markTalked(back.ledger, "bot-1", 9_000);
+    settle(back, gone);
+    for (const pc of [back, gone]) expect(read(pc)).toBe(`${full}- desk B\n`);
+  });
+
+  it.each([
+    ["the second heading", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul\n- ext 12\n## Busan\n", "## Seoul\n- ext 12\n## Busan\n"],
+    ["the first heading", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul\n## Busan\n- ext 12\n", "## Seoul\n## Busan\n- ext 12\n"],
+    ["a heading that went too", "## Seoul\n### Desk\n- ext 12\n## Busan\n### Desk\n- ext 12\n", "## Seoul\n### Desk\n- ext 12\n## Busan\n", "## Seoul\n### Desk\n- ext 12\n## Busan\n"],
+    ["a later place under one heading", "- desk A\n- ext 12\n- desk B\n- ext 12\n- desk C\n", "- desk A\n- ext 12\n- desk B\n- desk C\n", "- desk A\n- ext 12\n- desk B\n- desk C\n"],
+    ["the second heading, the first one renamed", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Seoul HQ\n- ext 12\n## Busan\n", "- ext 12\n## Busan\n"],
+    ["the second heading, the two swapped", "## Seoul\n- ext 12\n## Busan\n- ext 12\n", "## Busan\n## Seoul\n- ext 12\n", "## Seoul\n- ext 12\n## Busan\n"],
+  ])("takes a line that stands twice out where the other PC did: %s", (_, full, cut, stays) => {
+    const [a, b, c] = pcs(3);
+    seed(`# Memory\n${full}`, a, b, c);
+    edit(a, `# Memory\n${full}- tea\n`);
+    sync(a);
+    edit(b, `# Memory\n${cut}`);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    settle(a, b, c);
+    for (const pc of [a, b, c]) expect(read(pc)).toBe(`# Memory\n${stays}- tea\n`);
+  });
+
+  describe.each([2, 3])("on %i PCs", (count) => it.each([
+    ["the week headings rolled on, the later one", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- ext 12\n", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n"],
+    ["a label without a heading renamed", "Seoul\n- ext 12\nBusan\n- ext 12\n", "Seoul\n- ext 12\nEast\n- ext 12\n", "Seoul\n- ext 12\nBusan\n", "Seoul\n- ext 12\nEast\n"],
+    ["a label without a heading renamed, the first one", "Seoul\n- ext 12\nBusan\n- ext 12\n", "Seoul\n- ext 12\nEast\n- ext 12\n", "Seoul\nBusan\n- ext 12\n", "Seoul\nEast\n- ext 12\n"],
+    ["a label under two equal headings renamed", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 2\n- ext 12\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 3\n- ext 12\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 2\n", "## Office\n- Floor 1\n- ext 12\n## Office\n- Floor 3\n"],
+    ["equal lines around both, one written between", "## Seoul\n- ext 12\n---\n## Busan\n- ext 12\n---\n", "## Seoul\n- ext 12\n---\n## Busan\n- ext 12\n- bank\n---\n", "## Seoul\n---\n## Busan\n- ext 12\n---\n", "## Seoul\n---\n## Busan\n- ext 12\n- bank\n---\n"],
+    ["equal lines all around", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- bank\n", "- desk 2\n- hours\n- ext 12\n- hours\n- ext 12\n- bank\n", "- desk\n- hours\n- hours\n- ext 12\n- bank\n", "- desk 2\n- hours\n- hours\n- ext 12\n- bank\n"],
+    ["equal lines all around, the later one", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- ext 12\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- hours\n", "- desk\n- hours\n- ext 12\n- hours\n- hours\n"],
+  ])("takes a line that stands twice out where the other PC did: %s", (_, full, kept, cut, stays) => {
+    for (const eol of ["\n", "\r\n"]) {
+      const all = pcs(count);
+      const text = (body: string) => `# 메모\n${body}`.replaceAll("\n", eol);
+      seed(text(full), ...all);
+      edit(all[0]!, text(`${kept}- tea\n`));
+      sync(all[0]!);
+      edit(all[1]!, text(cut));
+      sync(all[1]!);
+      markTalked(all[0]!.ledger, "bot-1", 9_000);
+      settle(...all);
+      for (const pc of all) expect(read(pc)).toBe(text(`${stays}- tea\n`));
+    }
+  }));
+
+  describe.each([2, 3])("on %i PCs", (count) => it.each([
+    ["the week headings rolled on", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- ext 12\n", "## Next\n- May 8\n## This\n- May 1\n- ext 12\n"],
+    ["the week headings rolled on and a line written between", "## Next\n- May 8\n- ext 12\n## This\n- May 1\n- ext 12\n", "## This\n- May 8\n- ext 12\n## Last\n- May 1\n- bank\n- ext 12\n", "## Next\n- May 8\n## This\n- May 1\n- ext 12\n"],
+    ["the levels of two accounts moved on", "## Account\n- May 8\n- High\n- ext 12\n- hours\n## Account\n- May 1\n- Normal\n- ext 12\n- hours\n", "## Account\n- May 8\n- Normal\n- ext 12\n- hours\n## Account\n- May 1\n- Low\n- ext 12\n- hours\n", "## Account\n- May 8\n- High\n- hours\n## Account\n- May 1\n- Normal\n- ext 12\n- hours\n"],
+    ["the duties of three offices went round", "## 제주\n- 지수\n- 평일\n- 내선 55\n- 휴무\n## 대전\n- 예나\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 하린\n- 평일\n- 내선 55\n- 휴무\n", "## 제주\n- 하린\n- 평일\n- 내선 55\n- 휴무\n## 대전\n- 지수\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 예나\n- 평일\n- 내선 55\n- 휴무\n", "## 제주\n- 지수\n- 평일\n- 휴무\n## 대전\n- 예나\n- 평일\n- 내선 55\n- 휴무\n## 인천\n- 하린\n- 평일\n- 내선 55\n- 휴무\n"],
+    ["one of three offices moved and got a new name", "## Suwon\n- desk\n- ext 12\n- hours\n## Daegu\n- desk\n- ext 12\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n", "## Daegu\n- desk\n- ext 12\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n## Suwon Annex\n- desk\n- ext 12\n- hours\n", "## Suwon\n- desk\n- ext 12\n- hours\n## Daegu\n- desk\n- hours\n## Seoul\n- desk\n- ext 12\n- hours\n"],
+    ["two offices swapped their shifts", "## Morning\n- Hana\n- Busan\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Jeju\n- desk\n- ext 12\n- hours\n", "## Morning\n- Hana\n- Jeju\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Busan\n- desk\n- ext 12\n- hours\n", "## Morning\n- Hana\n- Busan\n- desk\n- ext 12\n- hours\n## Evening\n- Min\n- Jeju\n- desk\n- hours\n"],
+    ["a task moved above one with new hours", "- [ ] Courier\n- before 10\n- desk\n- ext 12\n- weekdays\n- [ ] Printing\n- after 3\n- desk\n- ext 12\n- weekdays\n", "- [ ] Printing\n- after 3\n- desk\n- ext 12\n- weekdays\n- [ ] Courier\n- mornings\n- desk\n- ext 12\n- weekdays\n", "- [ ] Courier\n- before 10\n- desk\n- ext 12\n- weekdays\n- [ ] Printing\n- after 3\n- desk\n- weekdays\n"],
+  ])("keeps every copy of a line when it is not sure which one the other PC took out, until it goes again: %s", (_, full, kept, cut) => {
+    const all = pcs(count);
+    seed(`# Memory\n${full}`, ...all);
+    edit(all[0]!, `# Memory\n${kept}- tea\n`);
+    sync(all[0]!);
+    edit(all[1]!, `# Memory\n${cut}`);
+    sync(all[1]!);
+    markTalked(all[0]!.ledger, "bot-1", 9_000);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe(`# Memory\n${kept}- tea\n`);
+    const again = kept.replace(/- (ext 12|내선 55)\n/, "");
+    edit(all[1]!, `# Memory\n${again}- tea\n`);
+    sync(all[1]!);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe(`# Memory\n${again}- tea\n`);
+  }));
+
+  it("keeps every copy of a line when the PC that took one out hears late who spoke last", () => {
+    const office = (name: string, day: number, ext = true) => `## ${name}\n- May ${day}\n- desk\n${ext ? "- ext 12\n" : ""}- hours\n`;
+    const [a, b] = pcs();
+    seed(`# Memory\n${office("Suwon", 1)}${office("Daegu", 8)}${office("Seoul", 15)}`, a, b);
+    const kept = `# Memory\n${office("Suwon", 1)}${office("Seoul", 15)}${office("Daegu Annex", 8)}- tea\n`;
+    edit(a, kept);
+    sync(a);
+    markTalked(b.ledger, "bot-1", 4_000);
+    edit(b, `# Memory\n${office("Suwon", 1, false)}${office("Daegu", 8)}${office("Seoul", 15)}`);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(kept);
+    const again = kept.replace("- ext 12\n", "");
+    edit(b, again);
+    sync(b);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(again);
+  });
+
+  it.each([["heading", "## "], ["name", ""]])("keeps every copy of a line when the PC that took one out had already joined a new %s above another", (_, mark) => {
+    const notes = (name: string, ext = "- ext 12\n") => `# Memory\n${mark}Busan\n${ext}${mark}${name}\n- ext 12\n`;
+    const [a, b] = pcs();
+    seed(notes("Jeju"), a, b);
+    edit(a, notes("Jeju East"));
+    sync(a);
+    markTalked(b.ledger, "bot-1", 4_000);
+    edit(b, notes("Jeju", ""));
+    receive(a, b);
+    sync(b);
+    markTalked(a.ledger, "bot-1", 9_000);
+    edit(a, `${notes("Jeju East")}- tea\n`);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(`${notes("Jeju East")}- tea\n`);
+    edit(b, `${notes("Jeju East", "")}- tea\n`);
+    sync(b);
+    settle(a, b);
+    for (const pc of [a, b]) expect(read(pc)).toBe(`${notes("Jeju East", "")}- tea\n`);
+  });
+
+  it("takes a line out where the other PC did when a new PC's first notes were joined meanwhile", () => {
+    const [a, b] = pcs();
+    edit(a, "# Memory\n## Seoul\n- ext 12\n## Busan\n- ext 12\n- desk\n");
+    sync(a);
+    edit(b, "# Memory\n- tea\n");
+    sync(b);
+    receive(a, b);
+    sync(b);
+    edit(a, "# Memory\n## Seoul\n- ext 12\n## Busan\n- desk\n");
+    sync(a);
+    settle(a, b);
+    for (const pc of [a, b]) {
+      expect(read(pc)).toBe("# Memory\n- tea\n## Seoul\n- ext 12\n## Busan\n- desk\n");
+      expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it.each([2, 3])("takes out both copies of a line when one of %i PCs did so in two saves and another took out one", (count) => {
+    const all = pcs(count);
+    const [one, both] = all;
+    seed("# Memory\n- ext 12\n- ext 12\n", ...all);
+    edit(one!, "# Memory\n- desk\n- ext 12\n");
+    sync(one!);
+    for (const text of ["# Memory\n- ext 12\n", "# Memory\n"]) {
+      edit(both!, text);
+      sync(both!);
+    }
+    markTalked(one!.ledger, "bot-1", 9_000);
+    settle(...all);
+    for (const pc of all) expect(read(pc)).toBe("# Memory\n- desk\n");
+  });
+
   it("advances its own version without marking a legacy owner when applying a losing tie cut", () => {
     const [a, b] = pcs();
     seed("pnpm\nincorrect deployment\n", a, b);
@@ -1411,5 +1677,704 @@ describe("memory sync with a 1.0.345 PC", () => {
     syncAt(pc, T + 1_000);
     expect(read(pc, "memory/plans.md")).toBe("# Plans\n- ship it\n");
     expect(existsSync(join(pc.workspace, "memory", "aux.md"))).toBe(false);
+  });
+});
+
+describe("memory sync of the rest list", () => {
+  const FILE = "memory/resting.md";
+  const line = (n: number): RestLine => ({ back: false, kind: "pick", id: `2026-11-0${n} 10:00`, mark: `0000000${n}`, text: `Color ${n}: blue`, why: "small-unused" });
+  const list = (...nights: Array<[string, number, RestLine[], number?]>) => renderResting(nights.map(([runId, day, lines, undone]) => ({ runId, at: Date.UTC(2026, 11, day), lines, ...(undone ? { undoneAt: Date.UTC(2026, 11, undone) } : {}) })));
+  const runs = (pc: PC) => parseResting(read(pc, FILE)!)!.map(({ runId, lines }) => [runId, lines.length]);
+
+  it("retires only the note corrected offline when its rest meets the edit", () => {
+    const [a, b] = pcs();
+    const mint = "- Plate colour is mint";
+    const before = `# Memory\n${mint}\n`;
+    const after = "# Memory\n";
+    const blue = before.replace("mint", "blue");
+    seed(before, a, b);
+    const note = (text: string): RestLine => ({ ...line(1), kind: "note", id: sha(text).slice(0, 8), text });
+    edit(a, list(["first", 1, [note("- Likes tea")]], ["second", 2, [note(mint)]]), FILE);
+    markTidied(a.ledger, "bot-1", before, after);
+    edit(a, after);
+    sync(a);
+    edit(b, blue);
+    sync(b);
+    const stale = capture(a);
+    settle(a, b);
+    receive(a, b, stale);
+    sync(b);
+    for (const pc of [a, b]) {
+      expect(read(pc)).toBe(blue);
+      expect(restingItems(null, blue, parseResting(read(pc, FILE)!)!).map(({ text }) => text)).toEqual(["- Likes tea"]);
+    }
+  });
+
+  describe("a note a night took out and another PC corrected", () => {
+    const mint = "- Plate colour is mint";
+    const before = `# Memory\n- Uses pnpm\n${mint}\n`;
+    const after = "# Memory\n- Uses pnpm\n";
+    const blue = before.replace("mint", "blue");
+    const note: RestLine = { ...line(1), kind: "note", id: sha(mint).slice(0, 8), text: mint };
+    const rests = (pc: PC) => restingItems(null, "", parseResting(read(pc, FILE)!)!).map(({ text }) => text);
+    const night = (pc: PC, tidied = true) => {
+      edit(pc, list(["first", 1, [note]]), FILE);
+      if (tidied) markTidied(pc.ledger, "bot-1", before, after);
+      edit(pc, after);
+      sync(pc);
+    };
+
+    it("leaves the list when a PC with an older build joined the two first", () => {
+      const [a, b] = pcs();
+      const sync345 = () => syncBotMemory345(b.folder, "bot-1", b.workspace, b.ledger as never, { legacy: b.legacy, host: b.host });
+      edit(a, before);
+      sync(a);
+      receive(a, b);
+      sync345();
+      receive(b, a);
+      night(a);
+      edit(b, blue);
+      receive(a, b);
+      sync345();
+      expect(read(b)).toBe(blue);
+      receive(b, a);
+      sync(a);
+      expect([read(a), rests(a)]).toEqual([blue, []]);
+    });
+
+    it("leaves the list when the night also brought a note back", () => {
+      const [a, b] = pcs();
+      seed(before, a, b);
+      night(a, false);
+      edit(b, blue);
+      sync(b);
+      settle(a, b);
+      for (const pc of [a, b]) expect(rests(pc)).toEqual([]);
+    });
+
+    it("keeps resting when the other PC only changed something else, or tidied the same note", () => {
+      const [a, b] = pcs();
+      seed(before, a, b);
+      night(a);
+      settle(a, b);
+      edit(a, `${after}- Lives in Lisbon\n`);
+      edit(b, after.replace("pnpm", "yarn"));
+      settle(a, b);
+      for (const pc of [a, b]) expect(rests(pc)).toEqual([mint]);
+      const [c, d] = pcs();
+      seed(before, c, d);
+      night(c);
+      night(d);
+      settle(c, d);
+      for (const pc of [c, d]) expect(rests(pc)).toEqual([mint]);
+    });
+  });
+
+  describe("a note a night or an Undo brought back while another PC wrote", () => {
+    const [tea, desk, paper] = ["- Tea is mint", "- Desk is oak", "- Paper is cotton rag"] as const;
+    type Night = [runId: string, day: number, lines: RestLine[], undone?: number];
+    const note = (text: string, back = false): RestLine => ({ ...line(1), back, kind: "note", id: sha(text).slice(0, 8), text });
+    const memory = (...lines: string[]) => `# Memory\n${lines.join("\n")}\n`;
+    const first: Night = ["first", 1, [note(paper)]];
+    const undone = ([runId, day, lines]: Night): Night => [runId, day, lines, 3];
+    const save = (pc: PC, text: string, ...nights: Night[]) => {
+      markTidied(pc.ledger, "bot-1", read(pc)!, text);
+      edit(pc, text);
+      edit(pc, list(...nights), FILE);
+    };
+    const start = (count: 2 | 3, order?: number[]) => {
+      const all = pcs(count);
+      order?.forEach((at, i) => { all[i]!.ledger.device = `0000000${at}-0000-4000-8000-000000000000`; });
+      edit(all[0]!, memory(tea, desk));
+      edit(all[0]!, list(first), FILE);
+      for (const pc of all) sync(pc);
+      settle(...all);
+      return all;
+    };
+    const rests = (pc: PC) => restingItems(null, read(pc)!, parseResting(read(pc, FILE)!)!).map(({ text }) => text);
+    const notes = (pc: PC) => read(pc)!.trimEnd().split("\n").slice(1).sort();
+
+    it.each([["the PC that wrote", 1], ["the PC with the night", 0]])("is in MEMORY.md on both, beside the correction, when %s talked last", (_, talked) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      markTalked(all[talked]!.ledger, "bot-1", 9_000);
+      save(a, memory(paper, desk), first, ["second", 2, [note(tea), note(paper, true)]]);
+      edit(b, memory("- Tea is blue", desk, "- Chair is mesh"));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc), parked(pc)]).toEqual([["- Chair is mesh", desk, paper, "- Tea is blue"], [], []]);
+    });
+
+    it("moves over also when a PC with an older build settled the two first", () => {
+      const [a, b] = pcs();
+      const old = () => syncBotMemory345(b.folder, "bot-1", b.workspace, b.ledger as never, { legacy: b.legacy, host: b.host });
+      edit(a, memory(tea, desk));
+      edit(a, list(first), FILE);
+      sync(a);
+      receive(a, b);
+      old();
+      receive(b, a);
+      sync(a);
+      save(a, memory(tea, paper, desk), first, ["second", 2, [note(paper, true)]]);
+      sync(a);
+      edit(b, memory("- Tea is blue", desk));
+      markTalked(b.ledger, "bot-1", 9_000);
+      for (let round = 0; round < 3; round++) {
+        receive(a, b);
+        old();
+        receive(b, a);
+        sync(a);
+      }
+      for (const pc of [a, b]) expect(notes(pc)).toEqual([desk, paper, "- Tea is blue"]);
+    });
+
+    it.each([[[0, 1, 2]], [[0, 2, 1]], [[1, 0, 2]], [[1, 2, 0]], [[2, 0, 1]], [[2, 1, 0]]])("loses an Undo on a third PC to a correction, and keeps what else the Undo brought back, with the PCs read in order %j", (order) => {
+      const all = start(3, order);
+      const [a, b, c] = all as [PC, PC, PC];
+      markTalked(c.ledger, "bot-1", 9_000);
+      const second: Night = ["second", 2, [note(tea), note(desk)]];
+      save(a, memory("- Lamp is brass"), first, second);
+      settle(a, c);
+      save(c, memory(tea, desk, "- Lamp is brass"), first, undone(second));
+      edit(b, memory("- Tea is blue", desk, "- Chair is mesh"));
+      settle(...all);
+      for (const pc of all) {
+        expect(notes(pc)).toEqual(expect.arrayContaining(["- Chair is mesh", desk, "- Tea is blue"]));
+        expect(notes(pc)).not.toContain(tea);
+        expect(rests(pc)).toEqual([paper]);
+      }
+    });
+
+    it("counts an Undo as a tidy also before the night itself was synced", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      markTalked(a.ledger, "bot-1", 9_000);
+      const second: Night = ["second", 2, [note(tea)]];
+      save(a, memory(desk), first, second);
+      save(a, memory(tea, desk), first, undone(second));
+      edit(b, memory("- Tea is blue", desk));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), parked(pc)]).toEqual([[desk, "- Tea is blue"], []]);
+    });
+
+    it.each([["the PC with the Undo", 1], ["the PC with the night", 0]])("comes back by an Undo on a PC that has the night's list and not yet its MEMORY.md, when %s talked last", (_, talked) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      markTalked(all[talked]!.ledger, "bot-1", 9_000);
+      const second: Night = ["second", 2, [note(tea)]];
+      save(a, memory(desk), first, second);
+      sync(a);
+      edit(a, memory(desk, "- Lamp is brass"));
+      edit(b, memory(tea, desk, "- Chair is mesh"));
+      edit(b, list(first, undone(second)), FILE);
+      settle(a, b);
+      for (const pc of all) {
+        expect(notes(pc)).toEqual(expect.arrayContaining([desk, tea]));
+        expect(rests(pc)).toEqual([paper]);
+      }
+    });
+
+    it("keeps resting when an older build took over the night's cuts beside its own edit", () => {
+      const all = start(3, [2, 1, 0]);
+      const [a, b, c] = all as [PC, PC, PC];
+      const old = () => syncBotMemory345(b.folder, "bot-1", b.workspace, b.ledger as never, { legacy: b.legacy, host: b.host });
+      markTalked(b.ledger, "bot-1", 9_000);
+      edit(a, memory(tea, desk, "- Lamp is brass"));
+      settle(a, c);
+      save(a, memory(desk, "- Lamp is brass"), first, ["second", 2, [note(tea)]]);
+      sync(a);
+      edit(b, memory(tea, desk, "- Chair is mesh"));
+      old();
+      receive(a, b);
+      old();
+      settle(a, c);
+      edit(c, memory(desk, "- Lamp is steel"));
+      for (let round = 0; round < 4; round++) {
+        for (const from of all) for (const to of all) if (from !== to) receive(from, to);
+        sync(a);
+        old();
+        sync(c);
+      }
+      for (const pc of [a, c]) expect([...notes(pc), ...rests(pc)]).toContain(tea);
+    });
+
+    const startOlder = (): [PC, PC, () => void] => {
+      const [a, b] = pcs();
+      const old = () => syncBotMemory345(b.folder, "bot-1", b.workspace, b.ledger as never, { legacy: b.legacy, host: b.host });
+      edit(a, memory(tea, desk));
+      edit(a, list(first), FILE);
+      sync(a);
+      receive(a, b);
+      old();
+      receive(b, a);
+      sync(a);
+      return [a, b, old];
+    };
+
+    it.each([["an Undo", true, true], ["an Undo", true, false], ["Auto Notes switched off", false, true], ["Auto Notes switched off", false, false]])("loads again by %s beside the edit of a PC with an older build (Undo %s, the older one reads first %s)", (_, undo, olderFirst) => {
+      const [a, b, old] = startOlder();
+      const second: Night = ["second", 2, [note(tea)]];
+      save(a, memory(desk), first, second);
+      sync(a);
+      receive(a, b);
+      old();
+      expect(notes(b)).toEqual([desk]);
+      edit(b, memory("- Desk is walnut"));
+      old();
+      save(a, memory(tea, desk), first, ...(undo ? [undone(second)] : [second, ["third", 3, [note(tea, true)]] as Night]));
+      if (olderFirst) {
+        sync(a);
+        receive(a, b);
+        old();
+      }
+      for (let round = 0; round < 4; round++) {
+        receive(b, a);
+        sync(a);
+        receive(a, b);
+        old();
+      }
+      for (const pc of [a, b]) expect(notes(pc)).toEqual(["- Desk is walnut", tea]);
+      expect([rests(a)]).toEqual([[paper]]);
+    });
+
+    it.each([["an Undo", true], ["Auto Notes switched off", false]])("loads or rests after %s when an older build passed on the night's cuts another PC had taken over", (_, undo) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const second: Night = ["second", 2, [note(tea)]];
+      markTalked(b.ledger, "bot-1", 9_000);
+      edit(b, memory(tea, "- Desk is walnut"));
+      sync(b);
+      edit(a, memory(desk));
+      edit(a, list(first, second), FILE);
+      sync(a);
+      receive(a, b);
+      sync(b);
+      expect(notes(b)).toEqual(["- Desk is walnut"]);
+      const passed = JSON.parse(capture(b));
+      delete passed.rest;
+      expect(passed.files["MEMORY.md"].edits.at(-1).tie).toBe(true);
+      for (const each of passed.files["MEMORY.md"].edits) delete each.tie;
+      save(a, memory(tea, desk), first, ...(undo ? [undone(second)] : [second, ["third", 3, [note(tea, true)]] as Night]));
+      receive(b, a, JSON.stringify(passed));
+      sync(a);
+      settle(a, b);
+      for (const pc of all) {
+        expect(notes(pc)).toContain("- Desk is walnut");
+        expect([...notes(pc), ...rests(pc)]).toContain(tea);
+      }
+      expect(notes(a)).toEqual(notes(b));
+    });
+
+    it("stays gone when a person takes it out on a PC with an older build after it came back", () => {
+      const [a, b, old] = startOlder();
+      const second: Night = ["second", 2, [note(tea)]];
+      save(a, memory(desk), first, second);
+      sync(a);
+      receive(a, b);
+      old();
+      save(a, memory(tea, desk), first, second, ["third", 3, [note(tea, true)]]);
+      sync(a);
+      receive(a, b);
+      old();
+      expect(notes(b)).toEqual([desk, tea]);
+      edit(b, memory(desk));
+      for (let round = 0; round < 3; round++) {
+        old();
+        receive(b, a);
+        sync(a);
+        receive(a, b);
+      }
+      expect([notes(a), notes(b), rests(a)]).toEqual([[desk], [desk], [paper]]);
+    });
+
+    it("rests again when it should load and is in neither file, with the same row on both PCs", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const second: Night = ["second", 2, [note(tea)]];
+      save(a, memory(desk), first, second);
+      settle(a, b);
+      edit(a, list(first, second, ["third", 3, [note(tea, true)]]), FILE);
+      settle(a, b);
+      const healed = read(a, FILE)!;
+      for (const pc of all) expect([notes(pc), rests(pc), read(pc, FILE)]).toEqual([[desk], [paper, tea], healed]);
+      expect(parseResting(healed)!.filter(isNight).map(({ runId }) => runId)).toEqual(["first", "second", "third"]);
+      settle(a, b);
+      for (const pc of all) expect(read(pc, FILE)).toBe(healed);
+    });
+
+    it.each(["once", "again after an Undo of its first return", "by an Undo of its night after one of its return"])("stays gone when a person takes it out after it came back %s", (how) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const second: Night = ["second", 2, [note(tea)]];
+      const third: Night = ["third", 3, [note(tea, true)]];
+      save(a, memory(desk), first, second);
+      settle(a, b);
+      save(a, memory(desk, tea), first, second, third);
+      settle(a, b);
+      if (how !== "once") {
+        save(a, memory(desk), first, second, undone(third));
+        settle(a, b);
+        if (how.startsWith("again")) save(a, memory(desk, tea), first, second, undone(third), ["fourth", 4, [note(tea, true)]]);
+        else save(a, memory(desk, tea), first, undone(second), undone(third));
+        settle(a, b);
+      }
+      edit(b, memory(desk));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([[desk], [paper]]);
+    });
+
+    it.each([["for the first time", false], ["again after it came back", true]])("stays corrected when another PC's night took it out %s at the same moment", (_, again) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const earlier: Night[] = again ? [first, ["second", 2, [note(tea)]], ["third", 3, [note(tea, true)]]] : [first];
+      if (again) {
+        save(a, memory(desk), ...earlier.slice(0, 2));
+        settle(a, b);
+        save(a, memory(tea, desk), ...earlier);
+        settle(a, b);
+      }
+      save(a, memory(desk), ...earlier, ["fourth", 4, [note(tea)]]);
+      sync(a);
+      edit(b, memory("- Tea is blue", desk));
+      receive(a, b);
+      settle(b, a);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([[desk, "- Tea is blue"], [paper]]);
+    });
+
+    it.each([["- Travel: train to Willow Park", "it"], ["- Train to Willow Park", "it"], ["- Travel: train to Willow Park", "the overflow file"]])("is in one of the two places after three PCs met, beside %s in %s", (train, place) => {
+      const all = start(3);
+      const [a, b, c] = all as [PC, PC, PC];
+      const ferry = "- Travel: ferry to Pine Island";
+      const beside = place === "it" ? train : desk;
+      if (beside === desk) edit(a, `${train}\n`, "memory/auto-notes-overflow.md");
+      edit(a, memory(ferry, beside));
+      settle(...all);
+      save(a, memory(beside), first, ["second", 2, [note(ferry)]]);
+      sync(a);
+      edit(b, memory(ferry, beside, paper));
+      markTalked(b.ledger, "bot-1", 9_000);
+      receive(a, b);
+      sync(b);
+      edit(a, memory(beside, "- Chair is mesh"));
+      sync(a);
+      receive(a, c);
+      receive(b, c);
+      sync(c);
+      receive(b, a);
+      receive(a, b);
+      settle(...all);
+      for (const pc of all) expect([...notes(pc), ...rests(pc)].filter((text) => text === ferry)).toEqual([ferry]);
+    });
+
+    it.each([["corrects it", ["- Tea is blue", desk]], ["takes it out", [desk]]])("stays gone when a person %s before its return was synced", (_, written) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const second: Night = ["second", 2, [note(tea)]];
+      const third: Night = ["third", 3, [note(tea, true)]];
+      save(a, memory(desk), first, second);
+      settle(a, b);
+      save(a, memory(tea, desk), first, second, third);
+      edit(a, memory(...written));
+      save(a, memory(...written, paper), first, second, third, ["fourth", 4, [note(paper, true)]]);
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([[...written, paper].sort(), []]);
+    });
+
+    it.each([
+      ["deletes just it", "takes it out", false, [memory(desk)]],
+      ["clears all notes", "takes it out", false, [""]],
+      ["clears all notes and writes a new one", "takes it out", false, ["", memory("- Lamp is brass")]],
+      ["deletes just it", "took it out and brought it back", true, [memory(desk)]],
+      ["clears all notes and writes a new one", "took it out and brought it back", true, ["", memory("- Lamp is brass")]],
+    ])("stays gone when a person %s while another PC's night %s", (_, __, again, texts) => {
+      for (const readsFirst of ["neither", "the person's PC", "the other PC"]) {
+        const all = start(2);
+        const [a, b] = all as [PC, PC];
+        const second: Night = ["second", 2, [note(tea)]];
+        save(a, memory(desk), first, second);
+        sync(a);
+        if (again) save(a, memory(tea, desk), first, second, ["third", 3, [note(tea, true)]]);
+        sync(a);
+        edit(b, texts[0]!);
+        if (readsFirst === "the person's PC") receive(a, b);
+        sync(b);
+        for (const text of texts.slice(1)) edit(b, text);
+        sync(b);
+        if (readsFirst === "the other PC") receive(b, a);
+        settle(a, b);
+        edit(b, memory("- Chair is mesh"));
+        settle(a, b);
+        for (const pc of all) expect([readsFirst, notes(pc), rests(pc)]).toEqual([readsFirst, ["- Chair is mesh"], [paper]]);
+      }
+    });
+
+    it.each([["took it out", false], ["took it out and brought it back", true]])("stays corrected beside a night of the same PC when another PC's night %s", (_, again) => {
+      for (const readsFirst of ["neither", "the person's PC", "the other PC"]) {
+        const all = start(2);
+        const [a, b] = all as [PC, PC];
+        const nights: Night[] = [first, ["second", 2, [note(tea)]], ["third", 3, [note(tea, true)]]];
+        save(a, memory(desk), ...nights.slice(0, 2));
+        sync(a);
+        if (again) save(a, memory(tea, desk), ...nights);
+        sync(a);
+        edit(b, memory(tea, desk, "- Chair is mesh"));
+        sync(b);
+        edit(b, memory("- Tea is blue", desk, "- Chair is mesh"));
+        save(b, memory("- Tea is blue", "- Chair is mesh"), first, ["fourth", 4, [note(desk)]]);
+        if (readsFirst === "the person's PC") receive(a, b);
+        sync(b);
+        if (readsFirst === "the other PC") receive(b, a);
+        settle(a, b);
+        for (const pc of all) expect([readsFirst, notes(pc), rests(pc).sort()]).toEqual([readsFirst, ["- Chair is mesh", "- Tea is blue"], [desk, paper].sort()]);
+      }
+    });
+
+    it.each([["one PC", 1], ["both PCs", 2]])("rests on both PCs when a person on %s took it out and wrote it down again before either night", (_, count) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      for (const pc of [b, a].slice(0, count)) {
+        for (const lines of [[desk], [desk, tea]]) {
+          edit(pc, memory(...lines));
+          sync(pc);
+        }
+      }
+      for (const pc of all) {
+        save(pc, memory(desk), first, ["second", 2, [note(tea)]]);
+        sync(pc);
+      }
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc).sort()]).toEqual([[desk], [paper, tea].sort()]);
+    });
+
+    it.each([["took it out", memory(desk)], ["cleared all notes", ""]])("stays a note when a person %s and wrote it down again while another PC's night took it out", (_, text) => {
+      for (const [last, readsFirst] of [[0, "neither"], [1, "neither"], [0, "the person's PC"], [0, "the other PC"]] as const) {
+        const all = start(2);
+        const [a, b] = all as [PC, PC];
+        save(a, memory(desk), first, ["second", 2, [note(tea)]]);
+        sync(a);
+        for (const each of [text, memory(tea, desk)]) {
+          edit(b, each);
+          sync(b);
+        }
+        edit(a, memory(desk, "- Lamp is brass"));
+        markTalked(all[last]!.ledger, "bot-1", 9_000);
+        if (readsFirst === "the person's PC") receive(a, b);
+        sync(b);
+        if (readsFirst === "the other PC") receive(b, a);
+        settle(a, b);
+        for (const pc of all) expect([...notes(pc), ...rests(pc)].filter((each) => each === tea)).toEqual([tea]);
+        expect(notes(a)).toEqual(notes(b));
+      }
+    });
+
+    it("stays gone when a person clears all notes after it came back", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const nights: Night[] = [first, ["second", 2, [note(tea)]], ["third", 3, [note(tea, true)]]];
+      save(a, memory(desk), ...nights.slice(0, 2));
+      settle(a, b);
+      save(a, memory(tea, desk), ...nights);
+      settle(a, b);
+      edit(b, "");
+      settle(a, b);
+      edit(b, memory("- Tea is blue"));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([["- Tea is blue"], [paper]]);
+    });
+
+    it.each(["the PC that wrote", "the PC with the night", "both"])("stays corrected by the second edit made while apart, read first by %s", (who) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const nights: Night[] = [first, ["second", 2, [note(tea)]], ["third", 3, [note(tea, true)]]];
+      save(a, memory(desk), ...nights.slice(0, 2));
+      sync(a);
+      save(a, memory(tea, desk), ...nights);
+      sync(a);
+      edit(b, memory(tea, "- Desk is pine"));
+      sync(b);
+      edit(b, memory("- Tea is blue", "- Desk is pine"));
+      if (who === "the PC that wrote") receive(a, b);
+      sync(b);
+      if (who === "the PC with the night") {
+        receive(b, a);
+        sync(a);
+      }
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([["- Desk is pine", "- Tea is blue"], [paper]]);
+    });
+
+    it.each(["the PC that wrote", "the PC with the return", "both"])("stays corrected by the second edit made while apart, a time in it, read first by %s", (who) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const [early, late] = ["- Ferry:09:15", "- Ferry:09:45"];
+      edit(a, memory(early, desk));
+      settle(a, b);
+      const nights: Night[] = [first, ["second", 2, [note(early)]], ["third", 3, [note(early, true)]]];
+      save(a, memory(desk), ...nights.slice(0, 2));
+      settle(a, b);
+      save(a, memory(early, desk), ...nights);
+      settle(a, b);
+      save(a, memory(desk), ...nights, ["fourth", 4, [note(early)]]);
+      sync(a);
+      save(a, memory(early, desk), ...nights, ["fourth", 4, [note(early)]], ["fifth", 5, [note(early, true)]]);
+      sync(a);
+      edit(b, memory(early, "- Desk is pine"));
+      sync(b);
+      edit(b, memory(late, "- Desk is pine"));
+      if (who === "the PC that wrote") receive(a, b);
+      sync(b);
+      if (who === "the PC with the return") {
+        receive(b, a);
+        sync(a);
+      }
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([["- Desk is pine", late], [paper]]);
+    });
+
+    it.each([["the same words", "", "the PC that wrote it"], ["a date", " (noted 2026-12-20)", "the PC that wrote it"], ["the same words", "", "the other PC"], ["a date", " (noted 2026-12-20)", "the other PC"]])("stays corrected when it was written down again with %s%s while it rested, by %s", (_, stamp, who) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      save(a, memory(desk), first, ["second", 2, [note(tea)]]);
+      settle(a, b);
+      edit(a, memory(`${tea}${stamp}`, desk));
+      settle(a, b);
+      for (const pc of all) expect(notes(pc)).toEqual([desk, `${tea}${stamp}`]);
+      edit(who === "the other PC" ? b : a, memory("- Tea is blue", desk));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([[desk, "- Tea is blue"], [paper]]);
+    });
+
+    it.each([["the PC with the night has edits of its own around it", false], ["a tie carried the correction into a third PC's copy", true]])("stays corrected offline although %s", (_, tie) => {
+      const all = start(3);
+      const [a, b, c] = all as [PC, PC, PC];
+      edit(a, memory(tea, desk, "- Chair is mesh"));
+      sync(a);
+      save(a, memory(desk, "- Chair is mesh"), first, ["second", 2, [note(tea)]]);
+      sync(a);
+      edit(a, memory(desk, "- Chair is mesh", "- Lamp is brass"));
+      sync(a);
+      edit(b, memory("- Tea is blue", desk));
+      sync(b);
+      if (tie) {
+        edit(c, memory(tea, "- Desk is pine"));
+        markTalked(c.ledger, "bot-1", 9_000);
+        sync(c);
+        receive(c, b);
+        sync(b);
+        expect(notes(b)).toEqual(["- Desk is pine"]);
+      }
+      settle(a, b);
+      settle(...all);
+      for (const pc of all) expect(rests(pc)).toEqual([paper]);
+    });
+
+    it("rests when a night takes it out beside a person's edit", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      save(a, memory(desk), first, ["second", 2, [note(tea)]]);
+      edit(a, memory("- Desk is pine"));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc)]).toEqual([["- Desk is pine"], [paper, tea].sort()]);
+    });
+
+    it("still loads when its return was told twice", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const nights: Night[] = [first, ["second", 2, [note(tea)]], ["third", 3, [note(tea, true)]]];
+      save(a, memory(desk), ...nights.slice(0, 2));
+      settle(a, b);
+      save(a, memory(tea, desk), ...nights);
+      markTidied(a.ledger, "bot-1", memory(desk), memory(tea, desk));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc), runs(pc).map(([runId]) => runId)]).toEqual([[desk, tea], [paper], ["first", "second", "third"]]);
+    });
+
+    it.each(["a later night", "an Undo of its return"])("rests again by %s before its return was synced", (what) => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      const second: Night = ["second", 2, [note(tea)]];
+      const third: Night = ["third", 3, [note(tea, true)]];
+      save(a, memory(desk), first, second);
+      settle(a, b);
+      save(a, memory(tea, desk), first, second, third);
+      save(a, memory(desk), first, second, ...(what === "a later night" ? [third, ["fourth", 4, [note(tea)]] satisfies Night] : [["third", 3, [note(tea, true)], 4] satisfies Night]));
+      settle(a, b);
+      for (const pc of all) expect([notes(pc), rests(pc).sort()]).toEqual([[desk], [paper, tea]]);
+    });
+
+    it.each([[[0, 1, 2]], [[1, 2, 0]], [[2, 1, 0]]])("no longer rests when another PC's edit kept it in MEMORY.md, with the PCs read in order %j", (order) => {
+      const all = start(3, order);
+      const [a, b] = all as [PC, PC, PC];
+      save(a, memory(desk), first, ["second", 2, [note(tea)]]);
+      edit(b, memory(tea, desk, "- Chair is mesh"));
+      settle(...all);
+      for (const pc of all) {
+        expect(notes(pc)).toEqual(["- Chair is mesh", desk, tea]);
+        expect(restingItems(null, "", parseResting(read(pc, FILE)!)!).map(({ text }) => text)).toEqual([paper]);
+      }
+    });
+
+    it("hands over a line the other PC never held when the tidied copy gives way", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      save(a, memory(desk, "- Lamp is brass"), first, ["second", 2, [note(tea)]]);
+      edit(b, memory(tea, desk, "- Chair is mesh"));
+      settle(a, b);
+      for (const pc of all) expect(notes(pc)).toEqual(expect.arrayContaining(["- Chair is mesh", desk, "- Lamp is brass"]));
+    });
+
+    it("stays out when the PC that wrote took it out itself", () => {
+      const all = start(2);
+      const [a, b] = all as [PC, PC];
+      save(a, memory(tea, desk, paper), first, ["second", 2, [note(paper, true)]]);
+      settle(a, b);
+      edit(b, memory(tea, desk));
+      save(a, memory(desk, paper), first, ["second", 2, [note(paper, true)]], ["third", 3, [note(tea)]]);
+      settle(a, b);
+      for (const pc of all) expect(notes(pc)).toEqual([desk, tea]);
+    });
+  });
+
+  it("carries the list to the other PC and joins two nights written at once", () => {
+    const [a, b] = pcs();
+    seed("- Uses pnpm\n", a, b);
+    edit(a, list(["aaaa1111", 1, [line(1), line(2)]]), FILE);
+    settle(a, b);
+    expect(read(b, FILE)).toBe(read(a, FILE));
+    edit(a, list(["aaaa1111", 1, [line(1), line(2)]], ["bbbb2222", 2, [line(3)]]), FILE);
+    edit(b, list(["aaaa1111", 1, [line(1), line(2)]], ["cccc3333", 3, [line(4), line(5)]]), FILE);
+    settle(a, b);
+    for (const pc of [a, b]) {
+      expect(runs(pc)).toEqual([["aaaa1111", 2], ["bbbb2222", 1], ["cccc3333", 2]]);
+      expect(parked(pc)).toEqual([]);
+    }
+  });
+
+  it("keeps the list when one PC deleted it while the other added a night", () => {
+    const [a, b] = pcs();
+    seed("- Uses pnpm\n", a, b);
+    edit(a, list(["aaaa1111", 1, [line(1)]]), FILE);
+    settle(a, b);
+    edit(a, null, FILE);
+    edit(b, list(["aaaa1111", 1, [line(1)]], ["bbbb2222", 2, [line(2)]]), FILE);
+    settle(a, b);
+    for (const pc of [a, b]) expect(runs(pc)).toEqual([["aaaa1111", 1], ["bbbb2222", 1]]);
+  });
+
+  it("never reaches an older build's PC, which still takes every other note", () => {
+    const [a, b] = pcs();
+    edit(a, "- Uses pnpm\n");
+    edit(a, "plan\n", "memory/plan.md");
+    edit(a, list(["aaaa1111", 1, [line(1)]]), FILE);
+    edit(a, "torn", "memory/resting.conflict-1234abcd.md");
+    sync(a);
+    const sync345 = () => syncBotMemory345(b.folder, "bot-1", b.workspace, b.ledger as never, { legacy: b.legacy, host: b.host });
+    sync345();
+    receive(a, b);
+    sync345();
+    receive(b, a);
+    sync(a);
+    expect(read(b, "memory/plan.md")).toBe("plan\n");
+    expect(readdirSync(join(b.workspace, "memory"))).toEqual(["plan.md"]);
+    expect(runs(a)).toEqual([["aaaa1111", 1]]);
   });
 });

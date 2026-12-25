@@ -32,6 +32,7 @@ it.each([0, 1])("searches the owner's chats at depth %s", async (depth) => {
   const { description } = list.result.tools.find((tool: { name: string }) => tool.name === "search_my_chats");
   expect(description).toContain("before saying you don't remember, can't find it, or never did it");
   expect(description).toContain("say you searched, never that it didn't happen");
+  expect(description).toContain("In a 1:1 it also searches what was said in your groups.");
   const fetch = vi.fn(async () => new Response(JSON.stringify({ text: "[Private: from your 1:1 with Edward. Share only what this task needs.]\n- hit" })));
   vi.stubGlobal("fetch", fetch);
   const result = await rpc(handle, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_my_chats", arguments: { query: "starzum" } } });

@@ -32,7 +32,7 @@ import type { CliText, CliTextContext } from "../cli-text.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { QUIET_TOOL } from "../../quiet-turn.ts";
 import { inputDigest } from "../../repeat-detector.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
 import { billingThrottle } from "./billing-throttle.ts";
@@ -368,8 +368,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
   const DRIVER_KIND = support.driverKind;
   const SOURCE = support.nativeSource;
   const decodeConfig = decodeAcpConfig(support.defaultCli);
-  const DENY_TIMEOUT_NOTE =
-    "Wink: nobody answered this permission request in time. Skip this action and finish what you can without it.";
 
   return {
     driverKind: DRIVER_KIND,
@@ -450,7 +448,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       type SteerResult = { taken: boolean; afterReply?: boolean };
       interface Turn {
         stop: () => void;
-        steer: (text: string) => Promise<SteerResult>;
+        steer: (text: string, approval?: "ask" | "auto") => Promise<SteerResult>;
         interrupt: () => void;
         end?: () => void;
         turnId: string;
@@ -979,6 +977,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // Steer prompts Grok has not answered. If the running prompt ends
         // first, Grok runs each one as its own prompt inside this turn.
         const queuedSteers = new Map<Promise<any>, () => void>();
+        // Set while a steer runs as its own prompt: its first output shows Grok read it.
+        let ownPrompt: (() => void) | undefined;
         const asks = new Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>();
         let sessionId: string | null = entry.sessionId;
         let selectedModel: string | null = entry.model;
@@ -999,8 +999,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           release(entry, "turn stopped");
         };
 
-        const steer = (text: string): Promise<SteerResult> => {
-          if (!support.grokInterjections || !state.promptSent || state.settled || interruptTimer || asks.size || !sessionId) {
+        const steer = (text: string, approval?: "ask" | "auto"): Promise<SteerResult> => {
+          if ((approval === "ask" && turn.approval === "auto") || !support.grokInterjections || !state.promptSent || state.settled || interruptTimer || asks.size || !sessionId) {
             return Promise.resolve({ taken: false });
           }
           return new Promise<SteerResult>((resolve) => {
@@ -1010,7 +1010,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               (result) => {
                 queuedSteers.delete(reply);
                 const promptId = result?._meta?.promptId;
-                if (result?.stopReason === "end_turn" || interjections.delete(promptId)) return resolve({ taken: true });
+                if (result?.stopReason === "end_turn") return resolve(ownPrompt ? { taken: true, afterReply: true } : { taken: true });
+                if (interjections.delete(promptId)) return resolve({ taken: true });
                 if (!promptId) return resolve({ taken: false });
                 // The result can beat its interjection notification.
                 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1190,12 +1191,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const kind = String(toolCall.kind ?? "");
           const tool = kind === "execute" ? "shell" : kind === "edit" ? "edit" : kind || "tool";
-          const args = String(toolCall.rawInput?.command ?? toolCall.title ?? tool);
+          const args = String(toolCall.rawInput?.command ?? (kind === "execute" && typeof toolCall.rawInput === "string" ? toolCall.rawInput : toolCall.title) ?? tool);
           const summary = args.slice(0, 200);
           const requestId = newId();
           const finish = (behavior: string, source: "user" | "timeout" | "system" = "user") => {
             if (!asks.delete(requestId)) return null;
-            clearTimeout(timer);
             const want = behavior === "allow" ? "allow" : "reject";
             const optionId = behavior === "cancel" ? null : optionFor(want);
             if (behavior !== "cancel" && !optionId) missing(want);
@@ -1214,11 +1214,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             });
             return optionId;
           };
-          const timer = setTimeout(() => {
-            if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
-            finish("deny", "timeout");
-          }, 15 * 60_000);
-          timer.unref?.();
           asks.set(requestId, finish);
           emit({
             ...base(threadId, turnId),
@@ -1227,6 +1222,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             inputDigest: inputDigest(toolCall.rawInput ?? args),
             ...(controlsHost && turn.attended ? {} : guardInput(toolCall.rawInput)),
             approvalScope: controlsHost ? "local-computer" : undefined,
@@ -1304,7 +1300,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // to the provider, so _meta.turnId is not a shared namespace.
           if (state.settled || !state.promptSent || p._meta?.isReplay === true || (p.sessionId && p.sessionId !== sessionId)) return;
           const u = p.update ?? {};
-          if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(u.sessionUpdate)) state.promptAccepted = true;
+          if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(u.sessionUpdate)) {
+            state.promptAccepted = true;
+            ownPrompt?.();
+          }
           switch (u.sessionUpdate) {
             case "agent_message_chunk": {
               const delta = u.content?.text;
@@ -1449,7 +1448,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // Handshake + session config done (or warm reuse); CLI ready to prompt.
             turnTimer.mark("cliReady");
             const fallbackTurn = resumeFailed && turn.resumeFallback
-              ? { ...cliTurn, text: turn.resumeFallback.text }
+              ? { ...cliTurn, text: turn.resumeFallback.text, system: turn.resumeFallback.freshSystem?.() ?? cliTurn.system }
               : cliTurn;
             // A new session always gets the system text; a resumed one only
             // when it might not hold this exact text, and only what changed
@@ -1457,9 +1456,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // never report their own compaction keep it on every turn.
             const resumed = entry.session.kind === "loaded" || loaded;
             const system = resumed && support.compacted && entry.delivered
-              ? systemHeld.prompt(activeSessionId, fallbackTurn.system)
+              ? systemHeld.prompt(activeSessionId, fallbackTurn.system, fallbackTurn.savedNotes)
               : fallbackTurn.system
-                && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system))
+                && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system, fallbackTurn.savedNotes))
                 ? fallbackTurn.system
                 : undefined;
             if (system) {
@@ -1499,15 +1498,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ...(typeof usage.cachedReadTokens === "number" ? { cachedInput: usage.cachedReadTokens } : {}),
               });
             }
-            while (result?.stopReason === "end_turn" && queuedSteers.size) {
+            for (let next = queuedSteers.entries().next().value; result?.stopReason === "end_turn" && next; next = queuedSteers.entries().next().value) {
               quietToolDone = false;
               quietToolIds.clear();
               flushAssistantText();
-              const replies = [...queuedSteers.keys()];
-              for (const accept of queuedSteers.values()) accept();
-              queuedSteers.clear();
-              // an interjected reply only acknowledges; the prompt it joined decides the outcome
-              result = (await Promise.all(replies)).findLast((r) => r?._meta?.completionKind !== "removedFromQueue") ?? result;
+              ownPrompt = next[1];
+              const own = await next[0];
+              // a removed prompt was never run; the one before it decides the outcome
+              if (own?._meta?.completionKind !== "removedFromQueue") result = own;
             }
             promptReport = support.promptReport?.(result, init?._meta?.modelState, selectedModel ?? cliTurn.model);
             const reason = result?.stopReason;
@@ -1619,11 +1617,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // fullAuto selects "allow" on every session/request_permission; the rest reach Wink
           access: (turn) => support.grants?.(config, turn) ?? (config.fullAuto ? FREE_ACCESS : routedAccess(turn)),
           steer: support.grokInterjections
-            ? async (threadId, text, consumed) => {
-              const result: SteerResult = await (active.get(threadId)?.steer(text) ?? { taken: false });
+            ? async (threadId, text, consumed, opts) => {
+              const result: SteerResult = await (active.get(threadId)?.steer(text, opts?.approval) ?? { taken: false });
               if (result.taken) {
-                if (result.afterReply) consumed?.(true, true);
-                else consumed?.(true);
+                consumed?.(true, result.afterReply === true, true);
               }
               return result.taken;
             }

@@ -9,6 +9,8 @@
 // the primary action sits under your thumb.
 import { memo } from "react";
 import { useStoreDispatch, type Bot, type Message } from "@/state/store";
+import { ApprovalDetail } from "./ApprovalDetail";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { t } from "@/lib/i18n";
@@ -53,7 +55,11 @@ export function pendingApprovals(messages: Message[]): Pending[] {
 export function spokenApprovalPrompt(pending: Pending, requester: string): string {
   const isRoutineRequest = isRoutineApproval(pending);
   if (!isRoutineRequest) {
-    return t("approval.spoken", { name: requester, tool: pending.tool, detail: pending.detail });
+    const { full = "" } = pending.message.card ?? {};
+    const unread = full.length - pending.detail.length;
+    return unread > 0
+      ? t("approval.spokenCut", { name: requester, tool: pending.tool, detail: pending.detail, count: unread })
+      : t("approval.spoken", { name: requester, tool: pending.tool, detail: pending.detail });
   }
   const raw = pending.message.card?.title.trim() || t("approval.confirmThisRoutine");
   const title = /[.!?]$/.test(raw) ? raw : `${raw}.`;
@@ -109,13 +115,11 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
         </span>
       </div>
       {/* never truncated — long commands wrap and scroll */}
-      <pre
-        tabIndex={0}
-        aria-label={isRoutineApproval(pending) ? t("approval.reviewRoutine") : t("approval.reviewDetails")}
+      <ApprovalDetail
+        card={pending.message.card!}
+        label={isRoutineApproval(pending) ? t("approval.reviewRoutine") : t("approval.reviewDetails")}
         className="mt-2 max-h-40 min-h-[1lh] overflow-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-ink"
-      >
-        {pending.detail}
-      </pre>
+      />
       {pending.held && <div className="mt-2 text-[12px] text-warning">{pending.held}</div>}
     </div>
   );
@@ -146,7 +150,7 @@ export function PendingApprovalActions({
       alwaysAllow: always && bot && pending.allowKey ? { botId: bot.id, key: pending.allowKey } : undefined,
     });
 
-  const base = "rounded-full px-3.5 py-1.5 text-[13.5px] transition-colors";
+  const base = cn(CARD_BUTTON, "px-3.5 py-1.5 text-[13.5px] transition-colors");
   const choices = [
     !isRoutineRequest && (
       <button key="cancel" onClick={onCancelTurn} className={cn(base, "text-ink-secondary hover:bg-control hover:text-ink")}>

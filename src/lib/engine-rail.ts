@@ -10,6 +10,7 @@ const FRIENDS_DRIVER_ORDER = [
   "grokAgent",
   "antigravityAgent",
   "museAgent",
+  "glimmerAgent",
 ] as const;
 
 const FRIENDS_CLI_DRIVERS = new Set([
@@ -18,6 +19,7 @@ const FRIENDS_CLI_DRIVERS = new Set([
   "grokAgent",
   "antigravityAgent",
   "museAgent",
+  "glimmerAgent",
 ]);
 
 const FRIENDS_DRIVERS = new Set<string>(FRIENDS_DRIVER_ORDER);

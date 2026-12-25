@@ -1,15 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
+import { takenBack } from "../shared/open-question.ts";
 import { CODEX_ASTRA, currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import type { AccountService } from "./accounts.ts";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { coldLoad } from "./cold-thread.ts";
+import { memoryNotesEnabled } from "./config.ts";
 import { createCrossChatPause } from "./cross-chat-pause.ts";
 import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -52,6 +55,7 @@ const code = [
   section("function describeInstances(", "async function defaultSelection("),
   section("function seedFromLastUser(", "function releaseInterruptedBot("),
   section("function takeStartingHold(", "/** A driver still owns"),
+  section("const notesOff =", "function notesChanged("),
   section("function tryClaimTurnStart(", "/** A startTurn 409"),
   section("async function startTurn(botId:", "// The spawn shape"),
   section("async function startClaimedTurn(", "  ensureChatLatency({ sendId: latencySendId, threadId, userMessageId: userMessage.id });"),
@@ -61,7 +65,7 @@ const setup = new Function("scope", `with (scope) {
   ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}
   return { startTurn, flushInterruptedTask, rememberAutomaticAvailability };
 }`) as (scope: object) => {
-  startTurn(id: string, text: string, options: { sendId?: string; userMessage?: Message }): Promise<StartedTurn>;
+  startTurn(id: string, text: string, options: { sendId?: string; onStored?: (message: Message) => void; userMessage?: Message; threadId?: string; cardContinuation?: boolean; rootStart?: { kind: "inherit-thread" } }): Promise<StartedTurn>;
   flushInterruptedTask(thread: string, bot: string, reason: "stop"): void;
   rememberAutomaticAvailability(entries: Awaited<ReturnType<ProviderRegistry["describeCached"]>>): void;
 };
@@ -81,7 +85,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture(selection: ModelSelection, waits = {}) {
+async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(async (_threadId: string) => {})) {
   const store = new Store(() => original);
   const bot = store.createBot({ modelSelection: { ...selection } });
   const { id, threadId } = bot;
@@ -99,27 +103,33 @@ async function fixture(selection: ModelSelection, waits = {}) {
   const observe = vi.fn();
   const reload = vi.fn(async () => {});
   const startup = vi.fn(async () => {});
+  const starting = vi.fn(() => false);
+  const broadcast = vi.fn();
+  const preparingSends = new Map<string, string>();
+  const appendDispatchError = vi.fn();
   const load = vi.fn(coldLoad);
   const recall = vi.fn<() => Promise<void> | undefined>(() => undefined);
   const summaryBuild = createSummaryBuild({ store, sendInputs: async () => null, busy: () => false, userName: () => "User" });
   let epoch = 0;
+  let queued = false;
+  const queue = () => { queued = true; };
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
-    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
+    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED, memoryNotesEnabled,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
-    currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
+    currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup, starting }, queueMark, preparingSends, appendDispatchError, wireBot: () => ({ busy: preparingSends.has(id) }),
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
-    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
+    recoverAccount, limitWaits: { deps: {}, held: () => false, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
-    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
-    decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
+    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast, dispatchKeys: new Map(),
+    decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, takenBack, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
-    roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
+    roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
-    holdOtherNotes, webhookWork, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
-    isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
+    holdOtherNotes, webhookWork, randomUUID, profileSyncSettings: { deviceId: "home" }, threadSyncV2: { letIn }, privateChat: { queuedSends: () => queued }, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
+    engineReady: () => startup(), isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });
   await registry.load({ codex: { driver: "codex" } });
@@ -131,7 +141,9 @@ async function fixture(selection: ModelSelection, waits = {}) {
   // A first automatic send needs a confirmed sign-in.
   engine.snapshot = async () => ({ state: "available", version: "0.0.0-fake", authenticated: true });
   Object.assign(engine.adapter.capabilities, { resumeCursor: true, sessionModelSwitch: "in-session" });
-  const send = (sendId = "request") => turn.startTurn(id, "Continue", { sendId });
+  const send = (sendId = "request", onStored?: (message: Message) => void) => turn.startTurn(id, "Continue", { sendId, onStored });
+  const shownBusy = () => broadcast.mock.calls.flatMap(([frame]) => frame.kind === "bot" ? [frame.bot.busy] : []);
+  const wake = (options = {}) => turn.startTurn(id, "A pane note arrived.", { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" }, ...options });
   const drain = (userMessage: Message) => turn.startTurn(id, "Continue", { userMessage });
   const stop = () => {
     epoch++;
@@ -142,7 +154,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
     return new Store(() => original);
   };
   return {
-    store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, load, recall, summaryBuild,
+    wake, queue, letIn, store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, starting, shownBusy, appendDispatchError, load, recall, summaryBuild,
     async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
   };
 }
@@ -161,6 +173,141 @@ it("keeps an Automatic chat on Claude when another chat's Codex signs out", asyn
   } finally {
     await f.dispose();
   }
+});
+
+describe("other PCs' lines that wait for a chat", () => {
+  it.each([{ paneNoteWake: true }, { keepGoingWake: true }, { commsDepth: 1 }])("go in before a turn nobody waits for: %o", async (options) => {
+    const gap = deferred<void>();
+    const f = await fixture(alternate, {}, vi.fn(() => gap.promise));
+    try {
+      f.store.appendMessage(f.threadId, { role: "user", kind: "text", text: "Shown until now" });
+      const started = f.wake(options);
+      await vi.waitFor(() => expect(f.letIn).toHaveBeenCalledExactlyOnceWith(f.threadId));
+      expect([f.preparedTurn.mock.calls.length, f.turnStartClaims.get(f.bot.id)]).toEqual([0, f.threadId]);
+      // the end shown before leaves the screen
+      f.store.applySyncChanges(f.bot.id, f.threadId, [
+        { cursor: 1, kind: "row", rowId: "other", value: { id: "other", parentId: null, at: 1, role: "user", kind: "text", text: "From the other PC" }, conflict: false },
+        { cursor: 2, kind: "head", rowId: "", value: "other", conflict: false },
+      ]);
+      gap.resolve();
+      expect((await started).cancelled).toBeFalsy();
+      expect(JSON.stringify(f.preparedTurn.mock.calls)).toContain("From the other PC");
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("do not start a turn that was stopped meanwhile", async () => {
+    const gap = deferred<void>();
+    const f = await fixture(alternate, {}, vi.fn(() => gap.promise));
+    try {
+      const started = f.wake({ paneNoteWake: true });
+      await vi.waitFor(() => expect(f.letIn).toHaveBeenCalled());
+      f.stop();
+      gap.resolve();
+      expect((await started).cancelled).toBe(true);
+      expect(f.preparedTurn).not.toHaveBeenCalled();
+      expect(f.turnStartClaims.size).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it.each(["send", "Run now", "card", "send behind a note"])("never hold up a person: %s", async (kind) => {
+    const f = await fixture(alternate);
+    try {
+      if (kind === "send") await f.send();
+      else if (kind === "Run now") await f.wake({ automationSource: "manual" });
+      else if (kind === "card") await f.wake();
+      else {
+        f.queue();
+        await f.wake({ paneNoteWake: true });
+      }
+      expect(f.letIn).not.toHaveBeenCalled();
+      expect(f.preparedTurn).toHaveBeenCalledOnce();
+    } finally {
+      await f.dispose();
+    }
+  });
+});
+
+describe("a send's receipt", () => {
+  async function held(wait: "chat" | "models") {
+    const f = await fixture(alternate);
+    const gate = deferred<void>();
+    if (wait === "chat") {
+      vi.spyOn(f.store, "loaded").mockReturnValue(false);
+      f.load.mockImplementation(() => gate.promise);
+    } else {
+      f.starting.mockReturnValue(true);
+      f.startup.mockImplementation(() => gate.promise);
+    }
+    const stored = vi.fn();
+    const started = f.send("request", stored);
+    await vi.waitFor(() => expect(stored).toHaveBeenCalledOnce());
+    return { ...f, gate, stored, started };
+  }
+
+  it.each(["chat", "models"] as const)("comes with the saved line while the %s are still read, and the turn follows", async (wait) => {
+    const f = await held(wait);
+    try {
+      expect(f.preparedTurn).not.toHaveBeenCalled();
+      expect(f.shownBusy()).toEqual([true]);
+      const saved = f.reopen().messagesFor(f.threadId);
+      expect(saved).toMatchObject([{ id: f.stored.mock.calls[0]![0].id, text: "Continue", sendId: "request" }]);
+      f.gate.resolve();
+      expect(await f.started).toMatchObject({ message: { id: saved[0]!.id, turnModel: { instanceId: "claude" } } });
+      expect(f.preparedTurn).toHaveBeenCalledOnce();
+      expect(f.stored).toHaveBeenCalledOnce();
+      expect(f.reopen().messagesFor(f.threadId)).toHaveLength(1);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it.each(["chat", "models"] as const)("is followed by the reason when the start fails after the %s were waited for", async (wait) => {
+    const f = await held(wait);
+    try {
+      if (wait === "chat") f.gate.reject(new Error("the disk is gone"));
+      else {
+        f.reload.mockRejectedValue(new Error("the disk is gone"));
+        f.gate.resolve();
+      }
+      expect(await f.started).toMatchObject({ dispatchFailed: true, error: "the disk is gone" });
+      expect(f.appendDispatchError).toHaveBeenCalledExactlyOnceWith(f.bot.id, f.threadId, false, "the disk is gone");
+      expect(f.shownBusy()).toEqual([true, false]);
+      expect(f.turnStartClaims.size).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it.each(["chat", "models"] as const)("ends the working mark when Stop comes before the %s are read", async (wait) => {
+    const f = await held(wait);
+    try {
+      f.stop();
+      f.gate.resolve();
+      expect((await f.started).cancelled).toBe(true);
+      expect(f.shownBusy()).toEqual([true, false]);
+      expect(f.preparedTurn).not.toHaveBeenCalled();
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("is an error, with no line saved, when the start fails first", async () => {
+    const f = await fixture(alternate);
+    try {
+      f.reload.mockRejectedValue(new Error("no engine"));
+      const stored = vi.fn();
+      await expect(f.send("request", stored)).rejects.toThrow("no engine");
+      expect(stored).not.toHaveBeenCalled();
+      expect(f.store.messagesFor(f.threadId)).toEqual([]);
+      expect(f.shownBusy()).toEqual([]);
+    } finally {
+      await f.dispose();
+    }
+  });
 });
 
 async function checkReplacement(order: string, phase: "folder" | "completion") {

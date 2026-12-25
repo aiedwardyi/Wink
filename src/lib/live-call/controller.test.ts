@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LIVE_VAD, LIVE_VOICE, type CallLine } from "../../../shared/live-call";
 import type { Message } from "@/state/store-types";
+import { callTaken } from "./active";
 import { asRequest, LiveCall, spokenText, told, VOICE_OUT, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
 import { GeminiLive } from "./gemini";
@@ -141,6 +142,7 @@ describe("CALL-YES", () => {
     engine().events.audio(new Int16Array([500]));
     engine().events.turnDone();
     expect(play).toHaveBeenCalledOnce();
+    await flush();
     expect(linesOf(posts)).toContain(text);
     call.end();
     await flush();
@@ -249,6 +251,7 @@ describe("CALL-YES", () => {
       engine().events.turnDone();
     }
     expect(play).not.toHaveBeenCalled();
+    await flush();
     expect(linesOf(posts)).toEqual(["I'm hanging up now.", "Bye."]);
     call.end();
     await flush();
@@ -373,6 +376,30 @@ describe("LiveCall cues", () => {
     expect(audio.cues).toEqual(["boop"]);
     call.end();
     expect(audio.cues.filter((cue) => cue === "boop")).toHaveLength(1);
+  });
+
+  it("ends without a sound or an error once the person talks on another device", async () => {
+    const audio = fakeAudio();
+    const { call, engine, posts } = setup({}, audio);
+    await call.start();
+    engine().events.ready();
+    engine().events.heard("Fix the login page.");
+    call.takenOver();
+    expect(call.state()).toMatchObject({ status: "ended", error: undefined });
+    expect(audio.cues).toEqual([]);
+    engine().events.turnDone();
+    await vi.waitFor(() => expect(posts.some(({ path }) => path.endsWith("/call/end"))).toBe(true));
+    expect(linesOf(posts)).toContain("Fix the login page.");
+  });
+
+  it("does not go on once taken over before it knew its own id", async () => {
+    const { call, engines, posts } = setup({ "/call/token": { status: 200, data: { callId: "c-0123456789ad", url: "wss://x", token: "t", model: "m" } } });
+    const starting = call.start();
+    callTaken("c-0123456789ad");
+    await starting;
+    expect(call.state()).toMatchObject({ status: "ended", error: undefined });
+    expect(engines).toEqual([]);
+    await vi.waitFor(() => expect(posts.at(-1)?.path.endsWith("/call/end")).toBe(true));
   });
 
   it("plays no boop when the call never connects", async () => {
@@ -586,10 +613,11 @@ describe("LiveCall", () => {
     engine().events.turnDone();
     engine().events.said("Hi, Edward.");
     engine().events.turnDone();
+    await flush();
     const lines = posts.filter((p) => p.path.endsWith("/call/lines")).map((p) => p.body);
     expect(lines).toEqual([
-      { callId: "c-0123456789ab", lines: [{ who: "user", text: "Hello there", at: 1_000 }] },
-      { callId: "c-0123456789ab", lines: [{ who: "voice", text: "Hi, Edward.", at: 1_000 }] },
+      { callId: "c-0123456789ab", lines: [{ id: "send-1", who: "user", text: "Hello there", at: 1_000 }] },
+      { callId: "c-0123456789ab", lines: [{ id: "send-1", who: "voice", text: "Hi, Edward.", at: 1_000 }] },
     ]);
   });
 
@@ -1102,6 +1130,7 @@ describe("LiveCall", () => {
     engine().events.said("Hey, I'm here.");
     engine().events.audio(new Int16Array(240));
     engine().events.turnDone();
+    await flush();
     const voice = posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines as CallLine[]).filter((line) => line.who === "voice");
     expect(voice).toEqual([expect.objectContaining({ text: "Hey, I'm here.", unheard: true })]);
   });
@@ -1455,6 +1484,106 @@ describe("LiveCall", () => {
     engine().events.heard(" today.");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(messagesOf(posts).map((p) => p.body.text)).toEqual(["Save it privately today."]);
+  });
+
+  const lost = (times: number, how: () => Promise<Posted>) => {
+    let made = 0;
+    vi.stubGlobal("crypto", { randomUUID: () => `id-${++made}` });
+    return { "/call/lines": async () => times-- > 0 ? how() : { status: 200, data: {} } };
+  };
+  const linePosts = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path.endsWith("/call/lines")).map((p) => p.body.lines.map((line: CallLine) => [line.id, line.text]));
+
+  it.each([
+    ["a dropped link", async () => { throw new TypeError("offline"); }],
+    ["a server that is down", async () => ({ status: 502, data: {} })],
+  ])("sends a line lost to %s again, as the same line, ahead of the next one", async (_name, how) => {
+    const { engine, posts } = await started(lost(1, how));
+    engine().events.heard("My notebook is blue.");
+    engine().events.answering();
+    await flush();
+    engine().events.said("Got it.");
+    engine().events.turnDone();
+    await flush();
+    const [first, again] = linePosts(posts);
+    expect(first).toEqual([[expect.any(String), "My notebook is blue."]]);
+    expect(again).toEqual([first![0], [expect.any(String), "Got it."]]);
+    expect(again![1]![0]).not.toBe(first![0]![0]);
+    expect(linePosts(posts)).toHaveLength(2);
+  });
+
+  it("sends the last lost line again before the end", async () => {
+    const { call, engine, posts } = await started(lost(1, async () => { throw new TypeError("offline"); }));
+    engine().events.said("Got it.");
+    engine().events.turnDone();
+    call.end();
+    await flush();
+    await flush();
+    expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "lines", "end"]);
+    expect(linePosts(posts)[1]).toEqual(linePosts(posts)[0]);
+  });
+
+  it("sends a lost line again before the order that is tried again", async () => {
+    vi.useFakeTimers();
+    let sends = 0;
+    const { call, engine, posts } = await started({
+      ...lost(2, async () => { throw new TypeError("offline"); }),
+      "/messages": async () => { if (!sends++) throw new TypeError("offline"); return { status: 202, data: { ok: true } }; },
+    });
+    engine().events.heard("Can you check the build?");
+    engine().events.answering();
+    engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Check the build." } }]);
+    const answered = call.answer(true);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await answered;
+    expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "lines", "messages", "lines", "messages"]);
+  });
+
+  const knowsIds = { "/call/token": { status: 200, data: { callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m", lineIds: true } } };
+  /** The first save never answers. */
+  const stuck = () => {
+    let saves = 0;
+    return { ...lost(0, async () => ({ status: 200, data: {} })), "/call/lines": () => saves++ ? Promise.resolve({ status: 200, data: {} }) : new Promise<Posted>(() => {}) };
+  };
+  const steps = (posts: Array<{ path: string }>) => posts.map((p) => p.path.split("/").at(-1));
+
+  it("holds back neither the next words nor the end when a save hangs", async () => {
+    const { call, engine, posts } = await started({ ...stuck(), ...knowsIds });
+    turn(engine(), "My notebook is blue.", "Got it.");
+    await flush();
+    turn(engine(), "My pencil is green.", "Thanks.");
+    call.end();
+    await flush();
+    await flush();
+    expect(steps(posts).at(-1)).toBe("end");
+    // The server keeps each id once, in the order it first comes.
+    const saved = new Map(linePosts(posts).slice(1).flat() as [string, string][]);
+    expect([...saved.values()]).toEqual(["My notebook is blue.", "Got it.", "My pencil is green.", "Thanks."]);
+  });
+
+  it("ends a call whose only save hangs", async () => {
+    const { call, engine, posts } = await started({ ...stuck(), ...knowsIds });
+    engine().events.heard("Is the password reset email fixed?");
+    engine().events.answering();
+    await flush();
+    call.end();
+    await flush();
+    await flush();
+    expect(steps(posts)).toEqual(["token", "lines", "lines", "messages", "end"]);
+    expect(linePosts(posts)[1]).toEqual(linePosts(posts)[0]);
+  });
+
+  it("gives a server that knows no line ids each line once", async () => {
+    const saves: Array<() => void> = [];
+    const { engine, posts } = await started({ "/call/lines": () => new Promise((resolve) => { saves.push(() => resolve({ status: 200, data: {} })); }) });
+    turn(engine(), "My notebook is blue.", "Got it.");
+    await flush();
+    turn(engine(), "My pencil is green.", "Thanks.");
+    for (let i = 0; i < 4; i += 1) {
+      await flush();
+      saves[i]?.();
+    }
+    await flush();
+    expect(linePosts(posts).flat().map(([, text]) => text)).toEqual(["My notebook is blue.", "Got it.", "My pencil is green.", "Thanks."]);
   });
 
   it("ends the call only after its last lines are saved", async () => {
@@ -2461,6 +2590,9 @@ describe("VOICE-KNOWS: answers and stats", () => {
     expect(messagesOf(posts)).toEqual([]);
     save();
     await flush();
+    expect(messagesOf(posts)).toEqual([]);
+    save();
+    await flush();
     await flush();
     expect(messagesOf(posts).map((p) => p.body.text)).toEqual(["Open the Orbit folder."]);
     expect(call.state().status).toBe("working");
@@ -2479,6 +2611,7 @@ describe("VOICE-P0: not sent is shown and said", () => {
     expect(call.state().notice).toEqual({ kind: "notSent", text: "Open my desktop folder." });
     turn(engine(), "", "Sorry about that.");
     expect(toldVoice(engine(), "[Wink] Not sent:")).toHaveLength(1);
+    await flush();
     expect(linesOf(posts)).toContain("Not sent: Open my desktop folder.");
   });
 
@@ -3310,7 +3443,7 @@ describe("VOICE-FIX-5: the app's own lines", () => {
     engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Check the build." } }]);
     await call.answer(true);
     const lines = posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines);
-    expect(lines).toEqual([{ who: "notice", text: "Not sent: Check the build. (busy)", at: expect.any(Number) }]);
+    expect(lines).toEqual([{ id: "send-1", who: "notice", text: "Not sent: Check the build. (busy)", at: expect.any(Number) }]);
   });
 
   it("K1 a Korean app reads its notices in Korean", async () => {
@@ -3479,12 +3612,13 @@ describe("one voice per call", () => {
     await flush();
   };
 
-  it("every session names the call's voice across a reconnect and one chosen change", async () => {
+  it("every session names the call's voice, and why Gemini took over, across a reconnect and one chosen change", async () => {
     Socket.all = [];
     vi.stubGlobal("WebSocket", Socket);
     // Same rule as the token route: a new call or a swap takes the picks, a resume keeps the call's own voice.
     const voices = new Map<string, string>();
     const ids: string[] = [];
+    const reasons: string[] = [];
     const call = new LiveCall({
       botId: "b1",
       botName: "Nova",
@@ -3493,11 +3627,13 @@ describe("one voice per call", () => {
       audio: fakeAudio(),
       now: () => 1_000,
       prefs: { voice: "Alnilam" },
+      tookOver: "key",
       post: async (path, body: any) => {
         if (!path.endsWith("/call/token")) return { status: 200, data: {} };
         const callId = body.callId ?? "c-0123456789ab";
         if (!body.callId || body.swap) voices.set(callId, body.call?.voice ?? LIVE_VOICE);
         ids.push(callId);
+        reasons.push(body.tookOver);
         return { status: 200, data: { callId, url: "wss://x", token: "t", model: "m", voice: voices.get(callId), locale: "en" } };
       },
     });
@@ -3520,6 +3656,7 @@ describe("one voice per call", () => {
     await open();
     expect(Socket.all.map(voiceOf)).toEqual(["Alnilam", "Alnilam", "Fenrir", "Fenrir"]);
     expect(new Set(ids)).toEqual(new Set(["c-0123456789ab"]));
+    expect(reasons).toEqual(["key", "key", "key", "key"]);
     expect(resumed).toBe(Socket.all[1]);
   });
 });

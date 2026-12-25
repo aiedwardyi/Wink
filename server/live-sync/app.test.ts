@@ -132,6 +132,7 @@ async function homeWithLaptop(relay = false) {
     sync: () => ({
       writerId: "fc000000-0000-4000-8000-000000000000",
       localPackets: () => null,
+      missingPackets: () => null,
       progress: () => [],
       ingestLivePackets: async () => ({ applied: 0, rowsTouched: 0, sqlRowsTouched: 0, conflicts: 0, quarantined: 0, rejected: 0, staged: 0, duplicates: 0, deferred: false }),
     }),

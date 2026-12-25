@@ -18,7 +18,9 @@ import { syncHold } from "./sync-hold.ts";
 import { createStartupTiming } from "./startup-timing.ts";
 import { createDriveMirror as oldMirror } from "./testing/drive-mirror-1.0.213.ts";
 import { FakeDrive } from "./testing/fake-drive.ts";
+import { testHome } from "./testing/test-home.ts";
 import { createSyncEngine } from "./thread-sync-v2-engine.ts";
+import { ThreadSyncV2 } from "./thread-sync-v2.ts";
 
 const OWNER = { issuer: "https://accounts.google.com", sub: "account-a" } as const;
 const IDS = { profileDeviceId: "device-reader", writerId: "writer-reader", memoryDeviceId: "aaaaaaaaaaaa" };
@@ -172,7 +174,7 @@ describe("Google reader kind recovery", () => {
     const reader = profile.match(/const isSyncOperationFile = .+/)![0].match(/json\|[a-z|]+/)![0];
     const google = source("./google-sync.ts").match(/const OPERATION_FILE = .+/)![0].match(/json\|[a-z|]+/)![0];
     expect({ revision: DRIVE_READER_REVISION, classifier: createHash("sha256").update(classifier).digest("hex"), own, reader, google }).toEqual({
-      revision: 9, classifier: "135f81f2ca5d085bdf02a12f5352d415b03c43a8a50910e0cc72e06e408ece60", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room|photo", google: "json|notes|paths|pin|style|trash|archive|room|photo",
+      revision: 10, classifier: "2e666a4518032db987dabf7dd2b8da2d1423415151b3d825b36149693d7a0c5d", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room|photo", google: "json|notes|paths|pin|style|trash|archive|room|photo",
     });
     for (const ext of ["json", ...own, "room", "photo"]) {
       expect(drivePathRule(`changes/1-device-writer-op.${ext}`, IDS)).toBe("once");
@@ -243,6 +245,14 @@ describe("Google reader kind recovery", () => {
     saveConfig({ profile: importPhoto() });
     expect(loadConfig().profile?.avatarCleared).toBeUndefined();
     expect(loadConfig().profile?.avatarUrl).toMatch(/^\/api\/attachments\//);
+  });
+
+  it("stamps a new photo after the one it replaces, also when that came from a clock running ahead", () => {
+    const profile: AppConfig["profile"] = { avatarUrl: "/api/attachments/pick.png" };
+    recordPhotoChoice(profile, { avatarSync: { recordedAt: 5_000 } }, 1_000);
+    expect(profile.avatarSync).toEqual({ recordedAt: 5_001 });
+    recordPhotoChoice(profile, { avatarSync: { recordedAt: 5_000 } }, 9_000);
+    expect(profile.avatarSync).toEqual({ recordedAt: 9_000 });
   });
 
   it("recovers a skipped style after an old reader advances a valid cursor", async () => {
@@ -682,6 +692,82 @@ describe("Google reader kind recovery", () => {
     expect(receipt(dataDir)).toEqual(initial);
     await recover(dataDir);
     expect(value(join(dataDir, "google-drive"))).toBe("icon-36");
+  });
+
+  it("fetches the updates a PC handed on that an older version passed over, and pulls their chat", async () => {
+    const dataDir = await joined();
+    const path = "threads-v2/bot-1/thread-handed-on/peer/from-gone-3-4.json.gz";
+    seed(path, "handed on");
+    await oldMirror({ owner: OWNER, ownIds: IDS, mirrorPath: join(dataDir, "google-drive"), statePath: join(dataDir, GOOGLE_TABLE_FILE),
+      client: createDriveClient({ getAccessToken: async () => "fake-access", fetch: drive.fetch }) }).syncOnce();
+    expect(existsSync(join(dataDir, "google-drive", path))).toBe(false);
+    writeFileSync(join(dataDir, RECEIPT), JSON.stringify({ ...receipt(dataDir), readerRevision: 9, changeToken: table(dataDir).changeToken }));
+    const pull = vi.fn();
+    const sync = boot(dataDir, () => true, { pull });
+    await sync.kick();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await sync.idle();
+    expect(readFileSync(join(dataDir, "google-drive", path), "utf8")).toBe("handed on");
+    expect(pull).toHaveBeenCalledExactlyOnceWith("thread-handed-on");
+    expect([...drive.records.values()].some(({ file }) => file.name === encodeDrivePath(path))).toBe(true);
+  });
+
+  it.each(["with its head", "without a head", "when its head fails"])("pulls a chat once per pass for all the updates handed on to it, %s", async (how) => {
+    const dataDir = await joined();
+    const thread = "threads-v2/bot-1/thread-handed-on";
+    const at: number[] = [];
+    const sync = boot(dataDir, () => true, { pull: async (threadId) => {
+      expect(threadId).toBe("thread-handed-on");
+      at.push(drive.downloads.length);
+    } });
+    await settle(sync);
+    window();
+    for (let i = 0; i < 5; i++) seed(`${thread}/peer/from-gone-${2 * i + 1}-${2 * i + 2}.json.gz`, `handed on ${i}`);
+    const head = how === "without a head" ? null : seed(`${thread}/gone/head.json`, "head");
+    if (how === "when its head fails") drive.onDownload = (file) => {
+      if (file.id === head!.id) throw new Error("head not readable");
+    };
+    await sync.kick();
+    expect(at).toHaveLength(1);
+    expect(at[0]).toBeGreaterThanOrEqual(how === "with its head" ? 6 : 5);
+  });
+
+  it("never offers a question its PC has answered, when another PC handed it on and wrote below it", async () => {
+    const dataDir = await joined();
+    const scope = { botSyncId: "bot-1", threadId: "thread-handed-on" };
+    const source = join(root, "source");
+    mkdirSync(source, { recursive: true });
+    const [gone, peer] = ["gone", "peer"].map((name) => new ThreadSyncV2({ folder: source, dataDir: mkdtempSync(join(testHome(), name)), deviceId: name }));
+    try {
+      const card = { title: "Choose", subtitle: "Ship now?", options: ["Yes", "No"], askUser: true as const };
+      const ask = { id: "question", role: "bot" as const, kind: "options" as const, at: 1, parentId: null, card };
+      const line = (id: string, at: number) => ({ id, role: "user" as const, kind: "text" as const, at, text: id, parentId: ask.id });
+      await gone.commit(scope, [{ kind: "row", value: ask }, { kind: "head", value: ask.id }]);
+      await gone.flush(scope);
+      const [left, own] = [(await gone.state(scope)).writerId, (await peer.state(scope)).writerId];
+      await peer.pull(scope);
+      await peer.commit(scope, [{ kind: "row", value: line("below", 2) }, { kind: "head", value: "below" }]);
+      await peer.flush(scope);
+      await peer.relay(scope, [{ writer: left, first: 1, last: 2 }]);
+      await gone.commit(scope, [{ kind: "row", value: { ...ask, card: { ...card, answered: "Yes" } } }, { kind: "row", value: line("Yes", 3) }, { kind: "head", value: "Yes" }]);
+      await gone.flush(scope);
+      ensureDirs();
+      const engine = createSyncEngine({ dataDir, folder: join(dataDir, "google-drive"), deviceId: IDS.profileDeviceId });
+      const answers: unknown[] = [];
+      const sync = boot(dataDir, () => true, { pull: async (threadId) => {
+        engine.pull({ ...scope, threadId });
+        answers.push(engine.variants(scope, "row", ask.id).map(({ version }) => JSON.stringify(version.value).includes('"answered":"Yes"')));
+      } });
+      await settle(sync);
+      window();
+      const dir = (writer: string) => `threads-v2/${scope.botSyncId}/${scope.threadId}/${writer}`;
+      for (const path of [`${dir(own)}/from-${left}-1-2.json.gz`, `${dir(own)}/head.json`, `${dir(left)}/head.json`]) {
+        drive.add(encodeDrivePath(path), { ph: drivePathHash(path) }, readFileSync(join(source, path)), [drive.root().id]);
+      }
+      await sync.kick();
+      expect(answers).toEqual([[true]]);
+      expect(engine.variants(scope, "row", "below")).toHaveLength(1);
+    } finally { await Promise.all([gone, peer].map((pc) => pc.close())); }
   });
 
   it("applies a lower-generation Drive copy when the highest generation rewinds stored history", async () => {

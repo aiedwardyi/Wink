@@ -77,6 +77,10 @@ export class SendSequencer {
 export class KeyedTurns {
   private readonly tails = new Map<string, Promise<unknown>>();
 
+  has(key: string): boolean {
+    return this.tails.has(key);
+  }
+
   run<T>(key: string | undefined, work: () => Promise<T>): Promise<T> {
     if (!key) return work();
     const current = (this.tails.get(key) ?? Promise.resolve()).then(work, work);

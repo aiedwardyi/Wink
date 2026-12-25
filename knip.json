@@ -25,6 +25,7 @@
     "server/testing/clock-hook.ts",
     "server/testing/cold-turn-hook.ts",
     "server/testing/engine-update-hook.ts",
+    "server/testing/first-install-hook.ts",
     "server/testing/fake-acp-cli.ts",
     "server/testing/fake-agy-cli.ts",
     "server/testing/fake-codex-app-server.ts",
@@ -122,7 +123,10 @@
     "scripts/knip-seam-exceptions.mjs"
   ],
   "ignore": [
-    "server/testing/memory-sync-1.0.345.ts"
+    "server/testing/memory-lookup-1.0.351.ts",
+    "server/testing/memory-pass-1.0.351.ts",
+    "server/testing/memory-sync-1.0.345.ts",
+    "server/testing/workspace-1.0.351.ts"
   ],
   "ignoreFiles": [
     "**/*.d.mts"

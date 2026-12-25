@@ -72,8 +72,9 @@ beforeAll(async () => {
     if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
     await new Promise((r) => setTimeout(r, 150));
   }
-  const key = z.object({ key: z.string() }).parse(JSON.parse(readFileSync(join(home, ".orbit", "remote-key.json"), "utf8"))).key;
-  cookie = `orbit_remote=${key}`;
+  const key = z.object({ key: z.string() }).parse(JSON.parse(readFileSync(join(home, ".orbit", "remote-link.json"), "utf8"))).key;
+  const linked = await fetch(`${origin()}/remote?key=${key}`, { redirect: "manual" });
+  cookie = linked.headers.get("set-cookie")!.split(";")[0]!;
 }, 30_000);
 
 afterAll(async () => {
@@ -90,7 +91,7 @@ describe("internal routes", () => {
       ["POST", "/api/internal/call-api"], ["POST", "/api/internal/generate-image"], ["POST", "/api/internal/show-image"],
       ["POST", "/api/internal/create-bot"], ["POST", "/api/internal/task-state"], ["POST", "/api/internal/react"],
       ["POST", "/api/internal/keep-going"], ["POST", "/api/internal/wake"], ["POST", "/api/internal/request-credential"],
-      ["POST", "/api/internal/post-to-group"],
+      ["POST", "/api/internal/post-to-group"], ["POST", "/api/internal/post-to-owner"],
       ["GET", "/api/internal/agents"], ["GET", `/api/internal/usage?self=${owner.id}`], ["PUT", "/api/internal/terminal-bridge"],
     ];
     for (const [method, path] of routes) {

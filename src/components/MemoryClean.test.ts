@@ -27,6 +27,17 @@ afterEach(async () => {
 });
 
 describe("cleanup copy", () => {
+  it("offers Undo on an older night's line only while that night can be undone", async () => {
+    const rest = { goAheads: 2, choices: 0, notes: 0, back: 0, beforeBytes: 9_000, afterBytes: 9_000 };
+    const onUndo = vi.fn();
+    const line = (runId: string) => createElement(MemoryTidyLine, { bot: "Ava", tidy: { runId, count: 0, rest }, run: { ...run, older: ["q"] }, onUndo });
+    await mount(line("q"));
+    expect(host.textContent).toBe("Memory tidied to stay sharp for youUndo");
+    await act(async () => host.querySelector("button")!.click());
+    expect(onUndo).toHaveBeenCalledOnce();
+    await act(async () => root.render(line("p")));
+    expect(host.textContent).toBe("Memory tidied to stay sharp for you");
+  });
   it.each(["en", "ko"] as const)("keeps all parts in %s without sizes", async (locale) => {
     applyLocale(locale);
     await mount(createElement(MemoryCleanRow, { run, onUndo: vi.fn() }));
@@ -39,6 +50,27 @@ describe("cleanup copy", () => {
     expect(host.textContent).toContain(locale === "en" ? "Ava: archived 3 old lines (still searchable). · Undo" : "Ava: 오래된 줄 3개 보관함 (계속 검색돼요). · 되돌리기");
     await act(async () => host.querySelector("button")!.click());
     expect(store.dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true, memory: { cleanup: true } });
+  });
+  it.each(["en", "ko"] as const)("leaves what a night put to rest to its own line and says only what it archived in %s", async (locale) => {
+    applyLocale(locale);
+    const rest = { goAheads: 116, choices: 255, notes: 1, back: 2, beforeBytes: 88_000, afterBytes: 49_000, items: [{ text: "Sidebar width: 240 px", back: false }] };
+    await mount(createElement(MemoryCleanRow, { run: { ...run, merged: 0, replaced: 0, moved: 3, rest }, onUndo: vi.fn() }));
+    expect(host.textContent).toBe(locale === "en"
+      ? "Tidied Nov 4, nothing lost · Undo3 archived to memory/dreamed.md, still searchable"
+      : "11월 4일 정리, 빠진 내용 없음 · 되돌리기3줄 memory/dreamed.md에 보관, 계속 검색돼요");
+  });
+  it.each(["en", "ko"] as const)("shows a practice night the same line as would in %s", async (locale) => {
+    applyLocale(locale);
+    const rest = { goAheads: 116, choices: 255, notes: 1, back: 1, beforeBytes: 88_000, afterBytes: 49_000, items: [{ text: "Sidebar width: 240 px", back: false }] };
+    const dream = { mode: "dry" as const, notes: { state: "checked" as const, items: [] }, asks: { threads: 0, skipped: 0, unchecked: 0, items: [] }, rest, runUntil: run.at, dropUntil: run.at };
+    await mount(createElement(MemoryCleanRow, { run: { ...run, dream }, onUndo: vi.fn() }));
+    expect(host.textContent).toContain(locale === "en"
+      ? "116 old go-aheads, 255 small choices and 1 small note would no longer load (86 to 48 KB). Nothing deleted. 1 that rested would load again."
+      : "이제 불러오지 않을 예정이에요: 지난 승인 116개, 작은 선택 255개, 작은 메모 1개 (86KB에서 48KB로). 지운 것은 없어요. 쉬던 1개는 다시 불러올 예정이에요.");
+    expect(host.textContent).not.toMatch(/Would move 0|메모 0개/);
+    expect(host.querySelectorAll("button")).toHaveLength(1);
+    await act(async () => host.querySelector("button")!.click());
+    expect(host.textContent).toContain("Sidebar width: 240 px");
   });
   it("keeps the details open to a dry run whose to-do checks did not finish", async () => {
     const dream = { mode: "dry" as const, notes: { state: "checked" as const, items: [] }, asks: { threads: 2, skipped: 1, unchecked: 2, items: [] }, runUntil: run.at, dropUntil: run.at };

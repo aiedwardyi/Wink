@@ -8,7 +8,6 @@ import type { MausColor } from "./store.ts";
 export const TEAM_MANIFEST_FORMAT = "openmaus.team" as const;
 export const TEAM_MANIFEST_VERSION = 2 as const;
 const LEGACY_TEAM_MANIFEST_VERSION = 1 as const;
-const MAX_TEAM_MEMBERS = 200;
 
 const COLORS = [
   "green",
@@ -58,8 +57,7 @@ const memberSchema = z.object({
 
 const membersSchema = z
   .array(memberSchema)
-  .min(1, { message: "A team needs at least one member" })
-  .max(MAX_TEAM_MEMBERS, { message: `A team can have at most ${MAX_TEAM_MEMBERS} members` });
+  .min(1, { message: "A team needs at least one member" });
 
 const manifestSchema = z.discriminatedUnion("version", [
   z.object({
@@ -213,8 +211,6 @@ export interface ImportedMemberProfile {
   mascotStyle?: BotAvatarChoice;
 }
 
-const MAX_MEMBER_NAME = 100;
-
 /** Everything an untrusted manifest may seed into a brand-new bot — and
  * nothing else.
  *
@@ -254,7 +250,7 @@ export function importedMemberProfile(
   let name = base;
   for (let n = 2; takenNames.has(name.toLowerCase()); n++) {
     const tag = ` ${n}`;
-    name = `${base.slice(0, MAX_MEMBER_NAME - tag.length).trimEnd()}${tag}`;
+    name = `${base.slice(0, BOT_PROFILE_LIMITS.name - tag.length).trimEnd()}${tag}`;
   }
   takenNames.add(name.toLowerCase());
   const profile: ImportedMemberProfile = {

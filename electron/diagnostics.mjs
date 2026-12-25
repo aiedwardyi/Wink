@@ -5,7 +5,8 @@
 // reads secret fields at all (only the server's booleans-only config status),
 // and everything that does get in is scrubbed again here before it lands on
 // disk — so a future collector mistake still cannot leak a credential.
-//
+import { scrubText } from "../shared/scrub-text.mjs";
+
 // CREDENTIAL_ENV_NAMES mirrors WORKSPACE_CREDENTIAL_ENV (server/config.ts).
 // Duplicated because the desktop shell cannot import TypeScript; a test
 // asserts the two lists never drift apart.
@@ -113,6 +114,7 @@ export function buildDiagnosticsReport({
   appInfo = {},
   configSummary = {},
   logTail,
+  scrub = { home: "", user: "" },
   now = new Date().toISOString(),
 } = {}) {
   const lines = [];
@@ -138,7 +140,7 @@ export function buildDiagnosticsReport({
   lines.push("");
   lines.push(logTail && logTail.trim() ? "## Server log tail — known credential patterns auto-masked" : "## Server log tail");
   if (logTail && logTail.trim()) {
-    for (const line of redactSecretsInLine(logTail).split(/\r?\n/)) lines.push(line);
+    for (const line of scrubText(logTail, scrub, redactSecretsInLine).split("\n")) lines.push(line);
   } else {
     lines.push("(server log unavailable)");
   }

@@ -109,6 +109,23 @@ function cardFingerprint(card: RoutineRequestOptionCard, messageId: string): str
 }
 
 describe("RoutineRequestService", () => {
+  it.each(["opened", "checks", "comment"] as const)("confirms a GitHub %s start and resumes it without a clock", async (event) => {
+    const { service, routines } = harness();
+    const source = { botId: "bot-a", threadId: "thread-a" };
+    const schedule = { type: "github", repo: "org/app", event } as const;
+    const card = await service.propose({ ...source, proposal: createProposal({ schedule }) });
+    expect(card.summary).toContain("org/app");
+    expect(card.nextRunAt).toBeNull();
+    expect(routines.listRoutines()).toHaveLength(0);
+    service.resolve({ ...source, requestId: card.requestId, behavior: "allow" });
+    const [routine] = routines.listRoutines();
+    expect(routine.schedule).toEqual(schedule);
+    routines.update(routine.id, { enabled: false });
+    const resume = await service.propose({ ...source, proposal: { action: "resume", routineId: routine.id } });
+    service.resolve({ ...source, requestId: resume.requestId, behavior: "allow" });
+    expect(routines.listRoutines()[0].enabled).toBe(true);
+  });
+
   it("keeps webhook instructions on a confirmed routine and its run after restart", async () => {
     const { service, store, options } = harness();
     const owner = { botId: "bot-a", threadId: "thread-a" };
@@ -155,9 +172,9 @@ describe("RoutineRequestService", () => {
     const reordered: typeof original = {
       operation: {
         routine: {
-          durationMinutes: routine.durationMinutes,
-          schedule: routine.schedule.type === "once"
-            ? { at: routine.schedule.at, type: "once" }
+          ...(routine.durationMinutes !== undefined ? { durationMinutes: routine.durationMinutes } : {}),
+          schedule: routine.schedule.type !== "daily"
+            ? routine.schedule
             : { weekdays: [...routine.schedule.weekdays], time: routine.schedule.time, type: "daily" },
           instructions: routine.instructions,
           runOn: routine.runOn,
@@ -303,6 +320,15 @@ describe("RoutineRequestService", () => {
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(5);
     await confirm({ action: "update", routineId: routines.listRoutines()[0]!.id, changes: { durationMinutes: 600 } });
     expect(routines.listRoutines()[0]!.durationMinutes).toBe(600);
+  });
+
+  it("sets no default time limit when a proposed routine omits durationMinutes", async () => {
+    const { service, routines } = harness();
+    const card = await service.propose({ botId: "bot-a", threadId: "thread-a", proposal: createProposal() });
+    expect(card.summary).not.toContain("30 min");
+    expect(card.detail).not.toContain("Maximum duration");
+    expect(service.resolve({ botId: "bot-a", threadId: "thread-a", requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    expect(routines.listRoutines()[0]!.durationMinutes).toBeUndefined();
   });
 
   it("expires the confirmed maximum once and starts the queued self-wake on the same sweep", async () => {
@@ -499,7 +525,6 @@ describe("RoutineRequestService", () => {
       runOn: "maus",
       enabled: true,
       schedule: { type: "daily", time: "09:00", weekdays: [1, 3] },
-      durationMinutes: 30,
     }, {
       requestId: proposal.requestId,
       messageId: message.id,
@@ -550,6 +575,52 @@ describe("RoutineRequestService", () => {
       requestId: proposal.requestId,
       behavior: "allow",
     })).toMatchObject({ claimed: true, state: "invalid", status: 403 });
+  });
+
+  it("refuses a card that is not this chat's own, also when this PC knows its bots", async () => {
+    const { service, routines, store } = harness();
+    // The names of the bots on this PC; "elsewhere" is an id from the person's other PC.
+    Object.assign(store, { bot: (id: string) => (["bot-a", "bot-b"].includes(id) ? { id } : null) });
+    const routine = routines.create({ botId: "bot-a", name: "Old", prompt: "Old", schedule: { type: "daily", time: "10:00", weekdays: [1] }, durationMinutes: 30 });
+    const press = async (botId: string, proposal: RoutineProposalInput, patch: (message: RoutineRequestMessage) => void = () => {}) => {
+      const { requestId } = await service.propose({ botId, threadId: "thread-a", proposal });
+      patch(store.messagesFor("thread-a").find((message) => message.card?.requestId === requestId)!);
+      return service.resolve({ botId: "bot-a", threadId: "thread-a", requestId, behavior: "allow" });
+    };
+    const refused = { state: "invalid", status: 403 };
+    expect(await press("bot-b", createProposal())).toMatchObject(refused);
+    expect(await press("elsewhere", createProposal(), (message) => { message.card!.routineRequest!.threadId = "thread-b"; })).toMatchObject(refused);
+    expect(await press("elsewhere", createProposal(), (message) => { message.from = { botId: "elsewhere" }; })).toMatchObject(refused);
+    expect(await press("elsewhere", { action: "pause", routineId: routine.id })).toMatchObject(refused);
+    expect(routines.listRoutines()).toHaveLength(1);
+    expect(await press("elsewhere", createProposal())).toMatchObject({ state: "applied" });
+    expect(routines.listRoutines().map((item) => item.botId)).toEqual(["bot-a", "bot-a"]);
+  });
+
+  it("makes a routine from the other PC's card only in the time zone the card names", async () => {
+    const press = async (made: string, here: string, routine: Partial<RoutineToolDefinitionInput> = {}, behavior: "allow" | "deny" = "allow") => {
+      const { service, routines, store, options } = harness();
+      Object.assign(store, { bot: (id: string) => (id === "bot-here" ? { id } : null) });
+      const zoned = (timeZone: string) => new RoutineRequestService({ store, routines, now: options.now, timeZone: () => timeZone });
+      const { requestId } = await zoned(made).propose({ botId: "bot-there", threadId: "thread-a", proposal: createProposal(routine) });
+      const result = zoned(here).resolve({ botId: "bot-here", threadId: "thread-a", requestId, behavior });
+      const { answered, held } = store.messagesFor("thread-a")[0]!.card!;
+      // The PC that made the card can still answer one that was refused here.
+      const back = service.resolve({ botId: "bot-there", threadId: "thread-a", requestId, behavior: "allow" }).state;
+      return { result, card: { answered, held }, routines: routines.listRoutines().length, back };
+    };
+    const refused = {
+      result: { claimed: true, state: "invalid", error: "This routine request belongs to another conversation", status: 403 },
+      card: { answered: undefined, held: undefined }, routines: 1, back: "applied",
+    };
+    expect(await press("Asia/Seoul", "UTC")).toEqual(refused);
+    // Words in the name or the instructions are not the card's own schedule line.
+    const line = "Schedule: Monday, Wednesday at 09:00 (UTC)";
+    expect(await press("Asia/Seoul", "UTC", { name: `Brief\n${line}`, instructions: `Name: Brief\n${line}\n` })).toEqual(refused);
+    expect(await press("Asia/Seoul", "Asia/Seoul")).toMatchObject({ result: { state: "applied" }, routines: 1 });
+    // A one-time card carries the exact moment, and a card can be cancelled from anywhere.
+    expect(await press("Asia/Seoul", "UTC", { schedule: { type: "once", at: "2026-09-01T09:00:00+09:00" } })).toMatchObject({ result: { state: "applied" }, routines: 1 });
+    expect(await press("Asia/Seoul", "UTC", {}, "deny")).toMatchObject({ result: { state: "denied" }, card: { answered: "deny" }, routines: 0 });
   });
 
   it("lets any of the user's bots update, pause, run and delete another bot's routine", async () => {

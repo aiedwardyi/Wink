@@ -14,7 +14,7 @@ const MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
 const SIGNED_IN_FILE = "gemini-signed-in";
 const FALLBACK_FILE = "gemini-signed-in.fallback";
 
-const helperHome = (env: Record<string, string | undefined>, dataDir: string) =>
+export const helperHome = (env: Record<string, string | undefined>, dataDir: string) =>
   join(dataDir, "agy-home", createHash("sha256").update(join(env.HOME || env.USERPROFILE || homedir(), ".gemini")).digest("hex").slice(0, 16));
 
 const running = new Map<ReadonlySet<ChildProcess>, { home: string; isolated: boolean }>();
@@ -86,11 +86,12 @@ function assertPlainPath(path: string, kind: "dir" | "file"): void {
 /** Rejects junctions, symlinks, hard links or aliases at every directory and token/config file level. */
 export function assertSafeAntigravityHome(home: string, opts: { config?: boolean } = {}): void {
   const store = antigravityCredentialStore({ HOME: home });
-  const gemini = dirname(store.marker);
-  for (const dir of [dirname(home), home, gemini, dirname(store.paths[0]), ...(opts.config ? [join(gemini, "config")] : [])]) {
+  const cliDir = dirname(store.paths[0]);
+  const gemini = dirname(cliDir);
+  for (const dir of [dirname(home), home, gemini, cliDir, ...(opts.config ? [join(gemini, "config")] : [])]) {
     assertPlainPath(dir, "dir");
   }
-  for (const file of [...store.paths, store.marker, join(home, SIGNED_IN_FILE), join(home, FALLBACK_FILE), ...(opts.config ? [join(gemini, "config", "mcp_config.json")] : [])]) {
+  for (const file of [...store.paths, ...store.markers, join(home, SIGNED_IN_FILE), join(home, FALLBACK_FILE), ...(opts.config ? [join(gemini, "config", "mcp_config.json")] : [])]) {
     assertPlainPath(file, "file");
   }
 }
@@ -102,7 +103,7 @@ function clearFiles(home: string) {
     return false;
   }
   const store = antigravityCredentialStore({ HOME: home });
-  for (const path of [...store.paths, store.marker]) {
+  for (const path of [...store.paths, ...store.markers]) {
     try { assertSafeAntigravityHome(home); } catch { return false; }
     rmSync(path, { force: true });
   }
@@ -204,7 +205,7 @@ export function removeAntigravityHome(home: string, dataDir: string) {
   removeWorkspaceDir(helper);
 }
 
-/** Sign-out removes the helper's token files and session marker. */
+/** Sign-out removes the helper's token files and session markers. */
 export function dropAntigravityHelperToken(env: Record<string, string | undefined>, dataDir = DATA_DIR): void {
   clearFiles(helperHome(env, dataDir));
 }
@@ -237,12 +238,14 @@ export function antigravityHelperHome(env: Record<string, string | undefined>, d
       rmSync(copy.paths[i], { force: true });
     }
   });
-  // The empty marker selects the unified sign-in even when the token lives in the keyring.
-  assertSafeAntigravityHome(home, { config: true });
-  if (existsSync(source.marker)) {
-    mkdirSync(dirname(copy.marker), { recursive: true, mode: 0o700 });
+  // An empty marker selects the unified sign-in, also when the token lives in the keyring: without it agy opens Google's sign-in page.
+  source.markers.forEach((marker, i) => {
     assertSafeAntigravityHome(home, { config: true });
-    writeFileAtomic(copy.marker, readFileSync(source.marker), { mode: 0o600 });
-  } else rmSync(copy.marker, { force: true });
+    if (existsSync(marker)) {
+      mkdirSync(dirname(copy.markers[i]), { recursive: true, mode: 0o700 });
+      assertSafeAntigravityHome(home, { config: true });
+      writeFileAtomic(copy.markers[i], readFileSync(marker), { mode: 0o600 });
+    } else rmSync(copy.markers[i], { force: true });
+  });
   return home;
 }

@@ -10,7 +10,7 @@ const TRY_CEILING = TRY_CAP * 4;
 /** Dropped problems remembered, so a later row of one continues it instead of opening a new one. */
 const CLOSED_KEPT = 500;
 const MISSES_KEPT = 100;
-const KINDS = ["live-verify", "test", "pr"] as const;
+const KINDS = ["live-verify", "test", "pr", "step"] as const;
 const RESULTS = ["HIT", "MISS", "NO-READING"] as const;
 const FIX = ["none", "open", "done"] as const;
 export type TryKind = (typeof KINDS)[number];
@@ -20,7 +20,7 @@ type FixState = (typeof FIX)[number];
 
 const savedRow = z.object({
   ts: z.string(), bot: z.string(), chat: z.string(), runId: z.string(), episode: z.string(), try: z.number().int(),
-  expected: z.union([z.literal(0), z.literal("pass")]), got: z.union([z.number().int(), z.enum(["pass", "fail"]), z.null()]),
+  expected: z.union([z.literal(0), z.string()]), got: z.union([z.number().int(), z.string(), z.null()]),
   fixed: z.boolean(), status: z.string(), files: z.array(z.string()), sha: z.string().optional(),
   project: z.string().optional(), kind: z.enum(KINDS).optional(), check: z.string().optional(), result: z.enum(RESULTS).optional(),
   model: z.string().optional(), evidence: z.string().optional(),
@@ -80,10 +80,10 @@ function byProblem(rows: SavedTry[]): Map<string, SavedTry[]> {
   return groups;
 }
 
-/** Solved: its last reading passed, or it never had one. */
+/** Solved: its last reading passed, or it never had one. A plan step is ended whatever it showed. */
 const solved = (group: SavedTry[]) => {
   const last = group.findLast(row => row.got !== null);
-  return !last || last.got === 0 || last.got === "pass";
+  return !last || last.kind === "step" || last.got === 0 || last.got === "pass";
 };
 
 /** Problems to cut, by key: a gone chat's, then whole solved problems, oldest first, until the rest fits the cap; past the ceiling the oldest of any. */

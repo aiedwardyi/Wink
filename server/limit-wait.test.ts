@@ -37,6 +37,29 @@ it("resumes an ordinary Claude chat once on its original thread and selection af
   expect(usage).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a wait through a start whose bot list does not load", async () => {
+  const { LimitWaits } = await import("./limit-wait.ts");
+  const file = join(mkdtempSync(join(tmpdir(), "limit-wait-")), "limit-waits.json");
+  const now = Date.now();
+  const open = (list: "loaded" | "unreadable", bot = true) => new LimitWaits({
+    file, now: () => now, deviceId: () => "here", dispatch: async () => {}, usage: async () => ({ retryAt: now + 30_000 }),
+    unread: () => list === "unreadable",
+    current: () => list === "loaded" && bot ? { threadId: "chat", controlKey: "key", busy: false } : null,
+  });
+  const first = open("loaded");
+  first.track("bot", "chat", { instanceId: "claude", model: "opus" });
+  first.failed("chat", undefined, { resetsAt: now + 60_000 }, "row", ["five_hour"]);
+  first.settled("chat", undefined, false);
+  const states = async (waits: typeof first) => {
+    waits.reconcile();
+    await waits.tick();
+    return waits.store.all().map((row) => row.state);
+  };
+  expect(await states(open("unreadable"))).toEqual(["waiting"]);
+  expect(await states(open("loaded"))).toEqual(["waiting"]);
+  expect(await states(open("loaded", false))).toEqual([]);
+});
+
 it.each(["known", "unknown"])("starts three chats on one shared reading before any reply finishes (%s reset)", async kind => {
   const { LimitWaits } = await import("./limit-wait.ts");
   let now = Date.now();

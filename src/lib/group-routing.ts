@@ -1,6 +1,7 @@
 import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
 import { groupLineResponders, HOST_LABELS, roomResponders, type RoomPersonTag } from "../../shared/room-routing";
 
+import { worksInGroup } from "./group-speakers";
 import { t, type Translate } from "./i18n";
 import { openQuestion, type OpenedChat } from "./open-question";
 import type { AcceptedSend } from "./send-accept";
@@ -92,7 +93,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   send: GroupPresenceSend | undefined,
   group: Group,
   members: T[],
-  rooms?: readonly Pick<Group, "threadId" | "busyBotId">[],
+  rooms?: readonly Pick<Group, "threadId" | "busyBotId" | "replying">[],
 ): { responder?: T | TeamBot; waitForRoomSpeaker?: true } {
   if (!send?.text) return {};
   if (send.waitForRoomSpeaker) return { waitForRoomSpeaker: true };
@@ -117,7 +118,7 @@ export function groupPresencePrediction<T extends GroupPresenceMember>(
   // Capture the uncertainty at send time so a private turn ending cannot change the face mid-send.
   if (rooms && responders.length > 1 && first && (
     members.some(member => member === first && member.busy && member.workingThreadId !== group.threadId) ||
-    rooms.some(room => room.threadId !== group.threadId && room.busyBotId === first.id)
+    rooms.some(room => room.threadId !== group.threadId && worksInGroup(room, first.id))
   )) return { waitForRoomSpeaker: true };
   return { responder: first };
 }

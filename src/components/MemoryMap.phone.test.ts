@@ -93,6 +93,26 @@ describe("phone memory glow", () => {
 });
 
 describe("phone memory motion", () => {
+  it.each([
+    ["Resting", { choices: 1, back: 0 }, "Your bot skips these in new chats to stay sharp. Nothing is deleted, and a note comes back when it is needed.Sign color: Creamchoice"],
+    ["Back in use", { choices: 0, back: 1 }, "Needed again, so new chats load them.Sign color: Creamchoice · back"],
+  ])("opens the night's list in place, right under its line, as the other lists open: %s", async (name, counts, words) => {
+    const rest = { goAheads: 0, notes: 0, ...counts, beforeBytes: 9_000, afterBytes: 8_000, kept: 1, items: [{ text: "Sign color: Cream", back: counts.back > 0, kind: "choice" as const }] };
+    await act(async () => root.render(createElement(MemoryMap, { bot, text: "- Keeps notes", topics: [], active: true, sleep: { sleptAt: 1, rest, undone: false } })));
+    const line = host.querySelector<HTMLButtonElement>(".mm-sleep-open")!;
+    await act(async () => line.click());
+    const shown = line.closest(".mm-sleep")!.nextElementSibling!;
+    expect(shown.className).toBe("mm-fold");
+    expect(shown.getAttribute("aria-label")).toBe(name);
+    expect(shown.textContent).toBe(name + words);
+    expect(passes.find((each) => each.element === shown)!.options).toMatchObject({ duration: MOTION_LARGE_MS, easing: EASE_STANDARD });
+    await finish();
+    await act(async () => line.click());
+    expect(shown.hasAttribute("inert")).toBe(true);
+    await finish();
+    expect(host.querySelector(".mm-fold")).toBeNull();
+  });
+
   it.each(["long", "knowledge", "muscle"])("keeps %s in place for its reverse close, then removes it", async (kind) => {
     await mount();
     await tap(kind);

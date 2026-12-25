@@ -93,6 +93,8 @@ it.each(["first", "folded"])("names an unread %s answer delivered after another 
   const delivered: string[] = [];
   drainSteeredMessages(store, (_bot, _thread, prompt, current, skipped) => {
     if (!current) throw new Error("Missing drained answer");
+    // a start takes the line's own model first
+    store.patchBot(id, { modelSelection: current.turnModel });
     const messages = store.activePath(threadId).slice();
     const excludeIds = new Set(skipped);
     const plan = planCompaction({

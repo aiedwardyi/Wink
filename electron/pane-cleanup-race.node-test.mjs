@@ -9,11 +9,13 @@ import { removeTempDir } from "../server/testing/cleanup.ts";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 
 const DAY_MS = 86_400_000;
+// Cleanup works with long paths, and TEMP can be a short alias such as C:\Users\RUNNER~1.
+const scratchRoot = fs.realpathSync.native(os.tmpdir());
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function fixture(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-cleanup-race-"));
-  assert.equal(path.dirname(home), os.tmpdir());
+  const home = fs.mkdtempSync(path.join(scratchRoot, "pane-cleanup-race-"));
+  assert.equal(path.dirname(home), scratchRoot);
   assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   const tempRoot = path.join(home, "temp");
   const worktreeRoot = path.join(home, "worktrees");
@@ -148,7 +150,7 @@ for (const change of ["branch switch", "detach", "covered commit", "lock", "lost
     const modules = path.join(f.target, "node_modules");
     fs.unlinkSync(modules);
     fs.mkdirSync(modules);
-    fs.writeFileSync(path.join(modules, "pkg"), "dependency");
+    fs.writeFileSync(path.join(modules, "pkg.js"), "dependency");
     const link = path.join(f.target, "late");
     if (change === "lost anchor") {
       git(f.target, "switch", "-q", "--detach");
@@ -183,7 +185,7 @@ for (const change of ["branch switch", "detach", "covered commit", "lock", "lost
       assert.deepEqual(fs.readdirSync(f.target), ["file"]);
       return;
     }
-    assert.equal(fs.readFileSync(path.join(modules, "pkg"), "utf8"), "dependency");
+    assert.equal(fs.readFileSync(path.join(modules, "pkg.js"), "utf8"), "dependency");
     if (change === "new link") assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
   });
 }

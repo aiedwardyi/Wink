@@ -8,19 +8,19 @@ const OPENING_MS = 120_000;
 const RESTARTS = { grok: "Grok", agy: "Gemini" };
 
 /** Keeps a moved pane where it was: same row, same place, same open views. */
-export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn }) {
-  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn });
+export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped, operation }) {
+  Object.assign(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn, personTyped, operation });
 }
 
 /** Moves a worker at its usage limit to the next sign-in of the same AI, in its own pane. */
-export function createWorkerMoves({ launch, record, environment, platform, checkMs, readyMs, retire, timeout, start, typeCommand, typeIntoPane, fail, note }) {
+export function createWorkerMoves({ launch, record, environment, platform, checkMs, readyMs, retire, timeout, start, typeCommand, drain, rejectPending, fail, note }) {
   const carried = new WeakSet();
   const restarting = new WeakSet();
   const ask = (session, fresh) => Promise.resolve()
     .then(() => launch({ botId: session.botId, label: session.label, command: session.engine, environment: environment(), move: { ...record(session.id), fresh } }))
     .catch(() => null);
   // The check sees a new screen up to one round late.
-  const touched = (session) => session.userInputAt >= session.stallChangedAt - checkMs || session.stallArmedAt >= session.stallChangedAt;
+  const touched = (session) => (session.personTyped && RESTARTS[session.engine]) || session.userInputAt >= session.stallChangedAt - checkMs || session.stallArmedAt >= session.stallChangedAt;
 
   const end = async (session, pty) => {
     const ended = { ...session, pty, key: null, retired: true, closing: true, viewers: new Set() };
@@ -48,16 +48,16 @@ export function createWorkerMoves({ launch, record, environment, platform, check
       session.retired = true;
       if (current.retired) return;
       if (kept) carried.add(current);
-      if (current.respawn === session.respawn) current.respawn = null;
       await typeCommand(current, worker);
-      for (const text of session.respawn) typeIntoPane(current, text);
+      await drain(current);
       return true;
     } catch (cause) {
+      rejectPending(current, cause);
       fail(current, cause);
     }
   };
   const refused = (session) => {
-    if (!carried.has(session) || session.userInputAt !== -Infinity || session.stallScreenAt - session.startedAt >= OPENING_MS) return false;
+    if (!carried.has(session) || session.personTyped || session.userInputAt !== -Infinity || session.stallScreenAt - session.startedAt >= OPENING_MS) return false;
     const text = session.screen.text();
     return REFUSED_RE.test(text) || RESUME_FAILED_RE.test(text);
   };

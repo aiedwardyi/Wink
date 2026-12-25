@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { translate } from "./i18n.mjs";
-import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
+import { buildInstallScript, createMacInstallLauncher, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
 
 const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
 afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
@@ -423,5 +423,53 @@ describe("blank terminal launcher", () => {
       throw new Error("launch failed");
     };
     await expect(openBlankTerminal("darwin", run)).resolves.toBe(false);
+  });
+});
+
+describe("macOS install and the login shell", () => {
+  const bash = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe") : "/bin/bash";
+  const typed = (args) => JSON.parse(args.map((arg) => arg.match(/do script ("(?!").*")(?: in terminalTab)?$/)?.[1]).find(Boolean));
+  const viaTerminal = async (install, shell) => {
+    const fake = launcher(["spawn"]);
+    expect(await openInstallTerminal(install, "darwin", fake.run, { tempDir, shell })).toBe(true);
+    return typed(fake.calls[0].args);
+  };
+  const viaLauncher = async (install, shell) => {
+    const calls = [];
+    const run = (_file, args, _options, done) => { calls.push(args); done(null, "/dev/ttys001|123 Mon"); };
+    expect(await createMacInstallLauncher(run, { shell, tempDir })(install, "fixture")).toBe(true);
+    return typed(calls[0]);
+  };
+  const scriptFile = (command) => command.match(/^\/bin\/zsh '([^']+)' && exit$/)?.[1];
+
+  it.each([["one window", viaTerminal], ["tracked tab", viaLauncher]])("types only a zsh call into fish, with the script in a file (%s)", async (_, open) => {
+    for (const shell of ["/opt/homebrew/bin/fish", "/usr/local/bin/fish"]) {
+      const command = await open({ driverKind: "codex", command: "echo official", signInCommand: "codex login" }, shell);
+      expect(scriptFile(command), command).toBeDefined();
+      expect(readFileSync(scriptFile(command), "utf8")).toContain("echo official\n");
+    }
+  });
+
+  it.each([["one window", viaTerminal], ["tracked tab", viaLauncher]])("types the script itself into zsh and bash (%s)", async (_, open) => {
+    for (const shell of ["/bin/zsh", "/bin/bash", "/opt/homebrew/bin/bash", null]) {
+      const command = await open({ driverKind: "codex", command: "echo official" }, shell);
+      expect(command).toMatch(/^echo '[^']+'\n\(/);
+      expect(command).toMatch(/ && exit$/);
+      expect(command).not.toContain("/bin/zsh");
+    }
+  });
+
+  it.runIf(existsSync(bash))("closes the window on success, keeps it on failure, and leaves no script behind", async () => {
+    for (const [command, open] of [["echo installed", false], ["(exit 7)", true]]) {
+      const line = await viaLauncher({ driverKind: "codex", command }, "/usr/local/bin/fish");
+      const file = scriptFile(line);
+      expect(file, line).toBeDefined();
+      const result = spawnSync(bash, ["-c", `${line.replace("/bin/zsh", () => `'${bash}'`)}\necho still-open:$?`], {
+        encoding: "utf8", windowsHide: true, timeout: 30000, env: { ...process.env, PATH: process.platform === "win32" ? join(bash, "..") : "/usr/bin:/bin" },
+      });
+      expect(result.stdout.includes("installed"), result.stderr).toBe(!open);
+      expect(result.stdout.includes("still-open:7"), result.stderr).toBe(open);
+      expect(existsSync(file)).toBe(false);
+    }
   });
 });

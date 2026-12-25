@@ -10,11 +10,13 @@ import { createGroupRoutes } from "./group-routes.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
 import { deferred } from "./testing/fragile.ts";
 import { TurnRegistry } from "./turn-registry.ts";
+import { ownLineDeps } from "./testing/own-lines.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 
 /** A top-level function of index.ts, built against `deps`. */
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
   const code = ts.transpileModule(node!.getText(index), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
   return new Function(...Object.keys(deps), `${code}\nreturn ${name};`)(...Object.values(deps));
@@ -145,7 +147,7 @@ describe("a group's roster while a member is answering", () => {
   it("rechecks the roster after a member's turn setup, right before it claims the bot", () => {
     const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
     const body = node.getText(index);
-    const claim = body.indexOf('store.patchGroup(group.id, { busyBotId: bot.id })');
+    const claim = body.indexOf("store.patchGroup(group.id, { busyBotId: (member && store.group(group.id)?.busyBotId) || bot.id })");
     const recheck = body.indexOf("if (!roomTurnStillAssigned(groupId, threadId, bot.id)) return true;");
     expect(recheck).toBeGreaterThan(body.lastIndexOf("await ", claim));
     expect(recheck).toBeLessThan(claim);
@@ -172,4 +174,22 @@ it("passes attendance to a peer only from the exact live group reply", async () 
       ? { unattended: false, source: "auto-mode", approve: "auto-approved mcp__computer__click" }
       : { unattended: true, source: "away-desktop-deny", approve: null });
   }
+});
+
+it("stops a bot that is still getting ready beside another, and never the other one for it", async () => {
+  const finish = vi.fn();
+  const beside = [{ id: "r1", slot: "room-reply-r1", bot: ray, finish }];
+  const closeOpenApprovals = vi.fn();
+  const routes = createGroupRoutes(Object.assign(JSON.parse("{}"), {
+    store, registry: { get: () => ({ adapter: { interruptTurn } }) }, bumpTurnEpoch: () => 1, markThreadInterrupted: vi.fn(), flushInterruptedTask: vi.fn(),
+    closeOpenApprovals, releaseInterruptedBot, replies: { in: () => beside, active: () => [] },
+  }));
+  await routes.stopMember(group.threadId, ray.id);
+  expect(interruptTurn.mock.calls).toEqual([["room-reply-r1"]]);
+  expect(finish).toHaveBeenCalledWith("cancelled");
+  beside.length = 0;
+  await routes.stopMember(group.threadId, ray.id);
+  expect(interruptTurn).toHaveBeenCalledTimes(1);
+  expect(store.group(group.id)!.busyBotId).toBe(kai.id);
+  expect(closeOpenApprovals.mock.calls).toEqual([[group.threadId, undefined, ray.id], [group.threadId, undefined, ray.id]]);
 });

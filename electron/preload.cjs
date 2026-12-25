@@ -237,8 +237,8 @@ contextBridge.exposeInMainWorld("ogb", {
   readMediaImage: (src) => invoke("desktop:read-media-image", src),
   saveMediaImage: (src, name) => invoke("desktop:save-media-image", src, name),
   /** Opens a chat's linked file from the other PC that has it. */
-  openPeerFile: (host, threadId, filePath) =>
-    invoke("desktop:open-peer-file", host, threadId, filePath),
+  openPeerFile: (host, threadId, filePath, deviceId) =>
+    invoke("desktop:open-peer-file", host, threadId, filePath, deviceId),
   /** Store a provider credential with OS-backed encryption. */
   setCredential: (name, value) => invoke("credential:set", name, value),
 

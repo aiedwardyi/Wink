@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
 import { MAILBOX_RECEIPT_WINDOW_MS, type createMailboxReceipts } from "./mailbox-receipts.ts";
+import { readMessage } from "./message-db.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { supersededReport } from "./worker-permissions.ts";
 import { workerUsageAccount } from "./usage-pc.ts";
@@ -114,5 +115,9 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     if (kind !== "report") void deps.attention(scope, kind);
     deps.arrived(scope, source);
   }
-  return { status: 200, body: result };
+  // Asked on every delivery: the first reply may have been lost, and the helper has its next task since. An older chat branch may not show that task.
+  const historical = input.kind === "report" && input.queued && input.sentAt !== undefined && (
+    (result.id !== undefined && readMessage(source.threadId, result.id)?.queuedReport?.historical) ||
+    supersededReport(source.threadId, deps.store.activeLeaf(source.threadId), scope.pane, input.sentAt, result.id));
+  return { status: 200, body: historical ? { ...result, historical } : result };
 }

@@ -170,6 +170,31 @@ describe("packaged boot credential migration", () => {
     );
   });
 
+  it("has every saved key on the drive before the new file takes the old one's place", async () => {
+    const steps = [];
+    const [sync, rename] = [fs.fsyncSync, fs.renameSync];
+    vi.spyOn(fs, "fsyncSync").mockImplementation((handle) => {
+      sync(handle);
+      steps.push(["flush", fs.fstatSync(handle).ino]);
+    });
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === credentialsPath()) steps.push(["replace", fs.statSync(from).ino, JSON.parse(fs.readFileSync(from, "utf8"))]);
+      rename(from, to);
+    });
+    try {
+      await bootPackagedCredentials();
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    const replaced = steps.flatMap(([step], at) => (step === "replace" ? [at] : []));
+    expect(replaced.length).toBeGreaterThan(0);
+    for (const at of replaced) expect(steps[at - 1]).toEqual(["flush", steps[at][1]]);
+    expect(steps[replaced.at(-1)][2]).toEqual(readCredentials());
+    expect(fs.readdirSync(path.dirname(credentialsPath())).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    if (process.platform !== "win32") expect(fs.statSync(credentialsPath()).mode & 0o777).toBe(0o600);
+  });
+
   it("leaves the plaintext for the next launch when the store cannot be written", async () => {
     h.encryptionAvailable = false;
 

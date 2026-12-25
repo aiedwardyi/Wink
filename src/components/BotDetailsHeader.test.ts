@@ -121,6 +121,9 @@ vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return {
     ...actual,
+    useStoreRead: () => () => actual.initialState,
+    useStoreSelect: (select: (state: typeof actual.initialState) => unknown) => select(actual.initialState),
+    useTurnClock: () => undefined,
     useStore: () => ({
       state: {
         ...actual.initialState,

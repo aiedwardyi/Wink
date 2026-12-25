@@ -153,7 +153,7 @@ describe("team snag owner", () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ snags: [own, snag] }));
     const opts = {
       ...options(fetchImpl, []),
-      ownDevices: () => [{ host: "home.tail1234.ts.net", relayHost: `${own.pc.label}.wink.example` }],
+      ownDevices: () => [{ host: "home.tail1234.ts.net", relayHost: `${own.pc.label}.wink.example`, memberLabels: [snag.pc.label] }],
       post: (text: string, ids: string[]) => postChiefNote(store, "this-pc", text, ids),
     };
     expect(await claimTeamSnags(opts)).toBe(1);
@@ -285,7 +285,7 @@ describe("team snag owner", () => {
       expect(hasLocalUndeliveredPaneNote(messages, reply.id, "this-pc")).toBe(false);
       expect(paneNotesSinceLastUserTurn(messages, new Set())).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-      expect(wake).toHaveBeenCalledExactlyOnceWith(chief.id, chief.threadId, { rootId: null, reservation: null });
+      expect(wake).toHaveBeenCalledExactlyOnceWith(chief.id, chief.threadId, { rootId: null });
     } finally { vi.useRealTimers(); }
   });
 

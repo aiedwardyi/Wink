@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
@@ -27,7 +28,7 @@ afterEach(closeRoomsDb);
 
 async function message(text = "look", bytes = png): Promise<Message> {
   const req = Object.assign(Readable.from([bytes]), { headers: { "content-length": String(bytes.length) } }) as IncomingMessage;
-  const file = await saveRoomFile(req, roomId, { owner: "host", name: "image.png", uploadId: `room-image-${Date.now()}` });
+  const file = await saveRoomFile(req, roomId, { owner: "host", name: "image.png", uploadId: `room-image-${randomUUID()}` });
   return { id: "m1", role: "user", kind: "text", text, at: Date.now(), roomFiles: [file] };
 }
 
@@ -42,6 +43,17 @@ it("adds attachment-store images to model context without changing stored messag
   expect(readFileSync(imagePath(prepared!)!)).toEqual(png);
   expect(imagePath((await roomTurnMessages(roomId, [row]))[0]!)).toBe(imagePath(prepared!));
   expect(readdirSync(ATTACHMENTS_DIR)).toHaveLength(1);
+});
+
+it("gives every bot that starts at the same moment the picture", async () => {
+  for (let i = 0; i < 20; i++) {
+    const bytes = Buffer.concat([png, Buffer.from([i])]);
+    const row = await message("look", bytes);
+    const seen = await Promise.all(Array.from({ length: 4 }, () => roomTurnMessages(roomId, [row])));
+    expect(seen.map(([prepared]) => prepared!.text!.includes("<attached-image"))).toEqual([true, true, true, true]);
+    expect(readFileSync(imagePath(seen[0]![0]!)!)).toEqual(bytes);
+  }
+  expect(readdirSync(ATTACHMENTS_DIR)).toHaveLength(20);
 });
 
 it("keeps image-only messages in the model transcript", async () => {

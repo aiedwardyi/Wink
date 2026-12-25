@@ -2,6 +2,7 @@ import * as cp from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as promises from "node:fs/promises";
+import * as os from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { runInNewContext } from "node:vm";
@@ -17,6 +18,7 @@ import { readClaudeUsage } from "./claude-usage-probe.ts";
 import { readUsageRpc, createUsageRefresh } from "./usage-refresh.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { recordEvents } from "./testing/events.ts";
+import { testHome } from "./testing/test-home.ts";
 import * as procs from "./procs.ts";
 import { drivePathRule } from "./drive-mirror.ts";
 import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
@@ -288,19 +290,22 @@ describe.each(["claudeAgent", "codex"] as const)("%s account boundaries", (kind)
     const exporter = main.slice(main.indexOf('ipcMain.handle("desktop:export-diagnostics",'), main.indexOf("// Bots hand users files"));
     const handlers = new Map<string, (event: object) => Promise<string>>();
     const exported = join(f.root, "diagnostics.txt");
-    fs.writeFileSync(join(f.root, "server.log"), "fixture log");
+    fs.writeFileSync(join(f.root, "server.log"), `fixture log ${join(testHome(), "notes.txt")}`);
     runInNewContext(`${collector}\n${exporter}`, {
-      fs, path: { join }, Buffer, AbortSignal, SERVER_PORT: 1, serverToken: null, LOG_DIR: f.root,
+      fs, os, path: { join }, Buffer, AbortSignal, SERVER_PORT: 1, serverToken: null, LOG_DIR: f.root,
       decodeLogTail, buildDiagnosticsReport, fetch: async () => Response.json({ engines: 2 }),
       app: { getVersion: () => "fixture", isPackaged: true },
-      process: { platform: process.platform, arch: process.arch, versions: { node: process.versions.node }, uptime: () => 1 },
+      process: { platform: process.platform, arch: process.arch, versions: { node: process.versions.node }, uptime: () => 1, env: process.env },
       ipcMain: { handle: (name: string, handler: (event: object) => Promise<string>) => handlers.set(name, handler) },
       BrowserWindow: { fromWebContents: () => undefined },
       dialog: { showSaveDialog: async () => ({ canceled: false, filePath: exported }) },
       nativeText: () => "fixture", diagnosticsFileName: () => "fixture.txt",
     });
     expect(await handlers.get("desktop:export-diagnostics")!({ sender: {} })).toBe(exported);
-    expect(fs.readFileSync(exported, "utf8")).toContain("Wink diagnostics");
+    const bundle = fs.readFileSync(exported, "utf8");
+    expect(bundle).toContain("Wink diagnostics");
+    expect(bundle).toContain("fixture log");
+    expect(bundle).not.toContain(testHome());
     const request = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", request);
     await reportServerFailure({ url: "http://127.0.0.1:1", token: "fixture-token" });

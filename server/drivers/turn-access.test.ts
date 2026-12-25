@@ -75,7 +75,7 @@ describe("turn access", () => {
     expect(missing, "add access(turn) to the adapter, read off the values its sendTurn launches with").toEqual([]);
   });
 
-  it("every engine runs a read-only turn, so a teammate without Can make bots work still gets an answer", () => {
+  it("every engine runs a read-only turn, so a teammate a bot only answers still gets an answer", () => {
     const drivers = dirname(fileURLToPath(import.meta.url));
     // SAFETY: readdirSync without withFileTypes lists names as strings
     const starters = (readdirSync(drivers, { recursive: true }) as string[])

@@ -13,9 +13,9 @@ import { turnRegistry } from "./turn-registry.ts";
 import { webhookSession, WebhookSessions } from "./webhook-sessions.ts";
 import { holdOtherNotes, webhookWake } from "./webhook-work.ts";
 
-function harness(botId = "bot", threadId = "chat") {
+function harness(botId = "bot", threadId = "chat", room = threadId) {
   const bus = new WebhookSessions(() => {});
-  const credentials = webhookSession(botId, threadId);
+  const credentials = webhookSession(botId, threadId, room);
   const header = "Bearer " + credentials.token;
   const sendTurn = vi.fn(async (_input: SendTurnInput) => ({ turnId: "hook" }));
   const respond = vi.fn(async () => "rejected" as const);
@@ -64,6 +64,68 @@ it("keeps a helper's permissions, replies and credentials separate until its pro
     expect(turnRegistry.get(credentials.key)).toBeUndefined();
     expect(turnRegistry.current("chat")?.turnId).toBe("owner");
     expect(bus.callers.resolve("Bearer " + owner)).toEqual({ botId: "bot", threadId: "chat" });
+  } finally {
+    for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
+  }
+});
+
+it("runs beside another bot in its own place, acts on the group's chat, and goes on there in the background", async () => {
+  const { bus, adapter, credentials, respond, input, base, header } = harness("bot", "beside", "chat");
+  const events: RuntimeEvent[] = [];
+  bus.subscribe(event => events.push(event));
+  bus.backgroundReply = vi.fn();
+  bus.backgroundSettled = vi.fn();
+  await bus.send(adapter, input, credentials);
+  const chat = "Bearer " + credentials.roomToken;
+  expect(bus.callers.resolve(header)).toMatchObject({ threadId: "beside", webhook: true });
+  expect(bus.callers.resolve(chat)).toMatchObject({ botId: "bot", threadId: "chat", webhook: true });
+  bus.publish({ ...base, type: "request.opened", requestType: "permission", requestId: "early", tool: "Bash", summary: "outside" });
+  expect(events.at(-1)).toMatchObject({ requestId: "early", threadId: "beside" });
+  bus.publish({ ...base, type: "turn.completed", ok: true });
+  expect(events.at(-1)).toMatchObject({ type: "turn.completed", threadId: "beside" });
+  await adapter.respondToRequest("beside", "early", { behavior: "deny" });
+  expect(respond).toHaveBeenCalledWith(credentials.key, "early", { behavior: "deny" });
+  expect(bus.callers.resolve(header)).toMatchObject({ threadId: "chat" });
+  bus.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "done" });
+  expect(bus.backgroundReply).toHaveBeenCalledExactlyOnceWith("chat", "bot", "done");
+  bus.publish({ ...base, type: "request.opened", requestType: "permission", requestId: "late", tool: "Bash", summary: "outside" });
+  expect(events.at(-1)).toMatchObject({ threadId: "chat", webhook: true, background: true });
+  await adapter.respondToRequest("chat", "late", { behavior: "deny" });
+  expect(respond).toHaveBeenCalledWith(credentials.key, "late", { behavior: "deny" });
+  bus.publish({ ...base, type: "session.exited" });
+  expect(bus.backgroundSettled).toHaveBeenCalledExactlyOnceWith("chat", credentials.key, true);
+  for (const token of [header, chat]) expect(bus.callers.resolve(token)).toBeUndefined();
+});
+
+it.each([false, true])("refuses bot creation from a webhook at depth zero (background: %s)", async (background) => {
+  const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  const { id: botId, threadId } = store.createBot();
+  const { bus, adapter, credentials, input, base, header } = harness(botId, threadId);
+  await bus.send(adapter, { ...input, threadId }, credentials);
+  turnRegistry.start("hook", { botId, threadId, owner: "user", depth: 0 });
+  try {
+    if (background) {
+      bus.publish({ ...base, type: "turn.completed", ok: true });
+      turnRegistry.settle("hook");
+      turnRegistry.start("owner", { botId, threadId, owner: "user", attended: true, depth: 0 });
+    }
+    const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
+      store, MAX_COMMS_DEPTH: 4, connectorThread: (id, thread) => store.conversationForBot(id, thread),
+      resolveCommsCaller: bus.callers.resolve.bind(bus.callers),
+      createdBotSelection: selection => ({ ok: true, selection }),
+    };
+    const routes = createInternalRoutes(deps as Parameters<typeof createInternalRoutes>[0]);
+    const count = store.bots.length;
+    const req = new IncomingMessage(new Socket());
+    req.headers = { authorization: header };
+    const res = new ServerResponse(req);
+    vi.spyOn(res, "end").mockReturnValue(res);
+    const pending = routes.createBot(req, res);
+    req.emit("data", JSON.stringify({ name: randomUUID(), role: "Reviewer", instructions: "Check the draft." }));
+    req.emit("end");
+    await pending;
+    expect(res.statusCode).toBe(403);
+    expect(store.bots).toHaveLength(count);
   } finally {
     for (const id of ["hook", "owner", credentials.key]) turnRegistry.settle(id);
   }
@@ -143,10 +205,10 @@ it("recovers pane ownership and delivers mixed notes in separate wakes", () => {
   const saved = note(recovered);
   const latest = note(own);
   const rows = new Store(selection).activePath(threadId);
-  expect(webhookWake(rows)).toBe(false);
+  expect(webhookWake(rows.toReversed())).toBe(false);
   const skip = new Set<string>();
   const held = holdOtherNotes(rows, {}, skip, false);
   expect(held).toEqual([saved.id]);
   expect(skip.has(latest.id)).toBe(false);
-  expect(webhookWake(rows, { paneNotesDeliveredId: latest.id, paneNotesPendingIds: held })).toBe(true);
+  expect(webhookWake(rows.toReversed(), { paneNotesDeliveredId: latest.id, paneNotesPendingIds: held })).toBe(true);
 });

@@ -5,8 +5,9 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { checkoutIds, checkoutPaths, checkoutProof, ignoredFile, indexState, verifiedRemoval } from "./pane-cleanup-git.mjs";
-import { forgetMissing, refreshUnwatched, resolveLink, scanPackages } from "./pane-cleanup-links.mjs";
+import { checkoutIds, checkoutPaths, checkoutProof, ignoredFile, ignoredFiles, indexState, verifiedRemoval } from "./pane-cleanup-git.mjs";
+import { forgetMissing, primaryRoot, refreshUnwatched, resolveLink, scanPackages } from "./pane-cleanup-links.mjs";
+import { firstLook, heldOpen, listOnce, lookAhead } from "./pane-cleanup-press.mjs";
 import { processInUse } from "./pane-cleanup-procs.mjs";
 import { matchesScratch, scratchMarks, scratchRepoReason, scratchStore } from "./pane-cleanup-scratch.mjs";
 import { createWorkerPeak } from "./worker-peak.mjs";
@@ -24,10 +25,13 @@ const RECHECK = new Set(["dirty", "unpushed", "ignored", "remove error"]);
 // Ignored output a build makes again; any other ignored file may be the only copy of user data.
 const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
 const SETTLE_MS = 50;
+// How long a press waits after a pane was closed on purpose. An exit or a restart proves no job done, and only Windows shows that no program has a folder open, so those wait the day.
+const PRESS_QUIET_MS = 10 * 60_000;
+const hurried = (context) => context.press && process.platform === "win32";
 // A size older than this is measured again when Settings asks.
 const MEASURE_MS = 10 * 60_000;
 // Why Clean up left a folder, in the words Settings shows; anything else is "unsure".
-const REASONS = { ignored: "dirty", "in progress": "inUse", "": "inUse", busy: "inUse", recent: "inUse", written: "inUse", root: "inUse", linked: "inUse", dirty: "dirty", unpushed: "unpushed", pinned: "pinned", locked: "pinned", "keep name": "pinned", "primary checkout": "pinned" };
+const REASONS = { ignored: "dirty", "in progress": "dirty", busy: "inUse", recent: "inUse", written: "inUse", dirty: "dirty", unpushed: "unpushed", pinned: "pinned", locked: "pinned", "keep name": "pinned", "primary checkout": "pinned" };
 const REASON_ORDER = ["inUse", "dirty", "unpushed", "pinned", "unsure"];
 const hasOwnerRecord = (row) => row.botId && !row.synthetic && !row.id.startsWith("worktree:") && row.repo;
 // Past this many waiting changes of its own a busy folder is walked again instead of remembered change by change.
@@ -86,7 +90,7 @@ const scope = () => {
     if (!names.has(key)) names.set(key, normalizeAsync(key, parents));
     return names.get(key);
   };
-  const context = { norm, cache: new Map(), resolved: new Map(), pins: null, removed: 0, stats: { calls: 0, dirs: 0, links: 0, builds: 0, ms: 0 }, built: { dirs: 0, ms: 0 }, index: null, close: () => {
+  const context = { norm, cache: new Map(), resolved: new Map(), pins: null, removed: 0, press: false, only: null, freed: new Map(), shared: new Map(), projects: new Map(), ahead: null, git: null, stats: { calls: 0, dirs: 0, links: 0, builds: 0, ms: 0 }, built: { dirs: 0, ms: 0 }, index: null, close: () => {
     if (context.index) shut(context.index);
     context.index = null;
   } };
@@ -283,23 +287,24 @@ async function statTree(dir) {
     const entry = await statEntry(file);
     if (!entry) return null;
     if (entry.isDirectory() && !entry.isSymbolicLink()) return { children: await statTree(file) };
-    if (!entry.isFile()) return null;
-    if (entry.nlink <= 1) return { size: entry.size };
+    const stamp = [file, entry.mtimeMs, entry.size].join("\0");
+    if (!entry.isFile()) return { stamp };
+    if (entry.nlink <= 1) return { stamp, size: entry.size };
     // Windows inode numbers pass 2^53, so only bigint ones tell two files apart.
     const { dev, ino } = await fsp.lstat(file, { bigint: true });
-    return { size: entry.size, nlink: entry.nlink, key: `${dev}:${ino}` };
+    return { stamp, size: entry.size, nlink: entry.nlink, key: `${dev}:${ino}` };
   }));
 }
 
 // Bytes a delete frees: a file another hard link outside the folder still holds stays on disk. Null when the folder is gone.
-async function freeable(root) {
+async function freeable(root, seen = new Map(), stamps = []) {
   let bytes = 0;
-  const seen = new Map();
   // Added in walk order, so a walk an error cuts short counts what it reached before the error.
   const add = (items) => {
     for (const item of items) {
       if (item.status === "rejected") throw item.reason;
-      const { children, size, nlink, key } = item.value ?? {};
+      const { children, stamp, size, nlink, key } = item.value ?? {};
+      if (stamp) stamps.push(stamp);
       if (children) add(children);
       else if (!key) bytes += size ?? 0;
       else {
@@ -334,30 +339,40 @@ async function linkTree(root, copy, skip = () => false) {
       const made = await fsp.lstat(destination);
       if (!made.isDirectory() || made.isSymbolicLink() || canonical(await fsp.realpath(destination)) !== canonical(path.join(real, relative))) throw new Error("linked cleanup backup destination");
     } else {
-      try {
-        if (!stat.isFile()) throw new Error("unsupported cleanup backup entry");
-        // An already shared file may be at the filesystem's hardlink limit.
-        if (stat.nlink <= 1 && !relative.split(path.sep).some((name) => canonical(name) === MODULES)) {
-          try { await fsp.link(file, destination); return; } catch (error) { if (!["EMLINK", "UNKNOWN"].includes(error.code)) throw error; }
-        }
-        await fsp.copyFile(file, destination, fs.constants.COPYFILE_EXCL);
-      } catch (error) { if (error.code !== "EEXIST") throw error; }
+      if (!stat.isFile()) throw new Error("unsupported cleanup backup entry");
+      if (!await absent(destination)) return;
+      // An already shared file may be at the filesystem's hardlink limit, and the repository may be on another drive.
+      if (stat.nlink <= 1 && !relative.split(path.sep).some((name) => canonical(name) === MODULES)) {
+        try { await fsp.link(file, destination); return; } catch (error) { if (!["EMLINK", "UNKNOWN", "EXDEV"].includes(error.code)) throw error; }
+      }
+      // A copy cut short must not pass for the file at the next try.
+      const part = `${destination}.pane-cleanup-part`;
+      await fsp.copyFile(file, part);
+      await fsp.rename(part, destination);
     }
   });
 }
 
-async function restoreBackup(op, complete = false) {
-  const { target, gitdir, id, adminId, backup, backupId, links } = op;
+async function restoreBackup(op, complete, remade) {
+  const { target, gitdir, backup, backupId, links } = op;
   if (await identity(op.repo) !== op.commonId || !await directory(op.repo) || await identity(op.root) !== op.rootId || !await directory(op.root)) throw new Error("cleanup repository changed");
-  for (const [file, expected] of [[target, id], [gitdir, adminId]]) {
-    if (!await absent(file) && (!await directory(file) || await identity(file) !== expected)) throw new Error("cleanup destination changed");
-    if (!await directory(path.dirname(file))) throw new Error("linked cleanup parent");
+  const places = [[gitdir, "adminId"], [target, "id"]];
+  for (const [file, key] of places) {
+    // A restore cut off before it noted the folder it made leaves that folder empty.
+    if (!await absent(file) && (!await directory(file) || await identity(file) !== op[key] && !(complete && !(await fsp.readdir(file)).length))) throw new Error("cleanup destination changed");
+    if (!(complete && await absent(path.dirname(file))) && !await directory(path.dirname(file))) throw new Error("linked cleanup parent");
     if (!complete && await absent(file)) throw new Error("missing cleanup destination");
   }
   if (backup && (!await directory(backup) || await identity(backup) !== backupId)) throw new Error("cleanup backup changed");
   if (complete) {
     const metadata = path.join(backup, "git");
     if (!await directory(metadata) || !await directory(path.join(backup, "tree"))) throw new Error("cleanup backup changed");
+    // Git drops the folder of all registrations with the last one.
+    for (const [file, key] of places) {
+      await fsp.mkdir(file, { recursive: true });
+      const made = await identity(file);
+      if (made !== op[key]) remade({ [key]: made });
+    }
     await linkTree(metadata, gitdir);
     await linkTree(path.join(backup, "tree"), target, (relative) => op.moves.includes(relative));
   }
@@ -373,6 +388,19 @@ async function restoreBackup(op, complete = false) {
     if (await fsp.readlink(path.join(target, relative)) !== dest) throw new Error("cleanup link changed");
   }
 }
+
+// The backup shares each file with the folder, so a save in place shows here even after the folder went.
+async function stamps(tree, moves) {
+  const list = [];
+  await walk(tree, (file, stat) => {
+    const relative = path.relative(tree, file);
+    if (stat.isFile()) list.push([relative, stat.mtimeMs, stat.size].join("\0"));
+    return !moves.includes(relative);
+  });
+  return crypto.createHash("sha256").update(list.sort().join("\n")).digest("hex");
+}
+
+const savedSince = async (op) => op.phase === "removing" && op.saved && await stamps(path.join(op.backup, "tree"), op.moves) !== op.saved;
 
 async function removeWithBackup(op, skip, final, checkpoint, remove, changed) {
   const { target, gitdir } = op;
@@ -404,10 +432,12 @@ async function removeWithBackup(op, skip, final, checkpoint, remove, changed) {
     const parent = path.dirname(from);
     changed.set(parent, (await fsp.lstat(parent)).mtimeMs);
   }
+  op.saved = await stamps(tree, op.moves);
   const late = await final(true);
   if (late) return late;
   checkpoint("removing");
   await remove();
+  if (await savedSince(op)) throw new Error("file saved during cleanup");
   checkpoint("verified");
   return null;
 }
@@ -465,7 +495,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     entries = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!Array.isArray(entries)) entries = [];
   } catch { entries = []; }
-  entries = entries.filter((entry) => entry && typeof entry.id === "string" && typeof entry.cwd === "string" && typeof entry.tempRoot === "string");
+  const valid = (entry) => entry && typeof entry.id === "string" && typeof entry.cwd === "string" && typeof entry.tempRoot === "string";
+  entries = entries.filter(valid);
   // Rows from before instance ids stay closable by any instance.
   for (const entry of entries) if (!entry.closedAt && (entry.instance ?? instance) === instance) entry.closedAt = now();
   const peak = peakFile ? createWorkerPeak(peakFile, entries.filter((entry) => (entry.instance ?? instance) === instance), now, warn) : null;
@@ -483,10 +514,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   let linkIndex = null;
   let failed = null;
   const why = new Map();
-  let sizes = new Map();
+  // What the last measure named, the only folders a press may take, and why the rest stayed.
+  let named = null;
   let report = { at: null, total: 0, bots: [], drive: null, cleaned: null, failed: false };
   let measuring = null;
   let cleaning = null;
+  // Set while a measure runs the press's checks: nothing is deleted, moved or written to the ledger and log.
+  let dry = false;
+  // A measure notes what it finds on copies of the rows, so the ledger never hears of it.
+  let copies = null;
+  const rows = () => copies ?? entries;
   // A walk that ended in doubt is not repeated in its pass, nor in a later one while its folder still can't be watched.
   const fail = ({ key, roots, dir, doubt }) => { failed = { key, roots, dir, cause: doubt }; };
   const retry = () => {
@@ -508,6 +545,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     live.add(context);
     try { return await run(context); } finally {
       live.delete(context);
+      for (const project of context.projects.values()) project.close();
       if (context.index?.doubt) fail(context.index);
       if (stopped || !context.index || context.index.stale || context.index.doubt) context.close();
       else {
@@ -529,7 +567,22 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     }
   };
-  const save = () => saveState(file, entries);
+  const rowKey = (row) => `${row.id}:${row.openedAt}`;
+  const met = new Set(entries.map(rowKey));
+  // Another running Wink writes its panes to the same file.
+  const meet = () => {
+    let saved;
+    try { saved = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; }
+    if (!Array.isArray(saved)) return;
+    for (const row of saved.filter(valid)) {
+      if ((row.instance ?? instance) === instance || row.synthetic || row.orphan) continue;
+      const known = entries.find((entry) => rowKey(entry) === rowKey(row));
+      if (known && !known.closedAt) Object.assign(known, row);
+      else if (!met.has(rowKey(row))) entries.push(row);
+      met.add(rowKey(row));
+    }
+  };
+  const save = () => { meet(); return saveState(file, entries); };
   const enqueue = (run) => {
     const result = tail.then(run).catch(warn);
     tail = result;
@@ -540,6 +593,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const kept = async (entry, target, reason, detail = {}, kind = "kept") => {
     why.set(target, reason);
+    if (dry) return;
     if (kind === "kept") entry.kept = reason;
     const said = JSON.stringify([kind, reason, detail]);
     if (entry.said === said) return;
@@ -552,18 +606,33 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const target = path.resolve(entry.tempRoot, `wink-${name}`);
     return await norm(path.dirname(target)) === await norm(entry.tempRoot) && target === entry.scratch ? target : null;
   };
+  // The host also names closed panes that a line opens again; only their folder is held for them.
+  const livePanes = async () => (await panes()).filter((pane) => !pane.closed);
   const scratchBusy = async (entry, target) => {
     const label = nick(entry.label);
     // One memo per recheck: sharing it across rechecks would hide a re-pointed junction.
     const parents = new Map();
-    for (const pane of await panes()) if ((label && nick(pane.label) === label) || contains(target, await normalizeAsync(pane.cwd, parents)) || contains(target, await normalizeAsync(await resolvePin(pane.cwd), parents))) return true;
+    for (const pane of await livePanes()) if ((label && nick(pane.label) === label) || contains(target, await normalizeAsync(pane.cwd, parents)) || contains(target, await normalizeAsync(await resolvePin(pane.cwd), parents))) return true;
     return false;
   };
   const finishScratch = async (target, owner, norm) => {
     const normalized = await norm(target);
-    for (const entry of entries.slice(0, entries.indexOf(owner) + 1)) if (!entry.scratchDone && entry.scratch && await norm(entry.scratch) === normalized) entry.scratchDone = true;
-    save();
+    for (const entry of rows().slice(0, rows().indexOf(owner) + 1)) if (!entry.scratchDone && entry.scratch && await norm(entry.scratch) === normalized) entry.scratchDone = true;
+    if (!dry) save();
   };
+  // A measure deletes nothing, so a file two named folders share is freed with the last of them.
+  const size = async (context, target) => await freeable(target, dry ? context.shared : undefined) ?? 0;
+  /** Counts a folder; false on a press when its commit or a file is not the one that was measured. */
+  const free = async (context, name, target, botId, commit = "") => {
+    const stamps = [];
+    const bytes = await freeable(target, dry ? context.shared : undefined, stamps) ?? 0;
+    const files = crypto.createHash("sha256").update([commit, ...stamps.sort()].join("\n")).digest("hex");
+    if (!dry && files !== context.only.went.get(name).files) return false;
+    context.freed.set(name, { botId: botId ?? null, bytes, files });
+    return true;
+  };
+  // A press takes the folders the shown number was made of; another folder at the same path is not one.
+  const wanted = async (context, name, target) => !context.only || context.only.went.get(name)?.id === await identity(target);
   const removeScratch = async (entry, retry, context) => {
     if (entry.scratchDone) return;
     const target = await scratchFor(entry, context.norm);
@@ -573,16 +642,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const current = async (missing = false) => {
       if (!missing && !await matchesScratch(target, entry.scratchId)) return false;
       if (await scratchBusy(entry, normalized)) return false;
-      const count = entries.length;
+      const count = rows().length;
       const parents = new Map();
-      for (const other of entries.toReversed()) {
+      for (const other of rows().toReversed()) {
         if (!other.scratch) continue;
         const file = path.resolve(other.scratch);
         const leaf = canonical(path.basename(file));
         // Only a short alias can change a valid scratch basename.
         const alias = process.platform === "win32" && (leaf.length <= 12 || !/^wink-[a-z0-9-]+$/.test(leaf));
         if (leaf !== name && !alias) continue;
-        if (await normalizeAsync(file, parents) === normalized) return other === entry && !await scratchBusy(entry, normalized) && entries.length === count;
+        if (await normalizeAsync(file, parents) === normalized) return other === entry && !await scratchBusy(entry, normalized) && rows().length === count;
       }
       return false;
     };
@@ -591,6 +660,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         if (await current(true)) await finishScratch(target, entry, context.norm);
         return;
       }
+      if (!await wanted(context, normalized, target)) return;
       if (!await current() || !await directory(target)) return;
       if (!await ours(target)) { entry.scratchDone = true; return; }
       if (entry.orphan && await writtenSince(target, now() - DAY_MS, context.stats, { left: Infinity })) { entry.closedAt = now(); return; }
@@ -598,11 +668,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const guard = async () => {
         if (await protections(normalized, context).isPinned()) return "pinned";
         if (await scratchStore(target, { directory, absent })) return "store";
-        return scratchRepoReason(target, { git, tracked, others: [...new Set(entries.map((other) => other.repo).filter(Boolean))], norm: context.norm });
+        return scratchRepoReason(target, { git, tracked, others: [...new Set(rows().map((other) => other.repo).filter(Boolean))], norm: context.norm });
       };
       const linked = await linkedInto(target, context);
       if (linked) return kept(entry, target, linked.reason, linked);
       const heldReason = await guard(); if (heldReason) return kept(entry, target, heldReason);
+      if (context.press) {
+        if (await heldOpen(target)) return kept(entry, target, "busy");
+        if (!await free(context, normalized, target, entry.botId)) return kept(entry, target, "written");
+        if (dry) return;
+      }
       if (!await unlinkLinks(target, tracked, current)) return;
       if (!await directory(target) || !await current()) return;
       const late = await linkedInto(target, context, true);
@@ -615,7 +690,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       await record("scratch", target);
     } catch (error) {
       if (error.code === "ENOENT") return;
-      if (retry && ["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(error.code)) {
+      if (retry && !dry && ["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(error.code)) {
         const handle = schedule(() => {
           retries.delete(handle);
           if (!stopped) void enqueue(() => fresh((context) => removeScratch(entry, false, context)));
@@ -648,6 +723,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const inspect = async (context, file, name, top = null, deep = true, section = null) => {
     const { index, cache, stats } = context;
+    if (section?.primary && path.basename(name) === ".git") return;
     if (index.skip && contains(index.skip.name, name)) { index.skip.seen = true; return; }
     if (index.unreadable.delete(name)) deep = true;
     const unreadable = async (error) => {
@@ -691,11 +767,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return;
     }
     if (!deep || !stat.isDirectory()) return;
-    if (path.basename(name) === MODULES) {
-      return scanPackages(index, file, name, stat, (link, key) => inspect(context, link, canonical(key), null, false), drop);
-    }
-    stats.dirs++;
-    if (section && WATCH) {
+    const packages = path.basename(name) === MODULES;
+    if (section && WATCH && (!packages || section.primary)) {
       index.sections.get(name)?.close();
       try {
         index.ids.set(name, await sectionId(file));
@@ -707,6 +780,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         index.doubt ||= "watch";
       }
     }
+    if (packages) {
+      return scanPackages(index, file, name, stat, (link, key) => inspect(context, link, canonical(key), null, false), drop);
+    }
+    stats.dirs++;
     let saved = cache.get(name);
     if (!saved || ["dev", "ino", "mtimeMs", "ctimeMs"].some((key) => saved[key] !== stat[key])) {
       let names;
@@ -855,13 +932,13 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     index.cost = cpu() - spent;
   };
-  const refresh = async (context, normalized, links) => {
+  const refresh = async (context, normalized, links, settle = true) => {
     const { index } = context;
     if (index.stale) return links && refreshUnwatched(context, inspect);
     index.parents = new Map();
     // Changes that land while a pass inspects get another pass; a pass that moves no link or folder settles.
     for (let pass = 0; pass < 20; pass++) {
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+      if (settle) await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
       if (index.doubt) return;
       index.touched = false;
       index.relinked.clear();
@@ -930,11 +1007,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }));
     return unreadable;
   };
-  const linkedInto = async (target, context, final = false) => {
+  const linkedInto = async (target, context, final = false, settle = true) => {
     const started = performance.now();
     try {
       const normalized = await normalizeAsync(target);
-      const roots = await linkRoots();
+      const roots = context.primary ? [context.primary] : await linkRoots();
       if (!Array.isArray(roots)) return { reason: "linked", link: roots };
       const key = roots.map(({ file, temp }) => `${temp}:${file}`).join("\0");
       if (context.index?.key !== key) context.close();
@@ -943,17 +1020,17 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       // A link can resolve through a junction no watcher sees.
       if (final && context.index?.stale === false) {
         if (context.index.unreadable.size) {
-          await refresh(context, normalized, true);
+          await refresh(context, normalized, true, settle);
           if (context.index.unreadable.size) return unreadable;
         }
         context.unresolved ||= await resolveLinks(context);
       }
-      if (context.index) await refresh(context, normalized, true);
+      if (context.index) await refresh(context, normalized, true, settle);
       if (!context.index && failed?.key === key && !await moved(failed)) return { reason: "doubt", cause: failed.cause };
       if (!context.index) {
-        failed = null;
+        if (!context.primary) failed = null;
         await build(context, roots, key, WATCH && { file: target, name: normalized, seen: false });
-        await refresh(context, normalized, false);
+        await refresh(context, normalized, false, settle);
       }
       // A root renamed aside and recreated leaves its watcher on the old folder.
       if (WATCH && !context.index.doubt && await moved(context.index)) context.index.doubt = "moved";
@@ -969,7 +1046,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         context.index.skip = { file: target, name: normalized, seen: true };
       }
       for (const [name, link] of context.index.links) {
-        if (into(normalized, name, link)) return { reason: "linked", link: link.file };
+        if (into(normalized, name, link) && !(dry && through(context.freed, name))) return { reason: "linked", link: link.file };
       }
       return blocked;
     } catch (error) {
@@ -980,6 +1057,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       context.stats.calls++;
       context.stats.ms += performance.now() - started;
     }
+  };
+  const linkedFromPrimary = async (target, common, context, final) => {
+    if (!context.projects.has(common)) {
+      const project = Object.assign(scope(), { freed: context.freed });
+      try { project.primary = await primaryRoot(git, common, directory, await context.norm(home)); } catch (error) { warn(error); }
+      context.projects.set(common, project);
+    }
+    const project = context.projects.get(common);
+    if (project.primary === undefined) return { reason: "doubt", cause: "unreadable" };
+    return project.primary && linkedInto(target, project, final, false);
   };
   const protections = (base, context) => {
     const { norm } = context;
@@ -1008,9 +1095,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         return false;
       },
       async recent(fresh = true) {
-        for (const other of entries) {
+        if (fresh) meet();
+        for (const other of rows()) {
           if (other.synthetic || other.id.startsWith("worktree:")) continue;
-          if (other.closedAt && now() - Math.max(other.closedAt, other.changedAt ?? 0) >= DAY_MS) continue;
+          if (other.closedAt && now() - Math.max(other.closedAt, other.changedAt ?? 0) >= (hurried(context) && other.over ? PRESS_QUIET_MS : DAY_MS)) continue;
           if (await matches(other.cwd, fresh, (file) => contains(base, file))) return true;
         }
         return false;
@@ -1050,7 +1138,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (save()) await discard(op).catch(warn);
   };
   const rollback = async (op) => {
-    await restoreBackup(op, op.phase === "removing");
+    await restoreBackup(op, op.phase === "removing", (ids) => {
+      Object.assign(op, ids);
+      for (const row of entries) if (row.deleting?.operation === op.operation) Object.assign(row.deleting, ids);
+      if (!save()) throw new Error("cannot save cleanup recovery");
+    });
     if (op.phase === "removing") {
       const paths = await checkoutPaths(git, op.target);
       if (paths.gitdir !== op.gitdir || paths.common !== op.repo || await git(op.target, ["rev-parse", "--verify", "HEAD^{commit}"]) !== op.head) throw new Error("cleanup registration changed");
@@ -1072,7 +1164,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
             !contains(path.join(op.repo, "worktrees"), op.gitdir) ||
             op.backup && (path.dirname(op.backup) !== path.dirname(op.target) || !BACKUP_NAME_RE.test(path.basename(op.backup))) ||
             [...op.moves, ...op.links.map((link) => link.relative)].some((name) => !name || path.isAbsolute(name) || name.split(/[\\/]/).includes(".."))) continue;
-        if (op.phase === "verified" || op.phase === "removing" && await verifiedRemoval(git, op, normalizeAsync, absent)) {
+        if (await savedSince(op)) await rollback(op);
+        else if (op.phase === "verified" || op.phase === "removing" && await verifiedRemoval(git, op, normalizeAsync, absent)) {
           await finish(op, true, true);
         } else if (op.phase === "removing" && await absent(op.target) && await absent(op.gitdir)) {
           continue;
@@ -1106,6 +1199,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       save();
     }
   };
+  const noteCheckout = (entry) => {
+    const noted = remember(entry).catch(warn);
+    void enqueue(() => noted);
+  };
+  // A helper can make the checkout after its pane opened there; a pane already ended says nothing about the folder now.
+  const noteLate = (entry) => { if (entry.botId && !entry.closedAt && !entry.checkout) noteCheckout(entry); };
   const resume = async (entry) => {
     const { target, id } = entry.deleting;
     let current = null;
@@ -1119,17 +1218,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     save();
     return current === id;
   };
+  const prove = async (ask, paths) => checkoutProof(ask, paths, await normalizeAsync(paths.target), normalizeAsync, directory, absent, disposable);
+  const lookAt = (ask, cwd) => firstLook(ask, cwd, (paths) => prove(ask, paths));
   const removeWorktree = async (entry, context, retained) => {
     if (entry.worktreeDone) return;
-    if ((!entry.deleting || entry.kept === "remove error") && RECHECK.has(entry.kept) && now() - (entry.checkedAt ?? 0) < DAY_MS) return;
-    if (entry.deleting?.operation) return kept(entry, entry.deleting.target, "recovery");
+    if (!context.press && (!entry.deleting || entry.kept === "remove error") && RECHECK.has(entry.kept) && now() - (entry.checkedAt ?? 0) < DAY_MS) return;
+    if (entry.deleting?.operation || dry && entry.deleting) return kept(entry, entry.deleting.target, "recovery");
     if (entry.deleting && !await resume(entry)) return;
     const { norm } = context;
     if (retained.size) {
       const cwd = await norm(entry.cwd);
       for (const [base, reason] of retained) {
         if (!contains(base, cwd)) continue;
-        if (RECHECK.has(reason)) Object.assign(entry, { kept: reason, checkedAt: now() });
+        if (!dry && RECHECK.has(reason)) Object.assign(entry, { kept: reason, checkedAt: now() });
         return;
       }
     }
@@ -1141,8 +1242,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       entry.worktreeDone = true;
       return;
     }
+    const ask = context.git ?? git;
+    const look = context.ahead?.get(entry.cwd) ?? lookAt(ask, entry.cwd);
     let paths;
-    try { paths = await checkoutPaths(git, entry.cwd); } catch (error) {
+    try { paths = await look.paths(); } catch (error) {
       if (error.code !== 128 || !error.message.includes("not a git repository")) throw error;
       if (entry.repo || !await absent(path.join(entry.cwd, ".git"))) return kept(entry, entry.cwd, "store");
       entry.worktreeDone = true;
@@ -1151,13 +1254,14 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const { target } = paths;
     const base = await norm(target);
     if (!contains(base, cwd) || !contains(root.name, base) || base === root.name || !await directory(target)) return;
+    if (!await wanted(context, base, target)) return;
     const hold = (reason, detail = {}) => {
       retained.set(base, "");
       return kept(entry, target, reason, detail, "hold");
     };
     const keep = (reason, detail) => {
       retained.set(base, reason);
-      if (RECHECK.has(reason)) entry.checkedAt = now();
+      if (!dry && RECHECK.has(reason)) entry.checkedAt = now();
       return kept(entry, target, reason, detail);
     };
     // Early gates may share one lookup per sweep; the checks right before a delete stay fresh.
@@ -1181,13 +1285,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
       return false;
     };
-    for (const other of entries) if (!other.worktreeDone && contains(base, await norm(other.cwd))) owned.push(other);
+    for (const other of rows()) if (!other.worktreeDone && contains(base, await norm(other.cwd))) owned.push(other);
     if (owned.some((row) => row.deleting)) return keep("recovery");
     if (!await owner()) return keep("ownership");
-    const inspect = () => checkoutProof(git, paths, base, normalizeAsync, directory, absent, disposable);
-    const proof = await inspect();
+    const proof = await look.proof();
     if (proof.reason) return keep(proof.reason);
-    const index = await indexState(git, target);
+    const index = await look.index();
     if (index.reason) return keep(index.reason);
     const sources = new Set();
     for (const file of index.listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(canonical(file.slice(0, at)));
@@ -1195,9 +1298,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const changed = new Map();
     const links = new Map();
     const ignored = new Map();
+    const onlyCopy = ignoredFile(git, target, index, absent);
     const activity = async (operation = null) => {
       const first = !operation;
-      const since = now() - DAY_MS;
+      // A write after the last close on purpose is somebody else still at work. File times run a little ahead of this clock, so the pane's own last write can look later than its close.
+      const since = Math.max(now() - DAY_MS, ...owned.filter((row) => hurried(context) && row.over).map((row) => row.closedAt + SETTLE_MS));
       const files = (await fsp.readdir(target)).map((name) => path.join(target, name));
       for (const file of [target, ...files,
         path.join(gitdir, "HEAD"), path.join(gitdir, "logs", "HEAD")]) {
@@ -1210,7 +1315,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       let location = target;
       scan.check = async (file, stat) => {
         const relative = path.relative(location, file);
-        if (ignoredFile(relative, stat)) issue = { reason: "ignored", file: relative };
+        // Later looks find the same files by their stamps.
+        if (first && await onlyCopy(file, relative, stat)) issue = { reason: "ignored", file: relative };
         if (stat.isSymbolicLink()) {
           if (!first) issue = { reason: "written" };
           else links.set(relative, { dest: await fsp.readlink(file), id: await identity(file) });
@@ -1221,7 +1327,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           seen.add(relative);
         }
       };
-      const output = await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"]);
+      const output = await (first ? look.ignored() : ignoredFiles(git, target));
       if (output && !output.endsWith("\0")) return { reason: "doubt" };
       for (const file of output.split("\0").filter(Boolean)) {
         if (!contains(base, canonical(path.resolve(target, file))) || !rebuilt(file)) return { reason: "ignored", file };
@@ -1243,11 +1349,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (active) return active.reason === "written" ? hold("written") : keep(active.reason, active);
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
-    const linked = await linkedInto(target, context);
+    const linked = await linkedInto(target, context) ?? await linkedFromPrimary(target, common, context);
     if (linked) return keep(linked.reason, linked);
     const ext = process.platform !== "win32" && await processInUse([target, base], { context });
     if (ext === "inUse") return hold("busy");
     if (ext) return keep("doubt");
+    if (context.press) {
+      if (await heldOpen(target)) return hold("busy");
+      if (!await free(context, base, target, owned.find((row) => row.botId)?.botId, `${proof.branch} ${proof.head}`)) return hold("written");
+      if (dry) return void retained.set(base, "");
+    }
     const probe = process.platform === "win32" && await probeMovable(target, probeJournal);
     if (probe) return hold("busy", probe);
     const tracked = new Set(index.listed.map((file) => canonical(path.join(base, file))));
@@ -1268,11 +1379,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (state.stage !== index.stage) return { reason: "written" };
       const written = await activity(op);
       if (written) return written;
-      const checked = await inspect();
+      const checked = await prove(ask, paths);
       if (checked.reason) return checked;
       if (checked.branch !== proof.branch || checked.head !== proof.head || checked.savedBy !== proof.savedBy || checked.tip !== proof.tip) return { reason: "written" };
-      const late = await linkedInto(target, context, true);
+      const late = await linkedInto(target, context, true) ?? await linkedFromPrimary(target, common, context, true);
       if (late) return late;
+      if (context.press && await heldOpen(target)) return { reason: "busy" };
       if (last && (!matches(await checkoutIds(paths, root.folder, identity)) || await identity(op.backup) !== op.backupId)) return { reason: "ownership" };
       if (!await unlinkLinks(target, tracked, current, null, null, () => false)) return { reason: "written" };
       if (!last) {
@@ -1316,6 +1428,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     context.removed++;
     await finish(op, true).catch(warn);
+    const share = context.freed.get(base);
+    // A backup that could not go yet still holds the files on the disk.
+    if (share) share.bytes = Math.max(0, share.bytes - (await freeable(op.backup).catch(() => share.bytes) ?? 0));
   };
   const looseReason = async (target) => {
     const leaf = path.basename(target);
@@ -1454,6 +1569,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const unlink = reason !== "empty folder" && process.platform === "win32";
     const linked = async () => {
       const hold = await linkedInto(target, context, true);
+      if (dry) return hold;
       if (hold?.cause !== "unreadable") unreadableLoose.delete(target);
       else if (!unreadableLoose.has(target)) {
         await record("kept", target, hold);
@@ -1462,16 +1578,17 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return hold;
     };
     if ((measure || unlink) && await linked()) return { reason: "inUse" };
-    const bytes = measure ? await freeable(target) ?? 0 : 0;
     const current = async () => await directory(root) && await directory(target) && !await busy() && !await recent() && !await isPinned();
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
     const after = await fsp.lstat(target, { bigint: true });
     if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
     const freshBackup = (unlinkedParents) => writtenSince(target, now() - DAY_MS, { dirs: 0 }, { left: budget.walk ?? SWEEP_BUDGET.walk }, unlinkedParents);
+    if (dry) return reason === "old backup" && await freshBackup() ? { reason: "inUse" } : { bytes: await size(context, target), id: `${before.dev}:${before.ino}` };
     const unlinkedParents = unlink ? new Map() : null;
     if (unlink && (await freshBackup() || !await unlinkLinks(target, new Set(), current, unlinkedParents))) return { reason: "inUse" };
     if (!unlink && reason !== "empty folder" && await looseReason(target) !== reason) return { reason: "unsure" };
     if (reason === "old backup" && await freshBackup(unlinkedParents)) return { reason: "inUse" };
+    const bytes = measure ? await size(context, target) : 0;
     if (await linked() || !await current()) return { reason: "inUse" };
     const latest = await fsp.lstat(target, { bigint: true });
     if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
@@ -1489,25 +1606,25 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const pendingWorktrees = async (norm) => {
     const covered = [];
-    for (const entry of entries) if (!entry.worktreeDone) covered.push(await norm(entry.cwd));
+    for (const entry of rows()) if (!entry.worktreeDone) covered.push(await norm(entry.cwd));
     return covered;
   };
   // Repositories known to the ledger also find nested worktrees.
   const discoverRows = async (norm) => {
     // Scratch this Wink made that no row owns waits a day like a closed pane.
     const owned = new Set();
-    for (const entry of entries) if (entry.scratch) owned.add(await norm(entry.scratch));
+    for (const entry of rows()) if (entry.scratch) owned.add(await norm(entry.scratch));
     let found = [];
     try { found = await fsp.readdir(tempRoot, { withFileTypes: true }); } catch (error) { if (error.code !== "ENOENT") throw error; }
     for (const { name } of found.filter((item) => item.isDirectory() && item.name.startsWith("wink-"))) {
       const scratch = path.join(tempRoot, name);
-      if (!owned.has(await norm(scratch)) && await ours(scratch)) entries.push({ id: `scratch:${scratch}`, instance, cwd: scratch, tempRoot, scratch, scratchId: takeMarked(scratch), label: name.slice(5), openedAt: now(), closedAt: now(), keep: false, reported: false, worktreeDone: true, orphan: true });
+      if (!owned.has(await norm(scratch)) && await ours(scratch)) rows().push({ id: `scratch:${scratch}`, instance, cwd: scratch, tempRoot, scratch, scratchId: dry ? null : takeMarked(scratch), label: name.slice(5), openedAt: now(), closedAt: now(), keep: false, reported: false, worktreeDone: true, orphan: true });
     }
-    const repos = new Set(entries.map((entry) => entry.repo).filter(Boolean));
+    const repos = new Set(rows().map((entry) => entry.repo).filter(Boolean));
     const covered = await pendingWorktrees(norm);
     const add = (cwd, name, repo) => {
       covered.push(name);
-      entries.push({ id: `worktree:${name}`, synthetic: true, instance, cwd, tempRoot, scratch: null, repo, openedAt: now(), closedAt: now(), keep: false, reported: false, scratchDone: true });
+      rows().push({ id: `worktree:${name}`, synthetic: true, instance, cwd, tempRoot, scratch: null, repo, openedAt: now(), closedAt: now(), keep: false, reported: false, scratchDone: true });
     };
     for (const repo of repos) {
       let listed;
@@ -1569,6 +1686,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         const target = path.join(root, child.name);
         const name = canonical(path.join(base, child.name));
         if (!await rootFor(name, norm) || covered.some((cwd) => contains(name, cwd))) continue;
+        if (!await wanted(context, name, target)) {
+          if (context.only.stayed.has(name)) loose.set(name, context.only.stayed.get(name));
+          continue;
+        }
         const active = index && context.index === index && !index.doubt && index.sections.has(name);
         const cached = !measure && active ? index.nonLoose.get(name) : null;
         if (cached) {
@@ -1584,7 +1705,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
           const result = KEEP_RE.test(child.name) ? { reason: "pinned", stable: true } : await cleanLoose(target, root, context, measure);
           if (result.reason) kept++;
           if (result.stable && active && context.index === index && !index.doubt && index.epoch === epoch && index.sections.has(name)) index.nonLoose.set(name, "kept");
-          if (measure) loose.set(name, result.reason ? { name: child.name, reason: result.reason } : { name: child.name, bytes: result.bytes });
+          if (measure) loose.set(name, result.reason ? { name: child.name, reason: result.reason } : { name: child.name, bytes: result.bytes, id: result.id });
         } catch (error) {
           if (error.code === "ENOENT") continue;
           warn(error);
@@ -1593,18 +1714,18 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         }
       }
       if (cursor) break;
-      if (kept) await record("non-git", root, { kept });
+      if (kept && !dry) await record("non-git", root, { kept });
     }
     return { loose, cursor };
   };
   // One closed row through the checks every delete passes; false while the row is not due.
   const visit = async (entry, context, retained) => {
-    if (!entry.closedAt || now() - entry.closedAt < DAY_MS || (await panes()).some((pane) => pane.id === entry.id)) return false;
+    if (!entry.closedAt || !hurried(context) && now() - entry.closedAt < DAY_MS || (await livePanes()).some((pane) => pane.id === entry.id)) return false;
     if (now() - entry.closedAt >= (entry.keep ? 3 : 1) * DAY_MS) await removeScratch(entry, true, context);
     try { await removeWorktree(entry, context, retained); } catch (error) {
-      entry.checkedAt = now();
+      if (!dry) entry.checkedAt = now();
       await kept(entry, entry.cwd, "remove error").catch(warn);
-      save();
+      if (!dry) save();
       if (error.code !== "ENOENT") warn(error);
     }
     return true;
@@ -1649,105 +1770,114 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
   };
   const snapshot = () => ({ ...report, measuring: !!measuring, cleaning: !!cleaning });
-  const measure = () => measuring ??= (async () => {
-    try {
-      const { norm } = scope();
-      const owners = new Map();
-      for (const entry of entries) {
+  // Closed rows through the sweep's own checks now, with no slice budget: every one, or only what a measure named. Null when a press overtakes a measure.
+  const pass = async (context, only, overtaken = () => false) => {
+    const { norm, freed } = context;
+    context.press = true;
+    context.only = only;
+    context.git = listOnce(git);
+    retry();
+    const loose = (await discover(context, true).catch(warn))?.loose ?? new Map();
+    const retained = new Map();
+    const stayed = new Map();
+    const went = new Map();
+    for (const [key, item] of loose) {
+      if (item.reason) stayed.set(key, item);
+      else went.set(key, { botId: null, bytes: item.bytes, id: item.id });
+    }
+    const due = async (entry) => {
+      for (const { file, worktree } of await leftovers(entry, norm)) if (worktree && !await absent(file) && await wanted(context, await norm(file), file)) return !await absent(entry.cwd);
+      return false;
+    };
+    let pending = rows().slice();
+    while (pending.length) {
+      const linked = [];
+      const before = went.size;
+      context.ahead = lookAhead(pending, due, (cwd) => lookAt(context.git, cwd));
+      for (const [at, entry] of pending.entries()) {
+        if (dry && (stopped || overtaken())) return null;
+        await context.ahead.after(pending[at - 1]);
+        const left = [];
         for (const { file, worktree } of await leftovers(entry, norm)) {
           const key = await norm(file);
-          // Discovery also records other people's checkouts. Only a real owner can
-          // contribute worker bytes, even when a discovery row came first.
-          if (worktree) {
-            if (!hasOwnerRecord(entry) || entry.checkout === null || KEEP_RE.test(path.basename(file))) continue;
-            if (entry.checkout === undefined && await norm(entry.cwd) !== key) continue;
-            if (await norm(entry.repo) === path.join(key, ".git")) continue;
+          if (went.has(key) || left.some((item) => item.key === key) || await absent(file)) continue;
+          if (await wanted(context, key, file)) left.push({ file, worktree, key });
+          else if (only.stayed.has(key)) stayed.set(key, only.stayed.get(key));
+        }
+        if (!left.length) continue;
+        why.clear();
+        await visit(entry, context, retained);
+        const said = new Map();
+        for (const [target, reason] of why) said.set(await norm(target), reason);
+        for (const { file, worktree, key } of left) {
+          if (dry ? freed.has(key) : await absent(file) && (!worktree || entry.worktreeDone || entry.deleting?.phase === "verified")) {
+            stayed.delete(key);
+            went.set(key, { ...(freed.get(key) ?? { botId: entry.botId ?? null, bytes: 0 }), id: dry ? await identity(file) : null });
+            continue;
           }
-          if (!owners.has(key)) owners.set(key, { file, botId: entry.botId ?? null });
+          if (said.get(key) === "linked" && !linked.includes(entry)) linked.push(entry);
+          // A folder that says nothing is in use only while its pane is open; a closed pane's scratch folder waits a day.
+          const open = !entry.closedAt || (await livePanes()).some((pane) => pane.id === entry.id);
+          const reason = said.has(key) ? REASONS[said.get(key)] ?? "unsure" : open ? "inUse" : "unsure";
+          // A later owner of a shared folder returns before kept(), so it must not overwrite the first owner's reason.
+          if (said.has(key) || !stayed.has(key)) stayed.set(key, { name: path.basename(file), reason });
         }
       }
-      const next = new Map();
+      if (went.size === before) break;
+      for (const [base, reason] of retained) if (reason === "linked") retained.delete(base);
+      pending = linked;
+    }
+    why.clear();
+    return { went, stayed };
+  };
+  const total = (went) => [...went.values()].reduce((sum, { bytes }) => sum + bytes, 0);
+  // Settings names only what a press would free now, so a measure is that press with nothing deleted.
+  const survey = async (only, overtaken) => {
+    dry = true;
+    try {
+      meet();
+      copies = entries.map((entry) => ({ ...entry }));
+      const found = await fresh((context) => pass(context, only, overtaken));
+      if (!found) return;
+      const at = now();
+      const since = ({ id, files }, before) => before?.id === id && before.files === files ? before.since : at;
+      named = { went: new Map([...found.went].map(([key, item]) => [key, { ...item, since: since(item, named?.went.get(key)) }])), stayed: found.stayed };
       const bots = new Map();
-      for (const [key, { file, botId }] of owners) {
-        // A folder the walk cannot read keeps its last size rather than a partial one.
-        const bytes = await freeable(file).catch((error) => { warn(error); return sizes.get(key) ?? null; });
-        if (bytes === null) continue;
-        next.set(key, bytes);
+      for (const { botId, bytes } of found.went.values()) {
         const bot = bots.get(botId) ?? { botId, bytes: 0, folders: 0 };
         bot.bytes += bytes;
         bot.folders++;
         bots.set(botId, bot);
       }
-      sizes = next;
-      const list = [...bots.values()].sort((a, b) => b.bytes - a.bytes);
-      const drive = await measureDrive();
-      report = { ...report, at: now(), total: list.reduce((sum, bot) => sum + bot.bytes, 0), bots: list, drive, failed: false };
+      report = { ...report, at, total: total(found.went), bots: [...bots.values()].sort((a, b) => b.bytes - a.bytes), drive: await measureDrive(), failed: false };
     } catch (error) {
       warn(error);
       // A measure that throws is reported, not started again on every ask, so Settings shows the failure instead of measuring forever.
+      named = null;
       report = { ...report, at: now(), failed: true };
+    } finally { dry = false; copies = null; }
+  };
+  const measure = () => measuring ??= enqueue(() => survey(null, () => cleaning && named)).finally(() => { measuring = null; }).then(snapshot);
+  /** Takes what the measure at `shown` named, null for nothing; a folder named or changed only since waits for a press that shows it. */
+  const clean = (shown = report.at) => cleaning ??= enqueue(async () => {
+    if (!named) {
+      shown = null;
+      await survey(null);
     }
-  })().finally(() => { measuring = null; }).then(snapshot);
-  // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
-  const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
-    const { norm } = context;
-    await restoreProbes(norm).catch(warn);
-    await recover();
-    retry();
-    const loose = (await discover(context, true).catch(warn))?.loose ?? new Map();
-    const retained = new Map();
-    const stayed = new Map();
-    let freed = 0;
-    let removed = 0;
-    for (const [key, item] of loose) {
-      if (item.reason) stayed.set(key, item);
-      else { removed++; freed += item.bytes; }
-    }
-    let pending = entries.slice();
-    while (pending.length) {
-      const linked = [];
-      const removedBefore = removed;
-      for (const entry of pending) {
-        const before = [];
-        for (const { file, worktree } of await leftovers(entry, norm)) {
-          const key = await norm(file);
-          if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file).catch((error) => void warn(error)) ?? 0 });
-        }
-        if (!before.length) continue;
-        why.clear();
-        delete entry.checkedAt;
-        const due = await visit(entry, context, retained);
-        const said = new Map();
-        for (const [target, reason] of why) said.set(await norm(target), reason);
-        let retryLinked = false;
-        for (const { file, worktree, key, bytes } of before) {
-          if (await absent(file) && (!worktree || entry.worktreeDone || entry.deleting?.phase === "verified")) {
-            stayed.delete(key);
-            freed += bytes;
-            removed++;
-            continue;
-          }
-          if (said.get(key) === "linked") retryLinked = true;
-          // A folder git does not know as a worktree is dropped from the ledger without a reason.
-          const reason = !due && (entry.synthetic || entry.id.startsWith("worktree:")) ? "unsure" : !due ? "inUse" : said.has(key) ? REASONS[said.get(key)] ?? "unsure" : worktree && entry.worktreeDone ? "unsure" : "inUse";
-          // A later owner of a shared folder returns before kept(), so it must not overwrite the first owner's reason.
-          if (said.has(key) || !stayed.has(key)) stayed.set(key, { name: path.basename(file), reason });
-        }
-        if (retryLinked) linked.push(entry);
-      }
-      if (removed === removedBefore) break;
-      for (const [base, reason] of retained) if (reason === "linked") retained.delete(base);
-      pending = linked;
-    }
-    why.clear();
-    entries = entries.filter((entry) => !entry.closedAt || !entry.scratchDone || !entry.worktreeDone);
-    save();
+    if (!named) return;
+    const { went, stayed } = await fresh(async (context) => {
+      await restoreProbes(context.norm).catch(warn);
+      await recover();
+      const done = await pass(context, { went: new Map([...named.went].filter(([, { since }]) => shown && since <= shown)), stayed: named.stayed });
+      entries = entries.filter((entry) => !entry.closedAt || !entry.scratchDone || !entry.worktreeDone);
+      save();
+      return done;
+    });
     const groups = REASON_ORDER.map((reason) => ({ reason, names: [...stayed.values()].filter((item) => item.reason === reason).map((item) => item.name) })).filter((group) => group.names.length);
-    report = { ...report, cleaned: { at: now(), freed, removed, kept: groups.map(({ reason, names }) => ({ reason, count: names.length, names: names.slice(0, 3) })) } };
-  })).finally(() => { cleaning = null; }).then(async () => {
-    await measuring;
-    return measure();
-  });
+    // A named folder that stayed is still worth a press.
+    await survey({ went: new Map([...named.went].filter(([key]) => !went.has(key))), stayed: named.stayed });
+    report = { ...report, cleaned: { at: now(), freed: total(went), removed: went.size, kept: groups.map(({ reason, names }) => ({ reason, count: names.length, names: names.slice(0, 3) })) } };
+  }).finally(() => { cleaning = null; }).then(snapshot);
   const sweep = () => enqueue(() => fresh(async (context) => {
     const cpu = process.threadCpuUsage();
     const begun = performance.now();
@@ -1817,10 +1947,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (entry.scratch) entry.scratchId = takeMarked(entry.scratch);
       entries.push(entry);
       save();
-      if (entry.botId) {
-        const opened = remember(entry).catch(warn);
-        void enqueue(() => opened);
-      }
+      if (entry.botId) noteCheckout(entry);
       peak?.live(entries.filter((entry) => !entry.closedAt && entry.instance === instance).length);
     },
     mark,
@@ -1839,12 +1966,13 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     },
     exited(session) {
       const entry = entries.findLast((candidate) => candidate.id === session.id);
-      if (entry && !entry.closedAt) { entry.closedAt = now(); save(); }
+      if (entry && !entry.closedAt) { noteLate(entry); entry.closedAt = now(); save(); }
     },
     closed(session, keep = false) {
       const entry = entries.findLast((candidate) => candidate.id === session.id);
       if (!entry) return Promise.resolve();
-      Object.assign(entry, { closedAt: now(), keep: keep === true, reported: !!session.reportAt && session.reportAt >= (session.stallArmedAt || 0) && session.autoReported !== false });
+      noteLate(entry);
+      Object.assign(entry, { closedAt: now(), over: true, keep: keep === true, reported: !!session.reportAt && session.reportAt >= (session.stallArmedAt || 0) && session.autoReported !== false });
       save();
       if (!entry.reported || entry.keep) return Promise.resolve();
       // Closes that queue together share one link index.
@@ -1890,7 +2018,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       cancel(timer);
       for (const handle of retries) cancel(handle);
       retries.clear();
-      for (const context of live) context.close();
+      for (const context of live) for (const { close } of [context, ...context.projects.values()]) close();
       if (linkIndex) shut(linkIndex);
       linkIndex = null;
     },
@@ -1917,7 +2045,7 @@ export function createPaneCleanupWorker({ warn = () => {}, instance = process.de
   };
   worker.on("message", (message) => {
     if (message.type === "warn") warn(message.error);
-    else if (message.type === "panes") post({ type: "panes", id: message.id, panes: panes().map(({ id, label, cwd }) => ({ id, label, cwd })) });
+    else if (message.type === "panes") post({ type: "panes", id: message.id, panes: panes().map(({ id, label, cwd, closed }) => ({ id, label, cwd, closed })) });
     else {
       pending.get(message.id)?.(message.value);
       pending.delete(message.id);
@@ -1943,7 +2071,7 @@ export function createPaneCleanupWorker({ warn = () => {}, instance = process.de
     },
     sweep: () => call("sweep"),
     storage: () => call("storage"),
-    clean: () => call("clean"),
+    clean: (at) => call("clean", { at }),
     flush: () => call("flush"),
     dispose() {
       gone = true;
@@ -1953,6 +2081,8 @@ export function createPaneCleanupWorker({ warn = () => {}, instance = process.de
 }
 
 if (!isMainThread && workerData?.paneCleanup) {
+  // Electron opens an .asar like a folder and never closes it, and an open file keeps its folder from going.
+  process.noAsar = true;
   const { dataDir, ...options } = workerData.paneCleanup;
   const asks = new Map();
   let next = 0;
@@ -1964,7 +2094,7 @@ if (!isMainThread && workerData?.paneCleanup) {
   // The worker has its thread to itself, so that thread's CPU at rest is what the watchers cost.
   const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1_000; };
   const cleanup = createPaneCleanup({ ...options, cpu, peakFile: path.join(dataDir, "worker-peak.json"), pinned: () => readCleanupPins(dataDir), warn: (error) => parentPort.postMessage({ type: "warn", error: error?.stack || String(error) }) });
-  parentPort.on("message", async ({ type, id, session, keep, cwd, scratch, panes: open }) => {
+  parentPort.on("message", async ({ type, id, session, keep, cwd, scratch, at, panes: open }) => {
     if (type === "panes") {
       asks.get(id)?.(open);
       asks.delete(id);
@@ -1978,7 +2108,7 @@ if (!isMainThread && workerData?.paneCleanup) {
     else if (type === "sweep") await cleanup.sweep();
     else if (type === "flush") await cleanup.flush();
     // Clean up answers at once; Settings asks again until it is done.
-    else if (type === "clean") void cleanup.clean();
+    else if (type === "clean") void cleanup.clean(at);
     const value = type === "saved" ? await cleanup.saved(cwd) : ["storage", "clean"].includes(type) ? cleanup.storage() : undefined;
     if (id) parentPort.postMessage({ type: "done", id, value });
   });

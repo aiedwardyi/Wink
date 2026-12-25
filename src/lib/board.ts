@@ -61,11 +61,13 @@ export function boardThreads(posts: readonly BoardPost[]): Array<{ post: BoardPo
     }
     return at;
   };
-  const roots = posts.filter((post) => rootOf(post) === post).sort((a, b) => b.created_at - a.created_at);
-  return roots.map((post) => ({
-    post,
-    replies: posts.filter((reply) => reply !== post && rootOf(reply) === post).sort((a, b) => a.created_at - b.created_at),
-  }));
+  const under = new Map<BoardPost, BoardPost[]>(posts.map((post) => [post, []]));
+  const roots = posts.filter((post) => {
+    const root = rootOf(post);
+    if (root !== post) under.get(root)!.push(post);
+    return root === post;
+  }).sort((a, b) => b.created_at - a.created_at);
+  return roots.map((post) => ({ post, replies: under.get(post)!.sort((a, b) => a.created_at - b.created_at) }));
 }
 
 export interface BoardReply {
@@ -99,14 +101,17 @@ export const replyToBoard = (parentId: string, body: string, clientId: string): 
 export const deleteFromBoard = (id: string): Promise<{ id: string }> =>
   request("/api/board/delete", { method: "POST", body: JSON.stringify({ id }) });
 
-/** What the Forum showed, kept while it is closed: a chat visit returns to the same posts, sort, filter and open post. */
+/** What the Forum showed, kept while it is closed: a chat visit returns to the same posts, sort, filter and open post, and Back from there to the same place. */
 export interface ForumKept {
   posts: BoardPost[] | null;
   sort: BoardSort;
   flair: BoardKind | null;
   openId: string | null;
+  /** The row that opened the post, and the list's scroll then. */
+  opener: { id: string; top: number } | null;
+  drawn: number;
 }
-export const forumKept: ForumKept = { posts: null, sort: "hot", flair: null, openId: null };
+export const forumKept: ForumKept = { posts: null, sort: "hot", flair: null, openId: null, opener: null, drawn: 0 };
 
 export interface BoardPostsView {
   posts: BoardPost[] | null;

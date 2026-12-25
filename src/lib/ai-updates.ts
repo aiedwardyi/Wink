@@ -3,6 +3,7 @@
 // Update button; Later hides a version (Wink's too) until Wink restarts.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { providerVersion, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../../shared/provider-update";
+import { afterFirstList } from "@/lib/first-list";
 import { endHeadsUpGap, includeInUpdateList, resumeHeadsUp, startHeadsUpGap } from "@/lib/heads-up-gap";
 import type { UpdaterState } from "@/lib/updater";
 import { api, lastEngineCheck, type InstanceInfo } from "@/state/store";
@@ -109,16 +110,20 @@ function setProgress(kind: string, { stage, percent }: UpdateProgress) {
   publish({ updates: current.updates.map((each) => (each === live ? { ...live, stage, percent: next } : each)) });
 }
 
-/** Reads a running install's progress: until it ends, or for as long as `during` holds. */
-async function follow({ kind, instance }: AiUpdate, during?: () => boolean): Promise<ProviderUpdate | null> {
+/** Reads a running install's progress: until it ends, or for as long as `during` holds.
+ * `ended` judges an answer from before one said that it runs: the server may not have started it yet. */
+async function follow({ kind, instance }: AiUpdate, during?: () => boolean, ended = (_update: ProviderUpdate | null) => !during): Promise<ProviderUpdate | null> {
+  let ran = false;
   for (let misses = 0; ;) {
     await new Promise((resolve) => setTimeout(resolve, AI_PROGRESS_MS));
     if (during && !during()) return null;
     try {
       const { update }: { update: ProviderUpdate | null } = await api(updatePath(instance.instanceId));
       misses = 0;
-      if (update?.status === "updating") setProgress(kind, update);
-      else if (!during) return update;
+      if (update?.status === "updating") {
+        ran = true;
+        setProgress(kind, update);
+      } else if (ran || ended(update)) return update;
     } catch (error) {
       if (!during && ++misses >= PROGRESS_MISSES) throw error;
     }
@@ -217,7 +222,7 @@ function updatableInstances(instances: InstanceInfo[]) {
 
 async function check(instance: InstanceInfo, known?: AiUpdate): Promise<AiUpdate | null | undefined> {
   const kind = instance.driverKind;
-  const { update }: { update: ProviderUpdate | null } = await api(updatePath(instance.instanceId));
+  const { update }: { update: ProviderUpdate | null } = await afterFirstList(() => api(updatePath(instance.instanceId)));
   const from = update?.status === "available" ? update.installed : null;
   const to = from ? update?.latest : undefined;
   // A background check can overlap the round's own refresh.
@@ -301,7 +306,7 @@ function newer(latest: string, installed: string) {
 }
 
 /** Re-probes the AI, then reads a POST answer: only "updated" and "current" are done; null (also an unreadable feed or a missing AI) only once the AI answers with `latest` or newer. */
-export async function updateOutcome(instanceId: string, answer: ProviderUpdate | null, latest: string, reprobe: () => Promise<unknown>): Promise<ProviderUpdate> {
+async function updateOutcome(instanceId: string, answer: ProviderUpdate | null, latest: string, reprobe: () => Promise<unknown>): Promise<ProviderUpdate> {
   await reprobe().catch(() => {});
   if (answer) return answer.status === "updated" || answer.status === "current" ? answer : { ...answer, status: "failed" };
   // A plain GET answers from the probe just run.
@@ -340,14 +345,12 @@ export function runAiUpdates(updates: AiUpdate[], action: "update" | "all" | "jo
 }
 
 /** A Settings update joins the shared round without opening its card: Wink's restart waits for it, and its result replaces any earlier failure. */
-export function startExternalUpdate(update: AiUpdate) {
+function startExternalUpdate(update: AiUpdate) {
   if (phaseOf(update.kind) === "updating") return;
   const round = current.round;
   if (round && !isRunning(round)) dropRound(round);
   const running = { ...update, phase: "updating" as const };
   put(running);
-  let waiting = true;
-  void follow(running, () => waiting);
   const live = current.round;
   if (live) {
     if (!live.kinds.includes(update.kind)) publish({ round: { ...live, kinds: [...live.kinds, update.kind] } });
@@ -355,7 +358,6 @@ export function startExternalUpdate(update: AiUpdate) {
 
   // Only the request that started the install can finish it.
   return (result: ProviderUpdate | null) => {
-    waiting = false;
     if (!result || result.status === "failed") setPhase(update.kind, "failed", result?.reason);
     else {
       put({ ...update, phase: "done", to: result.installed ?? update.to });
@@ -367,6 +369,32 @@ export function startExternalUpdate(update: AiUpdate) {
     }
     endRound(update.kind);
   };
+}
+
+/** An update started outside the card, such as from Connections: its own button shows the state. */
+export async function updateInPlace(instance: InstanceInfo, offer: ProviderUpdate, reprobe: () => Promise<unknown>): Promise<ProviderUpdate> {
+  const started: AiUpdate = {
+    kind: instance.driverKind, instance, name: instance.displayName,
+    from: offer.installed ?? providerVersion(instance.snapshot.version) ?? "", to: offer.latest, phase: "available",
+  };
+  const failedBefore = offer.status === "failed" || phaseOf(started.kind) === "failed";
+  const finish = startExternalUpdate(started);
+  let waiting = true;
+  // The answer to the press can get lost on the way: the progress tells of the end too.
+  const ended = follow(started, () => waiting, (now) => now?.status === "failed" ? !failedBefore
+    : now?.status === "updated" && !newer(offer.latest, now.installed ?? ""))
+    .then((now) => now?.status === "updated" || now?.status === "failed" ? now : null);
+  try {
+    const answer = api(updatePath(instance.instanceId), { method: "POST" }).then(({ update }: { update: ProviderUpdate | null }) => update);
+    const result = await updateOutcome(instance.instanceId, await Promise.race([answer, ended]), offer.latest, reprobe);
+    finish?.(result);
+    return result;
+  } catch {
+    finish?.(null);
+    return { ...offer, status: "failed" };
+  } finally {
+    waiting = false;
+  }
 }
 
 /** Checks when Wink opens, when an AI's version changes and on Wink's update timer. Desktop app only. */

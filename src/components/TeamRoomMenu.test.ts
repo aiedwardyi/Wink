@@ -9,6 +9,8 @@ import { en, ko } from "@/lib/i18n-catalog";
 const store = vi.hoisted(() => ({ dispatch: vi.fn() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
+  useStoreRead: () => () => ({ groups: [], bots: [] }),
+  useStoreDispatch: () => store.dispatch,
   useStore: () => ({ state: { config: { profile: { name: "Eddie" } }, groups: [], bots: [] }, dispatch: store.dispatch }),
 }));
 

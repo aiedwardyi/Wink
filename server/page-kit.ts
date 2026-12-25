@@ -85,6 +85,8 @@ summary::-webkit-details-marker { display: none; }
 summary::before { content: ""; flex: none; width: .42em; height: .42em; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; }
 details[open] > summary::before { transform: rotate(45deg); }
 details > :not(summary) { margin-inline: 1em; }
+details > table { width: calc(100% - 2em); }
+details > :is(img, svg, video, canvas) { max-width: calc(100% - 2em); }
 details[open] > :last-child { margin-bottom: .9em; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: .5em; min-height: 36px; padding: 0 14px; font: inherit; font-weight: 550; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; transition: background-color .15s, border-color .15s, transform .1s; }
 button:hover { background: color-mix(in srgb, var(--ink) 8%, var(--card)); }
@@ -135,6 +137,8 @@ const FONT = /^[\w\s",'-]{1,240}$/;
 const RADIUS = /^\d{1,2}(\.\d{1,3})?(px|rem)$/;
 const ROOT_TAG = /<(?:html|body)\b[^>]*>/gi;
 const CLASS_ATTR = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+/** Ended the way a browser ends one, so no script hides in it. */
+const COMMENT = /<!--(?:-?>|[^]*?--!?>)/y;
 const DOCTYPE = /<!doctype[^>]*>/iy;
 const asksForKit = (text: string) => [...text.matchAll(ROOT_TAG)].some(([tag]) => {
   const attr = CLASS_ATTR.exec(tag);
@@ -145,10 +149,9 @@ function doctypeEnd(text: string): number {
   let at = text.startsWith("\xEF\xBB\xBF") ? 3 : 0;
   for (;;) {
     while (at < text.length && /\s/.test(text[at]!)) at++;
-    if (!text.startsWith("<!--", at)) break;
-    const close = text.indexOf("-->", at + 4);
-    if (close < 0) return 0;
-    at = close + 3;
+    COMMENT.lastIndex = at;
+    if (!COMMENT.test(text)) break;
+    at = COMMENT.lastIndex;
   }
   DOCTYPE.lastIndex = at;
   return DOCTYPE.test(text) ? DOCTYPE.lastIndex : 0;
@@ -177,7 +180,11 @@ function theme(search: URLSearchParams): string {
 /** The page with the kit right after its doctype, or null when the page did not ask for it. */
 export function withPageKit(page: Buffer, search: URLSearchParams): Buffer | null {
   const text = page.toString("latin1");
-  if (!asksForKit(text)) return null;
+  return asksForKit(text) ? afterDoctype(page, `<style data-wink-kit>@layer wink {${KIT}${theme(search)}}</style>`) : null;
+}
+
+export function afterDoctype(page: Buffer, html: string): Buffer {
+  const text = page.toString("latin1");
   const at = doctypeEnd(text) || (text.startsWith("\xEF\xBB\xBF") ? 3 : 0);
-  return Buffer.concat([page.subarray(0, at), Buffer.from(`<style data-wink-kit>@layer wink {${KIT}${theme(search)}}</style>`), page.subarray(at)]);
+  return Buffer.concat([page.subarray(0, at), Buffer.from(html), page.subarray(at)]);
 }

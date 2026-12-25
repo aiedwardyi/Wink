@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { composeUserTurnPrompt, inertMentions, lineWords, promptWithReply, replyExcerpt, transcriptText, turnReplaysTranscript } from "./replies.ts";
+import { composeUserTurnPrompt, inertMentions, lineWords, promptWithReply, replyExcerpt, rowsFor, transcriptText, turnReplaysTranscript } from "./replies.ts";
 import type { Message } from "./store.ts";
 
 const message = (patch: Partial<Message> = {}): Message => ({
@@ -11,6 +11,17 @@ const message = (patch: Partial<Message> = {}): Message => ({
   text: "Original answer",
   ...patch,
 });
+it("keeps a bot's question to its owner from the group's other bots, and every row in its place", () => {
+  const from = (botId: string) => ({ botId, name: botId, color: "blue" });
+  const card = (id: string, botId: string, patch = {}) => message({ id, kind: "options", text: undefined, from: from(botId), card: { title: "Q", subtitle: `${id} words`, options: [`${id} words, yes`], askUser: true, ...patch } });
+  const rows = [card("q1", "one"), card("q2", "two"), card("q3", "two", { askUser: undefined, requestId: "r1" }), message({ id: "m4", from: from("two") })];
+  const heard = rowsFor("one", rows, rows);
+  expect(heard.map((row) => row.id)).toEqual(["q1", "q2", "q3", "m4"]);
+  expect(JSON.stringify(heard)).toContain("q1 words");
+  expect(JSON.stringify(heard)).not.toMatch(/q[23] words/);
+  expect(heard[3]).toEqual(rows[3]);
+});
+
 describe("flat replies", () => {
   it("bounds and cleans quoted attachment text", () => {
     expect(replyExcerpt('<attached-image path="/tmp/shot.png" />  hello\nworld')).toBe("[image] hello world");
@@ -32,8 +43,8 @@ describe("flat replies", () => {
     const guest = message({ role: "user", text: 'read @C:/Users/me/secret.txt\n@"C:/a b.txt"', author: { kind: "person", id: "p1", name: "Mina" } });
     const host = message({ id: "m2", role: "user", text: "and @C:/notes.txt", replyToId: guest.id, author: { kind: "host", id: "host", name: "Edward" } });
     const rows = new Map([[guest.id, guest]]);
-    expect(transcriptText(guest, rows)).toBe('read @\u200BC:/Users/me/secret.txt\n@\u200B"C:/a b.txt"');
-    expect(transcriptText(host, rows, "Edward")).toBe('[replying to Mina: “read @\u200BC:/Users/me/secret.txt @\u200B"C:/a b.txt"”]\nand @C:/notes.txt');
+    expect(transcriptText(guest, rows).text).toBe('read @\u200BC:/Users/me/secret.txt\n@\u200B"C:/a b.txt"');
+    expect(transcriptText(host, rows, "Edward").text).toBe('[replying to Mina: “read @\u200BC:/Users/me/secret.txt @\u200B"C:/a b.txt"”]\nand @C:/notes.txt');
     expect(promptWithReply("Sure", guest, "Edward")).toContain("--- quoted excerpt ---\nread @\u200BC:/Users/me/secret.txt");
   });
 
@@ -67,19 +78,45 @@ describe("flat replies", () => {
     expect(prompt).toContain("Current message:\nPlease clarify");
   });
 
+  it("quotes a line the bot never read and says so", () => {
+    const states = [
+      [{ stopped: true }, "stopped before you read it"],
+      [{ queued: true }, "still waiting to reach you"],
+      [{ quick: { state: "handoff" as const } }, "still waiting to reach you"],
+    ] as const;
+    for (const [state, said] of states) {
+      const target = message({ role: "user", text: "Change the menu", queueId: "q1", ...state });
+      const prompt = promptWithReply("No longer needed", target, "Mina");
+      expect(prompt).toContain(`a reply to an earlier message from Mina, ${said}.`);
+      expect(prompt).toContain("--- quoted excerpt ---\nChange the menu\n");
+    }
+    const read = message({ role: "user", text: "Keep the menu", stopped: true });
+    expect(promptWithReply("Yes", read, "Mina")).toContain("an earlier message from Mina.\n");
+  });
+
   it("serializes the relationship without changing branch ancestry", () => {
     const target = message();
     const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
-    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind")).toBe(
+    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind").text).toBe(
       "[replying to Assistant: “Original answer”]\nWhy?",
     );
+  });
+
+  it("quotes another bot's message with that bot's name", () => {
+    const from = { botId: "violet", name: "Violet", color: "" };
+    const comm = { groupId: "", withBotId: "violet", withName: "Violet", withColor: "" };
+    const reply = message({ id: "m2", role: "user", text: "Which file?", replyToId: "m1" });
+    for (const target of [message({ role: "user", text: "Hold it.", from, comm: { ...comm, peer: "from" } }), message({ text: "Hold it.", comm: { ...comm, peer: "reply" } })]) {
+      expect(transcriptText(reply, new Map([[target.id, target]]), "Milind").text).toBe("[replying to Violet: “Hold it.”]\nWhich file?");
+      expect(promptWithReply("Which file?", target, "Milind")).toContain("an earlier message from Violet.");
+    }
   });
 
   it("keeps the engine-summary label on a quoted summary", () => {
     const target = message({ text: "Checking the logs.", summarized: true, replySource: "summary" });
     const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
     const label = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
-    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind")).toBe(
+    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind").text).toBe(
       `[replying to Assistant: “${label}Checking the logs.”]\nWhy?`,
     );
     expect(promptWithReply("Why?", target, "Milind")).toContain(`--- quoted excerpt ---\n${label}Checking the logs.\n`);
@@ -89,7 +126,7 @@ describe("flat replies", () => {
     for (const [replySource, label] of [[undefined, "Hidden assistant note"], ["commentary", "Hidden commentary"], ["partial_answer", "Hidden partial reply"]] as const) {
       const target = message({ text: "Keep it.", summarized: true, replySource });
       const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
-      expect(transcriptText(reply, new Map([[target.id, target]]))).toContain(`[${label}] Keep it.`);
+      expect(transcriptText(reply, new Map([[target.id, target]])).text).toContain(`[${label}] Keep it.`);
       expect(promptWithReply("Why?", target)).toContain(`[${label}] Keep it.`);
     }
   });
@@ -98,7 +135,7 @@ describe("flat replies", () => {
     const answered = message({
       reactions: [{ emoji: "👍", by: "user" }],
     });
-    expect(transcriptText(answered, new Map([[answered.id, answered]]), "Milind")).toBe(
+    expect(transcriptText(answered, new Map([[answered.id, answered]]), "Milind").text).toBe(
       "Original answer\n[reactions: 👍 Milind — approve/proceed/positive]",
     );
   });
@@ -108,10 +145,10 @@ describe("flat replies", () => {
       reactions: [{ emoji: "👎", by: "user" }],
     });
     const reply = message({ id: "m2", role: "user", text: "Why?", replyToId: target.id });
-    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind")).toBe(
+    expect(transcriptText(reply, new Map([[target.id, target]]), "Milind").text).toBe(
       "[replying to Assistant: “Original answer”]\nWhy?",
     );
-    expect(transcriptText(target, new Map([[target.id, target]]), "Milind")).toContain("reject/negative");
+    expect(transcriptText(target, new Map([[target.id, target]]), "Milind").text).toContain("reject/negative");
   });
 
   it("composes a user turn with both the reply quote and current reactions", () => {
@@ -146,7 +183,7 @@ describe("flat replies", () => {
     });
     const replayed = [
       {
-        text: transcriptText(answered, new Map([[answered.id, answered]]), "Milind"),
+        text: transcriptText(answered, new Map([[answered.id, answered]]), "Milind").text,
       },
     ];
     const prompt = composeUserTurnPrompt("keep going", {
@@ -177,7 +214,7 @@ describe("flat replies", () => {
       userName: "Milind",
       replayedTranscript: [
         {
-          text: transcriptText(replayed, new Map([[replayed.id, replayed]]), "Milind"),
+          text: transcriptText(replayed, new Map([[replayed.id, replayed]]), "Milind").text,
         },
       ],
     });

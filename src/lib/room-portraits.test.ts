@@ -3,8 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import type { Bot } from "@/state/store-types";
-import { useRoomPortraits } from "./room-portraits";
+import type { Bot, Group } from "@/state/store-types";
+import { useHostBotPhotos, useRoomPortraits } from "./room-portraits";
 import type { JoinedView } from "./team-rooms";
 
 let host: HTMLDivElement;
@@ -39,6 +39,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("sends a bot's look again after a rate limit, and once a render otherwise", async () => {
@@ -67,4 +68,24 @@ it("does not send again for a look the host refused", async () => {
   await render();
   await render();
   expect(fetched).toHaveBeenCalledTimes(1);
+});
+
+it("sends a small copy of each photo bot in the groups this PC hosts, once per photo, and none for an icon, a hidden bot or a bot in no shared group", async () => {
+  const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(PORTRAIT);
+  const groups = [{ id: "g1", hosted: { roomId: "r1" }, memberIds: ["nbs", "icon", "hidden"] }, { id: "g2", memberIds: ["alone"] }] as unknown as Group[];
+  const photo = (id: string, extra: object = {}) => ({ id, name: id, avatarUrl: `/api/attachments/${id}.png`, avatarCrop: "circle", ...extra }) as unknown as Bot;
+  function HostProbe({ bots }: { bots: Bot[] }) {
+    useHostBotPhotos(bots, groups);
+    return null;
+  }
+  const show = (nbs: Bot) => act(async () => root.render(createElement(HostProbe, { bots: [nbs, photo("icon", { avatarCrop: "mascot" }), photo("hidden", { hidden: true }), photo("alone")] })));
+  const sent = () => (fetched.mock.calls as unknown as Array<[string, { body?: string }]>).flatMap(([path, init]) => (init.body ? [[path, JSON.parse(init.body)]] : []));
+  await show(photo("nbs"));
+  await show(photo("nbs"));
+  expect(sent()).toEqual([["/api/room-photos/host/nbs", { source: "/api/attachments/nbs.png", portrait: PORTRAIT }]]);
+  await show(photo("nbs", { avatarUrl: "/api/attachments/new.png" }));
+  expect(sent().slice(1)).toEqual([["/api/room-photos/host/nbs", { source: "/api/attachments/new.png", portrait: PORTRAIT }]]);
 });

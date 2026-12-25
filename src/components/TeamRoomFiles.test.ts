@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import { closeShow, lastShown } from "@/lib/show-pane";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { RoomFileRows, TeamRoomRow } from "./TeamRoomRow";
@@ -66,6 +67,46 @@ describe("room files", () => {
     expect(document.querySelector("[data-media-viewer]")).toBeNull();
     expect(saved).toEqual([`${base}/files/${files[2]!.id}`]);
     click.mockRestore();
+  });
+
+  const attached = (base: string, names: [string, string][]) => {
+    const files = names.map(([name, type], at) => ({ id: String.fromCharCode(97 + at).repeat(24), name, type, bytes: 100 }));
+    const line = { id: "m1", at: Date.now(), text: "", author: { kind: "host" as const, id: "host", name: "Edward" }, files };
+    return { files, row: createElement(TeamRoomRow, { threadId: "room", paneId: "joined:r1", line, mine: false, named: false, base, onJump: () => {}, onMenu: () => {}, onReply: () => {} }) };
+  };
+
+  it.each(["/api/rooms/r1", "/api/joined/rooms/r1"])("opens what a person attached beside the chat, a page in its own frame, from %s", async (base) => {
+    const kinds = [["trip.html", "page"], ["plan.pdf", "pdf"], ["notes.txt", "text"], ["data.csv", "text"], ["data.json", "text"], ["README.md", "text"], ["run.py", "text"]] as const;
+    const { files, row } = attached(base, kinds.map(([name]) => [name, name === "plan.pdf" ? "application/pdf" : "text/plain"]));
+    await render(row);
+    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-room-file]")];
+    expect(rows).toHaveLength(kinds.length);
+    for (const [at, [name, kind]] of kinds.entries()) {
+      await act(async () => rows[at]!.click());
+      expect(lastShown("joined:r1")).toStrictEqual({ threadId: "joined:r1", path: name, kind, src: `${base}/files/${files[at]!.id}${kind === "page" ? "/page" : ""}` });
+    }
+    await act(async () => closeShow());
+  });
+
+  it("plays a sound a person attached in the message, on a tap in the desktop app", async () => {
+    const { files, row } = attached("/api/joined/rooms/r1", [["song.mp3", "audio/mpeg"]]);
+    const src = `/api/joined/rooms/r1/files/${files[0]!.id}`;
+    await render(row);
+    expect(host.querySelector("audio")?.getAttribute("src")).toBe(src);
+    expect(host.querySelector("[data-room-file]")?.textContent).toContain("song.mp3");
+    await act(async () => root.render(null));
+    vi.stubGlobal("ogb", {});
+    await render(row);
+    expect(host.querySelector("audio")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-room-file]")!.click());
+    expect(host.querySelector("audio")?.getAttribute("src")).toBe(src);
+  });
+
+  it("draws a drawing a person attached as a picture", async () => {
+    const { files, row } = attached("/api/joined/rooms/r1", [["logo.svg", "text/plain"]]);
+    await render(row);
+    expect(host.querySelector("img[alt='logo.svg']")?.getAttribute("src")).toBe(`/api/joined/rooms/r1/files/${files[0]!.id}/page`);
+    expect(host.querySelector("[data-room-file]")).toBeNull();
   });
 
   it("uses the desktop picker and keeps the path when a move fails", async () => {

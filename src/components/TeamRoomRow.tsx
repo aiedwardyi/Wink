@@ -1,7 +1,8 @@
 // One renderer for team room lines, on the host and the teammate side.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Languages, MessageSquareReply } from "lucide-react";
 
+import { councilView, type LiveCouncil } from "../../shared/council";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
@@ -12,7 +13,7 @@ import { expandWindowStart, focusWindow, followedWindow, resolveTranscriptWindow
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { flashMessage, landInTranscript } from "@/lib/focus-message";
 import { useI18n } from "@/lib/i18n";
-import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
+import { fileOpen, openFile, tapOpen, type FileTap } from "@/lib/open-file";
 import { useRoomFilesState } from "@/lib/room-files-state";
 import { isArcadeSkin, useSkin } from "@/lib/skins";
 import { useBubbleSwipe } from "@/lib/use-bubble-swipe";
@@ -20,7 +21,11 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import { alreadyInLanguage, useRoomTranslation, useTranslationAvailable } from "@/lib/room-translate";
 import type { PreviewImage } from "@/lib/media-viewer";
-import { isRoomPicture, ownerName, roomFileUrl, roomMessage, type JoinedPerson, type RoomFile, type RoomLine } from "@/lib/team-rooms";
+import { isRoomImage, isRoomPicture, sharedFileUrl } from "@/lib/chat-media";
+import type { AttachedFile } from "@/lib/composer-attachments";
+import { foldedLines, ownerName, roomMessage, type JoinedPerson, type RoomFile, type RoomLine } from "@/lib/team-rooms";
+import { catalogModelLabel } from "@/lib/model-chip";
+import { useStore } from "@/state/store";
 import type { Message } from "@/state/store-types";
 
 import { AttachedImageGallery } from "./AttachmentPreview";
@@ -30,8 +35,10 @@ import { readingFor } from "@/lib/tts/reading";
 import { CopyButton, TimestampLabel } from "./ChatBubble";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
+import { CouncilCard } from "./CouncilCard";
 import { DaySeparator } from "./DaySeparator";
 import { FileAttachmentRow } from "./FileAttachmentRow";
+import { InlineAudio } from "./InlineAudio";
 import { PersonLabel } from "./GroupPeople";
 import { JumpToLatest } from "./JumpToLatest";
 import { MediaViewerProvider, useMediaViewer } from "./MediaViewerProvider";
@@ -45,14 +52,33 @@ import { RoomPicture } from "./RoomPicture";
 import { MessageBoundary } from "./TurnPresence";
 
 export const roomPictures = (base: string, files: readonly RoomFile[]) =>
-  files.filter((file) => !file.deleted && isRoomPicture(file)).map((file) => ({ src: roomFileUrl(base, file, true), name: file.name }));
+  files.filter((file) => !file.deleted && isRoomImage(file)).map((file) => ({ src: sharedFileUrl(base, file), name: file.name }));
+
+/** A sound plays under its name as one a bot links does: at once in a browser, on a tap in the desktop app. */
+function RoomFileRow({ base, file, threadId, view }: { base: string; file: RoomFile; threadId?: string; view: (opener: HTMLElement) => (media: PreviewImage) => void }) {
+  const [playing, setPlaying] = useState(false);
+  const tap: FileTap = { threadId, path: file.name, src: sharedFileUrl(base, file), type: file.type };
+  const open = tapOpen(tap);
+  const row = <FileAttachmentRow file={{ path: file.id, name: file.name, size: file.bytes }} />;
+  if (open === "audio" && (playing || !window.ogb)) return <div data-room-file className="flex flex-col gap-1.5">{row}<InlineAudio src={tap.src!} autoPlay={playing} /></div>;
+  return (
+    <button
+      type="button"
+      data-room-file
+      onClick={(event) => openFile(tap, open === "video" ? { view: view(event.currentTarget) } : { play: () => setPlaying(true) })}
+      className="block w-full rounded-lg text-left hover:bg-raised/50"
+    >
+      {row}
+    </button>
+  );
+}
 
 /** A line's deleted notes and file rows, below its words; a row opens by the one rule, a clip in the viewer, else in the chat's pane or downloads. */
 export function RoomFileRows({ base, files, threadId, className }: { base: string; files: readonly RoomFile[]; threadId?: string; className?: string }) {
   const { t } = useI18n();
   const viewer = useMediaViewer();
   const [shown, setShown] = useState<PreviewImage | null>(null);
-  const rows = files.filter((file) => !file.deleted && !isRoomPicture(file));
+  const rows = files.filter((file) => !file.deleted && !isRoomImage(file));
   const view = (opener: HTMLElement) => (media: PreviewImage) => {
     if (viewer) return viewer.open(media, opener);
     opener.focus({ preventScroll: true });
@@ -63,24 +89,34 @@ export function RoomFileRows({ base, files, threadId, className }: { base: strin
       {files.filter((file) => file.deleted).map((file) => <div key={file.id} className="text-[13px] text-ink-secondary">{t("teamRoom.fileDeleted")}</div>)}
       {rows.length > 0 && (
         <div className={cn("flex flex-col gap-1.5", className)}>
-          {rows.map((file) => (
-            <button
-              key={file.id}
-              type="button"
-              data-room-file
-              onClick={(event) => {
-                const tap: FileTap = { threadId, path: file.name, src: roomFileUrl(base, file, false), type: file.type };
-                openFile(tap, tapOpen(tap) === "video" ? { view: view(event.currentTarget) } : {});
-              }}
-              className="block w-full rounded-lg text-left hover:bg-raised/50"
-            >
-              <FileAttachmentRow file={{ path: file.id, name: file.name, size: file.bytes }} />
-            </button>
-          ))}
+          {rows.map((file) => <RoomFileRow key={file.id} base={base} file={file} threadId={threadId} view={view} />)}
         </div>
       )}
       {shown && <MediaViewer image={shown} onClose={() => setShown(null)} />}
     </>
+  );
+}
+
+/** The host's own attached files: each opens the room's copy, as for everyone else. A picture keeps this PC's row, and so does a line saved without copies; one still on its way has nothing to open yet. */
+export function HostFileRows({ base, files, message, threadId, className }: { base: string; files: readonly AttachedFile[]; message: Pick<Message, "roomEntryId" | "roomCopies">; threadId: string; className?: string }) {
+  if (!files.length) return null;
+  const named = <T extends { name: string }>(list: readonly T[], name: string) => list.filter((each) => each.name === name);
+  return (
+    <div className={cn("flex flex-col gap-1.5", className)}>
+      {files.map((file, index) => {
+        const key = `${file.path}:${index}`;
+        const tags = named(files, file.name);
+        const copies = named(message.roomCopies ?? [], file.name);
+        // a tag that only looks attached, or a private file, has no copy: then a name says nothing about which is whose
+        const copy = copies.length === tags.length ? copies[tags.indexOf(file)] : undefined;
+        if (!copy || copy.deleted || isRoomPicture(copy)) {
+          const opens = message.roomEntryId && !copy || fileOpen(file.path) !== "pdf";
+          return <FileAttachmentRow key={key} file={file} threadId={opens ? threadId : undefined} />;
+        }
+        if (isRoomImage(copy)) return <FileAttachmentRow key={key} file={file} drawing={sharedFileUrl(base, copy)} />;
+        return <RoomFileRows key={key} base={base} files={[copy]} threadId={threadId} />;
+      })}
+    </div>
   );
 }
 
@@ -113,7 +149,7 @@ export function RoomTranslateButton({ translation }: { translation: LineTranslat
 }
 
 /** `markdown` matches the original's renderer: bot lines are Markdown, person lines are linked text. */
-export function RoomTranslationText({ translation, markdown }: { translation: LineTranslation; markdown: boolean }) {
+export function RoomTranslationText({ translation, markdown, ...room }: { translation: LineTranslation; markdown: boolean; threadId?: string; roomLinks?: Message["roomLinks"]; roomBase?: string }) {
   const { t } = useI18n();
   if (!translation.visible) return null;
   const text = translation.text ?? "";
@@ -122,7 +158,7 @@ export function RoomTranslationText({ translation, markdown }: { translation: Li
       {translation.pending ? t("teamRoom.translating") : translation.failed
         ? <button type="button" onClick={() => void translation.retry()} className="text-left text-ink-secondary hover:text-ink">{t("teamRoom.translationFailed")}</button>
         : markdown
-          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} reply /></MessageBoundary>
+          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} {...room} reply /></MessageBoundary>
           : <LinkedText text={text} />}
     </div>
   );
@@ -136,8 +172,10 @@ export interface RoomNoticeControl {
   set?: (entryId: string | null) => void;
 }
 
-export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settled = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+export function TeamRoomRow({ threadId, paneId = threadId, line, mine, named, newDay = false, settled = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
   threadId?: string;
+  /** the chat whose side pane shows a file a line links */
+  paneId?: string;
   line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; settled?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
   onJump: (id: string) => void; onMenu: (request: MessageMenuRequest) => void; onReply: (message: Message) => void;
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
@@ -147,7 +185,7 @@ export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settl
   const translation = useRoomTranslation(base, line.entryId ?? line.id, locale, line.text, foreign);
   const showTranslate = foreign && (canTranslate || Boolean(translation.text));
   const pictures = roomPictures(base, line.files);
-  const files = line.files.filter((file) => !file.deleted && !isRoomPicture(file));
+  const files = line.files.filter((file) => !file.deleted && !isRoomImage(file));
   const rowRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const swiping = useBubbleSwipe({ row: rowRef, bubble: bubbleRef, canReply: true, canTranslate: showTranslate, onReply: () => onReply(roomMessage(line)), onTranslate: translation.toggle });
@@ -224,10 +262,10 @@ export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settl
             <div data-team-room-content>
               {pictures.length > 0 && <AttachedImageGallery pictures={pictures} className={cn(!mine && "justify-start", !line.text && !files.length && "mb-0")} />}
               {line.author.kind === "bot" && line.text.trim()
-                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} reply /></MessageBoundary>
+                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} threadId={paneId} roomLinks={line.links} roomBase={base} reply /></MessageBoundary>
                 : <LinkedText text={line.text} />}
-              <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} />
-              <RoomFileRows base={base} files={line.files} className={cn(line.text && "mt-2")} />
+              <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} threadId={paneId} roomLinks={line.links} roomBase={base} />
+              <RoomFileRows base={base} files={line.files} threadId={paneId} className={cn(line.text && "mt-2")} />
             </div>
           </div>
           {(onReact || Boolean(line.reactions?.length)) && <ReactionChips threadId={base} message={message} corner={mine ? "right" : "left"} names={reactionNames} onToggle={(emoji) => onReact?.(message, emoji)} className={cn(!onReact && "pointer-events-none")} />}
@@ -239,6 +277,22 @@ export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settl
 }
 
 const RoomRow = memo(TeamRoomRow);
+
+function RoomCard({ card, live, opened, renderAnswer, onJump }: { card: NonNullable<RoomLine["card"]>; live?: LiveCouncil; opened?: string; renderAnswer: (id: string) => ReactNode; onJump: (id: string) => void }) {
+  const { state } = useStore(["instances"]);
+  const rows = card.answers.map(({ id, botId, vote }) => ({ id, turnLineId: card.id, from: { botId }, vote }));
+  return (
+    <CouncilCard
+      view={councilView(card.id, card.council, rows, live)}
+      live={live}
+      opened={card.answers.find((answer) => answer.id === opened)?.botId}
+      renderAnswer={renderAnswer}
+      modelName={({ engine, vote }) => vote?.model && catalogModelLabel(state.instances.find((instance) => instance.driverKind === engine), vote.model)}
+      onJump={onJump}
+    />
+  );
+}
+
 // Two pages fit in a single measured tail when the window advances.
 const ROOM_JUMP_SIZE = TRANSCRIPT_TAIL_SIZE / 2;
 
@@ -250,16 +304,21 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence, jumpRef, atEndRef }: {
+export function TeamRoomTranscript({ threadId, paneId, lines: all, councils, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, heldRef, presence, jumpRef, atEndRef, working = false }: {
   threadId?: string;
-  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
-  onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
+  paneId?: string;
+  lines: RoomLine[]; councils?: readonly LiveCouncil[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
+  onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; heldRef?: (slot: HTMLDivElement | null) => void; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
   jumpRef?: RefObject<((id: string | null) => void) | null>;
   /** Tells whoever loads the lines whether the reader follows the newest one. */
   atEndRef?: RefObject<boolean>;
+  /** A bot of this room works and the room is on screen. */
+  working?: boolean;
 }) {
   const preview = useChatPreview();
+  const folded = useMemo(() => foldedLines(all), [all]);
+  const lines = useMemo(() => (folded.size ? all.filter((line) => !folded.has(line.id)) : all), [all, folded]);
   const shownRows = useChatPeekRows();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -270,7 +329,7 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
   const { t } = useI18n();
   const [menu, setMenu] = useState<MessageMenuRequest | null>(null);
   const { value: shownMenu, closing: menuClosing } = usePresence(menu);
-  const byId = useMemo(() => new Map(lines.map((line) => [line.id, line])), [lines]);
+  const byId = useMemo(() => new Map(all.map((line) => [line.id, line])), [all]);
   const fileState = useRoomFilesState(base);
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -367,7 +426,8 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
       previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
     }
   }, [range.start, range.end, lastId, compactWindow, behind]);
-  const index = target ? lines.findIndex(line => line.id === target) : -1;
+  const place = target && (folded.get(target) ?? target);
+  const index = place ? lines.findIndex(line => line.id === place) : -1;
   useLayoutEffect(() => {
     if (!target || index >= 0) return;
     const stop = () => setTarget(current => current === target ? null : current);
@@ -383,7 +443,8 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
       setWindow({ ...range, ...next });
       return;
     }
-    const row = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find(el => el.dataset.mid === target);
+    const rows = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])];
+    const row = rows.find(el => el.dataset.mid === target) ?? rows.find(el => el.dataset.mid === place);
     if (!row?.parentElement || !scrollRef.current) return;
     landing.current?.();
     const unland = landInTranscript(scrollRef.current, row.parentElement, row);
@@ -392,7 +453,7 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
     previousTop.current = scrollRef.current.scrollTop;
     row.focus({ preventScroll: true });
     setTarget(null);
-  }, [target, index, range, lines.length, shownRows]);
+  }, [target, place, index, range, lines.length, shownRows]);
   useEffect(fill, [fill, lines]);
   useLayoutEffect(() => { if (startIndex > 0) fill(); }, [fill, startIndex]);
   // Layout scrolls must not disarm follow before pictures finish growing.
@@ -426,7 +487,7 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
       {notice?.entryId && <RoomNotice base={base} line={lines.find((line) => (line.entryId ?? line.id) === notice.entryId)} text={notice.text} onJump={jump} />}
       {shownMenu?.kind === "selection" && <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} {...shownMenu} closing={menuClosing} onClose={() => setMenu(null)} />}
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
-      {arcadeBanner && <PromptBanner key={base} transcriptKey={base} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} />}
+      {arcadeBanner && <PromptBanner key={base} transcriptKey={base} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} working={working} />}
       <div
         ref={scrollRef}
         data-team-room-transcript
@@ -493,8 +554,18 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
             const visible = !line.files.length ? line : { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <RoomRow threadId={threadId} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            const row = <RoomRow threadId={threadId} paneId={paneId} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return line.card ? (
+              <Fragment key={line.id}>
+                {row}
+                <RoomCard card={line.card} live={councils?.find((asked) => asked.id === line.id)} opened={target ?? undefined} onJump={jump} renderAnswer={(id) => {
+                  const answer = byId.get(id);
+                  return answer && <RoomRow threadId={threadId} paneId={paneId} line={answer} mine={false} named={false} settled onReply={onReply} base={base} canTranslate={canTranslate} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+                }} />
+              </Fragment>
+            ) : row;
           })}
+          {heldRef && <div ref={heldRef} className="contents" />}
           {presence}
         </div>
       </div>
