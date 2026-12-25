@@ -267,8 +267,8 @@ describe("normal-reopen shutdown stamps", () => {
     expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/\n {2}persistPendingAtClose\(\[\.\.\.pendingTaskPackets\.keys\(\)\], [^\n]*\);\n {2}store\.flushSaves\(\);/);
   });
 
-  it("waits for the done log before quitting", () => {
-    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
+  it("waits for the done log and the post looks before quitting", () => {
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => roomFixes\?\.looksSaved\(\)\)\.finally\(\(\) => endLinkCopies\(\(\) => store\.flushSaves\(\)\)\)\.finally\(\(\) => \{\n\s*closeMessageDb\(\);\n\s*process\.exit\(0\);/);
   });
 });
 
@@ -297,6 +297,11 @@ describe("unsettled request", () => {
     expect(unsettledRequest({ instructionId: "c", settledInstructionId: "a" }, [...path, line("c", "continue")]))
       .toBe(`Review the new script | ${file} | continue`);
     expect(unsettledRequest({ instructionId: "b" }, path)).toBe(`Review the new script | ${file}`);
+  });
+
+  it("a line said on a call is no newer request", () => {
+    const spoken = { ...line("s", "and the blue one"), call: { id: "c-0123456789ab" } };
+    expect(unsettledRequest({ instructionId: "b", settledInstructionId: "a" }, [...path, spoken])).toBe(`Review the new script | ${file}`);
   });
 
   it("is empty while the record is settled or behind the conversation", () => {

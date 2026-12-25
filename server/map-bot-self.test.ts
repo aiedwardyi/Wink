@@ -254,17 +254,19 @@ it("shows a send made while Map loads the chat once, stamped as a loaded chat wo
   const sendId = randomUUID();
   const actedAt = now + 60_000;
   const sent = send(bot.id, { text: "sent right after Map opened", sendId, actedAt });
+  // the turn stores the line by its key and waits for the load itself, so the load brings the line along
+  await vi.waitFor(() => expect(loadedAtTurn).toEqual([false]), { timeout: 5_000 });
   await release();
   const { status, data } = await sent;
+  const newest = serverSendClock(store.messagesFor(bot.threadId).filter(message => message.sendId !== sendId));
+  for (const spy of clock) spy.mockRestore();
   expect(reads).toEqual([]);
-  expect(loadedAtTurn).toEqual([true]);
   expect(status).toBe(202);
   const lines = store.messagesFor(bot.threadId).filter(message => message.sendId === sendId);
   expect(lines.map(message => message.id)).toEqual([data.message.id]);
   expect(store.activeLeaf(bot.threadId)).toBe(data.message.id);
-  expect(lines[0]!.actedAt).toBe(Math.min(actedAt, serverSendClock(store.messagesFor(bot.threadId).filter(message => message.sendId !== sendId))));
+  expect(lines[0]!.actedAt).toBe(Math.min(actedAt, newest));
   expect(lines[0]!.actedAt).toBe(now + 30_001);
-  for (const spy of clock) spy.mockRestore();
 });
 
 it("caps a send stamped ahead by the clock it arrived at, while Map's load of the chat moves past it", async () => {
@@ -767,4 +769,34 @@ it("drops a linked worktree's row when its branch is merged from the main checko
   git("merge", "-q", "--ff-only", "work");
   await map.until(data => data.workers.length === 0);
   map.close();
+});
+
+it("shows the files of the task that asks, and none for another bot's chat", async () => {
+  const first = repo().root, second = repo().root;
+  for (const root of [first, second]) writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+  const chats: Record<string, Message[]> = { t1: [edited([join(first, "file.ts")])], t2: [edited([join(second, "file.ts")])], stranger: [edited([join(first, "file.ts")])] };
+  // SAFETY: the worker map reads only these five store members.
+  const store = {
+    bot: () => ({ id: "bot", name: "Teacher", threadId: "t1" }),
+    taskByThread: (_bot: string, task: string) => task === "stranger" ? undefined : { cwd: task === "t1" ? first : second },
+    loaded: () => true, messagesFor: (task: string) => chats[task], onChange: () => () => {},
+  } as unknown as Store;
+  const feature = createWorkerMap(store, () => null);
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
+  });
+  servers.push(server);
+  const at = `http://127.0.0.1:${await listenLocal(server)}`;
+  const seen = async (query: string): Promise<MapSnapshot> => {
+    const abort = new AbortController();
+    const { value } = await (await fetch(`${at}/live${query}`, { signal: abort.signal })).body!.getReader().read();
+    abort.abort();
+    return JSON.parse(new TextDecoder().decode(value).slice(6));
+  };
+  const one = await seen(""), two = await seen("?thread=t2");
+  expect([one.folder, two.folder]).toEqual([first, second]);
+  expect(two.workers).toHaveLength(1);
+  expect(two.workers[0]!.id).not.toBe(one.workers[0]!.id);
+  expect((await seen("?thread=stranger")).workers).toEqual([]);
 });

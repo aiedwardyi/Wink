@@ -19,19 +19,22 @@ import { PhoneVideo } from "./PhoneVideo";
 import { BADGE, ShowCard } from "./ShowCard";
 import { z } from "zod";
 
+import { sharedFileUrl } from "@/lib/chat-media";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
-import { fileOpen, openFile, openInApp, openOnPc, pcOffline, type FileHands } from "@/lib/open-file";
+import { fileOpen, openFile, openInApp, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
 import { linkedFileSrc, showKind, showName } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useReplyStyle } from "@/lib/reply-style";
+import type { RoomFile } from "@/lib/team-rooms";
 import { splitReplyBlocks } from "@/lib/turn-stage";
+import type { Message } from "@/state/store-types";
 import { cardFile } from "../../shared/file-cards";
 import { unwrapUserTags } from "../../shared/user-tags";
 import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
-import { savedPictureName } from "../../shared/markdown-pictures";
+import { attachmentPictureName, savedPictureName, spacedLinks } from "../../shared/markdown-pictures";
 import { windowsPathLinks } from "../../shared/windows-path-links";
 import { remarkDateLines } from "@/lib/date-lines";
 import { remarkWebLinks } from "@/lib/web-links";
@@ -77,7 +80,7 @@ const cardLink = (href: string) => {
   return Boolean(path && (showKind(path) || cardFile(path)));
 };
 
-type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hProperties?: Record<string, unknown> } };
+type MdNode = { type: string; value?: string; url?: string; title?: string | null; alt?: string | null; children?: MdNode[]; data?: { hProperties?: Record<string, unknown> }; position?: { start: { offset: number }; end: { offset: number } } };
 
 // A bot often wraps a file link in "( )", which left lone parens above and below its card.
 function remarkCardParens() {
@@ -106,6 +109,7 @@ function remarkInlineFiles() {
     };
     const read = (child: MdNode) => {
       if (child.type === "link" && child.url && cardLink(child.url)) cards.push(child);
+      else if (child.data?.hProperties?.dataWaiting !== undefined) worded = true;
       else if (child.type === "break") endLine();
       else if (child.children) child.children.forEach(read);
       else if (child.type !== "text") worded = true;
@@ -122,7 +126,7 @@ function remarkInlineFiles() {
 
 const StreamingContext = createContext(false);
 const MarkdownTextContext = createContext("");
-type LinkedPictureTarget = { path: string; src?: string };
+type LinkedPictureTarget = { path: string; src?: string; room?: boolean };
 const PictureContext = createContext<((target: LinkedPictureTarget) => () => void) | null>(null);
 
 // Streaming replies split at blank lines that open a top-level block, so only
@@ -148,7 +152,8 @@ const isPunct = (c: string | undefined) => c !== undefined && /[\p{P}\p{S}]/u.te
 // The growing tail paints as if an unambiguous open `**` or backtick were
 // already closed, and leaves out a marker with nothing after it yet, so raw
 // markdown never flashes. Anything less certain stays raw, as it settles.
-export function settleStreamTail(block: string): string {
+// With `links`, a `**` right before a whole link counts as open too.
+export function settleStreamTail(block: string, links = false): string {
   let fence = "";
   for (const row of block.split("\n")) {
     const mark = FENCE.exec(row);
@@ -200,10 +205,102 @@ export function settleStreamTail(block: string): string {
   }
   // Only `**` opening a word is safe to close early; a lone `*` is as often `*.ts` or `*args` as italics.
   const strong = open.length === 1 && open[0].n === 2 && (open[0].at === 0 || /[\s([{"']/.test(line[open[0].at - 1]))
-    && /[\p{L}\p{N}]/u.test(line[open[0].at + 2]);
+    && (/[\p{L}\p{N}]/u.test(line[open[0].at + 2]) || (links && opensWithLink(line.slice(open[0].at + 2))));
   const shown = line.slice(0, visible);
   const kept = shown.trimEnd();
   return block.slice(0, start) + kept + tick + (strong ? "**" : "") + shown.slice(kept.length);
+}
+
+/** What the link target opening at `at` still lacks: "" once it is whole, null when it can be none. */
+function targetLacks(text: string, at: number): string | null {
+  if (/\n[ \t>]*\r?\n/.test(text.slice(at))) return null;
+  // A lone backslash at the end would take the bracket after it.
+  const slash = /(?<!\\)(?:\\\\)*\\$/.test(text) ? "\\" : "";
+  const gap = () => void (at += /^(?:[ \t\r]|\n[ \t>]*)*/.exec(text.slice(at))![0].length);
+  const to = (stops: string) => {
+    for (; at < text.length && !stops.includes(text[at]); at++) if (text[at] === "\\" && /[\\<>()"']/.test(text[at + 1] ?? "")) at++;
+    return text[at];
+  };
+  gap();
+  if (text[at] === "<") {
+    at++;
+    const end = to("<>\n");
+    if (end !== ">") return end ? null : `${slash}>)`;
+    at++;
+  } else {
+    let depth = 0;
+    for (let c = to("() \t\r\n"); c === "(" || (c === ")" && depth); c = to("() \t\r\n")) {
+      depth += c === "(" ? 1 : -1;
+      at++;
+    }
+    if (at === text.length) return slash + ")".repeat(depth + 1);
+    if (depth) return null;
+  }
+  const from = at;
+  gap();
+  const quote = at > from && { '"': '"', "'": "'", "(": ")" }[text[at]];
+  if (quote) {
+    at++;
+    if (!to(quote)) return slash + quote + ")";
+    at++;
+    gap();
+  }
+  return at === text.length ? ")" : text[at] === ")" ? "" : null;
+}
+
+function opensWithLink(text: string): boolean {
+  const name = /^!?\[(?:!\[)?(?:\\.|[^[\]\\])+\]\(/.exec(text);
+  return name !== null && targetLacks(text, name[0].length) === "";
+}
+
+type ClosedTail = { text: string; end: number };
+type DrawnBlocks = { blocks: string[]; closed?: ClosedTail };
+
+/** The growing block with its last link's target, or the bold around one, written to its end: right only if the reader ends one there. */
+function closeTail(block: string, settled: string): ClosedTail | undefined {
+  const at = block.lastIndexOf("](") + 2;
+  if (at < 2) return;
+  const lacks = targetLacks(block, at);
+  if (lacks) {
+    const named = `${block.slice(0, at)})`;
+    return { text: block + lacks + settleStreamTail(named, true).slice(named.length), end: block.length + lacks.length };
+  }
+  const text = settleStreamTail(block, true);
+  return text === settled ? undefined : { text, end: text.trimEnd().length };
+}
+
+// Too short to tell a relative file from the start of a web address, or of a drive or file: address.
+const WEB_START = /^(?:h|ht|htt|https?)?$/i;
+const PATH_START = /^(?:[a-z]|file):\/{0,2}$/i;
+// Dots so far: they can still climb out of the folder, to a file that has no box.
+const DOTS_START = /^(?:\.|%2e)?(?:\.|%2?|%2e)$/i;
+
+/** A file link is a button, whose long name wraps as a box, so its name waits in a box too. */
+function waitsInBox(target: string, baseDir: string | null | undefined, localLinks: boolean): boolean {
+  if (!localLinks || WEB_START.test(target) || DOTS_START.test(target)) return false;
+  const local = fileTarget(target, baseDir, localLinks);
+  return PATH_START.test(target) || (local !== "web" && local.path !== null);
+}
+
+/** Reads the closed tail in place of the block when the reader agrees with its end. A half link keeps its name and loses its address. */
+function remarkClosedTail(this: { parser?: unknown }, { text, end }: ClosedTail) {
+  // SAFETY: remark-parse, always the first plugin, sets the parser on the processor.
+  const processor = this as { parser: (text: string, file: { value: unknown }) => MdNode };
+  const read = processor.parser;
+  processor.parser = (block, file) => {
+    const tree = read(text, file);
+    const endsThere = ({ type, position }: MdNode) => position?.end.offset === end
+      && (type === "strong" || ((type === "link" || type === "image") && /[[!]/.test(text[position.start.offset])));
+    let node: MdNode | undefined = tree;
+    while (node && !endsThere(node)) node = node.children?.at(-1);
+    if (!node) return read(block, file);
+    file.value = text;
+    if (node.type !== "strong") {
+      const dataWaiting = node.type === "link" ? node.url : "";
+      Object.assign(node, { type: "link", url: "", title: null, children: node.children ?? [{ type: "text", value: node.alt ?? "" }], data: { hProperties: { dataWaiting } } });
+    }
+    return tree;
+  };
 }
 
 export function streamBlocks(text: string): string[] {
@@ -248,10 +345,10 @@ export function warmMarkdown() {
   Markdown({ children: "**a** `b`\n\n- c", remarkPlugins: REMARK, urlTransform });
 }
 
-const MarkdownBlock = memo(function MarkdownBlock({ text, components }: { text: string; components: Components }) {
+const MarkdownBlock = memo(function MarkdownBlock({ text, closed, components }: { text: string; closed?: ClosedTail; components: Components }) {
   return (
     <MarkdownTextContext.Provider value={text}>
-      <Markdown remarkPlugins={REMARK} components={components} urlTransform={urlTransform}>
+      <Markdown remarkPlugins={closed ? [...REMARK, [remarkClosedTail, closed]] : REMARK} components={components} urlTransform={urlTransform}>
         {text}
       </Markdown>
     </MarkdownTextContext.Provider>
@@ -391,7 +488,7 @@ const FILE_LINK_MESSAGES = new Map<string, MessageKey>([
 // (http://127.0.0.1:8799<path>, a second chat UI in the browser), and an
 // <a href="file://…"> would still reach setWindowOpenHandler on a middle or
 // modifier click. The shell decides whether to open or only reveal the file.
-function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pictureSrc, children }: { filePath: string; base?: string; threadId?: string; card?: boolean; inline?: boolean; pictured?: boolean; pictureSrc?: string; children?: ReactNode }) {
+function DesktopFileLink({ filePath, base, threadId, card, note, inline, pictured, pictureSrc, children }: { filePath: string; base?: string; note?: string; threadId?: string; card?: boolean; inline?: boolean; pictured?: boolean; pictureSrc?: string; children?: ReactNode }) {
   const { t } = useI18n();
   const [reason, setReason] = useState("");
   const [onPc, setOnPc] = useState("");
@@ -460,7 +557,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pic
 
   return (
     <>
-      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
+      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} note={note} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
         ref={ref}
         type="button"
         onClick={(event) => {
@@ -485,12 +582,14 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pic
 function PhoneFile({
   filePath,
   threadId,
+  note,
   inline,
   pictured,
   children,
 }: {
   filePath: string;
   threadId: string;
+  note?: string;
   inline?: boolean;
   pictured?: boolean;
   children?: ReactNode;
@@ -579,7 +678,7 @@ function PhoneFile({
   }
   if (open === "audio") return <InlineAudio src={src} />;
   if (open === "video") return <PhoneVideo src={src} />;
-  if (!inline && (showKind(filePath) || cardFile(filePath))) return <ShowCard threadId={threadId} path={filePath} bare={pictured} />;
+  if (!inline && (showKind(filePath) || cardFile(filePath))) return <ShowCard threadId={threadId} path={filePath} note={note} bare={pictured} />;
   return (
     <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile({ threadId, path: filePath }, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
       {children}
@@ -591,6 +690,7 @@ function LocalFileLink({
   filePath,
   base,
   threadId,
+  note,
   inline,
   pictured,
   pictureSrc,
@@ -599,6 +699,7 @@ function LocalFileLink({
   filePath: string;
   base?: string;
   threadId?: string;
+  note?: string;
   inline?: boolean;
   pictured?: boolean;
   pictureSrc?: string;
@@ -611,8 +712,31 @@ function LocalFileLink({
   if (!window.ogb && !streaming && threadId && pictureSrc && !inline && !pictured) {
     return <SavedMarkdownPicture src={pictureSrc} data-phone-media="image" />;
   }
-  if (!pictureSrc && !window.ogb && !streaming && threadId) return <PhoneFile filePath={filePath} threadId={threadId} inline={inline} pictured={pictured}>{children}</PhoneFile>;
-  return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} card={Boolean(threadId && (pictureSrc || (window.ogb && (showKind(filePath) || cardFile(filePath)))))} pictureSrc={pictureSrc} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
+  if (!pictureSrc && !window.ogb && !streaming && threadId) return <PhoneFile filePath={filePath} threadId={threadId} note={note} inline={inline} pictured={pictured}>{children}</PhoneFile>;
+  return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} note={note} card={Boolean(threadId && (pictureSrc || (window.ogb && (showKind(filePath) || cardFile(filePath)))))} pictureSrc={pictureSrc} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
+}
+
+/** A file a group holds a copy of: it opens from the room as the owner's link opens the file itself, and nothing on this PC is asked for the path. */
+function SharedFileLink({ file, base, threadId, note, inline, children }: { file: RoomFile; base: string; threadId: string; note?: string; inline?: boolean; children?: ReactNode }) {
+  const viewer = useMediaViewer();
+  const picture = useContext(PictureContext);
+  const [playing, setPlaying] = useState("");
+  const room = { src: sharedFileUrl(base, file), type: file.type };
+  const open = tapOpen({ path: file.name, type: file.type });
+  const drawn = inline && open === "picture";
+  useEffect(() => (drawn ? picture?.({ path: file.name, src: room.src, room: true }) : undefined), [drawn, picture, file.name, room.src]);
+  if (playing) return <InlineAudio src={playing} autoPlay />;
+  if (!window.ogb) {
+    if (open === "picture" && !inline) return <ReadableImage src={room.src} alt="" data-phone-media="image" className="rounded-lg border border-hairline/30" />;
+    if (open === "audio") return <InlineAudio src={room.src} />;
+    if (open === "video") return <PhoneVideo src={room.src} />;
+  }
+  if (!inline && (showKind(file.name) || cardFile(file.name))) return <ShowCard threadId={threadId} path={file.name} note={note} room={room} />;
+  return (
+    <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile({ threadId, path: file.name, ...room }, { view: viewer ? (media) => viewer.open(media, opener) : undefined, play: setPlaying }); }} title={file.name} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
+      {children}
+    </button>
+  );
 }
 
 /** A picture embedded by file path. Its file is only served once the reply is a saved message, so it waits for the stream to end. */
@@ -628,12 +752,12 @@ function SavedMarkdownPicture({ src, ...props }: Omit<React.ComponentProps<typeo
 }
 
 /** A picture a sentence links to, drawn under the reply with the card's pane mark and file menu. A click opens the viewer; one that can't load draws nothing. */
-function LinkedPicture({ threadId, path, src }: LinkedPictureTarget & { threadId: string }) {
+function LinkedPicture({ threadId, path, src, room }: LinkedPictureTarget & { threadId: string }) {
   const [failed, setFailed] = useState(false);
   const [menuAt, setMenuAt] = useState<FileMenuAt | null>(null);
   if (failed) return null;
   const menu = (event: MouseEvent<HTMLElement>) => {
-    if (!window.ogb?.openFile) return;
+    if (room || !window.ogb?.openFile) return;
     event.preventDefault();
     event.stopPropagation();
     setMenuAt({ x: event.clientX, y: event.clientY, opener: event.currentTarget });
@@ -692,6 +816,22 @@ function Spoiler({ children }: { children?: ReactNode }) {
 
 const OFFER_LANG = "text-import-offer";
 
+const linkName = (href: string) => showName(decodeHref(href.replace(/[#?].*$/, "")));
+
+/** The names two or more different links of a reply share, a line each. */
+function sharedNames(text: string): string {
+  const names = [...new Set([...text.matchAll(/\]\((?:<([^<>\n]+)>|([^\s)]+))/g)].map((match) => match[1] ?? match[2]!))].map(linkName);
+  return names.filter((name, i) => names.indexOf(name) !== i).join("\n");
+}
+
+/** What tells such a link's card apart: its own words, else its folder's name. */
+function cardNote(href: string, children: ReactNode, twins: string): string | undefined {
+  const name = linkName(href);
+  if (!twins.split("\n").includes(name)) return;
+  const words = [children].flat().filter((child) => typeof child === "string").join("").trim();
+  return words && words !== name ? words : decodeHref(href).split(/[\\/]/).at(-2);
+}
+
 // A bot's reply: text lines set apart, 14px between blocks, 20px above a heading.
 // Code blocks and tables keep their own line height.
 const ROOMY_TEXT = "leading-[1.65]";
@@ -709,6 +849,8 @@ function ChatMarkdownComponent({
   baseDir,
   threadId,
   localLinks = true,
+  roomLinks,
+  roomBase,
   pictured = false,
   savedPictures,
   importOffer = false,
@@ -721,6 +863,9 @@ function ChatMarkdownComponent({
   threadId?: string;
   /** False for text written on another PC: its file paths mean nothing here. */
   localLinks?: boolean;
+  /** The group's copies of files the text links, by href, and the room's address. */
+  roomLinks?: Message["roomLinks"];
+  roomBase?: string;
   /** The chat already shows this reply's picture, so its file links draw none. */
   pictured?: boolean;
   savedPictures?: Record<string, string>;
@@ -730,11 +875,12 @@ function ChatMarkdownComponent({
   reply?: boolean;
 }) {
   const { text, marked } = useMemo(() => {
-    const plain = unwrapUserTags(source);
+    const plain = spacedLinks(unwrapUserTags(source));
     // relabel the offer's own fence, so a quote of the prompt elsewhere in the reply gets no buttons
     const at = importOffer && !plain.includes(OFFER_LANG) ? importOfferFence(plain) : -1;
     return at < 0 ? { text: plain, marked: false } : { text: plain.slice(0, at) + "```" + OFFER_LANG + plain.slice(at + "```text".length), marked: true };
   }, [source, importOffer]);
+  const twins = useMemo(() => sharedNames(text), [text]);
   const style = useReplyStyle();
   // the terminal skins keep their dense transcript
   const skin = useSkin();
@@ -751,13 +897,17 @@ function ChatMarkdownComponent({
   // Live typing keeps its blocks once settled.
   const [split, setSplit] = useState(streaming);
   if (streaming && !split) setSplit(true);
-  const blocks = useMemo(() => {
-    if (style === "paragraphs") return streaming ? splitReplyBlocks(text, false, whole, settleStreamTail) : [text];
-    if (!split) return [text];
+  const { blocks, closed } = useMemo((): DrawnBlocks => {
+    if (style === "paragraphs") return { blocks: streaming ? splitReplyBlocks(text, false, whole, settleStreamTail) : [text] };
+    if (!split) return { blocks: [text] };
     const parts = streamBlocks(text);
-    if (streaming) parts[parts.length - 1] = settleStreamTail(parts[parts.length - 1]);
-    return parts;
-  }, [split, text, streaming, style, whole]);
+    if (!streaming) return { blocks: parts };
+    const tail = parts[parts.length - 1];
+    const settled = settleStreamTail(tail);
+    parts[parts.length - 1] = settled;
+    // A reply that is over but not saved yet is shown whole: nothing more comes to finish its link.
+    return { blocks: parts, closed: whole < source.length ? closeTail(tail, settled) : undefined };
+  }, [split, text, source.length, streaming, style, whole]);
   useLayoutEffect(() => {
     const catchup = whole > previousWhole.current || whole >= text.length;
     const typing = blocks.length === 1 && !/\n[ \t]*\r?\n/.test(text);
@@ -796,8 +946,10 @@ function ChatMarkdownComponent({
       return <CodeBlock code={code} lang={offer ? "text" : lang} importOffer={offer} />;
     },
     img({ src, alt }: { src?: string; alt?: string }) {
-      const name = src && savedPictureName(savedPictures, src);
+      const name = src && (savedPictureName(savedPictures, src) ?? attachmentPictureName(src));
       if (name) return <SavedMarkdownPicture src={`/api/attachments/${name}`} alt={alt} />;
+      const shared = src && roomBase && roomLinks && Object.hasOwn(roomLinks, src) ? roomLinks[src] : undefined;
+      if (shared) return <LocalPicture src={sharedFileUrl(roomBase!, shared)} alt={alt} />;
       const local = src ? fileTarget(src, baseDir, localLinks, true) : "web";
       const linked = local !== "web" && local.path && threadId ? linkedFileSrc(threadId, local.path) : null;
       if (local !== "web") return linked ? <LocalPicture src={linked} alt={alt} /> : <>{alt}</>;
@@ -815,17 +967,20 @@ function ChatMarkdownComponent({
         <code className="rounded bg-inset px-1 py-px text-[13px]">{children}</code>
       );
     },
-    a({ href, children, "data-inline": inline }: { href?: string; children?: ReactNode; "data-inline"?: string }) {
+    a({ href, children, "data-inline": inline, "data-waiting": waiting }: { href?: string; children?: ReactNode; "data-inline"?: string; "data-waiting"?: string }) {
       // a stripped target (javascript:, empty) would open the app origin
-      if (!href) return <>{children}</>;
+      if (!href) return waiting && waitsInBox(waiting, baseDir, localLinks) ? <span className="inline-block break-words">{children}</span> : <>{children}</>;
+      const note = cardNote(href, children, twins);
+      const shared = roomBase && threadId && roomLinks && Object.hasOwn(roomLinks, href) ? roomLinks[href] : undefined;
+      if (shared) return <SharedFileLink file={shared} base={roomBase!} threadId={threadId!} note={note} inline={inline !== undefined}>{children}</SharedFileLink>;
       const name = savedPictureName(savedPictures, href);
       const local = fileTarget(href, baseDir, localLinks);
       if (name && href !== `/api/attachments/${name}`) {
         const filePath = local !== "web" && local.path || decodeHref(href.replace(/[#?].*$/, ""));
-        return <LocalFileLink filePath={filePath} pictureSrc={`/api/attachments/${name}`} threadId={threadId} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink>;
+        return <LocalFileLink filePath={filePath} pictureSrc={`/api/attachments/${name}`} threadId={threadId} note={note} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink>;
       }
       if (!name && local !== "web") {
-        return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
+        return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} note={note} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
       }
       return (
         <a
@@ -895,13 +1050,13 @@ function ChatMarkdownComponent({
     hr() {
       return <hr className="border-hairline/40" />;
     },
-  }), [baseDir, threadId, localLinks, pictured, savedPictures, marked, roomy]);
+  }), [baseDir, threadId, localLinks, roomLinks, roomBase, pictured, savedPictures, marked, roomy, twins]);
   return (
     <StreamingContext.Provider value={streaming}>
       <PictureContext.Provider value={picture}>
         <div ref={root} className={roomy ? "chat-md min-w-0 [&>*+*]:mt-3.5" : "chat-md min-w-0 [&>*+*]:mt-2"}>
           {blocks.map((block, i) => (
-            <MarkdownBlock key={i} text={block} components={components} />
+            <MarkdownBlock key={i} text={block} closed={i === blocks.length - 1 ? closed : undefined} components={components} />
           ))}
           {threadId && [...new Map(pictures.map((target) => [target.src ?? target.path, target])).entries()].map(([key, target]) => (
             <LinkedPicture key={key} threadId={threadId} {...target} />

@@ -5,19 +5,19 @@ import { ArrowDownToLine, Check, Loader2, X } from "lucide-react";
 import type { UpdateFailure } from "../../shared/provider-update";
 import { aiUpdateKey, closeRound, hideUpdates, reloadAfterUpdate, runAiUpdates, useAiUpdates, type AiUpdate } from "@/lib/ai-updates";
 import { trackButton } from "@/lib/usage-stats";
-import { PRIMARY_BUTTON } from "@/lib/button-style";
+import { CARD_BUTTON, PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n, type MessageKey, type Translate } from "@/lib/i18n";
 import { useBarTip } from "./BarTip";
 import { OrbitMark } from "./OrbitRing";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ProviderUpdateAction } from "./ProviderUpdateAction";
+import { UpdateCard } from "./UpdateCard";
 
-// UpdateBanner's own spot, frame, motion and buttons.
-export const UPDATE_CARD = "animate-pop-in fixed bottom-4 left-4 z-50 w-[300px] rounded-xl border border-hairline/40 bg-panel p-3.5 shadow-2xl shadow-black/50";
-const PRIMARY = cn(PRIMARY_BUTTON, "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-[13px] font-medium disabled:cursor-default disabled:bg-control disabled:text-ink-secondary");
-const NEUTRAL = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover";
-const LATER = "rounded-lg px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink";
+// UpdateBanner's own buttons.
+const PRIMARY = cn(PRIMARY_BUTTON, CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 py-1.5 text-[13px] font-medium disabled:cursor-default disabled:bg-control disabled:text-ink-secondary");
+const NEUTRAL = cn(CARD_BUTTON, "flex flex-1 items-center justify-center gap-1.5 bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover");
+const LATER = cn(CARD_BUTTON, "px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink");
 const CLOSE = "shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink";
 
 function Head({ icon, title, subtitle, onClose }: { icon?: ReactNode; title: string; subtitle: string; onClose?: () => void }) {
@@ -41,6 +41,7 @@ function Head({ icon, title, subtitle, onClose }: { icon?: ReactNode; title: str
 /** An update's bar: its percent, or without one a stretch that keeps passing by, over a full bar once the download is in. */
 export function UpdateBar({ percent, full }: { percent?: number | null; full?: boolean }) {
   const moving = full || percent == null;
+  // The keys keep the known bar from sliding back from the width of the moving one.
   return (
     <div
       role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={moving ? undefined : Math.round(percent)}
@@ -48,20 +49,20 @@ export function UpdateBar({ percent, full }: { percent?: number | null; full?: b
     >
       {moving ? (
         // Without motion a dimmed full bar, beside words that say it is working; a still part of a bar reads as stuck.
-        <div className="h-full w-2/5 animate-bar-sweep rounded-full bg-accent motion-reduce:w-full motion-reduce:animate-none motion-reduce:opacity-50" />
+        <div key="moving" className="h-full w-2/5 animate-bar-sweep rounded-full bg-accent motion-reduce:w-full motion-reduce:animate-none motion-reduce:opacity-50" />
       ) : (
-        <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+        <div key="known" className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
       )}
     </div>
   );
 }
 
-const REASONS = {
+export const UPDATE_REASONS = {
   space: "update.ai.noSpace", offline: "update.ai.offline", stopped: "update.ai.stopped", blocked: "update.ai.blocked",
 } as const satisfies Record<UpdateFailure, MessageKey>;
 
 /** Why it failed when known, then that the version in use still works. */
-const failedNote = (t: Translate, reason: UpdateFailure | undefined, note: string) => (reason ? `${t(REASONS[reason])} ${note}` : note);
+const failedNote = (t: Translate, reason: UpdateFailure | undefined, note: string) => (reason ? `${t(UPDATE_REASONS[reason])} ${note}` : note);
 
 function progressText(t: Translate, { stage, percent }: AiUpdate) {
   if (stage === "install") return t("update.ai.installing");
@@ -74,18 +75,19 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
   const { t } = useI18n();
   const { name, from, to, phase } = update;
   const later = () => hideUpdates([aiUpdateKey(update)]);
+  const close = phase === "updating" || phase === "done" ? closeRound : later;
   const [title, subtitle] =
     phase === "available" ? [t("update.ai.available", { name, version: to }), t("update.ai.availableNote")]
       : phase === "updating" ? [t("update.ai.updating", { name, version: to }), progressText(t, update)]
         : phase === "done" ? [t("update.ai.done", { name }), t("update.ai.doneNote", { version: to })]
           : [t("update.ai.failed", { name }), failedNote(t, update.reason, t("update.ai.failedNote", { name, version: from }))];
   return (
-    <div data-ai-update={phase} className={UPDATE_CARD}>
+    <UpdateCard about={`${aiUpdateKey(update)}:${phase}`} data-ai-update={phase} close={close}>
       <Head
         icon={<span data-update-logo="" className="mt-0.5 flex size-7 shrink-0 items-center justify-center"><ProviderBrandMark driverKind={update.kind} size={24} /></span>}
         title={title}
         subtitle={subtitle}
-        onClose={phase === "updating" || phase === "done" ? closeRound : later}
+        onClose={close}
       />
       {phase === "updating" && (
         <>
@@ -105,7 +107,7 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
           <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
         </div>
       )}
-    </div>
+    </UpdateCard>
   );
 }
 
@@ -114,7 +116,7 @@ function UpdateIcons({ updates, wink }: { updates: AiUpdate[]; wink?: string }) 
   const tip = useBarTip();
   const states = updates.map((each) => ({
     ...each, percent: each.stage === "install" ? undefined : each.percent,
-    state: each.phase === "updating" ? progressText(t, each) : each.phase === "failed" && each.reason ? t(REASONS[each.reason]) : "",
+    state: each.phase === "updating" ? progressText(t, each) : each.phase === "failed" && each.reason ? t(UPDATE_REASONS[each.reason]) : "",
   }));
   const items = wink ? [{ kind: "wink", name: "Wink", to: wink, phase: "available", percent: undefined, state: "" }, ...states] : states;
   return (
@@ -153,7 +155,7 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   const { t } = useI18n();
   const count = updates.length + (wink ? 1 : 0);
   return (
-    <div data-ai-update="list" className={UPDATE_CARD}>
+    <UpdateCard about={[busy ? "busy" : wink, ...updates.map(aiUpdateKey)].join()} data-ai-update="list" close={onLater}>
       <Head title={t("update.many", { count })} subtitle={t(busy ? "update.ai.updatingNote" : "update.manyNote")} onClose={onLater} />
       <UpdateIcons updates={updates} wink={wink} />
       <div className="mt-2.5 flex gap-2">
@@ -162,7 +164,7 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
         </button>
         {!busy && <button type="button" onClick={() => { if (wink !== undefined) trackButton("update-later", wink, "ok"); onLater(); }} className={LATER}>{t("update.later")}</button>}
       </div>
-    </div>
+    </UpdateCard>
   );
 }
 
@@ -171,10 +173,10 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   const failed = updates.filter((each) => each.phase === "failed");
   if (!failed.length) {
     return (
-      <div data-ai-update="done" className={UPDATE_CARD}>
+      <UpdateCard about="done" data-ai-update="done" close={closeRound}>
         <Head title={t("update.allDone")} subtitle={t("update.allDoneNote")} onClose={closeRound} />
         <UpdateIcons updates={updates} />
-      </div>
+      </UpdateCard>
     );
   }
   const later = () => hideUpdates(failed.map(aiUpdateKey));
@@ -182,14 +184,14 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   const reason = failed.every((each) => each.reason === failed[0].reason) ? failed[0].reason : undefined;
   const note = failedNote(t, reason, failed.length === 1 ? t("update.ai.failedNote", { name: names, version: failed[0].from }) : t("update.manyFailedNote"));
   return (
-    <div data-ai-update="failed" className={UPDATE_CARD}>
+    <UpdateCard about={failed.map(aiUpdateKey).join()} data-ai-update="failed" close={later}>
       <Head title={t("update.ai.failed", { name: names })} subtitle={note} onClose={later} />
       <UpdateIcons updates={updates} />
       <div className="mt-2.5 flex gap-2">
         <button type="button" onClick={() => void runAiUpdates(failed)} className={NEUTRAL}>{t("onboarding.tryAgain")}</button>
         <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
       </div>
-    </div>
+    </UpdateCard>
   );
 }
 

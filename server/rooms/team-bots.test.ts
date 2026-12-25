@@ -1,17 +1,26 @@
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
+import { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { markdownPictureTargets } from "../../shared/markdown-pictures.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store } from "../store.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup } from "./asks.ts";
 import { closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, removeRoomPerson, removeRoomTeamBot } from "./door.ts";
+import { saveRoomStream } from "./files.ts";
 import { closeInvitesDb, createInvite } from "./invites.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend } from "./send.ts";
 import { removeTestData } from "../testing/test-home.ts";
+
+vi.mock("../../shared/markdown-pictures.ts", { spy: true });
+vi.mock("node:worker_threads", { spy: true });
 
 const HOST = "abcdefghijklmnop.wink.test";
 const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
@@ -167,10 +176,10 @@ describe("teammates' own bots", () => {
     expect((await call(room("bot-look"), "POST", peter.key, { id: bot.id, portrait: PORTRAIT })).status).toBe(200);
   });
 
-  it("caps each person at five bots", async () => {
+  it("lets each person bring more than five bots into a room", async () => {
     const peter = await join("Peter");
-    for (let n = 1; n <= 5; n++) expect((await call(room("bots"), "POST", peter.key, { name: `Bot ${n}` })).status).toBe(200);
-    expect((await call(room("bots"), "POST", peter.key, { name: "Bot 6" })).body.error).toBe("too many bots");
+    for (let n = 1; n <= 7; n++) expect((await call(room("bots"), "POST", peter.key, { name: `Bot ${n}` })).status).toBe(200);
+    expect((await call(room("snapshot?with=bots"), "GET", peter.key)).body.state.teamBots).toHaveLength(7);
   });
 
   it("leaves a people-only room people-only", async () => {
@@ -195,6 +204,58 @@ describe("teammates' own bots", () => {
     expect(recentRoomEntries(group.hosted.roomId, 10)).toHaveLength(2);
     expect(roomAsks(group.hosted.roomId, ["held", "queued", "running"])).toEqual([]);
     expect(store.messagesFor(group.threadId).at(-1)).toMatchObject({ role: "bot", from: { botId: bot.id, name: "Pete-Coder", color: "teal" } });
+    // a person's copies go behind links in their own bot's line only
+    const { entry } = (await call(room("bot-send"), "POST", peter.key, { botId: bot.id, text: "[plan](C:/w/plan.md)", sendId: "p".repeat(24) })).body;
+    const save = (owner: string) => saveRoomStream(Readable.from([Buffer.from("# Plan")]), 6, group.hosted.roomId, { owner, name: "plan.md", uploadId: "u".repeat(24) });
+    const [own, hers] = [await save(peter.id), await save(mina.id)];
+    const link = (key: string, id: string, href = "C:/w/plan.md") => call(room("bot-links"), "POST", key, { entryId: entry.id, links: { [href]: id } });
+    expect((await link(mina.key, hers.id)).status).toBe(403);
+    expect((await link(peter.key, hers.id)).status).toBe(404);
+    expect((await link(peter.key, own.id, "C:/w/other.md")).status).toBe(400);
+    expect(store.messagesFor(group.threadId).at(-1)?.roomLinks).toBeUndefined();
+    expect((await link(peter.key, own.id)).status).toBe(200);
+    expect(store.messagesFor(group.threadId).at(-1)?.roomLinks).toEqual({ "C:/w/plan.md": own });
+    // the host's own bot posting from the owner's other PC links its files the same way
+    configureRoomDoor({ store, hostName: () => "Edward", botSyncId: () => "sync-1" });
+    const db = new DatabaseSync(path.join(DATA_DIR, "rooms.db"));
+    db.prepare("INSERT INTO room_host_seats (room_id, person_id, host_name) VALUES (?, ?, 'Edward')").run(group.hosted.roomId, mina.id);
+    db.close();
+    const other = (await call(room("bot-send"), "POST", mina.key, { botId: wink, syncId: "sync-1", text: "[plan](C:/w/plan.md)", sendId: "w".repeat(24) })).body.entry;
+    const put = (key: string, id: string) => call(room("bot-links"), "POST", key, { entryId: other.id, links: { "C:/w/plan.md": id } });
+    expect((await put(peter.key, own.id)).status).toBe(403);
+    expect((await put(mina.key, hers.id)).status).toBe(200);
+    expect(store.messagesFor(group.threadId).at(-1)?.roomLinks).toEqual({ "C:/w/plan.md": hers });
+    // a line a webhook started, one quoting it, and one from a Wink too old to say, all wake bots that share nothing
+    const says = async (body: object) => (await call(room("bot-send"), "POST", peter.key, { botId: bot.id, text: "Done.", ...body })).body.entry;
+    const hook = await says({ unshared: true });
+    const lines = [hook, await says({}), await says({ unshared: false, replyToId: hook.id }), await says({ unshared: false })];
+    expect(lines.map((line) => line.unshared)).toEqual([true, true, true, undefined]);
+  });
+
+  it("refuses a teammate's copy behind a name every object has", async () => {
+    const peter = await join("Peter");
+    const bot = (await call(room("bots"), "POST", peter.key, { name: "Pete-Coder" })).body.bot;
+    const names = ["__proto__", "constructor", "toString"];
+    const { entry } = (await call(room("bot-send"), "POST", peter.key, { botId: bot.id, text: names.map((name) => `[x](${name})`).join(" "), sendId: "o".repeat(24) })).body;
+    const file = await saveRoomStream(Readable.from([Buffer.from("odd")]), 3, group.hosted.roomId, { owner: peter.id, name: "odd.txt", uploadId: "o".repeat(24) });
+    for (const name of names) expect((await call(room("bot-links"), "POST", peter.key, { entryId: entry.id, links: { [name]: file.id } })).status).toBe(400);
+    expect(store.messagesFor(group.threadId).at(-1)?.roomLinks).toBeUndefined();
+  });
+
+  it("reads a bot's line for links once for its 20 files, off the server's thread", async () => {
+    const peter = await join("Peter");
+    const bot = (await call(room("bots"), "POST", peter.key, { name: "Pete-Coder" })).body.bot;
+    const names = Array.from({ length: 20 }, (_, at) => `C:/w/part-${at}.csv`);
+    const { entry } = (await call(room("bot-send"), "POST", peter.key, { botId: bot.id, text: names.map((name) => `[part](${name})`).join(" "), sendId: "q".repeat(24) })).body;
+    vi.clearAllMocks();
+    const asked = vi.spyOn(Worker.prototype, "postMessage");
+    for (const [at, name] of names.entries()) {
+      const file = await saveRoomStream(Readable.from([Buffer.from("a,b")]), 3, group.hosted.roomId, { owner: peter.id, name: `part-${at}.csv`, uploadId: String(at).padEnd(24, "u") });
+      expect((await call(room("bot-links"), "POST", peter.key, { entryId: entry.id, links: { [name]: file.id } })).status).toBe(200);
+    }
+    expect(Object.keys(store.messagesFor(group.threadId).at(-1)!.roomLinks!)).toEqual(names);
+    expect(markdownPictureTargets).not.toHaveBeenCalled();
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it("wakes a host bot once for a bot line that @'s it, even when the post is retried", async () => {

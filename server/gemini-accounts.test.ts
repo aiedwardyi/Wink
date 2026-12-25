@@ -100,15 +100,15 @@ it("removes only the extra login without invoking logout or the shared credentia
     const log = join(dirname(files.paths[0]!), "log", "cli-20261119_100000.log");
     mkdirSync(dirname(log), { recursive: true });
     writeFileSync(log, "I1119 10:47:13.5 261 server_oauth.go:221] applyAuthResult: email=second@example.test, authMethod=consumer, quotaProject=\n");
-    for (const path of [...files.paths, files.marker]) writeFileSync(path, "fixture");
+    for (const path of [...files.paths, ...files.markers]) writeFileSync(path, "fixture");
     expect(await live.snapshot({ refresh: true })).toMatchObject({ authenticated: true, account: "second@example.test", accountIdentity: expect.stringMatching(/^[a-f0-9]{64}$/) });
     const copy = auth.antigravityCredentialStore({ HOME: antigravityHelperHome(isolated) });
     expect(copy.hasFile()).toBe(true);
     expect(await registry.signOut("extra")).toBe(true);
-    expect([...copy.paths, copy.marker].some(path => existsSync(path))).toBe(false);
+    expect([...copy.paths, ...copy.markers].some(path => existsSync(path))).toBe(false);
     expect(start).not.toHaveBeenCalled();
     expect(auth.forgetAntigravitySignIn).not.toHaveBeenCalled();
-    expect([...files.paths, files.marker].some(path => existsSync(path))).toBe(false);
+    expect([...files.paths, ...files.markers].some(path => existsSync(path))).toBe(false);
     expect(other.hasFile()).toBe(true);
     expect((await registry.get("antigravity")!.snapshot({ refresh: true })).authenticated).toBe(true);
   } finally { await registry.disposeAll(); }

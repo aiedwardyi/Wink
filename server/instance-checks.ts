@@ -5,12 +5,13 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 type Rows = Awaited<ReturnType<ProviderRegistry["describeKnown"]>>;
 
 export function createInstanceChecks(
-  registry: Pick<ProviderRegistry, "describeKnown" | "describeCached" | "onProbed" | "signedIn">,
+  registry: Pick<ProviderRegistry, "describeKnown" | "describeCached" | "onProbed" | "signedIn" | "standing">,
   publish: (rows: Rows) => void,
 ) {
   let waiting = false;
   let landed = 0;
   let signedIn = new Map<string, boolean | undefined>();
+  let standing = new Map<string, string | undefined>();
   let pushes = Promise.resolve();
   const push = () => { pushes = pushes.then(describe).then(publish).catch(() => {}); };
   const describe = async () => {
@@ -18,6 +19,7 @@ export function createInstanceChecks(
     const rows = await registry.describeKnown();
     waiting = rows.some((row) => row.snapshot.state === "checking");
     signedIn = new Map(rows.map((row) => [row.instanceId, registry.signedIn(row.instanceId)]));
+    standing = new Map(rows.map((row) => [row.instanceId, registry.standing(row.instanceId)]));
     // Starts only the checks not already running.
     if (waiting) void registry.describeCached().catch(() => {});
     // A check that landed mid-read found waiting unset; push it now.
@@ -26,7 +28,7 @@ export function createInstanceChecks(
   };
   registry.onProbed((id) => {
     landed += 1;
-    if (waiting) return push();
+    if (waiting || registry.standing(id) !== standing.get(id)) return push();
     // A re-check answers only the window that asked; a confirmed sign-in change must reach every open one.
     const now = registry.signedIn(id);
     if (now !== undefined && signedIn.has(id) && now !== signedIn.get(id)) push();

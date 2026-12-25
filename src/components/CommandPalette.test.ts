@@ -270,6 +270,15 @@ describe("CommandPalette older matches", () => {
     }, { full: async () => new Response(JSON.stringify({ error: "search index is rebuilding" }), { status: 500 }) });
   });
 
+  it("asks on each letter with no wait", async () => {
+    await openWithMore(async (host, seen) => {
+      const before = seen.length;
+      await type(host, "o");
+      await type(host, "ot");
+      expect(seen.slice(before)).toEqual(["/api/search?q=o&limit=12", "/api/search?q=ot&limit=12"]);
+    });
+  });
+
   it("offers the rest of the matches when the first page is full", async () => {
     await openWithMore(async (host, seen) => {
       const more = moreButton(host)!;

@@ -20,8 +20,6 @@ export interface TeamBot {
   model?: RoomModel;
 }
 
-const TEAM_BOTS_PER_PERSON = 5;
-
 const ready = new WeakSet<DatabaseSync>();
 
 function db(): DatabaseSync {
@@ -48,8 +46,9 @@ function db(): DatabaseSync {
   return database;
 }
 
-export function teamBots(roomId: string): TeamBot[] {
-  const rows = db().prepare("SELECT id, owner, name, color, mascot, portrait, model FROM room_bots WHERE room_id = ? ORDER BY at, rowid").all(roomId) as Array<Omit<TeamBot, "mascotStyle" | "portrait" | "model"> & { mascot: string | null; portrait: string | null; model: string | null }>;
+/** `by` leaves out the bots added after that time. */
+export function teamBots(roomId: string, by = Number.MAX_SAFE_INTEGER): TeamBot[] {
+  const rows = db().prepare("SELECT id, owner, name, color, mascot, portrait, model FROM room_bots WHERE room_id = ? AND at <= ? ORDER BY at, rowid").all(roomId, by) as Array<Omit<TeamBot, "mascotStyle" | "portrait" | "model"> & { mascot: string | null; portrait: string | null; model: string | null }>;
   return rows.map(({ mascot, portrait, model, ...bot }) => {
     const shown = model ? savedModel(model) : undefined;
     return { ...bot, ...(mascot ? { mascotStyle: mascot } : {}), ...(portrait ? { portrait } : {}), ...(shown ? { model: shown } : {}) };
@@ -96,7 +95,6 @@ export const teamBot = (roomId: string, id: string): TeamBot | null => teamBots(
 /** `taken` is every other name in the room. */
 export function addTeamBot(roomId: string, owner: string, name: unknown, color: unknown, taken: readonly string[], mascotStyle?: unknown): TeamBot {
   const bots = teamBots(roomId);
-  if (bots.filter((bot) => bot.owner === owner).length >= TEAM_BOTS_PER_PERSON) throw new RoomError(409, "too many bots");
   const checked = checkedRoomName(name, [...taken, ...bots.map((bot) => bot.name)]);
   if (!checked.ok) throw new RoomError(409, checked.error);
   const style = botAvatarChoiceSchema.safeParse(mascotStyle).data;

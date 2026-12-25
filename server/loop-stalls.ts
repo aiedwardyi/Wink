@@ -1,6 +1,7 @@
 // Event-loop stalls with their start and length. Stats keep only a bucket; the cold-open record
 // names the ones an open sat behind, so a slow open with a fast handler can be told apart.
 import { performance } from "node:perf_hooks";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 
 const LOOP_STALL_MIN_MS = 1_000;
 const TICK_MS = 1_000;
@@ -12,22 +13,67 @@ export interface LoopStall {
   /** Wall time the loop stopped answering. */
   start: number;
   ms: number;
+  /** The last request taken and the slowest query of that tick. */
+  cause?: string;
 }
 
 const stalls: LoopStall[] = [];
 const listeners = new Set<(stall: LoopStall) => void>();
 let timer: ReturnType<typeof setInterval> | undefined;
 
+let request = "", slowest = 0, query = "";
+
+export function noteLoopRequest(label: string): void {
+  request = label;
+}
+
+function timed(ms: number, sql: () => string): void {
+  if (ms <= slowest) return;
+  slowest = ms;
+  query = sql();
+}
+
+// `iterate` stays as it is: timing each row would lengthen a long scan.
+function timeQueries(): void {
+  for (const method of ["get", "all", "run"] as const) {
+    // SAFETY: each wrapped method takes bound parameters and returns what the original returns.
+    const original = StatementSync.prototype[method] as (...args: unknown[]) => unknown;
+    // SAFETY: the replacement forwards to the original with the same receiver and arguments.
+    (StatementSync.prototype as unknown as Record<string, unknown>)[method] = function (this: StatementSync, ...args: unknown[]) {
+      const start = performance.now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        timed(performance.now() - start, () => this.sourceSQL);
+      }
+    };
+  }
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+    const start = performance.now();
+    try {
+      exec.call(this, sql);
+    } finally {
+      timed(performance.now() - start, () => sql);
+    }
+  };
+}
+
 /** Idempotent; the tick never keeps the process alive. */
 export function watchLoopStalls(): void {
   if (timer) return;
+  timeQueries();
   let tick = performance.now();
   timer = setInterval(() => {
     const late = performance.now() - tick - TICK_MS;
     tick += late + TICK_MS;
+    const cause = [request, query && `${Math.round(slowest)} ms in ${query.replace(/\s+/g, " ").trim().slice(0, 110)}`].filter(Boolean).join(", ");
+    request = query = "";
+    slowest = 0;
     if (late < LOOP_STALL_MIN_MS || late >= SLEEP_MS) return;
     const ms = Math.round(late);
-    const stall = { start: Date.now() - ms, ms };
+    const stall: LoopStall = { start: Date.now() - ms, ms, ...(cause && { cause }) };
+    console.warn(`[loop-stall] ${ms} ms${cause && `: ${cause}`}`);
     stalls.push(stall);
     if (stalls.length > KEEP) stalls.shift();
     for (const listener of listeners) listener(stall);

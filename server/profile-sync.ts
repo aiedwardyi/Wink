@@ -772,6 +772,35 @@ export interface SyncEntityValues {
 
 const syncedKey = (entity: SyncEntity, entityId: string, field: string) => `${entity}:${entityId}:${field}`;
 
+/** `entity:id:field` -> the stamp of its newest change in this read of the folder. */
+export function fieldStamps(state: ProfileSyncState): Record<string, number> {
+  return Object.fromEntries(Object.entries(state.fieldVersions).map(([key, version]) => [key, version.recordedAt]));
+}
+
+const neededStamp = (stamps: Record<string, number>, keys: readonly string[], now: number) => Math.max(now, ...keys.map((key) => (stamps[key] ?? 0) + 1));
+
+/** The later of now and 1 ms after the newest stamp this PC knows for these fields, kept as their newest. */
+export function editStamp(stamps: Record<string, number>, entity: SyncEntity, entityId: string, fields: readonly string[], now: number): number {
+  const keys = fields.map((field) => syncedKey(entity, entityId, field));
+  const at = neededStamp(stamps, keys, now);
+  for (const key of keys) stamps[key] = at;
+  return at;
+}
+
+// one choice each: half of it from one PC never joins the other half from another
+const ONE_CHOICE = [["instanceId", "model", "effort", "modelMode", "modelPickId"], ["avatarAsset", "avatarCrop"]];
+
+/** An edit as one change for each stamp its fields need, so a field a fast clock touched takes no other along. `syncFields` names a field as the folder does. */
+export function changesByStamp(stamps: Record<string, number>, item: SyncEntityValues, now: number, syncFields = (field: string) => [field]): SyncEntityValues[] {
+  const byStamp = new Map<number, SyncEntityValues["changes"]>();
+  for (const [field, value] of Object.entries(item.changes)) {
+    const fields = ONE_CHOICE.find((choice) => choice.includes(field))?.filter((each) => each in item.changes) ?? syncFields(field);
+    const at = neededStamp(stamps, fields.map((each) => syncedKey(item.entity, item.entityId, each)), now);
+    byStamp.set(at, { ...byStamp.get(at), [field]: value });
+  }
+  return [...byStamp.values()].map((changes) => ({ ...item, changes }));
+}
+
 export function syncValueHash(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value ?? null)).digest("hex").slice(0, 32);
 }
@@ -814,6 +843,9 @@ const refusedWarned = new Set<string>();
 // the fields applySyncOperations needs in one op to count it as a bot's creation
 const FULL_WRITE_FIELDS = ["name", "title", "description", "color"];
 
+/** Whether this PC and the folder ever agreed on the bot; a creation goes out in one change. */
+export const botPublished = (synced: Record<string, string>, botId: string) => FULL_WRITE_FIELDS.some((field) => synced[syncedKey("bot", botId, field)] !== undefined);
+
 /** Fields the sync schema refuses stay on this PC, warned once per value, so the other fields still publish. A bot never published waits whole, so its creation never goes out without them. */
 export function publishableSyncChanges(synced: Record<string, string>, item: SyncEntityValues): SyncEntityValues {
   const parsed = CHANGE_SCHEMAS[item.entity].safeParse(item.changes);
@@ -826,8 +858,7 @@ export function publishableSyncChanges(synced: Record<string, string>, item: Syn
     refusedWarned.add(key);
     console.warn(`bot sync: kept ${item.entity} ${item.entityId} ${field} on this PC, sync refuses its value`);
   }
-  const created = FULL_WRITE_FIELDS.some((field) => synced[syncedKey(item.entity, item.entityId, field)] !== undefined);
-  if (item.entity === "bot" && !created && FULL_WRITE_FIELDS.some((field) => refused.has(field))) return { ...item, changes: {} };
+  if (item.entity === "bot" && !botPublished(synced, item.entityId) && FULL_WRITE_FIELDS.some((field) => refused.has(field))) return { ...item, changes: {} };
   return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 

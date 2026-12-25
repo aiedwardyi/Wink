@@ -28,7 +28,7 @@ import { markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory
 import { listMemoryTopics, loadMemory, shownMemory, MEMORY_MAX_LINES, memoryFileRaw, readMemoryFile, saveMemoryFile, workspaceDir, writeMemoryFile } from "./workspace.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
-const hooks = vi.hoisted(() => ({ beforeWrite: (_path: string) => {}, beforeRename: (_from: string) => {}, afterRaw: (_botId: string) => {} }));
+const hooks = vi.hoisted(() => ({ beforeWrite: (_path: string) => {}, beforeRename: (_from: string) => {}, afterRead: (_path: unknown) => {} }));
 
 vi.mock("./atomic.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("./atomic.ts")>();
@@ -45,14 +45,14 @@ vi.mock("./atomic.ts", async (importOriginal) => {
   };
 });
 
-vi.mock("./workspace.ts", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./workspace.ts")>();
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
   return {
     ...real,
-    memoryFileRaw: (botId: string) => {
-      const raw = real.memoryFileRaw(botId);
-      hooks.afterRaw(botId);
-      return raw;
+    readFileSync: (...args: Parameters<typeof real.readFileSync>) => {
+      const text = real.readFileSync(...args);
+      hooks.afterRead(args[0]);
+      return text;
     },
   };
 });
@@ -74,7 +74,7 @@ const reply = ({ duplicates, ...rest }: { duplicates?: Array<{ keep: string; dro
   return JSON.stringify({ ...rest, repeat: [...twins, ...(duplicates ?? []).flatMap(({ keep, drop }) => drop.map((each) => ({ drop: each, by: [keep], lost: "" })))] });
 };
 const loaded = (botId: string) => {
-  const memory = loadMemory(botId);
+  const memory = loadMemory(botId, { owner: true });
   return memory ? shownMemory(memory) : "";
 };
 const historyFile = (botId: string) => join(workspaceDir(botId), "memory-history", "2026-11.md");
@@ -768,14 +768,12 @@ describe("memory sleep", () => {
       expect(logged("timeout")).toBe(1);
     });
 
-    it("spreads first runs after a restart over the gap", async () => {
+    it("runs every bot one after another in the first quiet spell after a restart", async () => {
       bots = Array.from({ length: 47 }, (_, n) => `sleep-boot-${seq}-${n}`);
       for (const bot of bots) writeMemoryFile(bot, memory("- Uses pnpm", "- Lives in Seoul", `- Fact for ${bot}`));
       sleep.dispose();
       sleep = start();
-      await quiet(SLEEP_IDLE_MS + 6 * MIN);
-      expect(generate).toHaveBeenCalledTimes(1);
-      await quiet(SLEEP_GAP_MS);
+      await quiet();
       expect(generate).toHaveBeenCalledTimes(47);
     });
 
@@ -1018,14 +1016,16 @@ describe("memory sleep", () => {
     generator = reply({ duplicates: [{ keep: "L4", drop: ["L3"] }] });
     await quiet();
     const edited = `${memoryFileRaw(bot)}- Likes tea\n`;
-    hooks.afterRaw = () => {
-      hooks.afterRaw = () => {};
-      writeFileSync(join(workspaceDir(bot), "MEMORY.md"), edited);
+    const path = join(workspaceDir(bot), "MEMORY.md");
+    hooks.afterRead = (read) => {
+      if (read !== path) return;
+      hooks.afterRead = () => {};
+      writeFileSync(path, edited);
     };
     try {
       expect(sleep.undo(bot, sleep.latest(bot)!.runId)).toEqual({ ok: false, error: "busy" });
     } finally {
-      hooks.afterRaw = () => {};
+      hooks.afterRead = () => {};
     }
     expect(memoryFileRaw(bot)).toBe(edited);
   });
@@ -1168,22 +1168,31 @@ describe("the undo route", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const from = "    m = path.match(/^\\/api\\/bots\\/([\\w-]+)\\/memory\\/clean\\/undo$/);";
   const body = source.slice(source.indexOf(from), source.indexOf("    m = path.match(/^\\/api\\/bots\\/([\\w-]+)\\/memory\\/import$/);"));
-  const route = new Function(`${ts.transpileModule(`async function run(scope) { with (scope) { ${body} } }`, {
+  const helper = source.slice(source.indexOf("function tidyLine("), source.indexOf("const restNight ="));
+  const scoped = (code: string) => new Function(`${ts.transpileModule(`async function run(scope) { with (scope) { ${helper} ${code} } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText}\nreturn run;`)() as (scope: object) => Promise<unknown>;
+  const route = scoped(body);
 
-  it("marks the line in the task the run wrote it to, after a switch to another task", async () => {
+  it("counts an undo as a hand edit for sync and marks the line in the original task", async () => {
     expect(body).toContain("memorySleep.undo(");
     const line = { id: "m1", role: "bot", kind: "activity", tool: { name: "memory.save", ok: true, tidy: { runId: "r1", count: 2 } } };
     const messages: Record<string, unknown[]> = { "task-a": [line], "task-b": [] };
     const patchMessage = vi.fn();
-    const store = { bot: () => ({ id: "b1", threadId: "task-b" }), tasks: () => [{ threadId: "task-b" }, { threadId: "task-a" }], messagesFor: (threadId: string) => messages[threadId] ?? [], patchMessage };
-    const result = await route({
+    const noteTalked = vi.fn();
+    const store = { bot: () => ({ id: "b1", threadId: "task-b" }), tasks: () => [{ threadId: "task-b" }, { threadId: "task-a" }], findLast: (threadId: string, matches: (message: unknown) => boolean) => messages[threadId]?.findLast(matches), patchMessage };
+    const scope = {
       m: null, path: "/api/bots/b1/memory/clean/undo", method: "POST", req: { headers: {} }, res: {}, z, store,
-      commsCallers: { resolve: () => null }, readBody: async () => ({ runId: "r1" }), memorySleep: { undo: () => ({ ok: true }) },
+      commsCallers: { resolve: () => null }, readBody: async () => ({ runId: "r1" }), noteTalked,
       json: (_res: unknown, status: number, value: unknown) => ({ status, value }),
-    });
+    };
+    await route({ ...scope, memorySleep: { undo: () => ({ ok: false, error: "busy" }) } });
+    expect(noteTalked).not.toHaveBeenCalled();
+    const result = await route({ ...scope, memorySleep: { undo: () => ({ ok: true }) } });
     expect(result).toEqual({ status: 200, value: { ok: true } });
+    expect(noteTalked).toHaveBeenCalledExactlyOnceWith("b1");
     expect(patchMessage).toHaveBeenCalledWith("task-a", "m1", { tool: { ...line.tool, tidy: { runId: "r1", count: 2, undoneAt: expect.any(Number) } } });
+    const told = /told: \(botId, runId\) => (.+),\n/.exec(source)![1]!;
+    for (const [runId, there] of [["r1", true], ["r2", false]]) expect(await scoped(`return ${told};`)({ store, botId: "b1", runId })).toBe(there);
   });
 });

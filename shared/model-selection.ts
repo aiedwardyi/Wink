@@ -22,6 +22,11 @@ export function isRetiredEngineKind(kind?: string): boolean {
   return kind !== undefined && RETIRED_ENGINE_KINDS.has(kind);
 }
 
+/** Runs only where a person picks it: an automatic or first choice never lands here. */
+export function isHandPickedEngineKind(kind?: string): boolean {
+  return kind === "glimmerAgent";
+}
+
 const SIGN_IN_ENGINES = new Set(["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"]);
 
 export function hasEngineAccess(engine: { driverKind?: string; access?: string; authenticated?: boolean }): boolean {

@@ -118,6 +118,38 @@ describe("open-file policy", () => {
     assert.deepEqual(shell.calls, [["open", await fs.promises.realpath(view)]]);
   });
 
+  it("only reveals a folder that is a program on a Mac", async () => {
+    for (const name of ["Notes.app", "TOOLS.APP", "Setup.pkg", "Clean.workflow"]) fs.mkdirSync(path.join(dir, name));
+    fs.mkdirSync(path.join(dir, "Panel.prefPane", "Contents"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Panel.prefPane", "Contents", "Info.plist"), "x");
+    fs.mkdirSync(path.join(dir, "Helper.custom", "Contents"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "Helper.custom", "Contents", "Info.plist"), "x");
+    for (const name of ["Notes.app", "TOOLS.APP", "Setup.pkg", "Clean.workflow", "Panel.prefPane", "Helper.custom"]) {
+      const shell = fakeShell();
+      const p = path.join(dir, name);
+      assert.equal(await openLocalFile(p, { shell, platform: "darwin" }), "reveal", name);
+      assert.deepEqual(shell.calls, [["reveal", await fs.promises.realpath(p)]]);
+    }
+  });
+
+  it("judges the real folder, not the link's name, on a Mac", async () => {
+    const program = path.join(dir, "Linked.app");
+    fs.mkdirSync(program);
+    const shell = fakeShell();
+    assert.equal(await openLocalFile(path.join(dir, "reports"), { shell, platform: "darwin", fsp: { ...fs.promises, realpath: async () => program } }), "reveal");
+    assert.deepEqual(shell.calls, [["reveal", program]]);
+  });
+
+  it("still opens an ordinary folder on a Mac, and a .app folder elsewhere", async () => {
+    for (const [name, platform] of [["site.v2", "darwin"], ["my.application", "darwin"], ["server.app", "linux"], ["server.app", "win32"]]) {
+      const p = path.join(dir, name);
+      fs.mkdirSync(p, { recursive: true });
+      const shell = fakeShell();
+      assert.equal(await openLocalFile(p, { shell, platform }), "folder", name);
+      assert.deepEqual(shell.calls, [["open", await fs.promises.realpath(p)]]);
+    }
+  });
+
   it("rejects a missing file and a relative path", async () => {
     const shell = fakeShell();
     await assert.rejects(openLocalFile(path.join(dir, "gone.docx"), { shell }), { message: "That file no longer exists" });

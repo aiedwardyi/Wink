@@ -118,6 +118,15 @@
       (() => {
         const RETRY_KEY = "wink-offline-retry";
         const RETRY_GAP_MS = 60_000;
+        // The app reads it once (src/lib/stats-journey.ts), so a page that loads again by itself is not counted as a person coming back.
+        const RELOADING = "omb-stats-build-reload";
+        const loadedBy = (source) => {
+          try {
+            sessionStorage.setItem(RELOADING, source);
+          } catch {}
+        };
+        // A mark no app page has read is not about the next load.
+        loadedBy("");
         const COPY = {
           en: {
             title: "Cannot reach this PC",
@@ -168,6 +177,8 @@
         pick.hidden = false;
         const statusUrl = `https://relay.${base}/v1/status/${label}`;
         let down = false;
+        // The first check still answers the person who opened the page.
+        let waited = false;
 
         // Any answer from this PC, even an error page, means its address and certificate work now.
         async function pcAnswers() {
@@ -188,6 +199,7 @@
           } catch {
             return false;
           }
+          if (waited) loadedBy("background");
           location.reload();
           return true;
         }
@@ -208,6 +220,7 @@
           if (status.online) {
             // Came back while we watched: try the page again once.
             if (down) {
+              loadedBy("background");
               location.reload();
               return null;
             }
@@ -223,6 +236,7 @@
 
         async function check() {
           const text = await message();
+          waited = true;
           if (text === null) return;
           detail.textContent = text;
           show();

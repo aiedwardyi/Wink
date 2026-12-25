@@ -19,7 +19,16 @@ const rule = (selector: string) => css.match(new RegExp(`^${selector.replace("."
 const bot = { id: "b", threadId: "t", messages: [], tasks: [] } as unknown as Bot;
 const text = "- Uses VS Code (noted 2026-10-29)\n- Freshman in CS (noted 2026-10-25)\n- Has ADHD (noted 2026-10-17)\n- Has Linux available (noted 2026-10-17)\n- Feedback style: lead with \"not quite\" (noted 2026-10-30)";
 const topics = [{ name: "reps-content-preferences.md", bytes: 1135 }, { name: "interview-direction.md", bytes: 842 }];
-const sleep = { sleptAt: new Date(2026, 10, 7, 3, 12), kept: 24, merged: 1, forgot: 1, learned: 3, onUndo: vi.fn() };
+const rest = {
+  goAheads: 1, choices: 1, notes: 1, back: 1, beforeBytes: 10_000, afterBytes: 8_000, kept: 24,
+  items: [
+    { text: "Open the blog draft?: Yes, open it", back: false, kind: "go-ahead" as const },
+    { text: "Sign color: Cream", back: false, kind: "choice" as const },
+    { text: null, back: false, kind: "note" as const },
+    { text: "- Likes tea", back: true, kind: "note" as const },
+  ],
+};
+const sleep = { sleptAt: new Date().setHours(3, 12), rest, undone: false, onUndo: vi.fn() };
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 beforeEach(() => {
@@ -70,6 +79,19 @@ describe("MemoryMap", () => {
     await mount({ bot: { ...bot, tasks: [{ threadId: "t", taskState: { goal: "Ship", plan, nextAction: "", blockers: [], completed: [], evidence: [], artifacts: [] } }] } as unknown as Bot });
     expect([...host.querySelectorAll(".mm-steps i")].map((each) => each.hasAttribute("data-now") ? "*" : each.hasAttribute("data-done") ? "+" : "-").join("")).toBe(bar);
     expect(host.querySelector(".mm-task-meta")!.textContent).toBe(`${statuses.filter((each) => each === "done").length} of ${statuses.length} steps done`);
+  });
+
+  it.each([["en", "From Mina · Dec 23", "Undo"], ["ko", "Mina 님이 알려 줌 · 12월 23일", "되돌리기"]] as const)("a taught line says who and when, and its Undo names that line (%s)", async (locale, from, undo) => {
+    const line = "- Write dates like 12월 26일. (from Mina, noted 2026-12-23)";
+    const onUndoLesson = vi.fn();
+    applyLocale(locale);
+    await mount({ text: `${text}\n${line}`, onUndoLesson });
+    await act(async () => host.querySelector<HTMLButtonElement>('button.mm-panel[data-kind="muscle"]')!.click());
+    const rows = [...host.querySelectorAll(".mm-list li")];
+    expect(rows.map((row) => row.textContent)).toEqual([`Write dates like 12월 26일.${from}${undo}`, expect.stringContaining("Feedback style")]);
+    expect(host.querySelectorAll(".mm-list .mm-undo")).toHaveLength(1);
+    await act(async () => rows[0]!.querySelector("button")!.click());
+    expect(onUndoLesson.mock.calls).toEqual([[line]]);
   });
 
   it("draws the rings as soft glows behind the badge, never a line", () => {
@@ -224,20 +246,100 @@ describe("MemoryMap", () => {
     expect(asks).not.toMatch(/--mm-(cyan|indigo|violet|pale|live-ink)|--color-(accent|success)/);
   });
 
-  it("hides the Sleep line until Sleep has run", async () => {
+  const said = (selector: string) => [...host.querySelectorAll(selector)].map((each) => each.textContent!.replace(/\s/g, " "));
+  const opener = () => host.querySelector<HTMLButtonElement>(".mm-sleep-open")!;
+  const wide = () => vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1300);
+
+  it("hides the Sleep line until a night has put notes to rest", async () => {
     await mount();
     expect(host.querySelector(".mm-sleep")).toBeNull();
     expect(host.textContent).not.toContain("Slept");
   });
 
-  it.each(["en", "ko"] as const)("shows last night's Sleep with Undo in %s", async (locale) => {
+  it.each([
+    ["en", "Slept at 3:12 AM", ["kept 24", "resting 3", "back 1"], "Undo"],
+    ["ko", "오전 3:12에 잤어요", ["기억 중 24", "쉬는 중 3", "돌아옴 1"], "되돌리기"],
+  ] as const)("shows the newest night under the brain with its counts and Undo in %s", async (locale, when, counts, undo) => {
     applyLocale(locale);
+    const onUndo = vi.fn();
+    await mount({ sleep: { ...sleep, onUndo } });
+    expect(said(".mm-core .mm-sleep-when")).toEqual([when]);
+    expect(said(".mm-sleep-stats span")).toEqual(counts);
+    expect(said(".mm-sleep-stats b")).toEqual(["24", "3", "1"]);
+    expect(said(".mm-undo")).toEqual([undo]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".mm-undo")!.click());
+    expect(onUndo).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it.each([
+    ["kept always, no resting", { ...rest, goAheads: 0, choices: 0, notes: 0, back: 2, kept: 0 }, ["kept 0", "back 2"]],
+    ["no back", { ...rest, back: 0 }, ["kept 24", "resting 3"]],
+    ["no kept for a night from before it was counted", { ...rest, back: 0, kept: undefined }, ["resting 3"]],
+  ])("draws no count of 0: %s", async (_, counts, shown) => {
+    await mount({ sleep: { ...sleep, rest: counts } });
+    expect(said(".mm-sleep-stats span")).toEqual(shown);
+  });
+
+  it.each([["en", "Slept Nov 7 at 3:12 AM"], ["ko", "11월 7일 오전 3:12에 잤어요"]] as const)("says the day of a night before today in %s", async (locale, when) => {
+    applyLocale(locale);
+    await mount({ sleep: { ...sleep, sleptAt: new Date(2025, 10, 7, 3, 12).getTime() } });
+    expect(said(".mm-sleep-when")).toEqual([when]);
+  });
+
+  it("says a night was undone, with nothing left to press", async () => {
+    await mount({ sleep: { ...sleep, undone: true, onUndo: undefined } });
+    expect(said(".mm-sleep-stats")).toEqual(["Undone"]);
+    expect(host.querySelector(".mm-sleep button")).toBeNull();
+  });
+
+  it("opens the night's list over the map as the other lists open, and Undo closes it", async () => {
+    wide();
     await mount({ sleep });
-    const line = host.querySelector(".mm-sleep")!;
-    expect(line.textContent).toContain(locale === "en" ? "Slept at 3:12" : "수면");
-    expect(line.textContent).toContain(locale === "en" ? "kept24" : "유지24");
-    await act(async () => line.querySelector("button")!.click());
-    expect(sleep.onUndo).toHaveBeenCalled();
+    expect(opener().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => opener().click());
+    expect(opener().getAttribute("aria-expanded")).toBe("true");
+    expect(said('.mm-grid > .mm-sheet[data-kind="resting"] .mm-sheet-head')).toEqual(["RestingYour bot skips these in new chats to stay sharp. Nothing is deleted, and a note comes back when it is needed.3notes"]);
+    expect([...host.querySelectorAll(".mm-sheet .mm-list li")].map((row) => [...row.children].map((each) => each.textContent))).toEqual([
+      ["Open the blog draft? Yes, open it", "go-ahead"], ["Sign color: Cream", "choice"], ["a note that may hold a login or code", "note"], ["Likes tea", "note · back"],
+    ]);
+    await act(async () => root.render(createElement(MemoryMap, { bot, text, topics, active: true, sleep: { ...sleep, undone: true, onUndo: undefined } })));
+    expect(host.querySelector(".mm-sheet:not([inert])")).toBeNull();
+  });
+
+  it.each([
+    ["en", ["kept 24", "back 4"], "Back in use", "Needed again, so new chats load them.4notes", "Close Back in use"],
+    ["ko", ["기억 중 24", "돌아옴 4"], "다시 사용 중", "다시 필요해서 새 대화에서 불러와요.4개", "다시 사용 중 닫기"],
+  ] as const)("says the notes are in use again when a night only brought notes back, in %s", async (locale, line, name, words, close) => {
+    wide();
+    applyLocale(locale);
+    await mount({ sleep: { ...sleep, rest: { ...rest, goAheads: 0, choices: 0, notes: 0, back: 4, items: rest.items.map((item) => ({ ...item, back: true })) } } });
+    expect(said(".mm-sleep-stats span")).toEqual(line);
+    await act(async () => opener().click());
+    expect(said(".mm-sheet-head")).toEqual([name + words]);
+    expect([".mm-sheet", ".mm-close"].map((each) => host.querySelector(each)!.getAttribute("aria-label"))).toEqual([name, close]);
+  });
+
+  it("leaves the grey word out for a night from before it was kept", async () => {
+    await mount({ sleep: { ...sleep, rest: { ...rest, items: [{ text: "Sign color: Cream", back: false }, { text: "- Likes tea", back: true }] } } });
+    await act(async () => opener().click());
+    expect(said(".mm-date")).toEqual(expect.arrayContaining(["", "back"]));
+    expect(said(".mm-night .mm-list li")).toEqual(["Sign color: Cream", "Likes teaback"]);
+  });
+
+  it("opens the list once for a tap in the chat, also when the night arrives late or the tab was left", async () => {
+    wide();
+    const target = { target: { cleanup: true as const }, nonce: 1 };
+    await mount({ target });
+    expect(host.querySelector(".mm-sheet")).toBeNull();
+    const show = (props: Partial<Parameters<typeof MemoryMap>[0]>) => act(async () => root.render(createElement(MemoryMap, { bot, text, topics, active: true, sleep, ...props })));
+    await show({ target });
+    expect(opener().getAttribute("aria-expanded")).toBe("true");
+    await act(async () => root.unmount());
+    host.remove();
+    await mount({ target, sleep });
+    expect(opener().getAttribute("aria-expanded")).toBe("false");
+    await show({ target: { ...target, nonce: 2 } });
+    expect(opener().getAttribute("aria-expanded")).toBe("true");
   });
 });
 

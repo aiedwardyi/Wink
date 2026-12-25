@@ -1,16 +1,19 @@
 // A focused setup card shared by onboarding, the model picker, and runtime
 // errors. The command has one inline copy action and one primary next step;
 // unusable model lists stay out of the way until the engine is ready.
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
 import { api, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
+import { updateInPlace, useAiUpdates } from "@/lib/ai-updates";
+import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { engineRowName } from "@/lib/sign-out-reason";
-import { accountReady } from "@/lib/accounts";
+import { accountReady, usageAccount } from "@/lib/accounts";
+import { gitRowId, startFirstInstall, useFirstInstalls } from "@/lib/first-install";
 import { ConnectionError, isDriveFull } from "@/lib/error-text";
 import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { hasEngineAccess } from "../../shared/model-selection.ts";
@@ -18,6 +21,7 @@ import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 import { DriveFull } from "./DriveFull";
+import { GitLine, InstallRow } from "./InstallRow";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -104,6 +108,18 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
+/** One AI's hidden install, for a screen that shows a single AI. */
+export function useHiddenInstall(instance: InstanceInfo, signsIn = true) {
+  const { state, refreshInstances } = useStore();
+  const installs = useFirstInstalls((mode) => refreshInstances(mode ?? true));
+  const signIn = signsIn && installSignsIn(instance.install) ? usageAccount(state.instances, instance.instanceId)?.instanceId ?? instance.instanceId : undefined;
+  return {
+    run: installs[instance.driverKind],
+    git: gitRowId(installs, state.instances) === instance.instanceId ? installs.git : undefined,
+    start: (openWindow: () => void) => void startFirstInstall(instance, signIn, openWindow),
+  };
+}
+
 type InstallStatus = "running" | "opened" | "copied";
 
 let pasteOwner: string | undefined;
@@ -168,42 +184,44 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const { state, refreshInstances } = useStore();
   const { t } = useI18n();
   const instance = state.instances.find((row) => row.instanceId === instanceId);
+  // Accounts share the one Codex that gets updated.
+  const base = instance?.accountOf ? state.instances.find((row) => row.instanceId === instance.accountOf) ?? instance : instance;
   const command = installCommandFor(instance?.install, instance?.installHost);
-  const pasteId = useId();
-  const pasteOwner = useInstallPasteOwner();
-  const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
+  const phase = useAiUpdates().updates.find((each) => each.kind === base?.driverKind)?.phase;
+  const [status, setStatus] = useState<"updating" | "copied" | "failed" | null>(null);
   const busy = useRef(false);
   const ready = instance !== undefined && astraCliReady(instance);
-  const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
 
   async function update() {
-    if (!instance || !command || busy.current) return;
+    if (!base || !command || busy.current) return;
     busy.current = true;
+    setStatus("updating");
     try {
-      begin(instance.instanceId);
-      setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
-    } catch (cause) {
-      fail(instance.instanceId, cause);
+      if (window.ogb) {
+        const { update: offer } = await api(`/api/instances/${encodeURIComponent(base.instanceId)}/update?refresh=1`);
+        setStatus(offer && (await updateInPlace(base, offer, () => refreshInstances(true))).status !== "failed" ? null : "failed");
+      } else {
+        await navigator.clipboard.writeText(command);
+        setStatus("copied");
+      }
+    } catch {
+      setStatus("failed");
     } finally {
       busy.current = false;
     }
   }
 
-  const attempt = instance && attempts[instance.instanceId];
-  const mac = window.ogb?.platform === "darwin";
-  const status = attempt?.failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
-  const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
-    ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
+  const updating = status === "updating" || phase === "updating";
   const button = !ready && command;
   const line = ready && instance && engineReady(instance) ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
-    : attempt?.driveFull ? <DriveFull /> : attempt?.failed ? t("engines.didntFinish") : null;
+    : !ready && !updating && (status === "failed" || phase === "failed") ? t("engines.didntFinish") : null;
   return (
     <ChatGuide text={t("chat.codexAstraUpdate")}>
       {(button || line) && (
         <div aria-live="polite" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary">
           {button && (
-            <button type="button" className={GUIDE_BUTTON} title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
-              <Download size={12} />{status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+            <button type="button" className={GUIDE_BUTTON} disabled={updating || status === "copied"} onClick={() => void update()}>
+              <Download size={12} />{updating ? t("engines.updating") : t(status === "copied" ? "engine.commandCopied" : "chat.codexAstraUpdateAction")}
             </button>
           )}
           {line && <span className="flex items-center gap-1.5">{line}</span>}
@@ -224,7 +242,10 @@ export function setupErrorAction(
   return "retry";
 }
 
-function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, showMacInstallNote = true, onInstall }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; showMacInstallNote?: boolean; onInstall?: () => void }) {
+/** Starts the install; `openWindow` is for a PC where it cannot run hidden. */
+type InstallPress = (openWindow: () => void) => void;
+
+function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, copyOnly = false, onInstall, opener }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; copyOnly?: boolean; onInstall?: InstallPress; opener?: RefObject<() => void> }) {
   const { t } = useI18n();
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
@@ -275,7 +296,6 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
       if (installInstanceId) {
         const result = await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId);
         settle(result);
-        if (macInstall || result === "opened" || (result === "running" && !signsIn)) onInstall?.();
         return;
       }
       settle(
@@ -292,15 +312,19 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
     }
   };
 
+  // Try Again stands outside this card: it opens the window of the AI shown now, not of one pressed before.
+  if (opener) opener.current = () => void openTerminal();
+  const press = () => oneClickInstall && onInstall ? onInstall(() => void openTerminal()) : void openTerminal();
+
   if (macInstall) {
     const ownedStatus = status === "running" || status === "retry" || pasteOwner === pasteId ? status : null;
     const phase = busy ? "running" : copyFailed ? "failed" : ownedStatus;
     const guide = macInstallGuide(t, instance.displayName, phase, command);
-    return <EngineGuide driverKind={instance.driverKind} {...guide} help={copyFailed === "driveFull" ? <DriveFull /> : phase || showMacInstallNote ? guide.help : undefined} command={command}>
+    return <EngineGuide driverKind={instance.driverKind} {...guide} help={copyFailed === "driveFull" ? <DriveFull /> : guide.help} command={command}>
       <div className="flex flex-col items-end gap-1.5">
-        <button type="button" disabled={busy} onClick={() => void openTerminal()} className={ENGINE_GUIDE_BUTTON}>
+        {!copyOnly && <button type="button" disabled={busy} onClick={press} className={ENGINE_GUIDE_BUTTON}>
           {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
-        </button>
+        </button>}
         <button type="button" disabled={phase === "running"} onClick={() => void copy()} aria-label={t("engine.copyCommand")}
           className="flex items-center gap-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink">
           <Copy size={12} />{t("native.copy")}
@@ -321,7 +345,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
             onClick={() => void copy()}
             aria-label={t("engine.copyCommand")}
             title={t("engine.copyCommand")}
-            className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-control hover:text-ink"
+            className={cn(CARD_BUTTON, "flex shrink-0 items-center gap-1 px-1.5 py-1 text-[11.5px] font-medium text-ink-secondary hover:bg-control hover:text-ink")}
           >
             {status === "copied" ? <Check size={12} className="text-success" /> : <Copy size={12} />}
             {status === "copied" ? t("engine.copied") : t("native.copy")}
@@ -329,9 +353,9 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         )}
       </div>
 
-      {copyFailed === true && installInstanceId && docsUrl ? (
+      {copyOnly ? null : copyFailed === true && installInstanceId && docsUrl ? (
         <a href={docsUrl} target="_blank" rel="noreferrer"
-          className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
+          className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 px-3 py-2 text-[12.5px] font-semibold",
             quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110")}>
           <ExternalLink size={14} />{t("engines.install")}
         </a>
@@ -339,12 +363,12 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         <>
           <button
             type="button"
-            onClick={() => void openTerminal()}
+            onClick={press}
             disabled={busy}
-            className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
+            className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 px-3 py-2 text-[12.5px] font-semibold",
               quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110", "disabled:opacity-50")}
           >
-            {status === "opened" || status === "running" ? <Check size={14} /> : <TerminalSquare size={14} />}
+            {status === "opened" || status === "running" ? <Check size={14} /> : oneClickInstall ? <Download size={14} /> : <TerminalSquare size={14} />}
             {status === "opened" || status === "running" ? t("engine.terminalOpened") : actionLabel}
           </button>
           <p aria-live="polite" className="mt-1.5 text-center text-[11px] text-ink-secondary/70">
@@ -358,7 +382,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         <button
           type="button"
           onClick={() => void copy()}
-          className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-control px-3 py-2 text-[12.5px] font-semibold text-ink hover:bg-raised-hover"
+          className={cn(CARD_BUTTON, "mt-2 flex w-full items-center justify-center gap-2 bg-control px-3 py-2 text-[12.5px] font-semibold text-ink hover:bg-raised-hover")}
         >
           {status === "copied" ? <Check size={14} className="text-success" /> : <Copy size={14} />}
           {status === "copied" ? t("engine.commandCopied") : t("engine.copyCommand")}
@@ -554,30 +578,46 @@ export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejec
           {openLink}
           {cancelButton}
         </div>}
-      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => { onStart?.(); void start(); }} className={buttonClassName ?? "rounded-lg bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover"}>{buttonLabel ?? t("engines.signIn")}</button>}
+      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => { onStart?.(); void start(); }} className={buttonClassName ?? cn(CARD_BUTTON, "bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover")}>{buttonLabel ?? t("engines.signIn")}</button>}
       {failed && <span>{failed}</span>}
       {!waiting && note}
     </div>
   );
 }
 
-export function EngineSetup({
-  instance,
-  className,
-  intent = "cloud",
-  signIn = false,
-  showMacInstallNote = true,
-  onInstall,
-}: {
+type SetupProps = {
   instance: InstanceInfo;
   className?: string;
   /** `inject` installs the CLI but deliberately skips cloud sign-in. */
   intent?: "cloud" | "inject";
   /** Force the sign-in card when the snapshot has no `authenticated` field. */
   signIn?: boolean;
-  showMacInstallNote?: boolean;
-  onInstall?: () => void;
-}) {
+  /** Set where the screen around it shows the install itself. */
+  onInstall?: InstallPress;
+  /** Under a row that says why the install failed and has its own Try Again. */
+  copyOnly?: boolean;
+  /** Holds what opens this card's install window. */
+  opener?: RefObject<() => void>;
+};
+
+export function EngineSetup(props: SetupProps) {
+  return props.onInstall || !window.ogb?.openEngineInstall ? <SetupCard {...props} /> : <InstallingSetup {...props} />;
+}
+
+function InstallingSetup(props: SetupProps) {
+  const { instance, className, intent } = props;
+  const { run, git, start } = useHiddenInstall(instance, intent !== "inject");
+  const opener = useRef<() => void>(() => {});
+  const shown = run && needsCli(instance);
+  return <>
+    {shown && <div className={className}><InstallRow instance={instance} run={run} git={git} onTryAgain={() => start(opener.current)} /></div>}
+    {/* Stays mounted: when the hidden install cannot start, it opens the window and says so. */}
+    <div className={shown && run.status === "installing" ? "hidden" : "contents"}><SetupCard {...props} className={cn(className, shown && "mt-2")} copyOnly={shown} onInstall={start} opener={opener} /></div>
+    {git && !engineOffline(instance) && <GitLine name={instance.displayName} git={git} />}
+  </>;
+}
+
+function SetupCard({ instance, className, intent = "cloud", signIn = false, onInstall, copyOnly, opener }: SetupProps) {
   const { t } = useI18n();
   const install = instance.install;
   const installCommand = installCommandFor(install, instance.installHost);
@@ -626,7 +666,7 @@ export function EngineSetup({
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} showMacInstallNote={showMacInstallNote} onInstall={onInstall} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t(window.ogb?.openEngineInstall ? "engines.install" : "engine.openInstall")} copyOnly={copyOnly} onInstall={onInstall} opener={opener} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

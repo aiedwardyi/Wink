@@ -6,11 +6,14 @@ import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { AI_PROGRESS_MS } from "@/lib/ai-updates";
+import { resetFirstInstalls } from "@/lib/first-install";
 import type { InstanceInfo } from "@/state/store";
+import type { FirstInstall } from "../../shared/provider-update";
 
 const { mockInstances, refreshInstances, dispatch } = vi.hoisted(() => {
   const row = (instanceId: string, driverKind: string, displayName: string): InstanceInfo => ({
@@ -57,6 +60,12 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 applyLocale("en");
 
+beforeEach(() => {
+  resetFirstInstalls();
+  // No hidden install here unless a test gives one, so the window opens.
+  globalThis.fetch = async () => Response.json({ error: "no hidden install" }, { status: 404 });
+});
+
 it.each([{ state: "checking" }, { state: "unavailable" }, { state: "unavailable", cliMissing: false }] as const)(
   "never renders an install command without a confirmed miss %j", (snapshot) => {
     const props = { instance: instance({ snapshot, install: { command: { win32: "install-cli" } } }) };
@@ -67,6 +76,104 @@ it.each([{ state: "checking" }, { state: "unavailable" }, { state: "unavailable"
     }
   },
 );
+
+it.each(["Settings", "model picker"])("installs from the %s in the same row as the first setup, with Git in it and no window", async (surface) => {
+  const previous = window.ogb;
+  const openEngineInstall = vi.fn(async () => "running" as const);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
+  const claude = mockInstances.find((row) => row.instanceId === "claude")!;
+  const before = { ...claude };
+  Object.assign(claude, { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-claude" }, login: { args: ["login"] } } });
+  let installs: Record<string, FirstInstall> = {};
+  const posts: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts.push(url);
+      installs = { claudeAgent: { status: "installing", lines: [] }, git: { status: "installing", lines: [] } };
+    }
+    return Response.json(url === "/api/instances" ? { instances: mockInstances } : { installs });
+  });
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const show = () => act(async () => root.render(createElement(I18nProvider, null, surface === "Settings" ? createElement(EnginesSettings) : createElement(EngineSetup, { instance: { ...claude } }))));
+  const tick = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(AI_PROGRESS_MS); }); await show(); };
+  const button = (label: string) => [...host.querySelectorAll("button")].find((each) => each.textContent === label)!;
+  const text = () => (surface === "Settings" ? host.querySelector('[data-engine-row="claude"]')! : host.firstElementChild!).textContent;
+  try {
+    await show();
+    if (surface === "Settings") await act(async () => button("More Engines").click());
+    await act(async () => { const install = button("Install"); install.click(); install.click(); });
+    expect(posts).toEqual(["/api/instances/claude/install"]);
+    expect(text()).toBe("Installing ClaudeIncludes Git, a free tool Claude uses.Cancel");
+    installs = { claudeAgent: { status: "failed", reason: "offline", lines: [] }, git: { status: "installing", lines: [] } };
+    await tick();
+    expect(text()).toContain("ClaudeThere's no internet connection.Try AgainConnect to the internet, then click Try Again.");
+    expect(host.querySelector("code")!.textContent).toBe("install-claude");
+    expect(host.querySelectorAll('[aria-label="Copy Command"]')).toHaveLength(1);
+    expect(button("Install")).toBeUndefined();
+    await act(async () => host.querySelector<HTMLButtonElement>("button.bg-danger\\/8")!.click());
+    expect(text()).toContain("Installing Claude");
+    installs = { claudeAgent: { status: "installed", lines: [] }, git: { status: "installing", lines: [] } };
+    claude.snapshot = { state: "available", authenticated: false };
+    await tick();
+    expect(host.textContent).not.toContain("Installing Claude");
+    expect(host.textContent).toContain("Git is still installing. You don't need to wait.");
+    installs = { ...installs, git: { status: "failed", lines: [] } };
+    await tick();
+    expect(host.textContent).toContain("Git wasn't installed. Claude works without it. Try Again");
+    expect(openEngineInstall).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(claude, before);
+    delete claude.install;
+    resetFirstInstalls();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    window.ogb = previous;
+  }
+});
+
+it("opens the window of the AI shown on Try Again, not of the one pressed before it", async () => {
+  const previous = window.ogb;
+  const openEngineInstall = vi.fn(async () => "running" as const);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall } });
+  const missing = (instanceId: string, driverKind: string, displayName: string) => ({
+    ...mockInstances[0]!, instanceId, driverKind, displayName, snapshot: { state: "unavailable" as const, cliMissing: true }, install: { command: { win32: "install-" + instanceId } },
+  });
+  const [claude, codex] = [missing("claude", "claudeAgent", "Claude"), missing("codex", "codex", "Codex")];
+  let installs: Record<string, FirstInstall> = {};
+  let refuses = false;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST" && refuses) return Response.json({ error: "not here" }, { status: 404 });
+    if (init?.method === "POST") installs[url.includes("codex") ? "codex" : "claudeAgent"] = { status: "failed", reason: "offline", lines: [] };
+    return Response.json(url === "/api/instances" ? { instances: [claude, codex] } : { installs });
+  });
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  // The model picker keeps one setup card and changes the AI in it.
+  const show = (row: InstanceInfo) => act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, { instance: row }))));
+  const press = (label: string) => act(async () => [...host.querySelectorAll("button")].find((each) => each.textContent?.includes(label))!.click());
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(AI_PROGRESS_MS); });
+  try {
+    for (const row of [codex, claude]) {
+      await show(row);
+      await press("Install");
+      await tick();
+    }
+    refuses = true;
+    await show(codex);
+    await press("Try Again");
+    await tick();
+    expect(openEngineInstall.mock.calls).toEqual([["codex"]]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    window.ogb = previous;
+  }
+});
 
 it.each(["settings", "onboarding"])("guards the %s install until the bridge settles, including after copy feedback resets", async (surface) => {
   const previous = window.ogb;
@@ -79,18 +186,18 @@ it.each(["settings", "onboarding"])("guards the %s install until the bridge sett
   try {
     const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
-    const button = [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
-    await act(async () => button.click());
+    const button = () => [...host.querySelectorAll("button")].find((node) => /Install|Terminal opened/.test(node.textContent!))!;
+    await act(async () => button().click());
     expect(openEngineInstall).toHaveBeenCalledTimes(1);
     if (surface === "onboarding") {
       await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy Command"]')!.click());
     }
     await act(async () => vi.advanceTimersByTime(2300));
-    await act(async () => button.click());
+    await act(async () => button().click());
     expect(openEngineInstall).toHaveBeenCalledTimes(1);
-    expect(button.disabled).toBe(true);
+    expect(button().disabled).toBe(true);
     await act(async () => finish("running"));
-    expect(button.disabled).toBe(false);
+    expect(button().disabled).toBe(false);
   } finally {
     await act(async () => { finish?.("running"); });
     await act(async () => root.unmount());
@@ -109,10 +216,10 @@ it.each(["settings", "onboarding"])("keeps %s install retryable after a rejected
   try {
     const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
-    const button = [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
-    await act(async () => button.click());
-    expect(button.disabled).toBe(false);
-    await act(async () => button.click());
+    const button = () => [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
+    await act(async () => button().click());
+    expect(button().disabled).toBe(false);
+    await act(async () => button().click());
     expect(openEngineInstall).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => root.unmount());

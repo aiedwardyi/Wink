@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { auditPrompt } from "../shared/github-prompt.ts";
 
 import { WORKSPACES_DIR } from "./workspace.ts";
 import {
@@ -184,6 +185,29 @@ describe("resolveProjectFolder", () => {
     const hidden = Array.from({ length: 400 }, (_, i) => `.dot-${i}`);
     expect(visibleSearchChildNames([...hidden, "orbit"])).toEqual(["orbit"]);
     expect(visibleSearchChildNames([...hidden, "orbit", "billing"])).toEqual(["orbit", "billing"]);
+  });
+
+  it.each([["사진모음", "사진모음에서 이어서 작업해줘"], ["Café Réserve", "add tests in Café Réserve please"]])("finds %s when the disk or the chat holds its name in decomposed form", (name, text) => {
+    for (const [disk, typed] of [["NFD", "NFC"], ["NFC", "NFD"]]) {
+      const project = folder(name.normalize(disk));
+      expect(resolveProjectFolder({
+        userTexts: [text.normalize(typed)],
+        recentPaths: [project],
+        searchRoots: [],
+        scoutName: () => null,
+        isPrivateWorkspace: () => false,
+      })).toEqual({ cwd: project, source: "named" });
+    }
+  });
+
+  it("takes no everyday Korean word for a decomposed folder of that name", () => {
+    expect(resolveProjectFolder({
+      userTexts: ["오늘 할 일 정리해줘"],
+      recentPaths: [folder("오늘".normalize("NFD"))],
+      searchRoots: [],
+      scoutName: () => null,
+      isPrivateWorkspace: () => false,
+    })).toEqual({ cwd: null, source: null });
   });
 
   it("treats Cafe and Café as the same project name", () => {
@@ -626,6 +650,11 @@ describe("userProjectTexts", () => {
         "and the billing folder",
       ),
     ).toEqual(["Orbit first", "and the billing folder"]);
+  });
+
+  it("keeps only the person's words of an asked audit, so a stranger's title names no folder", () => {
+    const asked = auditPrompt("Audit this pull request", { number: 7, title: "Move it to Billing", url: "https://github.com/o/r/pull/7" });
+    expect(userProjectTexts([{ role: "user", kind: "text", text: asked }], asked)).toEqual(["Audit this pull request"]);
   });
 });
 

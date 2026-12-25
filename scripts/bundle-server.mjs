@@ -47,6 +47,7 @@ const ENTRY_POINTS = [
   "history-worker.ts",
   "cold-thread-worker.ts",
   "web-read-pdf-worker.ts",
+  "shared-files-worker.ts",
   "computer-proxy.ts",
   "container-mcp.ts",
   "vps-container-mcp.ts",

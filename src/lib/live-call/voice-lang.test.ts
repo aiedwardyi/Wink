@@ -289,6 +289,7 @@ describe("7 barge-in on the phone", () => {
     audio.playing = true;
     engine().events.heard("Hey, wait a minute,");
     expect(audio.flushed).toBe(1);
+    await flush();
     expect(linesOf(posts).at(-1)).toMatch(/^voice: It's excellent/);
   });
 
@@ -472,6 +473,7 @@ describe("review threads", () => {
     for (const word of ["Which ", "branch ", "should ", "I ", "use?"]) engine().events.said(word);
     engine().events.turnDone();
     expect(audio.played).toBe(before);
+    await flush();
     expect(linesOf(posts).filter((line) => line === "voice: Which branch should I use?")).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(fixes(engine()).at(-1)).toMatch(/already asked/);
@@ -880,6 +882,7 @@ describe("c-3a2c5539c0ea code is never speech", () => {
     engine().events.said("1811 is green.");
     engine().events.turnDone();
     expect(audio.flushed).toBe(0);
+    await flush();
     expect(linesOf(posts)).toContain("voice: PR #1811 is green.");
   });
 
@@ -888,6 +891,7 @@ describe("c-3a2c5539c0ea code is never speech", () => {
     engine().events.heard("How's it going?");
     speak(engine(), "PR #1811 is green - 3 of 4 checks, done at 5:30.");
     expect(audio.flushed).toBe(0);
+    await flush();
     expect(linesOf(posts)).toContain("voice: PR #1811 is green - 3 of 4 checks, done at 5:30.");
   });
 });

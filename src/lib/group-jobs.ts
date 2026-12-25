@@ -59,7 +59,7 @@ export interface JobPage {
 }
 
 /** A bot's open question or approval. */
-export interface JobQuestion { id: string; at: number; card?: { title: string; subtitle?: string; askUser?: boolean } }
+export interface JobQuestion { id: string; botId: string; at: number; card?: { title: string; subtitle?: string; askUser?: boolean } }
 
 export interface GroupJobsInput extends JobPage {
   offline?: readonly OfflineJob[];
@@ -68,7 +68,7 @@ export interface GroupJobsInput extends JobPage {
   plans?: readonly import("../../shared/group-steps").GroupPlan[];
   /** A joined bot waiting for a slot needs no answer from the reader. */
   answerable?: ReadonlySet<string>;
-  questions?: ReadonlyMap<string, JobQuestion>;
+  questions?: readonly JobQuestion[];
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
   host: string;
@@ -129,7 +129,7 @@ export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters
 }
 
 const FINISHED_MAX = 20;
-const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
+export const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
 /** A helper's earlier receipt stands against a later one once it ended, or when the later one is no newer. */
 export const keepsReceipt = (prior: { state: GroupJobState; at: number }, at: number) => ENDED.has(prior.state) || prior.at >= at;

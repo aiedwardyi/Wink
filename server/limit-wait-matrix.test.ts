@@ -362,7 +362,7 @@ describe("durable usage waits", () => {
     const kgDispatch = vi.fn();
     const kg = new KeepGoing({ file: join(h.dir, "keep-going.json"), now: () => h.state.now, deviceId: () => "pc-a", botThreadId: () => "chat", busy: () => false,
       queuedSends: () => false, wakesPaused: () => h.waits.held("bot"), packet: () => null, usage: async () => h.report(), livePanes: async () => 0,
-      dispatch: kgDispatch, paused: vi.fn(), changed: vi.fn(), log: vi.fn() });
+      dispatch: kgDispatch, paused: vi.fn(), waiting: vi.fn(), changed: vi.fn(), log: vi.fn() });
     kg.enable("bot", "chat", null);
     h.state.now += KEEP_GOING_INTERVAL_MS;
     expect(await kg.check("bot")).toEqual({ skipped: "wakes-paused" });

@@ -43,6 +43,28 @@
   opacity: var(--prompt-backdrop-opacity);
 }
 
+[data-prompt-light] > svg {
+  opacity: 0;
+  will-change: opacity;
+}
+
+/* Hides the small mark under its swollen one; the light fades from the one to the other. */
+.prompt-light-rest {
+  fill: var(--color-app);
+  stroke: var(--color-app);
+}
+
+/* Behind messages the light swells the marks but never past their strength at rest: words stay readable. */
+[data-arcade-backdrop] .prompt-light-mark {
+  opacity: calc(var(--prompt-strength) * var(--prompt-backdrop-opacity));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-prompt-light] {
+    display: none;
+  }
+}
+
 [data-arcade-backdrop] :is(.orbit-message-speaker, [data-room-speaker], [data-orbit-message] button.tabular-nums, [data-peer-body], [data-image-caption], [data-room-join]) {
   width: fit-content;
   background: var(--color-app);

@@ -3,6 +3,7 @@
 // write of bot-trash.json is the point of no return for each action, so a
 // crash leaves the bot or the trashed bot, never neither.
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { uptime as systemUptime } from "node:os";
 import { join } from "node:path";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
@@ -25,7 +26,7 @@ export interface TrashEntry {
   syncId?: string;
   /** The tap, on whichever PC made it. */
   deletedAt: number;
-  /** When it reached this PC's trash; each PC counts its own 30 days from here. */
+  /** When it reached this PC's trash, on the list's own clock; each PC counts its own 30 days from here. */
   arrivedAt: number;
   /** Rooms the trash took it out of. */
   rooms: string[];
@@ -48,6 +49,16 @@ export interface EmptiedNote {
   emptiedAt: number;
 }
 
+/** The list's own clock, which a wrong PC clock never moves. */
+interface TrashClock {
+  time: number;
+  /** The newest time the PC's clock has shown here. */
+  newest: number;
+  /** The PC's clock last read earlier than `newest`, so how long Wink was off is unknown. */
+  behind: boolean;
+}
+
+const DAY = 86_400_000;
 const STEPS = new Set<TrashEntry["step"]>(["trashed", "restoring", "emptying"]);
 
 const validEntry = (entry: Partial<TrashEntry> | null) =>
@@ -59,6 +70,8 @@ const validEntry = (entry: Partial<TrashEntry> | null) =>
   (entry.seats === undefined || Array.isArray(entry.seats)) &&
   Array.isArray(entry.routines);
 
+const validClock = (clock: Partial<TrashClock> | undefined) => Number.isFinite(clock?.time) && Number.isFinite(clock?.newest);
+
 const threadsOf = (bot: BotRecord) => [...new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)])];
 
 const busyCode = (error: unknown) =>
@@ -67,6 +80,8 @@ const busyCode = (error: unknown) =>
 export class TrashList {
   entries: TrashEntry[] = [];
   emptied: EmptiedNote[] = [];
+  clock?: TrashClock;
+  private savedClock = "";
   /** An unreadable list is never emptied from; the first save sets the file aside. */
   unreadable = false;
   private unloaded = false;
@@ -83,12 +98,13 @@ export class TrashList {
     }
     try {
       // SAFETY: both fields are checked before use.
-      const disk = JSON.parse(raw) as { bots?: unknown; emptied?: unknown };
+      const disk = JSON.parse(raw) as { bots?: unknown; emptied?: unknown; clock?: TrashClock };
       if (!Array.isArray(disk.bots) || !disk.bots.every(validEntry)) throw new Error("bad trash list");
       // SAFETY: every entry passed validEntry; the notes are only written by this class.
       this.entries = disk.bots as TrashEntry[];
       // SAFETY: as above.
       this.emptied = Array.isArray(disk.emptied) ? (disk.emptied as EmptiedNote[]) : [];
+      if (validClock(disk.clock)) this.clock = disk.clock;
     } catch {
       this.unreadable = this.unloaded = true;
     }
@@ -107,7 +123,23 @@ export class TrashList {
       setAsideFile(this.file);
       this.unloaded = false;
     }
-    writeFileAtomic(this.file, JSON.stringify({ version: 1, bots: this.entries, emptied: this.emptied }, null, 2), { mode: 0o600 });
+    writeFileAtomic(this.file, JSON.stringify({ version: 1, bots: this.entries, emptied: this.emptied, clock: this.clock }, null, 2), { mode: 0o600 });
+    this.savedClock = this.clockDay();
+  }
+
+  private clockDay(): string {
+    const { time, newest, behind } = this.clock ?? { time: 0, newest: 0, behind: false };
+    return [Math.floor(time / DAY), Math.floor(newest / DAY), behind].join();
+  }
+
+  /** Saves the clock when its day moved; a full disk only leaves the older reading. */
+  saveClock(): void {
+    if (this.unreadable || this.savedClock === this.clockDay()) return;
+    try {
+      this.save();
+    } catch (error) {
+      console.warn("bot trash: its clock was not saved", error);
+    }
   }
 }
 
@@ -117,11 +149,27 @@ export class BotTrash {
   private readonly store: Store;
   private readonly routines: TrashRoutines;
   private readonly now: () => number;
+  private readonly uptime: () => number;
+  private lastUptime: number | undefined;
 
-  constructor(store: Store, routines: TrashRoutines, now: () => number = Date.now) {
+  constructor(store: Store, routines: TrashRoutines, now: () => number = Date.now, uptime: () => number = () => systemUptime() * 1000) {
     this.store = store;
     this.routines = routines;
     this.now = now;
+    this.uptime = uptime;
+  }
+
+  /** Now on the list's own clock: the PC's uptime moves it while Wink runs, the PC's clock only across a stop. */
+  time(): number {
+    const now = this.now();
+    const uptime = this.uptime();
+    const clock = (this.list.clock ??= { time: now, newest: Math.max(now, ...this.list.entries.map((entry) => entry.arrivedAt)), behind: false });
+    if (this.lastUptime !== undefined) clock.time += Math.max(0, uptime - this.lastUptime);
+    else if (!clock.behind) clock.time += Math.max(0, now - clock.newest);
+    this.lastUptime = uptime;
+    clock.behind = now < clock.newest;
+    clock.newest = Math.max(clock.newest, now);
+    return clock.time;
   }
 
   private get list(): TrashList {
@@ -139,7 +187,7 @@ export class BotTrash {
       console.warn("bot trash: bot-trash.json did not load; nothing in workspaces-trash is touched");
       return;
     }
-    const now = this.now();
+    const now = this.time();
     let changed = false;
     for (const entry of list.entries) {
       if (entry.arrivedAt > now) {
@@ -148,6 +196,7 @@ export class BotTrash {
       }
     }
     if (changed) list.save();
+    else list.saveClock();
     // a finish that drops an entry replaces list.entries, so this walks the list as it was
     for (const entry of list.entries) {
       // an empty bot list after a failed load is not the real one, so the restore waits
@@ -171,12 +220,11 @@ export class BotTrash {
     const bot = this.store.bot(botId);
     if (!bot) throw new Error("no such bot");
     if (this.list.entry(botId)) throw new Error("that bot is already in the trash");
-    const now = this.now();
     const rooms = this.store.groups.filter((group) => !group.dm && group.memberIds.length > 1 && group.memberIds.includes(botId));
     const entry: TrashEntry = {
       record: structuredClone(bot),
-      deletedAt: opts.deletedAt ?? now,
-      arrivedAt: now,
+      deletedAt: opts.deletedAt ?? this.now(),
+      arrivedAt: this.time(),
       rooms: rooms.map((group) => group.id),
       seats: rooms.map((group) => ({ groupId: group.id, memberIds: [...group.memberIds], defaultResponder: structuredClone(group.defaultResponder) })),
       routines: this.routines.listRoutines().filter((routine) => routine.botId === botId && routine.enabled).map((routine) => routine.id),

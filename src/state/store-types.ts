@@ -3,6 +3,7 @@ import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
 import type { ProviderKind } from "../../shared/local-models";
 import type { RoomModel } from "../../shared/room-model";
+import type { BoxFile } from "../../shared/room-routing";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
@@ -11,14 +12,22 @@ import type { Routine, RoutineRun } from "@/lib/routines";
 import type { NotificationTarget, TerminalAttentionReason } from "@/lib/notify";
 import type { SidebarOrder } from "@/lib/sidebar-order";
 import type { MessageKey } from "@/lib/i18n-catalog";
+import type { RestCounts } from "@/lib/memory-clean";
 import type { SkinId } from "@/lib/skins";
 import type { BotUpdatePatch } from "./bot-patch-queue";
-import type { AcceptedSends } from "@/lib/send-accept";
+import type { AcceptedSend, AcceptedSends } from "@/lib/send-accept";
+import type { Attachment } from "@/lib/composer-attachments";
 import type { StreamBuffers, StreamRamp } from "@/lib/turn-stage";
 
 export interface OptionCardData {
   title: string;
   subtitle: string;
+  /** permission cards: the text `subtitle` shortens; absent on older cards */
+  full?: string;
+  /** how many characters `full` leaves out of its middle */
+  fullHidden?: number;
+  /** where in `full` they were, and the long runs of blanks among them */
+  fullCut?: { at: number; lines: number; spaces: number };
   options: string[];
   /** an ask_user card: each option's one-line detail, "" for none */
   details?: string[];
@@ -39,6 +48,8 @@ export interface OptionCardData {
   held?: string;
   /** the narrow grant "always allow" remembers, e.g. "Bash:git" */
   allowKey?: string;
+  /** In a group: the bot this asks for, when the row names none. */
+  askerId?: string;
   approvalScope?: "local-computer";
   /** Persisted proposal used by the server when the user confirms it. */
   routineRequest?: RoutineRequestCardData;
@@ -88,6 +99,8 @@ export interface Message {
   helperId?: string;
   roomWorker?: { botId: string };
   remoteWorker?: boolean;
+  /** On a note from another PC: its helper's newest launch, which can sit above the page. */
+  workerLaunch?: Message;
   workerActivity?: import("../../shared/helper-job").HelperActivity;
   workerPermission?: "open" | "closed";
   workerPermissionSettled?: true;
@@ -110,7 +123,7 @@ export interface Message {
     ok?: boolean;
     spoken?: string;
     lines?: string[];
-    tidy?: { runId: string; count?: number; undoneAt?: number };
+    tidy?: { runId: string; count?: number; undoneAt?: number; rest?: RestCounts };
     summary?: string;
     durationMs?: number;
     detail?: ToolDetail;
@@ -147,6 +160,8 @@ export interface Message {
   /** Client-only accepted send; replaced by the canonical transcript row. */
   placeholder?: true;
   streamWhole?: number;
+  /** Client-only: another PC's typed line beside a turn here, no server row behind it. */
+  peerTyped?: "typing" | "ended";
   /** screen messages: a frame of the bot's computer (base64) */
   png?: string;
   mime?: string;
@@ -174,6 +189,10 @@ export interface Message {
   turnLineId?: string;
   roomReplyId?: string;
   verdict?: import("../components/VerdictCard").VerdictCardProps;
+  /** rooms: the bots this question asked at once; their answers show in its card. */
+  council?: import("../../shared/council").Council;
+  /** rooms: a bot's answer to such a question. */
+  vote?: import("../../shared/council").CouncilVote;
   /** Team rooms: an ask's line that ended it without an answer. */
   askEnd?: "failed" | "cancelled";
   /** Beside askEnd, from a newer host: "host" or "person:<id>" who stopped it, or why it failed. */
@@ -184,6 +203,10 @@ export interface Message {
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;
   roomFiles?: Array<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
+  /** Team rooms: the room's copies of the files the host's own line attached. */
+  roomCopies?: Message["roomFiles"];
+  /** Team rooms: the room's copies of files this bot's line links, by the href as written. */
+  roomLinks?: Record<string, { id: string; name: string; type: string; bytes: number }>;
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
   /** comm chips: "Messaged @X" linking to the bot⇄bot channel. */
@@ -228,6 +251,7 @@ export interface Group {
   /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
   dm?: boolean;
   busyBotId?: string | null;
+  dispatchKey?: string | null;
   /** the room's shared desk - where member turns run their shell tools,
    * overriding each member's own folder; absent = each member's own */
   cwd?: string;
@@ -251,12 +275,21 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
-  replying?: { id: string; since: number; slot: string }[];
+  /** A turn still waits here, so Stop has something to stop while nobody works. */
+  stoppable?: boolean;
+  /** `beside`: started while another bot holds the main chat, not one of several answering the same question. `short`: a card's short answer, given while its bot may hold the main chat too. */
+  replying?: { id: string; since: number; slot: string; lineId?: string; beside?: boolean; short?: boolean }[];
+  /** Questions to several bots that are being answered now. */
+  councils?: import("../../shared/council").LiveCouncil[];
+  /** The line the main chat's bot answers, and when a person wrote it. */
+  mainTurn?: { lineId: string; at?: number } | null;
   replyDrafts?: Message[];
   helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   workerPermissions?: Message[];
+  /** The chat list left workerPermissions out; the `workerStatus` action brings it. */
+  workerStatusLater?: boolean;
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
@@ -264,7 +297,17 @@ export interface Group {
   pageHead?: string;
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
-  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+}
+
+/** What waits for me about my bot: a teammate's question whose answer is in my 1:1 with it, or the line a teammate taught it. */
+export interface OwnerAsk {
+  id: string;
+  botId: string;
+  person: { id: string; name: string };
+  text: string;
+  /** The words of the line a yes takes out of the bot's notes. */
+  over?: string;
 }
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */
@@ -277,6 +320,8 @@ export interface TeamBot {
   color: string;
   owner: string;
   mascotStyle?: string;
+  /** Its owner's Share with everyone, on a joined PC. */
+  shared?: boolean;
 }
 
 /** A person's first join to a shared group, once per seat. */
@@ -401,7 +446,7 @@ export interface Bot {
   autoStartVps?: boolean;
   /** where new tasks run their shell tools; absent/null = the private bot workspace */
   cwd?: string | null;
-  /** The bot's private workspace when it appears as a bot or task working folder. */
+  /** The bot's private workspace, where it works when no folder is set. */
   workspaceDir?: string | null;
   /** Chat-named folder remembered for the next task; this task's cwd stays. */
   rememberedProjectCwd?: string;
@@ -437,6 +482,8 @@ export interface Bot {
   /** null = off. Server-owned; toggled through /keep-going, never the bot PATCH. */
   keepGoing?: { paused: "no-progress" | "bot-paused" | "other-pc" | "task-changed" | "usage-unknown" | "usage-stale" | null } | null;
   workerPermissions?: Message[];
+  /** The chat list left workerPermissions out; the `workerStatus` action brings it. */
+  workerStatusLater?: boolean;
   messages: Message[];
   /** The server holds older messages than `messages` starts with. */
   hasMore?: boolean;
@@ -634,6 +681,8 @@ export interface AppState {
   focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string } | null;
   connected: boolean;
   hasConnected: boolean;
+  /** The PC refused this Tailscale browser: it holds no sign-in. Over once a stream opens. */
+  signedOut: boolean;
   /** true once the first `hydrate` action has landed and state.bots reflects the real snapshot */
   hydrated: boolean;
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
@@ -697,7 +746,17 @@ interface KeptSend {
   pasted?: Array<[number, number]>;
   draftId: string;
   onStorageFailure?: () => void;
+  /** The line has to wait and this browser has no room to keep it: it stays where it is. */
+  onNoRoom?: () => void;
+  /** Taken back, or its file was refused: the next held line can go. */
+  onEnded?: () => void;
   text: string;
+  /** The files the box took, for the teammates of a shared group. */
+  attached?: BoxFile[];
+  /** Every chip, when a file among them has not reached the PC yet: it is uploaded before the line goes. */
+  attachments?: Attachment[];
+  /** Those files reached the PC: the text that goes out, and its finished chips. */
+  onUploaded?: (text: string, chips: Attachment[]) => void;
 }
 
 export type Action =
@@ -712,7 +771,7 @@ export type Action =
       sidebarOrder: SidebarOrder;
     }
   | { type: "createdSections"; names: string[] }
-  | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
+  | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; lines?: Message[]; hasMore: boolean; focusNonce?: number }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }
   | { type: "routineDeleted"; routineId: string }
@@ -746,8 +805,34 @@ export type Action =
       mentionIds?: string[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
+      /** The question this line answers in the person's own words. */
+      questionId?: string;
       answered?: string;
+      /** The message whose numbered choice this line is: its bot replies, whoever else is at work. */
+      pickOf?: string;
       keep?: KeptSend;
+      /** A waiting line going out: already kept and counted. */
+      resend?: true;
+      onError?: () => void;
+    }
+  /** A line for a group on another Wink that may have to wait for the link to this PC. `threadId` is its route. `posted`: a request for it
+   * was started. `reached`: this PC answers, so it waits only behind a lost link or earlier lines. `fileIds`: its files are in the group. */
+  | {
+      type: "sendRoom";
+      threadId: string;
+      text: string;
+      sendId: string;
+      replyToId?: string;
+      mentionIds?: string[];
+      questionId?: string;
+      fileIds?: string[];
+      posted: boolean;
+      reached: boolean;
+      actedAt?: number;
+      sendSeq?: number;
+      sentAfterId?: string | null;
+      keep: KeptSend;
+      onWaits?: () => void;
       onError?: () => void;
     }
   | {
@@ -780,6 +865,8 @@ export type Action =
       sendSeq?: number;
       sentAfterId?: string | null;
       keep?: KeptSend;
+      /** A waiting line going out: already kept and counted. */
+      resend?: true;
       onAccepted?: () => void;
       onError?: () => void;
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
@@ -789,11 +876,15 @@ export type Action =
   | { type: "sendQueuedNow"; botId: string; threadId: string; queueId: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
   | { type: "cancelQueued"; botId: string; threadId: string; queueId: string }
+  | { type: "sendWaiting"; threadId: string; botId?: string; send: AcceptedSend }
+  /** `heard`: the PC says so, whoever took it back. */
+  | { type: "cancelWaiting"; threadId: string; sendId: string; heard?: true }
   | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean }
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
+  | { type: "workerStatus"; threads: Record<string, { workerPermissions: Message[]; open: string[] }> }
   | { type: "answerCard"; statsInput?: "call"; botId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
   | { type: "reopenCard"; botId: string; threadId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
@@ -845,7 +936,7 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean }
+  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }
@@ -853,6 +944,7 @@ export type Action =
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
+  | { type: "signedOut" }
   | { type: "error"; message: string | null; raw?: string }
   | { type: "holdError"; held: boolean }
   | { type: "notice"; notice: { text: string }; clear?: boolean }

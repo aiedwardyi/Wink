@@ -12,7 +12,9 @@ import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import {
+  acceptPeerTask,
   bindPeerTurn,
+  stopPeerTasks,
   drainDelegations,
   drainWaitingOn,
   failUnwatchedDelegation,
@@ -607,7 +609,7 @@ describe("drainDelegations", () => {
   });
 });
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads } from "./delegations.ts";
@@ -722,7 +724,7 @@ describe("delegations survive a restart", () => {
     _loadPending();
     const ran: [string, boolean | undefined][] = [];
     drainDelegations(buses.commsBus, buses.approvalBus, from.threadId, async (...args) => {
-      ran.push([args[1], args[13]]);
+      ran.push([args[1], args[12]]);
     });
     await waitFor(() => ran.length === 4);
     const marked = (message: string) => ran.find(([prompt]) => prompt.includes(message))?.[1] === true;
@@ -743,6 +745,15 @@ describe("delegations survive a restart", () => {
     const chip = store.messagesFor(from.threadId).at(-1)!;
     expect(chip.tool?.name).toContain("dropped");
     expect(chip.tool?.ok).toBe(false);
+  });
+
+  it("writes nothing at the end of a turn that queued nothing", () => {
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "left over", depth: 0 }, 1);
+    const endTurn = () => drainDelegations(buses.commsBus, buses.approvalBus, "another-thread", async () => {});
+    endTurn();
+    rmSync(file());
+    endTurn();
+    expect(existsSync(file())).toBe(false);
   });
 
   it("tolerates a missing or corrupt file", () => {
@@ -913,36 +924,12 @@ describe("busy retries and receipts", () => {
     expect(dropped?.from?.botId).toBe(from.id);
   });
 
-  it.each(["ask", "delegation"] as const)("releases a queued reservation when its target bot is deleted", async (kind) => {
-    const roots = await import("./comms-root.ts");
-    const root = rootForStart(from.threadId, { kind: "human", messageKey: `delete-target-${kind}` })!;
-    for (let index = 0; index < roots.ROOT_TURNS - 1; index++) {
-      const credit = roots.reserve(root, kind);
-      if (!credit.ok) throw new Error("no credit");
-      roots.commit(credit.reservation);
-    }
-    const credit = roots.reserve(root, kind);
-    if (!credit.ok) throw new Error("no credit");
-    const queued = queueDelegation(commsBus, from, { toBotId: target.id, message: "never runs", depth: 0, root }, 1, from.threadId, { kind, reservation: credit.reservation });
-    if (queued.result !== "ok" || !queued.id) throw new Error("not queued");
-    expect(roots.reserve(root, "ask")).toEqual({ ok: false, reason: "reserved" });
-    const release = vi.spyOn(roots, "release");
-    try {
-      discardDelegationsFrom(commsBus, target.id);
-      store.deleteBot(target.id);
-
-      const next = roots.reserve(root, "ask");
-      expect(next.ok).toBe(true);
-      expect(_pendingCount(from.threadId)).toBe(0);
-      expect(findDelegationReceipt(queued.id)?.state).toBe("failed");
-      discardDelegationsFrom(commsBus, target.id);
-      expect(roots.reserve(root, "ask")).toEqual({ ok: false, reason: "reserved" });
-      expect(release).toHaveBeenCalledExactlyOnceWith(credit.reservation);
-      if (next.ok) roots.commit(next.reservation);
-      expect(roots.reserve(root, "ask")).toEqual({ ok: false, reason: "exhausted" });
-    } finally {
-      release.mockRestore();
-    }
+  it.each(["ask", "delegation"] as const)("settles a queued %s when its target bot is deleted", (kind) => {
+    const queued = queueDelegation(commsBus, from, { toBotId: target.id, message: "never runs", depth: 0 }, 1, from.threadId, { kind });
+    discardDelegationsFrom(commsBus, target.id);
+    store.deleteBot(target.id);
+    expect(_pendingCount(from.threadId)).toBe(0);
+    expect(findDelegationReceipt(queued.id!)?.state).toBe("failed");
   });
 
   it("names the source bot on a room failure after a roster edit drops it", async () => {
@@ -1335,6 +1322,52 @@ describe("user messages during a delegated turn", () => {
     expect(store.messagesFor(career.threadId).filter((m) => m.card?.requestId)).toHaveLength(1);
   });
 
+  it("stops ready and running handoffs without taking over the receiving chat", () => {
+    store.patchBot(wink.id, { busy: true });
+    const waiting = queueDelegation(commsBus, career, { toBotId: wink.id, message: "First", depth: 0, root }, 1);
+    drain();
+    const running = acceptPeerTask(career, wink, career.threadId, "ask", "dispatching", "running", root);
+    turnRegistry.start("target", { botId: wink.id, threadId: wink.threadId, owner: "peer", depth: 1, rootId: root });
+    bindPeerTurn(wink.threadId, "target");
+    const interrupt = vi.fn();
+    stopPeerTasks(commsBus, career.threadId, interrupt);
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith(wink.id, wink.threadId, "target");
+    expect(finishDelegatedTurn(commsBus, { taskId: running, toBotId: wink.id, sourceThreadId: career.threadId }, true, "Late")).toBe(false);
+    expect(pendingDelegationInfo(waiting.id!)).toBeNull();
+    expect(findDelegationReceipt(waiting.id!)?.state).toBe("dropped");
+    store.patchBot(wink.id, { busy: false });
+    drain();
+    expect(dispatched).toEqual([]);
+    turnRegistry.settle("target");
+  });
+
+  it.each([true, false])("stops work passed on again without dropping another request on the same PC (first hop settled %s)", settled => {
+    const third = store.createBot();
+    const first = acceptPeerTask(career, wink, career.threadId, "ask", "dispatching", "first", root);
+    const next = queueDelegation(commsBus, wink, { toBotId: third.id, message: "Next", depth: 1, root }, 3);
+    const other = queueDelegation(commsBus, wink, { toBotId: third.id, message: "Other", depth: 0, root: "independent" }, 3);
+    if (settled) {
+      finishDelegatedTurn(commsBus, { taskId: first, toBotId: wink.id, sourceThreadId: career.threadId }, true, "Passed on");
+      expect(findDelegationReceipt(first)?.state).toBe("done");
+    }
+    stopPeerTasks(commsBus, career.threadId, vi.fn());
+    expect(findDelegationReceipt(next.id!)?.state).toBe("dropped");
+    expect(pendingDelegationInfo(next.id!)).toBeNull();
+    expect(pendingDelegationInfo(other.id!)).not.toBeNull();
+  });
+
+  it("detaches a stopped ask when a person took over the target", () => {
+    acceptPeerTask(career, wink, career.threadId, "ask", "dispatching", "taken", root);
+    turnRegistry.start("taken", { botId: wink.id, threadId: wink.threadId, owner: "peer", depth: 1, rootId: root });
+    bindPeerTurn(wink.threadId, "taken");
+    turnRegistry.adoptRoot(wink.threadId, "new-owner-request");
+    const interrupt = vi.fn();
+    stopPeerTasks(commsBus, career.threadId, interrupt);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(findDelegationReceipt("taken")?.state).toBe("dropped");
+    turnRegistry.settle("taken");
+  });
+
   it("drains only the handoffs waiting on a settling target", async () => {
     store.patchBot(wink.id, { busy: true });
     const waiting = queueDelegation(commsBus, career, { toBotId: wink.id, message: "First", depth: 0, root }, 1);
@@ -1435,7 +1468,7 @@ describe("user messages during a delegated turn", () => {
     expect(body.indexOf("const rerunIfIdle")).toBeLessThan(body.indexOf("if (room) {"));
     expect(body).toMatch(/if \(room\) \{\r?\n(\s*\/\/.*\r?\n)?\s*void enqueueDrainedRoomTurn\(botId, threadId, room\)\.then\(rerunIfIdle\);/);
     const enqueue = index.slice(index.indexOf("function enqueueDrainedRoomTurn("));
-    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/return groupQueues\.get\(room\.groupId\) \?\? Promise\.resolve\(\);\r?$/);
+    expect(enqueue.slice(0, enqueue.indexOf("\n}"))).toMatch(/ {2}return run;\r?$/);
   });
 
   it("fails a dispatched handoff whose target has no thread to watch", async () => {

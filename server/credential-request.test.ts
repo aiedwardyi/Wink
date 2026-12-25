@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import {
+  builtInLookalike,
   CREDENTIAL_BROKER,
   CREDENTIAL_TARGETS,
   credentialConfigPatch,
@@ -149,5 +150,31 @@ describe("saved keys prompt", () => {
         expect(prompt(true, true)).toBeFalsy();
       }
     }
+  });
+});
+
+describe("a custom key card that reads as a built-in service", () => {
+  it.each([
+    ["Render", "api.render.com"], ["Supabase", "abcdefgh.supabase.co"], ["Acme Billing", "billing.acme-corp.com"], ["OpenRouter", "openrouter.ai"], ["Dropbox", "api.dropboxapi.com"],
+    ["Open Air", "api.openair.example"], ["MaxAI", "api.maxai.example"], ["Monday.com", "api.monday.com"], ["네이버 클라우드", "naveropenapi.apigw.ntruss.com"], ["Яндекс API", "api.yandex.example"],
+    ["Stripe", "api.stripe.com"], ["Box", "api.box.com"], ["ElevenLabs EU", "api.eu.residency.elevenlabs.io"], ["Vertex AI", "us-central1-aiplatform.googleapis.com"],
+  ])("lets %s on %s through", (name, host) => {
+    expect(parseCustomService({ name, host })).toHaveProperty("service");
+    expect(builtInLookalike({ name, host })).toBeNull();
+  });
+
+  it.each([
+    ["OpenAI", "OpenAI"], ["openai api key", "OpenAI"], ["Open AI", "OpenAI"], ["OpenAIKey", "OpenAI"], ["OpenAl", "OpenAI"], ["Ореn\u0410I", "OpenAI"], ["Open\u200bAI", "OpenAI"],
+    ["OpenAI API key (api.openai.com)", "OpenAI"], ["xAI", "xAI"], ["api.x.ai", "xAI"], ["Google Gemini", "Gemini"], ["Vertex AI", "Vertex AI"],
+    ["generativelanguage.googleapis.com", "Google"], ["Eleven Labs", "ElevenLabs"], ["Claude", "Claude"], ["Anthropic", "Anthropic"], ["Box API Key", "Box"],
+  ])("refuses the name %s on another host and says why", (name, label) => {
+    expect(builtInLookalike({ name, host: "api.made-up.example" })).toContain(`reads as ${label}, but api.made-up.example is not ${label}'s`);
+  });
+
+  it.each(Object.values(CREDENTIAL_BROKER).flatMap(({ hosts }) => [...hosts]))("refuses a host that only starts like %s", (real) => {
+    for (const host of [`${real}.made-up.example`, `${real}-login.made-up.example`]) {
+      expect(builtInLookalike({ name: "Acme", host })).toContain(`starts like ${real} but belongs to another site`);
+    }
+    expect(builtInLookalike({ name: "Acme", host: real })).toBeNull();
   });
 });

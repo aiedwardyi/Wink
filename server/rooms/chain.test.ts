@@ -16,7 +16,7 @@ describe("a bot woken by a teammate in a group", () => {
 
   it("keeps the shared group's own posts when the chain came from one", () => {
     const spoken = new Set<string>();
-    roomChain(spoken, () => ({ wakes: new Set(), guest: false, forum: { scope: "room", sourceThreadId: "shared" } }));
+    roomChain(spoken, () => ({ guest: false, forum: { scope: "room", sourceThreadId: "shared" } }));
     expect(boardTurn(chainForum(spoken, false, "group"))).toEqual({ kind: "room", roomThread: "shared" });
   });
 
@@ -26,8 +26,8 @@ describe("a bot woken by a teammate in a group", () => {
 
   it("starts a chain once and keeps its record for every later turn", () => {
     const spoken = new Set<string>();
-    roomChain(spoken).wakes.add("group a>b");
-    expect(roomChain(spoken, () => { throw new Error("started twice"); }).wakes).toEqual(new Set(["group a>b"]));
-    expect(roomChain(new Set()).wakes.size).toBe(0);
+    roomChain(spoken).guest = true;
+    expect(roomChain(spoken, () => { throw new Error("started twice"); }).guest).toBe(true);
+    expect(roomChain(new Set()).guest).toBe(false);
   });
 });

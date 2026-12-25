@@ -4,6 +4,7 @@ import type { MapDiff, MapDiffLine, MapFile } from "../../shared/map-pane";
 import { mapFlowStages, type MapFlow } from "../../shared/map-flow";
 import { request } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
+import { Kept } from "@/lib/kept";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useLineTokens, useMapTokens, type MapTokens } from "@/lib/map-highlight";
 
@@ -11,7 +12,7 @@ const DIFFS_MAX = 300;
 // MAP_LINE_LIMIT in server/map-git.ts: each Show more reads this many lines further.
 const DIFF_LINES = 500;
 const READS_MAX = 4;
-const diffs = new Map<string, MapDiff>();
+const diffs = new Kept<MapDiff>();
 const waiting: Array<() => void> = [];
 let reading = 0;
 
@@ -89,7 +90,7 @@ function useNear(ref: RefObject<HTMLElement | null>, root: RefObject<HTMLElement
   return near;
 }
 
-function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { file: MapFile; url: string; cacheKey: string; active: boolean; root: RefObject<HTMLElement | null>; top: boolean }) {
+const Diff = memo(function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { file: MapFile; url: string; cacheKey: string; active: boolean; root: RefObject<HTMLElement | null>; top: boolean }) {
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const filled = useRef<{ height: number; first: boolean } | undefined>(undefined);
@@ -98,9 +99,9 @@ function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { fil
   const [more, setMore] = useState(0);
   const url = more ? `${first}&lines=${more}` : first;
   const cacheKey = more ? `${firstKey}\0${more}` : firstKey;
-  const [got, setGot] = useState<{ key: string; diff?: MapDiff; failed?: boolean }>(() => ({ key: cacheKey, diff: diffs.get(cacheKey) }));
+  const [got, setGot] = useState<{ key: string; diff?: MapDiff; failed?: boolean }>(() => ({ key: cacheKey, diff: diffs.get(cacheKey)?.shown }));
   const [tries, setTries] = useState(0);
-  const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) ?? got.diff };
+  const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey)?.shown ?? got.diff };
   const source = useMapTokens(file.path, now.diff);
   // Before the paint: the observer answers only after a long list is laid out, and the top file is on screen whatever it says.
   useLayoutEffect(() => {
@@ -145,7 +146,7 @@ function Diff({ file, url: first, cacheKey: firstKey, active, root, top }: { fil
       )}
     </div>
   );
-}
+});
 
 export interface StreamFile { file: MapFile; url: string; cacheKey: string; also?: string }
 

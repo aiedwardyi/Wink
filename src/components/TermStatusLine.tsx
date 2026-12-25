@@ -24,7 +24,7 @@ const PHONE_STATUS_QUERY = `${PHONE_QUERY} and (pointer: coarse)`;
 
 export function TermStatusLine({ bot, engine, cwd = bot.cwd, hidden }: { bot: Bot; engine: InstanceInfo | undefined; cwd?: string | null; hidden?: boolean }) {
   const { t } = useI18n();
-  const { state } = useStore();
+  const { state } = useStore(["instances", "config"]);
   const { capabilities } = useDesktopCapabilities();
   const skin = useSkin();
   const [phone, setPhone] = useState(() => window.matchMedia?.(PHONE_STATUS_QUERY).matches ?? false);
@@ -79,7 +79,7 @@ const SHOW_SPARK = false;
 /** The quota half of the status line: tile, % left and the reset countdown; the words live in its description. */
 function TermTicker({ hidden, identity, instance, instanceId, tightest, phone }: { hidden?: boolean; identity: string; instance: InstanceInfo | undefined; instanceId: string; tightest: boolean; phone: boolean }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["instances", "config"]);
   const board = useUsageBoard();
   const target = meterTarget(board.board, state.instances, instanceId);
   const minute = useVisibleClock();

@@ -24,6 +24,7 @@ function harness() {
     activePath: (threadId) => store.activePath(threadId),
     patchMessage,
     cancelHeld: (botId, threadId, question) => hold.cancel(botId, threadId, question),
+    otherChatCards: (botId, threadId) => store.otherChatCards(botId, threadId),
     alertThread: (_bot, threadId) => threadId,
     notifyQuestion,
     whenSettled: (botId, threadId, post, question) => hold.whenSettled(botId, threadId, post, question),
@@ -201,6 +202,63 @@ describe("close picks one card", () => {
     h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "PDF please." });
     expect(h.ask(retyped, true, h.bot.threadId, "PDF please.")).toEqual({ status: 200, body: { closed: true } });
     expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+  });
+});
+
+it("keeps where a card was asked over a restart", () => {
+  const { store, bot } = harness();
+  const reply = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "The stage is ready." });
+  const card = { title: "Question", options: [], askUser: true as const, staysOpen: true as const };
+  store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { ...card, subtitle: "Ship it?", replyId: reply.id } });
+  store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { ...card, subtitle: "Which region?" } });
+  const restarted = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+  expect(restarted.activePath(bot.threadId)).toEqual(store.activePath(bot.threadId));
+  expect(scanQuestion(restarted.activePath(bot.threadId).slice(0, -1))?.card?.replyId).toBe(reply.id);
+});
+
+describe("a question of another chat", () => {
+  const openIn = (store: Store, threadId: string) => scanQuestion(store.activePath(threadId))?.card?.subtitle;
+
+  it("names a group's open question in the 1:1 and closes it from there", () => {
+    const h = harness();
+    const peer = h.store.createBot({ name: "Grace" });
+    const room = h.store.createGroup("Review", [h.bot.id, peer.id]);
+    h.ask("Ship it?", false, room.threadId);
+    h.store.appendMessage(room.threadId, { role: "bot", kind: "options", from: { botId: peer.id, name: peer.name, color: peer.color },
+      card: { title: "Question", subtitle: "Lunch?", options: [], askUser: true, staysOpen: true } });
+    // a chat that is not loaded reads the same
+    const cold = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    expect(cold.otherChatCards(h.bot.id, h.bot.threadId).map(({ threadId, card, group }) => [threadId, card.card!.subtitle, group])).toEqual([[room.threadId, "Ship it?", "Review"]]);
+    const said = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "We shipped it already." });
+    const [note, ...more] = closedAskNotes(h.store.activePath(h.bot.threadId), said.text!, said.id, undefined, h.store.otherChatCards(h.bot.id, h.bot.threadId));
+    expect(more).toEqual([]);
+    expect(note).toContain('"Ship it?" (group Review)');
+    expect(note).not.toContain("Lunch?");
+    expect(h.ask("Ship it?", true, h.bot.threadId, "shipped it already")).toEqual({ status: 200, body: { closed: true } });
+    const card = h.store.activePath(room.threadId).find((m) => m.card?.subtitle === "Ship it?")!.card!;
+    expect(card.answered).toBe("Answered in chat");
+    expect(card).not.toHaveProperty("answeredBy");
+    expect(h.store.otherChatCards(h.bot.id, h.bot.threadId)).toEqual([]);
+    expect(openIn(h.store, room.threadId)).toBe("Lunch?");
+  });
+
+  it("closes a 1:1 question from a group, which never reads it", () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    h.ask("Ship it?");
+    h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "We shipped it." });
+    expect(memberClosedAskNotes(h.store.activePath(room.threadId), h.bot.id)).toEqual([]);
+    expect(h.ask("Ship it?", true, room.threadId, "shipped it")).toEqual({ status: 200, body: { closed: true } });
+    expect(openIn(h.store, h.bot.threadId)).toBeUndefined();
+  });
+
+  it("takes only words the person sent after the question", () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "We shipped it.", at: Date.now() - 1_000 });
+    h.ask("Ship it?", false, room.threadId);
+    expect(h.ask("Ship it?", true, h.bot.threadId, "We shipped it.")).toMatchObject({ status: 400 });
+    expect(openIn(h.store, room.threadId)).toBe("Ship it?");
   });
 });
 

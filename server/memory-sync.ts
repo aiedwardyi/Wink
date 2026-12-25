@@ -2,16 +2,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { readdir, readFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, hostname, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
-import { readOsMachineId } from "./device-sync.ts";
-import { DREAMED_FILE } from "./dream-archive.ts";
+import { DREAMED_FILE, shareUndone } from "./dream-archive.ts";
+import { goneNotes, isRestingFile, mergeResting, RESTING_FILE, restLost, restNoteKey, retireCorrected, salvageResting, standing, standingOf } from "./note-rest.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
+import { isNotedFile, parkWiped, settleNoted } from "./memory-noted.ts";
 import { isMemoryTopicName, memoryPathSafe, memoryTopicNames } from "./memory-topics.ts";
-import { DELETED_COPY, DONE_LOG, MEMORY_SEED } from "./workspace.ts";
+import { clearSwaps, DELETED_COPY, DONE_LOG, MEMORY_SEED, OVERFLOW_FILE } from "./workspace.ts";
 
 // each PC writes only its own snapshot here; builds before it share one copy per file under "memory" and never read this folder
 const MEMORY_SYNC_DIR = "memory-v2";
@@ -33,7 +34,9 @@ export const isSyncedFile = (file: string) => file === MEMORY_FILE || (file.star
 const isOlderBuildFile = (file: string) => file === MEMORY_FILE || /^memory\/[\w][\w .-]{0,199}\.md$/.test(file);
 
 // 1.0.344 validates both files and wide. Route names it cannot read through an optional field it skips.
-function snapshotList(file: string): "files" | "wide" | "extra" {
+function snapshotList(file: string): "files" | "wide" | "extra" | "rest" {
+  // 1.0.352 would offer the list to the bot as a forgotten note, so it travels in a field that build does not read
+  if (isRestingFile(file.slice("memory/".length))) return "rest";
   if (isOlderBuildFile(file)) return "files";
   const parts = file.split("/").slice(1);
   const leaf = parts.pop()!;
@@ -50,14 +53,15 @@ const time = z.number().int().nonnegative().max(8.64e15);
 const rankSchema = z.object({ device: z.string().regex(DEVICE), talkedAt: time });
 type Rank = z.infer<typeof rankSchema>;
 
-// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut
-const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()) })).optional() };
-type Lineage = { joined?: string[]; edits?: Array<{ from: string; cut: string[] }> };
+// a copy's lineage: joined, the texts (short hashes) a join built it from; edits, each local edit since, as the text it started from and the lines it cut; twice: the copies it wrote of a line that then stood there more than once; tie: cuts taken over from the copy that lost; hand: the cuts no night made, true for all of them
+const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()), twice: z.array(z.string()).optional(), tie: z.boolean().optional(), hand: z.union([z.boolean(), z.array(z.string())]).optional() })).optional() };
+type Edit = { from: string; cut: string[]; twice?: string[]; tie?: boolean; hand?: boolean | string[] };
+type Lineage = { joined?: string[]; edits?: Edit[] };
 
 // an older PC may publish a name this build cannot hold (aux.md on a Mac); only that entry is skipped, not the whole snapshot
 const filesSchema = z.record(
   z.string(),
-  // tidied: the versions an idle tidy removed lines from, when that is all that changed since them
+  // tidied: the versions a night, a return or an Undo changed, when that is all that changed since them
   z.object({ vv: versionsSchema, at: time, text: z.string().nullable(), by: rankSchema.optional(), tidied: versionsSchema.optional(), ...lineage }),
 ).transform((files) => Object.fromEntries(Object.entries(files).filter(([file]) => isSyncedFile(file))));
 
@@ -70,9 +74,10 @@ const snapshotSchema = z.object({
   files: filesSchema,
   wide: filesSchema.optional(),
   extra: filesSchema.optional(),
+  rest: filesSchema.optional(),
   // this build joins copies by line, so a set-aside copy in its snapshot is one it meant to keep apart
   joins: z.literal(1).optional(),
-}).transform(({ wide, extra, ...snapshot }) => ({ ...snapshot, files: { ...snapshot.files, ...wide, ...extra } }));
+}).transform(({ wide, extra, rest, ...snapshot }) => ({ ...snapshot, files: { ...snapshot.files, ...wide, ...extra, ...rest } }));
 type Snapshot = z.infer<typeof snapshotSchema>;
 
 const ledgerSchema = z.object({
@@ -91,8 +96,8 @@ const ledgerSchema = z.object({
       files: z.record(z.string(), z.object({ vv: versionsSchema, hash: z.string().nullable(), at: time, by: rankSchema.optional(), tidied: versionsSchema.optional(), ...lineage })),
       // what the last pass read, so a bot nothing touched since skips reading every PC's copy
       seen: z.string().optional(),
-      // the idle tidy's last change to MEMORY.md, as text hashes, until a pass takes it in
-      tidy: z.object({ from: z.string(), to: z.string() }).optional(),
+      // the idle tidy's last change to MEMORY.md, as text hashes, and the lines it brought back, until a pass takes it in
+      tidy: z.object({ from: z.string(), to: z.string(), returned: z.array(z.string()).optional() }).optional(),
     }),
   ),
 });
@@ -162,12 +167,17 @@ function readText(path: string, file: string): string | null | undefined {
 }
 
 function writeText(path: string, text: string | null): void {
-  if (text === null) {
-    rmSync(path, { force: true });
-    return;
+  // the two files Auto Notes writes: MEMORY.md, and the overflow file one folder down
+  const file = basename(path) === MEMORY_FILE ? MEMORY_FILE : `memory/${basename(path)}`;
+  const root = file === MEMORY_FILE ? dirname(path) : dirname(dirname(path));
+  const notes = isNotedFile(file) ? file : undefined;
+  if (notes) parkWiped(root);
+  if (text === null) rmSync(path, { force: true });
+  else {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileAtomic(path, text, { mode: 0o600 });
   }
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileAtomic(path, text, { mode: 0o600 });
+  if (notes) settleNoted(root, notes);
 }
 
 // Windows maps overlong paths and NTFS components (> 255 UTF-16 units) to ENOENT.
@@ -290,8 +300,7 @@ export function tidiesHere(ledger: MemorySyncLedger, botSyncId: string, device: 
 }
 
 /** Kept across a hostname change, different for a copied ~/.orbit; undefined when the OS has no machine id. */
-export function memoryJobMachine(dataDir: string): string | undefined {
-  const id = readOsMachineId();
+export function memoryJobMachine(dataDir: string, id: string | undefined): string | undefined {
   return id && createHash("sha256").update(`wink-memory-jobs\0${id}\0${resolve(dataDir)}`).digest("hex").slice(0, 12);
 }
 
@@ -315,7 +324,10 @@ export function pinMemoryJobOwner(ledger: MemorySyncLedger, botSyncId: string, o
 /** The idle tidy changed MEMORY.md from `before` to `after`: if the next pass finds only that change, a copy that holds what the tidy started from wins over it with nothing set aside. Save the ledger after it. */
 export function markTidied(ledger: MemorySyncLedger, botSyncId: string, before: string, after: string): void {
   const bot = ledger.bots[botSyncId];
-  if (bot) bot.tidy = { from: hash(before)!, to: hash(after)! };
+  if (!bot) return;
+  const cut = new Set(cutLines(before, after));
+  const returned = [...new Set([...(bot.tidy?.returned ?? []).filter((line) => !cut.has(line)), ...cutLines(after, before)])];
+  bot.tidy = { from: bot.tidy?.to === hash(before) ? bot.tidy.from : hash(before)!, to: hash(after)!, ...(returned.length ? { returned } : {}) };
 }
 
 let machineId: string | undefined;
@@ -365,13 +377,15 @@ function joined(a: Versions, b: Versions): Versions {
   return out;
 }
 
-type Side = Rank & { at: number };
+type Side = Rank & { at: number; vv: Versions; hash: string | null };
 
-// a tie goes to the PC where the user last messaged the bot, then to the later edit; device order makes every PC pick the same one
+// a tie goes to the PC where the user last messaged the bot, then to the later edit; device order makes every PC pick the same one, and of two copies one PC made in one moment its own count tells the later
 function wins(a: Side, b: Side): boolean {
   if (a.talkedAt !== b.talkedAt) return a.talkedAt > b.talkedAt;
   if (a.at !== b.at) return a.at > b.at;
-  return a.device > b.device;
+  if (a.device !== b.device) return a.device > b.device;
+  const [one, two] = [a.vv[a.device] ?? 0, b.vv[b.device] ?? 0];
+  return one !== two ? one > two : (a.hash ?? "") > (b.hash ?? "");
 }
 
 // the older build agreed on this copy by pulling it from another PC, so it holds nothing that PC lacks
@@ -447,20 +461,86 @@ function counts(lines: string[]): Map<string, number> {
   return out;
 }
 
-// what the other copy's own edits cut stays cut
-function without(text: string, cut: string[]): string {
-  const left = counts(cut);
-  return text.split("\n").filter((raw) => {
-    const line = raw.replace(/\r$/, "");
-    const n = left.get(line) ?? 0;
-    if (n) left.set(line, n - 1);
-    return !n;
-  }).join("\n");
+// the lines of a that b holds in the same order; of two that fit alike the later one
+function aligned(a: string[], b: string[]): Set<number> {
+  const width = b.length + 1;
+  const best = new Uint32Array((a.length + 1) * width);
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j < width; j++) {
+    best[i * width + j] = a[i - 1] === b[j - 1] ? best[(i - 1) * width + j - 1]! + 1 : Math.max(best[(i - 1) * width + j]!, best[i * width + j - 1]!);
+  }
+  const held = new Set<number>();
+  for (let i = a.length, j = b.length; i && j;) {
+    if (a[i - 1] === b[j - 1]) {
+      held.add(--i);
+      j--;
+    } else if (best[i * width + j - 1]! >= best[(i - 1) * width + j]!) j--;
+    else i--;
+  }
+  return held;
 }
 
-// Only remove lines cut since the last shared text. A line both sides cut
-// and the winner wrote again belongs to the new edit.
-function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage): string {
+// the lines under each heading, named with the headings above it
+function sections(lines: string[]): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const above: string[] = [];
+  for (const [at, line] of lines.entries()) {
+    const level = HEADING.test(line) ? line.search(/\s/) : 0;
+    if (level) above.length = level - 1;
+    const under = above.join("\n");
+    out.set(under, [...(out.get(under) ?? []), at]);
+    if (level) above[level - 1] = line;
+  }
+  return out;
+}
+
+// how surely the other copy still holds each line: 2 under the same heading, 1 where both texts run alike
+function heldBy(lines: string[], other: string[]): number[] {
+  const run = aligned(lines, other);
+  const sure = lines.map((_, at) => Number(run.has(at)));
+  const theirs = sections(other);
+  for (const [heading, ours] of sections(lines)) {
+    const there = (theirs.get(heading) ?? []).map((at) => other[at]!);
+    const inOrder = aligned(ours.map((at) => lines[at]!), there);
+    const free = counts(there);
+    for (const k of [...ours.keys()].sort((a, b) => Number(inOrder.has(b)) - Number(inOrder.has(a)) || b - a)) {
+      const line = lines[ours[k]!]!;
+      if (!free.get(line)) continue;
+      free.set(line, free.get(line)! - 1);
+      sure[ours[k]!] = 2;
+    }
+  }
+  return sure;
+}
+
+// what the other copy's own edits cut stays cut; of equal lines the one it no longer holds goes
+function without(text: string, cut: string[], other: string): string {
+  const raw = text.split("\n");
+  const lines = linesOf(text);
+  const full = [...lines.keys()].filter((at) => lines[at]!.trim());
+  const have = counts(lines);
+  const left = counts(cut);
+  const sure = [...left].some(([line, n]) => n < (have.get(line) ?? 0)) ? heldBy(full.map((at) => lines[at]!), nonblank(other)) : [];
+  const gone = new Set<number>();
+  for (const k of [...full.keys()].sort((a, b) => (sure[a] ?? 0) - (sure[b] ?? 0) || a - b)) {
+    const line = lines[full[k]!]!;
+    const n = left.get(line) ?? 0;
+    if (!n) continue;
+    left.set(line, n - 1);
+    gone.add(full[k]!);
+  }
+  return raw.filter((_, at) => !gone.has(at)).join("\n");
+}
+
+// the most copies of a line that stood there at once: one edit cut them, or the first edits since the shared text did, one after the other
+const mostAtOnce = (edits: Edit[], line: string) => {
+  const times = edits.map(({ cut }) => cut.filter((each) => each === line).length);
+  const end = times.indexOf(0);
+  return Math.max(times.slice(0, end < 0 ? undefined : end).reduce((sum, n) => sum + n, 0), ...times);
+};
+
+// stays: a note a night cut there and that loads again by now. Only remove lines cut since the last shared text. A line both sides cut
+// and the winner wrote again belongs to the new edit; one that stood in more sections than the winner cut goes there too.
+function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage, stays: (line: string) => boolean): string {
   const theirs = lost.edits ?? [];
   const ours = kept.edits ?? [];
   for (let i = ours.length - 1; i >= 0; i--) {
@@ -469,15 +549,19 @@ function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage)
     const j = theirs.findIndex((edit) => edit.from === ours[i]!.from);
     if (j < 0) continue;
     const removed = counts(theirs.slice(j).flatMap((edit) => edit.cut));
+    const twice = counts(theirs.slice(j).flatMap((edit) => edit.twice ?? []));
     const here = counts(ours.slice(i).flatMap((edit) => edit.cut));
     const remaining = counts(linesOf(other));
     const cut: string[] = [];
     for (const [line, n] of counts(linesOf(text))) {
+      if (stays(line)) continue;
       const missing = n - (remaining.get(line) ?? 0);
-      const extra = (removed.get(line) ?? 0) - (here.get(line) ?? 0);
+      const own = here.get(line) ?? 0;
+      const shared = (removed.get(line) ?? 0) - (twice.get(line) ?? 0);
+      const extra = own ? Math.min(mostAtOnce(theirs.slice(j), line), shared) - own : shared;
       for (let k = 0; k < Math.min(missing, extra); k++) cut.push(line);
     }
-    return without(text, cut);
+    return without(text, cut, other);
   }
   return text;
 }
@@ -487,11 +571,88 @@ const firstCopy = (vv: Versions, by: Rank | undefined) => Object.keys(vv).length
 
 const ancestors = (copy: Lineage) => [...(copy.joined ?? []), ...(copy.edits ?? []).map((edit) => edit.from)];
 
-// the lines a copy's own edits cut since it held `base`; undefined when it never did, or that part of its lineage was dropped
-function cutSince(copy: Lineage, base: string): string[] | undefined {
-  if (copy.joined?.includes(base)) return (copy.edits ?? []).flatMap((edit) => edit.cut);
-  const at = (copy.edits ?? []).findIndex((edit) => edit.from === base);
-  return at < 0 ? undefined : copy.edits!.slice(at).flatMap((edit) => edit.cut);
+const left = (copy: Lineage, text: string) => ancestors(copy).filter((from) => from === text).length;
+
+// An Undo gives an old text again, which every copy made since the night has left before: only one that left it once more grew from it.
+const knows = (copy: Lineage, own: Lineage, text: string) => left(copy, text) > left(own, text);
+
+// the newest text of its own that the copy has left as often as it did
+const sharedText = (own: Lineage, copy: Lineage) =>
+  ancestors(own).findLast((from, at, all) => left(copy, from) >= all.slice(0, at + 1).filter((each) => each === from).length);
+
+// a copy's own edits since it last held `base`; undefined when it never did, or that part of its lineage was dropped
+function editsSince(copy: Lineage, base: string): NonNullable<Lineage["edits"]> | undefined {
+  const at = (copy.edits ?? []).findLastIndex((edit) => edit.from === base);
+  return at >= 0 ? copy.edits!.slice(at) : copy.joined?.includes(base) ? (copy.edits ?? []) : undefined;
+}
+
+const cutSince = (copy: Lineage, base: string) => editsSince(copy, base)?.flatMap((edit) => edit.cut);
+
+// the ones among them a person made; a line written down again goes by its last cut
+function cutByHand(copy: Lineage, base: string | undefined): string[] {
+  const byHand = new Set<string>();
+  for (const { cut, hand } of base === undefined ? [] : editsSince(copy, base) ?? []) {
+    for (const line of cut) byHand.delete(line);
+    for (const line of Array.isArray(hand) ? hand : hand ? cut : []) byHand.add(line);
+  }
+  return [...byHand];
+}
+
+function markHand(cut: string[], byHand: (line: string) => boolean): Pick<Edit, "hand"> {
+  const lines = cut.filter(byHand);
+  return lines.length ? { hand: lines.length === cut.length || lines } : {};
+}
+
+// what a person took out of either copy since their shared text while a night put it to rest in the other
+function handCuts(a: Lineage, b: Lineage, textA: string, textB: string): string[] {
+  const base = sharedText(a, b);
+  const one = (copy: Lineage, text: string, twin: Lineage) => {
+    const [held, gone] = [new Set(linesOf(text)), new Set(base === undefined ? [] : cutSince(twin, base))];
+    return cutByHand(copy, base).filter((line) => !held.has(line) && gone.has(line));
+  };
+  return [...one(a, textA, b), ...one(b, textB, a)];
+}
+
+// what a person took out on a PC whose older build has no list; a line this copy cut as well can be the night's own cut, taken over in a tie
+function takenOut(copy: Lineage, own: Lineage, text: string): string[] {
+  if (knows(copy, own, text)) return cutSince(copy, text)!;
+  const base = sharedText(own, copy);
+  if (base === undefined) return [];
+  const mine = new Set(cutSince(own, base));
+  return cutSince(copy, base)!.filter((line) => !mine.has(line));
+}
+
+type Dated = Lineage & { vv: Versions; tidied?: Versions };
+
+// b holds no version of what the tidy made of a, not even through a third PC
+const unmet = (a: Dated, b: Dated) => a.tidied !== undefined && Object.entries(a.vv).every(([device, count]) => count <= (a.tidied![device] ?? 0) || (b.vv[device] ?? 0) <= (a.tidied![device] ?? 0));
+
+// A line both copies took out of their shared one, each by itself, is no longer the user's note, unless a person wrote it down again. A later cut may be the other's own, taken over in a tie.
+function correctedNotes(a: Dated, b: Dated, textA: string, textB: string, again: (held: [boolean, boolean], line: string) => boolean): string[] {
+  const base = sharedText(a, b);
+  if (base === undefined) return [];
+  const apart = unmet(a, b) || unmet(b, a);
+  const [hereA, hereB] = [new Set(linesOf(textA)), new Set(linesOf(textB))];
+  // an older build drops the marks, so a later cut of a line the other copy holds again may be the night's
+  const cuts = (copy: Dated, held: Set<string>) => editsSince(copy, base)!.flatMap((edit, at) => (edit.tie || (at && !apart) ? [] : at ? edit.cut.filter((line) => !held.has(line)) : edit.cut));
+  const other = new Set(cuts(b, hereA));
+  // one cut known to be a person's is enough
+  return [...cuts(a, hereB).filter((line) => other.has(line) && !again([hereA.has(line), hereB.has(line)], line)), ...handCuts(a, b, textA, textB)];
+}
+
+type Listed = ReturnType<typeof standing>;
+const nightsIn = (...lists: Array<string | null | undefined>) => salvageResting(lists.reduce<string>((all, list) => mergeResting(all, list ?? ""), "")).nights;
+const listed = (...lists: Array<string | null | undefined>): Listed => standing(nightsIn(...lists));
+const noteOn = (list: Listed, line: string) => standingOf(list, { kind: "note", id: hash(line)!.slice(0, 8) });
+
+// The list travels on its own, so a note it has as loading again must be in the copy that stays, unless that copy's own edits cut it.
+function keepReturned(text: string, kept: Lineage, lost: string, other: Lineage, moves: (line: string) => boolean, tookBack: (line: string) => boolean): string {
+  const base = sharedText(other, kept);
+  if (base === undefined) return text;
+  const cut = new Set(cutSince(kept, base)!.filter((line) => !tookBack(line)));
+  const here = new Set(linesOf(text).map(restNoteKey));
+  const back = new Set(linesOf(lost).filter((line) => line.trim() && moves(line) && !cut.has(line) && !here.has(restNoteKey(line))));
+  return back.size ? joinCopies(text, linesOf(lost).filter((line) => back.has(line) || (HEADING.test(line) && here.has(restNoteKey(line)))).join("\n")) : text;
 }
 
 // legacy: the older build handed this copy over, so its history with every PC is unknown
@@ -532,17 +693,9 @@ function joinCopies(a: string, b: string, cutA: string[] = [], cutB: string[] = 
   for (const line of new Set([...inBase.keys(), ...inOther.keys()])) {
     want.set(line, Math.max(0, (inBase.get(line) ?? 0) - (cutOfBase.get(line) ?? 0), (inOther.get(line) ?? 0) - (cutOfOther.get(line) ?? 0)));
   }
-  const raw = base.split("\n");
-  const out: string[] = [];
-  const have = new Map<string, number>();
-  for (let at = raw.length - 1; at >= 0; at--) {
-    const line = raw[at]!.replace(/\r$/, "");
-    if (line.trim()) {
-      if ((have.get(line) ?? 0) >= want.get(line)!) continue;
-      have.set(line, (have.get(line) ?? 0) + 1);
-    }
-    out.unshift(raw[at]!);
-  }
+  const frame = without(base, [...inBase].flatMap(([line, n]) => Array<string>(Math.max(0, n - want.get(line)!)).fill(line)), other);
+  const out = frame.split("\n");
+  const have = counts(linesOf(frame));
   const key = (at: number) => out[at]!.replace(/\r$/, "");
   // before the blank lines that close the section starting at `from` (the whole file when -1)
   const sectionEnd = (from: number) => {
@@ -662,6 +815,7 @@ export function syncBotMemory(
   } catch {
     return {};
   }
+  clearSwaps(workspace);
   const localFiles = memoryFiles(workspace);
   if (!localFiles) return {};
   const talkedAt = ledger.talked?.[botSyncId] ?? 0;
@@ -696,7 +850,26 @@ export function syncBotMemory(
   const results: Record<string, MemorySyncResult> = {};
   const texts = new Map<string, string | null>();
   const changed = new Set<string>();
-  for (const file of files) {
+  let met = false;
+  const list = `memory/${RESTING_FILE}`;
+  const ownList = memoryPathSafe(workspace, list) ? readText(join(workspace, list), list) : null;
+  const allNights = nightsIn(ownList, ...remotes.map((snapshot) => snapshot.files[list]?.text));
+  const allLists = standing(allNights);
+  const ownLists = listed(ownList);
+  // whether a line taken out here was loading: this PC's own list says so, whatever another PC's night did meanwhile
+  const loaded = (line: string) => (noteOn(ownLists, line) ?? noteOn(allLists, line))?.back === true;
+  // the notes that rested already when this PC last published the line
+  const restedThen = [...listed(own?.files[list]?.text).values()].filter(({ kind, back }) => kind === "note" && !back);
+  const restedAs = (line: string) => restedThen.filter(({ text }) => restNoteKey(text) === restNoteKey(line)).map(({ text }) => text);
+  const corrected = new Set(goneNotes(allNights).values());
+  const spill = `memory/${OVERFLOW_FILE}`;
+  const copies = [own, ...remotes].flatMap((snapshot) => (snapshot?.files[MEMORY_FILE]?.text ? [`${snapshot.files[MEMORY_FILE].text}\n${snapshot.files[spill]?.text ?? ""}`] : []));
+  // the copy that stayed, with notes a night or an Undo brought back into the other: still a tidy to every edit made beside it
+  const withReturned = (copy: Lineage & { at: number }, before: string, after: string, vv: Versions): FileState => ({
+    vv: { ...vv, [me]: tick(ledger) }, hash: hash(after), at: copy.at, tidied: vv, joined: copy.joined, edits: recent([...(copy.edits ?? []), { from: short(before), cut: [] }]),
+  });
+  // the list goes first: MEMORY.md without it after a stop would pass for the user's own cuts
+  for (const file of files.includes(list) ? [list, ...files.filter((each) => each !== list)] : files) {
     const path = join(workspace, file);
     let text = isSyncedFile(file) && memoryPathSafe(workspace, file) ? readText(path, file) : undefined;
     if (text === undefined) {
@@ -710,6 +883,8 @@ export function syncBotMemory(
     const localHash = hash(text);
     const tidy = file === MEMORY_FILE ? bot.tidy : undefined;
     if (tidy) delete bot.tidy;
+    // brought back and taken out again since the last pass: no published text held it, so the cuts below miss it
+    if (tidy?.returned) for (const line of cutLines(tidy.returned.join("\n"), text ?? "")) if (loaded(line)) corrected.add(line);
     // a PC that lost its ledger holds a copy another PC already published: that copy, not a new edit, whichever snapshot it reads first
     const published = !state && localHash !== null && legacy?.[`${botSyncId}/${file}`] !== localHash ? remotes.flatMap((snapshot) => (snapshot.files[file] && hash(snapshot.files[file].text) === localHash ? [{ snapshot, entry: snapshot.files[file] }] : [])) : [];
     if (published.length) {
@@ -722,11 +897,22 @@ export function syncBotMemory(
       // versions the tidy started from; none at all would be held by every copy
       const tidied = state && Object.keys(state.vv).length && tidy?.from === state.hash && tidy.to === localHash ? (state.tidied ?? state.vv) : undefined;
       const vv = legacyCopy && settled(legacy, botSyncId, file, localHash) ? {} : { ...state?.vv, [me]: tick(ledger) };
-      // the text this edit started from is what this PC last published; without it the lineage ends here
+      // the text this edit started from is what this PC last published, for cleared notes an empty one; without it the lineage ends here
       const before = own?.files[file]?.text;
-      const from = state && before !== undefined && before !== null && text !== null && hash(before) === state.hash ? before : undefined;
-      const edits = from === undefined || text === null ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut: cutLines(from, text) }]);
-      const next: FileState = { vv, hash: localHash, at: editedAt(path, now), by: legacyCopy ? { device: me, talkedAt: 0 } : undefined, tidied };
+      const from = !state || before === undefined || hash(before) !== state.hash ? undefined : before ?? (file === MEMORY_FILE ? "" : undefined);
+      const cut = from === undefined ? [] : cutLines(from, text ?? "");
+      const held = counts(linesOf(text ?? ""));
+      const twice = from === undefined ? [] : cutLines(text ?? "", from).filter((line) => held.get(line)! > 1);
+      const hand = file === MEMORY_FILE && !tidied ? markHand(cut, (line) => noteOn(ownLists, line)?.back !== false) : {};
+      const edits = from === undefined || (text === null && file !== MEMORY_FILE) ? undefined : recent([...(state?.edits ?? []), { from: short(from), cut, ...(twice.length ? { twice } : {}), ...hand }]);
+      // only lines of an earlier text came back: an Undo a stop kept from saying so
+      const undone = state?.tidied && text !== null && from !== undefined && ancestors(state).includes(short(text)) && !cutLines(from, text).length ? state.tidied : undefined;
+      const next: FileState = { vv, hash: localHash, at: editedAt(path, now), by: legacyCopy ? { device: me, talkedAt: 0 } : undefined, tidied: tidied ?? undone };
+      if (file === MEMORY_FILE && !next.tidied) for (const line of cut) {
+        // a line the list has as loading was taken out by a person or a bot, and so was one written down again while it rested
+        if (loaded(line)) corrected.add(line);
+        else for (const note of restedAs(line)) corrected.add(note);
+      }
       if (edits) {
         next.joined = state?.joined;
         next.edits = edits;
@@ -743,6 +929,11 @@ export function syncBotMemory(
         const theirs = hash(entry.text);
         const by = from(snapshot, entry);
         const newer: boolean = state ? covers(entry.vv, state.vv) : true;
+        const parted: boolean = file === MEMORY_FILE && state !== undefined && theirs !== state.hash && text !== null && entry.text !== null && !knows(entry, state, short(text)) && !knows(state, entry, short(entry.text));
+        // two copies that ended alike, one cleared, or one that held the other's text by itself: no lines are compared below
+        if (file === MEMORY_FILE && state && !parted && !newer && !covers(state.vv, entry.vv)) {
+          for (const line of handCuts(state, entry, text ?? "", entry.text ?? "")) corrected.add(line);
+        }
         // an older build broke a tie against this PC's untouched first copy and set the other copy aside: both copies' lines, as this build would have joined them
         const twin: string | null = state && text !== null && entry.text !== null && newer && !snapshot.joins && firstCopy(state.vv, state.by) && Object.keys(entry.vv).length > 1 ? setAsideTwin(snapshot, file, entry.vv) : null;
         if (state && twin !== null && entry.text !== null) {
@@ -772,19 +963,37 @@ export function syncBotMemory(
         }
         const older = covers(state.vv, entry.vv);
         if (older && !newer) continue;
+        // an older build may have joined the correction already, so its copy is newer rather than a tie; two PCs that both tidied corrected nothing
+        if (parted) met = true;
+        const [hereList, thereList]: [Listed, Listed] = parted ? [listed(ownList), listed(snapshot.files[list]?.text)] : [new Map(), new Map()];
+        // a copy only tidied since gives way to one that holds every version it started from; true both ways, neither has an edit the other lacks
+        const weYield: boolean = Boolean(state.tidied && covers(entry.vv, state.tidied));
+        const theyYield: boolean = Boolean(entry.tidied && covers(state.vv, entry.tidied));
+        if (parted && !(weYield && theyYield)) {
+          // a note that side's own list does not know was written down again by a person
+          const again = ([here, there]: [boolean, boolean], line: string) => (here && !noteOn(hereList, line)) || (there && !noteOn(thereList, line));
+          // a cut the side's own list knows was a night's
+          for (const line of correctedNotes(state, entry, text!, entry.text!, again)) if (!noteOn(hereList, line) || !noteOn(thereList, line)) corrected.add(line);
+        }
+        // a cut its own list explains was the night's, and an Undo took it back since
+        const tookBack = (own: Listed) => (line: string) => noteOn(own, line)?.back === false && noteOn(allLists, line)?.back === true && !corrected.has(line);
+        const returned = (line: string) => parted && noteOn(allLists, line)?.back === true && !corrected.has(line);
         // a copy built on this one's exact text holds every change of it, whatever the versions say
         const mineCopy: Copy = { ...state, legacy: state.by?.device === me };
         const theirCopy = { ...entry, legacy: entry.by?.device === snapshot.device };
         const related = joinsOrJoined(mineCopy, theirCopy);
-        const grewFromMine: boolean = related && text !== null && ancestors(entry).includes(short(text));
+        const grewFromMine: boolean = related && text !== null && knows(entry, state, short(text));
         if (grewFromMine || (newer && !older)) {
-          writeText(path, entry.text);
-          text = entry.text;
-          state = bot.files[file] = { vv: grewFromMine ? joined(state.vv, entry.vv) : entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
+          // a newer build has said so on its own list
+          if (file === MEMORY_FILE && text !== null && !snapshot.files[list]) for (const line of takenOut(entry, state!, short(text))) if (noteOn(allLists, line)?.back) corrected.add(line);
+          const whole: string | null = parted ? keepReturned(entry.text!, entry, text!, state, returned, tookBack(thereList)) : entry.text;
+          writeText(path, whole);
+          text = whole;
+          state = bot.files[file] = whole !== entry.text ? withReturned(entry, entry.text!, whole!, joined(state.vv, entry.vv)) : { vv: grewFromMine ? joined(state.vv, entry.vv) : entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
           result = "pulled";
           continue;
         }
-        if (related && entry.text !== null && ancestors(state).includes(short(entry.text))) {
+        if (related && entry.text !== null && knows(state, entry, short(entry.text))) {
           state = bot.files[file] = { ...state, vv: joined(state.vv, entry.vv) };
           continue;
         }
@@ -792,16 +1001,17 @@ export function syncBotMemory(
         const timeline = file === `memory/${PICKS_FILE}`;
         // the archive only ever gains lines, so its two copies join even when no lineage settles them, and a deleted copy joins as an empty one
         const archive = file === DREAMED_FILE || DONE_LOG.test(file.replace(/^memory\//, ""));
-        const [here, there]: [string | null, string | null] = archive ? [text ?? "", entry.text ?? ""] : [text, entry.text];
-        const cuts: [string[], string[]] | undefined = here === null || there === null || timeline ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
+        const resting = file === `memory/${RESTING_FILE}`;
+        const [here, there]: [string | null, string | null] = file === DREAMED_FILE ? shareUndone(text ?? "", entry.text ?? "") : archive || resting ? [text ?? "", entry.text ?? ""] : [text, entry.text];
+        const cuts: [string[], string[]] | undefined = here === null || there === null || timeline || resting ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
         const merged: string | null = here === null || there === null
           ? null
-          : timeline ? mergeTimelines(here, there) : cuts ? joinCopies(here, there, cuts[0], cuts[1]) : null;
+          : timeline ? mergeTimelines(here, there) : resting ? mergeResting(here, there) : cuts ? joinCopies(here, there, cuts[0], cuts[1]) : null;
         if (merged !== null) {
           // a line the join dropped or moved, beyond what a side cut on purpose, keeps a set-aside copy
           if (cuts) {
-            for (const [copy, at, cut] of [[here!, state.at, cuts[1]], [there!, entry.at, cuts[0]]] as const) {
-              if (covered(merged, without(copy, cut))) continue;
+            for (const [copy, at, cut, other] of [[here!, state.at, cuts[1], there!], [there!, entry.at, cuts[0], here!]] as const) {
+              if (covered(merged, without(copy, cut, other))) continue;
               const parked = park(workspace, file, copy, at);
               if (!bot.files[parked.name]) {
                 bot.files[parked.name] = { vv: joined(state.vv, entry.vv), hash: hash(parked.body), at };
@@ -810,7 +1020,7 @@ export function syncBotMemory(
             }
           }
           writeText(path, merged);
-          const inputs = [short(here!), short(there!)].sort();
+          const inputs = [short(text ?? ""), short(entry.text ?? "")].sort();
           text = merged;
           const next: FileState = { vv: { ...joined(state.vv, entry.vv), [me]: tick(ledger) }, hash: hash(merged), at: Math.max(state.at, entry.at) };
           if (cuts) next.joined = inputs;
@@ -819,15 +1029,18 @@ export function syncBotMemory(
           continue;
         }
         const vv = joined(state.vv, entry.vv);
-        // a copy the idle tidy only took lines out of gives way, with nothing set aside, to a copy that holds every line it started from
-        const ours: boolean = Boolean(state.tidied && !entry.tidied && covers(entry.vv, state.tidied));
-        if (ours || (entry.tidied && !state.tidied && covers(state.vv, entry.tidied))) {
-          if (ours) {
-            writeText(path, entry.text);
-            text = entry.text;
+        const ours: boolean = weYield;
+        if (weYield !== theyYield) {
+          const stays: string | null = ours ? entry.text : text;
+          // nothing is set aside here, so every line the other never held moves over
+          const moves = (line: string) => noteOn(allLists, line)?.back !== false && !corrected.has(line);
+          const whole: string | null = parted ? keepReturned(stays!, ours ? entry : state, ours ? text! : entry.text!, ours ? state : entry, moves, tookBack(ours ? thereList : hereList)) : stays;
+          if (whole !== text) {
+            writeText(path, whole);
+            text = whole;
             result = "pulled";
           }
-          state = bot.files[file] = ours ? { vv, hash: theirs, at: entry.at, by, joined: entry.joined, edits: entry.edits } : { ...state, vv };
+          state = bot.files[file] = whole !== stays ? withReturned(ours ? entry : state, stays!, whole!, vv) : ours ? { vv, hash: theirs, at: entry.at, by, joined: entry.joined, edits: entry.edits } : { ...state, vv };
           continue;
         }
         // A side file edited while another PC deleted it needs review even
@@ -836,7 +1049,7 @@ export function syncBotMemory(
         const sideDeleted: boolean = file !== MEMORY_FILE && !mineCopy.legacy && !theirCopy.legacy && (text === null || entry.text === null);
         const uneditedParked: boolean = sideDeleted && PARKED_FILE.test(file) && file.endsWith(`.conflict-${hash((text ?? entry.text)!)!.slice(0, 8)}.md`);
         const deleted: boolean = sideDeleted && !uneditedParked;
-        const keep: boolean = sideDeleted ? text !== null : wins({ ...(state.by ?? mine), at: state.at }, { ...(by ?? mine), at: entry.at });
+        const keep: boolean = sideDeleted ? text !== null : wins({ ...(state.by ?? mine), at: state.at, vv: state.vv, hash: state.hash }, { ...(by ?? mine), at: entry.at, vv: entry.vv, hash: theirs });
         const winner: string | null = keep ? text : entry.text;
         const lost: string | null = keep ? entry.text : text;
         const review = uneditedParked ? null : deleted ? winner : lost;
@@ -848,7 +1061,7 @@ export function syncBotMemory(
           texts.set(parked.name, parked.body);
         }
         const resolved: string | null = winner !== null && lost !== null
-          ? applyTieCuts(winner, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy)
+          ? keepReturned(applyTieCuts(winner, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, tookBack(keep ? thereList : hereList)), keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy, returned, tookBack(keep ? hereList : thereList))
           : winner;
         if (resolved !== text) writeText(path, resolved);
         text = resolved;
@@ -856,13 +1069,16 @@ export function syncBotMemory(
         // an older build settles an edit against a delete by rank and time; a newer version here makes it take the edit too
         if (sideDeleted) state = bot.files[file] = { ...state, vv: { ...vv, [me]: tick(ledger) } };
         if (winner !== null && resolved !== null && winner !== resolved) {
+          const other: Copy = keep ? theirCopy : mineCopy;
+          const persons: Set<string> = new Set(cutByHand(other, sharedText(other, keep ? mineCopy : theirCopy)));
+          const cut: string[] = cutLines(winner, resolved);
           // Omit `by` so this PC owns the merged copy without matching the legacy sentinel (`by.device === me`).
           state = bot.files[file] = {
             vv: { ...vv, [me]: tick(ledger) },
             hash: hash(resolved),
             at: now,
             ...(state.joined ? { joined: state.joined } : {}),
-            edits: recent([...(state.edits ?? []), { from: short(winner), cut: cutLines(winner, resolved) }]),
+            edits: recent([...(state.edits ?? []), { from: short(winner), cut, tie: true, ...markHand(cut, (line) => persons.has(line)) }]),
           };
         }
         result = "conflict";
@@ -895,6 +1111,18 @@ export function syncBotMemory(
     if (result === "conflict" || result === "pulled" || (previous !== undefined && previous !== state?.hash)) changed.add(file);
     texts.set(file, text);
   }
+  const [rested, restedState] = [texts.get(list), bot.files[list]];
+  const memory = texts.get(MEMORY_FILE);
+  // two PCs met: what stayed in MEMORY.md does not rest
+  const stayed = new Set(met && memory ? linesOf(memory) : []);
+  const retired = rested && memory !== undefined ? retireCorrected(rested, corrected, now, stayed) : rested;
+  const revised = retired && memory ? restLost(retired, [memory, texts.get(spill) ?? ""], copies) : retired;
+  if (revised && restedState && revised !== rested) {
+    writeText(join(workspace, list), revised);
+    texts.set(list, revised);
+    bot.files[list] = { vv: { ...restedState.vv, [me]: tick(ledger) }, hash: hash(revised), at: now };
+    results[list] = "pushed";
+  }
   for (const file of dropMergedCopies(workspace, texts, changed)) {
     const state = bot.files[file];
     texts.set(file, null);
@@ -904,7 +1132,8 @@ export function syncBotMemory(
   const published: Snapshot["files"] = {};
   const wide: Snapshot["files"] = {};
   const extra: Snapshot["files"] = {};
-  const lists = { files: published, wide, extra };
+  const rest: Snapshot["files"] = {};
+  const lists = { files: published, wide, extra, rest };
   for (const [file, state] of Object.entries(bot.files)) {
     const text = texts.get(file);
     // unreadable this pass: keep what this PC last published rather than claim a delete
@@ -914,6 +1143,7 @@ export function syncBotMemory(
   const snapshot: z.input<typeof snapshotSchema> = { format: FORMAT, version: 1, device: me, talkedAt, files: published, joins: 1 };
   if (Object.keys(wide).length) snapshot.wide = wide;
   if (Object.keys(extra).length) snapshot.extra = extra;
+  if (Object.keys(rest).length) snapshot.rest = rest;
   const body = `${JSON.stringify(snapshot)}\n`;
   const path = join(dir, `${me}.json`);
   // a replayed, half-written or placeholder copy of this PC's snapshot is rewritten, not trusted

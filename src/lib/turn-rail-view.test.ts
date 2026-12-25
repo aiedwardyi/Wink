@@ -304,7 +304,7 @@ describe("zoom grab", () => {
 
 describe("touch", () => {
   it("loads the turns when a scroll wakes the rail, so the first quick tap opens the card", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(hover: none)", media: query, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "not all and (hover: hover) and (pointer: fine)", media: query, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal("ResizeObserver", class {
       observe() {}
       disconnect() {}

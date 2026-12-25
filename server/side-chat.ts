@@ -19,7 +19,7 @@ const EARLIER_HEAD =
   "[The person also sent these earlier while you were busy, and no reply reached them yet. Each already reached your main task as their own words. Cover them in this same reply, before the message below: for each, a few words in your own voice on what you take from it, or its answer if this conversation already settles it. Never say anything is done, never promise a time, and keep the whole reply under 400 characters.";
 const EARLIER_QUICK = " Whether to reply HANDOFF depends on the message below alone.";
 const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
-const CAP_MS = 12_000;
+export const CAP_MS = 12_000;
 // a fork still reading or writing gets a fresh CAP_MS, up to this
 const MAX_MS = 25_000;
 const MAX_CHARS = 450;

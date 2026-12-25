@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Activity, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -10,7 +10,10 @@ import {
   terminalAttentionCount,
   terminalAttentionKey,
   initialState,
+  sameFields,
   useStore,
+  useStoreRead,
+  useStoreSelect,
   visibleMessages,
   visibleNotificationThread,
   type Bot,
@@ -36,7 +39,8 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
-import { useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
+import { afterFirstList } from "@/lib/first-list";
+import { useHostBotPhotos, useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
 import { useRoomModels } from "@/lib/room-models";
 import { StorageHeadsUp } from "@/components/StorageHeadsUp";
 import { useAiUpdateChecks } from "@/lib/ai-updates";
@@ -50,6 +54,7 @@ import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
+import { projectFolder } from "@/lib/folder-row-drop";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
@@ -57,7 +62,7 @@ import { buildTerminalNotification, showNotification, type NotificationTarget } 
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
 import { ChatPeekParts, ChatPreviewContext } from "@/lib/chat-preview";
 import { altDigitSelectsPane, backquoteTogglesTerminal, workerPaneOrder } from "@/lib/terminal-hotkeys";
-import { shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
+import { optionTypes, shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
 import { workerRuns } from "@/lib/worker-runs";
 import { useTerminalPanes } from "@/lib/terminal-panes";
 import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestart";
@@ -151,31 +156,82 @@ function PhoneChatPages({ id, enabled, menuVisible, hidden, rider, order, onSele
   </div>;
 }
 
-function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
-  const { t } = useI18n();
-  const { state, dispatch, refreshInstances } = useStore();
-  useUsageOrderSync();
-  const aiChecked = useAiUpdateChecks(state.instances, refreshInstances);
-  const latestState = useRef(state);
-  const handledTerminalAttention = useRef(new Set<string>());
-  const pendingTerminalAcknowledgements = useRef(new Map<string, Set<string>>());
-  useLayoutEffect(() => {
-    latestState.current = state;
-  }, [state]);
+const SHELL_FIELDS = [
+  "config", "cachedProfile", "instances", "selectedId", "hydrated", "connected", "botsUnreadable", "revealed", "createBotOpen", "terminalAttention",
+  "settingsOpen", "inspectorOpen", "appSettingsOpen", "appSettingsSection", "pluginsOpen",
+] as const;
+
+/** Follows every chat without drawing: here a line in another chat does not redraw the shell. */
+function ChatChores() {
+  const { state } = useStore();
+  const readStore = useStoreRead();
   const joinedRooms = useJoinedRooms();
   useRoomPortraits(joinedRooms, state.bots);
+  useHostBotPhotos(state.bots, state.groups);
   useProfilePhotos(joinedRooms, state.config?.profile?.avatarUrl, state.groups.some((group) => group.hosted));
   useRoomModels(joinedRooms, state.bots, state.groups, state.instances);
+  const unreadCount = unreadConversationCount(state.bots, state.groups, joinedRooms) + terminalAttentionCount(state.terminalAttention);
+  useEffect(() => {
+    window.ogb?.setUnreadCount?.(unreadCount);
+  }, [unreadCount]);
+  useEffect(() => void answerFromStore(readStore()), [state.bots, state.hydrated, state.config, readStore]);
+  const readChats = [...state.bots, ...state.groups, ...joinedReadState(joinedRooms)].map((chat) => (chat.unread ? "" : `${chat.id}:${chat.readAt}`)).join(" ");
+  const latestJoined = useRef(joinedRooms);
+  latestJoined.current = joinedRooms;
+  useEffect(() => {
+    if (webPushSupported()) void closeReadAlerts(() => [...readStore().bots, ...readStore().groups, ...joinedReadState(latestJoined.current)]).catch(() => {});
+  }, [readChats, readStore]);
+  const taskbarBusy = state.bots.some((candidate) => candidate.busy)
+    || state.groups.some((group) => group.working || group.busyBotId)
+    || joinedRooms.some((room) => room.myBots?.some((bot) => bot.working));
+  useEffect(() => {
+    window.ogb?.setTaskbarBusy?.(taskbarBusy);
+  }, [taskbarBusy]);
+  return null;
+}
+
+function PointAskHost({ bot }: { bot?: Bot }) {
+  const { state, dispatch } = useStore(["bots", "connected", "config", "acceptedSends"]);
+  return <PointAsk bot={bot} state={state} dispatch={dispatch} />;
+}
+
+/** One chat by id, so a page beside the open one stays live too. */
+function PageChat({ id, children }: { id: string; children: (group: Group | undefined, bot: Bot | undefined) => ReactNode }) {
+  const { group, bot } = useStoreSelect((store) => ({
+    group: store.groups.find((each) => each.id === id),
+    bot: store.bots.find((each) => each.id === id),
+  }), sameFields);
+  return children(group, bot);
+}
+
+function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
+  const { t } = useI18n();
+  const { state, dispatch, refreshInstances } = useStore(SHELL_FIELDS);
+  const readStore = useStoreRead();
+  useUsageOrderSync();
+  const aiChecked = useAiUpdateChecks(state.instances, refreshInstances);
+  const handledTerminalAttention = useRef(new Set<string>());
+  const pendingTerminalAcknowledgements = useRef(new Map<string, Set<string>>());
+  const joinedRooms = useJoinedRooms();
   const latestJoined = useRef(joinedRooms);
   useLayoutEffect(() => {
     latestJoined.current = joinedRooms;
   }, [joinedRooms]);
-  const unreadCount = unreadConversationCount(state.bots, state.groups, joinedRooms) + terminalAttentionCount(state.terminalAttention);
-  const menuUnread = collapsedUnreadCount(state.bots, state.groups, state.selectedId, joinedRooms) > 0;
-  const menuChats = [...state.bots, ...listedGroups(state.groups)];
-  const menuExceptId = routineChatOnScreen(state) ? state.selectedId : undefined;
-  const menuQuestion = anyChatNeedsYou(menuChats, menuExceptId);
-  const menuRoutine = anyRoutineRinging(state.routineRuns, menuChats, menuExceptId);
+  const sidebarChats = useSidebarRooms().state;
+  // The button is md:hidden: at desktop width its animation never runs, so an
+  // ungated glow would sit flagged until a later resize replays it. Gating on
+  // visibility consumes the arrival instead.
+  const phoneMenuVisible = useIsPhone();
+  const { menuUnread, menuQuestion, menuRoutine } = useStoreSelect((store) => {
+    if (!phoneMenuVisible) return { menuUnread: false, menuQuestion: false, menuRoutine: false };
+    const chats = [...store.bots, ...listedGroups(store.groups)];
+    const exceptId = routineChatOnScreen(store) ? store.selectedId : undefined;
+    return {
+      menuUnread: collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms) > 0,
+      menuQuestion: anyChatNeedsYou(chats, exceptId),
+      menuRoutine: anyRoutineRinging(store.routineRuns, chats, exceptId),
+    };
+  }, sameFields);
   const menuAsking = menuQuestion || menuRoutine;
   // Mobile-only drawer state. Above md, none of these properties are emitted
   // at all — Sidebar scopes every mobile class with max-md: rather than
@@ -183,16 +239,12 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // turn the aside into a containing block for its fixed descendants (see
   // Sidebar.tsx's className comment).
   const [drawerWanted, setDrawerOpen] = useState(false);
-  // The button is md:hidden: at desktop width its animation never runs, so an
-  // ungated glow would sit flagged until a later resize replays it. Gating on
-  // visibility consumes the arrival instead.
-  const phoneMenuVisible = useIsPhone();
   // rotating to the wide layout hides the drawer, so it must not keep a Back entry or a scrim there
   const drawerOpen = phoneMenuVisible && drawerWanted;
   const menuArrival = useArrivalGlow(
-    [...state.bots.filter((bot) => !bot.hidden), ...listedGroups(state.groups)]
-      .filter((chat) => chat.id !== state.selectedId)
-      .map((chat) => chat.id),
+    phoneMenuVisible ? [...sidebarChats.bots.filter((bot) => !bot.hidden), ...sidebarChats.groups]
+      .filter((chat) => chat.id !== state.selectedId && joinedRoomIdOf(chat.id) === null)
+      .map((chat) => chat.id) : [],
     { enabled: !drawerOpen && phoneMenuVisible, asking: menuAsking },
   );
   const [themeToast, setThemeToast] = useState<string | null>(null);
@@ -214,10 +266,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const sidebarOnRight = useSidebarSide() === "right";
   const conversationRef = useRef<HTMLDivElement>(null);
-  const group = state.groups.find((g) => g.id === state.selectedId);
+  const { group, picked } = useStoreSelect((store) => {
+    const group = store.groups.find((g) => g.id === store.selectedId);
+    return { group, picked: group ? undefined : store.bots.find((b) => b.id === store.selectedId) ?? fallbackStartupBot(store.bots, store.groups) };
+  }, sameFields);
   const joinedId = joinedRoomIdOf(state.selectedId);
   const forum = isForumSelection(state.selectedId);
-  const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state.bots, state.groups));
+  const bot = joinedId || forum ? undefined : picked;
   useChatNoticeHistory(bot ? undefined : state);
   useMonoHud(bot, state.instances);
   const terminalThread = useTerminalThread();
@@ -300,18 +355,18 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     else openPaneTool("terminal", target.threadId, undefined);
   };
   const openTerminalNotification = (target: NotificationTarget) => {
-    openNotificationTarget(dispatch, target, latestState.current);
+    openNotificationTarget(dispatch, target, readStore());
     if (target.openTerminal) showTerminalFor(target);
     if (target.openTerminal && target.terminalSessionId) setPaneFocus({ sessionId: target.terminalSessionId });
     if (target.openTerminal) {
       const attention = target.terminalSessionId
         ? { botId: target.botId, sessionId: target.terminalSessionId }
-        : terminalAttentionForBot(latestState.current.terminalAttention, target.botId);
+        : terminalAttentionForBot(readStore().terminalAttention, target.botId);
       if (attention) requestTerminalAcknowledgement(attention);
     }
   };
   const openTerminalAttention = (attention: TerminalAttention) => {
-    const current = latestState.current;
+    const current = readStore();
     const target = current.bots.find((candidate) => candidate.id === attention.botId);
     if (!target) {
       acknowledgeTerminalAttention(attention);
@@ -351,9 +406,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet. A first bot also waits
-  // for the install window's sign-in, so naming it never covers that sign-in.
-  const installSigningIn = useInstallSignIns(state.instances).length > 0;
-  const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
+  // for the install's sign-in, so naming it never covers that sign-in.
+  const installSigningIn = useInstallSignIns(state.instances).length > 0 || state.instances.some((row) => row.loginState === "pending");
+  const firstBot = state.hydrated && sidebarChats.bots.length === 0 && !state.botsUnreadable;
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
@@ -389,8 +444,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen && !terminalBack ? hopTab(watchChat.threadId, paneThreads.filter((thread) => thread !== terminalThread), checking, Boolean(bot), canWatch(paneCard)) : undefined;
   const showing = show && watchChat && show.threadId === watchChat.threadId ? show : typeof hop === "object" ? hop : undefined;
   const mediaOn = Boolean(watchChat && media === watchChat.threadId) || hop === "media";
-  const source = watchChat && { threadId: watchChat.threadId, messages: chatMessages, hasMore: watchChat.hasMore, roomId: room?.hosted.roomId, hostedRoomId: room ? undefined : group?.hosted?.roomId, ...(joinedChat ? { joined: true as const } : {}) };
-  const paneWatch = watch && watchChat && watchCard ? { card: watchCard, threadId: watchChat.threadId, live: watch.live } : undefined;
+  const sourceThread = watchChat?.threadId;
+  const sourceMore = watchChat?.hasMore;
+  const roomId = room?.hosted.roomId;
+  const hostedRoomId = room ? undefined : group?.hosted?.roomId;
+  // The pane is memoized: a store change that leaves this chat alone hands it the same objects.
+  const source = useMemo(() => sourceThread === undefined ? undefined : { threadId: sourceThread, messages: chatMessages, hasMore: sourceMore, roomId, hostedRoomId, ...(joinedChat ? { joined: true as const } : {}) }, [sourceThread, chatMessages, sourceMore, roomId, hostedRoomId, joinedChat]);
+  const watchLive = watch?.live;
+  const paneWatch = useMemo(() => watchLive !== undefined && sourceThread !== undefined && watchCard ? { card: watchCard, threadId: sourceThread, live: watchLive } : undefined, [watchLive, sourceThread, watchCard]);
   const mapOn = Boolean(watchChat && mapping === watchChat.threadId) || hop === "map";
   const workersOn = Boolean(watchChat && crewThread === watchChat.threadId) || hop === "workers";
   const timelineOn = Boolean(watchChat && timelineThread === watchChat.threadId) || hop === "timeline";
@@ -398,7 +459,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, folder: projectFolder(bot), card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -406,7 +467,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useRightSlot(slotPanels, closeSlot, (panel, now) => { if (panel === "details") unparkPane(now.length ? undefined : watchChat?.threadId); });
   // on desktop the Forum only hides the pane; the chat it was opened from finds it as it was
   useEffect(() => {
-    const left = !phoneMenuVisible && !forum && terminalThread && terminalThread !== watchChat?.threadId ? state.bots.find((b) => b.threadId === terminalThread) : undefined;
+    const left = !phoneMenuVisible && !forum && terminalThread && terminalThread !== watchChat?.threadId ? readStore().bots.find((b) => b.threadId === terminalThread) : undefined;
     if (left) setTerminalViews((views) => ({ ...views, [left.id]: true }));
     if (!phoneMenuVisible && (forum || watchChat && [...paneThreads, checking].includes(watchChat.threadId))) return;
     if (terminalBack && bot) {
@@ -427,7 +488,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // App-wide shortcuts: Alt+T Themes · Alt+Shift+T Cycle theme · Alt+U Usage · Alt+I Model index · Alt+W Workers · Alt+P Media · Alt+K Check · Alt+C Map · Alt+F Folders · Alt+L Timeline · Ctrl+1..9 Nth bot · Alt+1..9 Nth worker pane. Esc still closes panels.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector("[data-media-viewer]")) return;
+      if (document.querySelector("[data-media-viewer]") || optionTypes(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")) {
         e.preventDefault();
@@ -517,7 +578,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
             ? window.ogb.terminal.readBot?.(bot.id)
             : api(`/api/bots/${encodeURIComponent(bot.id)}/terminal`);
           void roster?.then((snapshot) => {
-            if (request !== paneRequest.current || latestState.current.selectedId !== bot.id) return;
+            if (request !== paneRequest.current || readStore().selectedId !== bot.id) return;
             const sessionId = workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot), bot.workerPermissions))[n - 1];
             if (sessionId) openTerminalPane(sessionId);
           }).catch(() => {});
@@ -544,10 +605,6 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     return () => window.clearTimeout(timer);
   }, [themeToast]);
 
-  useEffect(() => {
-    window.ogb?.setUnreadCount?.(unreadCount);
-  }, [unreadCount]);
-
   // Start the chunk before child effects can fill every connection with boot requests.
   useLayoutEffect(() => warmDesktopSettings(SettingsModal.preload), []);
 
@@ -557,7 +614,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   useEffect(() => {
     const offAttention = window.ogb?.terminal?.onAttention?.(({ id: sessionId, botId, reason }) => {
-      const current = latestState.current;
+      const current = readStore();
       const bot = current.bots.find((candidate) => candidate.id === botId);
       if (!bot) return;
       const key = terminalAttentionKey(botId, sessionId);
@@ -578,7 +635,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   useEffect(() => {
     const offClosed = window.ogb?.terminal?.onClosed?.(({ id: sessionId, botId }) => {
-      const current = latestState.current;
+      const current = readStore();
       if (!current.terminalAttention[terminalAttentionKey(botId, sessionId)]) return;
       clearTerminalAttention({ botId, sessionId });
     });
@@ -590,7 +647,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useEffect(() => {
     return window.ogb?.onNotificationClick?.((target) => {
       window.focus();
-      const current = latestState.current;
+      const current = readStore();
       openNotificationTarget(dispatch, target, current);
       if (target.openTerminal) {
         showTerminalFor(target);
@@ -615,16 +672,15 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     if (!target || !hydratedBots) return;
     pushOpenTarget.current = null;
     window.history.replaceState(window.history.state, "", window.location.pathname);
-    openNotificationTarget(dispatch, target, latestState.current, true);
-    answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
+    openNotificationTarget(dispatch, target, readStore(), true);
+    answerFromStore(readStore(), { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
   }, [dispatch, hydratedBots]);
-  useEffect(() => void answerFromStore(latestState.current), [state.bots, state.hydrated, state.config]);
   useEffect(() => {
     const worker = window.ogb ? undefined : navigator.serviceWorker;
     if (!worker) return;
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type === "orbit-push") {
-        void closeReadAlerts(() => [...latestState.current.bots, ...latestState.current.groups]).catch(() => {});
+        void closeReadAlerts(() => [...readStore().bots, ...readStore().groups]).catch(() => {});
         return;
       }
       if (event.data?.type !== "orbit-open" || typeof event.data.url !== "string") return;
@@ -632,18 +688,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       if (!target) return;
       setTerminalViews((views) => ({ ...views, [target.botId]: false }));
       startWarmOpenTiming(Number(event.data.t0), target.threadId);
-      openNotificationTarget(dispatch, target, latestState.current);
-      answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
+      openNotificationTarget(dispatch, target, readStore());
+      answerFromStore(readStore(), { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
     };
     worker.addEventListener("message", onMessage);
     return () => worker.removeEventListener("message", onMessage);
   }, [dispatch]);
-  const readChats = [...state.bots, ...state.groups, ...joinedReadState(joinedRooms)].map((chat) => (chat.unread ? "" : `${chat.id}:${chat.readAt}`)).join(" ");
-  useEffect(() => {
-    if (webPushSupported()) void closeReadAlerts(() => [...latestState.current.bots, ...latestState.current.groups, ...joinedReadState(latestJoined.current)]).catch(() => {});
-  }, [readChats]);
   useEffect(() => watchDeadTaps(() => conversationRef.current, undefined, undefined, () => {
-    const { appSettingsOpen, appSettingsSection, settingsOpen, inspectorOpen, pluginsOpen } = latestState.current;
+    const { appSettingsOpen, appSettingsSection, settingsOpen, inspectorOpen, pluginsOpen } = readStore();
     return [appSettingsOpen && `settings:${appSettingsSection ?? ""}`, settingsOpen && "details", inspectorOpen && "inspector", pluginsOpen && "plugins"].filter(Boolean).join(" ");
   }), []);
   // The PC drops a subscription it can't tie to a signed-in phone, so every open sends this one again.
@@ -656,7 +708,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const sweep = () => {
       if (document.visibilityState !== "visible") return;
       void closeReadAlerts(async () => {
-        const { bots, groups } = await api("/api/bots?messages=0");
+        const { bots, groups } = await afterFirstList(() => api("/api/bots?messages=0"));
         return [...bots, ...groups, ...joinedReadState(latestJoined.current)];
       }).catch(() => {});
     };
@@ -670,13 +722,6 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useEffect(() => noteChatShown(shownThread));
   const cachedThread = !state.hydrated && shown?.messages?.length ? shown.threadId : undefined;
   useEffect(() => noteCacheShown(cachedThread));
-
-  const taskbarBusy = state.bots.some((candidate) => candidate.busy)
-    || state.groups.some(group => group.working || group.busyBotId)
-    || joinedRooms.some(room => room.myBots?.some(bot => bot.working));
-  useEffect(() => {
-    window.ogb?.setTaskbarBusy?.(taskbarBusy);
-  }, [taskbarBusy]);
 
   // Warm connected-account state after first paint. The catalog is not on
   // the chat path; pulling PluginsPanel into the initial module graph (or
@@ -723,14 +768,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     dispatch({ type: "setWorkspaceOpen", open: terminalCovers });
   }, [terminalCovers, dispatch]);
 
-  const botsUnreadable = state.botsUnreadable && state.bots.length === 0;
+  const botsUnreadable = state.botsUnreadable && sidebarChats.bots.length === 0;
   // a phone keeps the Forum as a full page with no exit, as before
   const board = usePresence(forum && !noEngines && !botsUnreadable);
   const boardShown = phoneMenuVisible ? forum && !noEngines && !botsUnreadable : board.mounted;
   const boardClosing = !phoneMenuVisible && board.closing;
   // Keep the chosen provider list even if a cloud login finishes while naming the bot.
   const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
-  const createBotRequired = !providerKind && !noEngines && state.bots.length === 0 && !botsUnreadable;
+  const createBotRequired = !providerKind && !noEngines && sidebarChats.bots.length === 0 && !botsUnreadable;
   const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
     (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
   const secondaryViewOpen =
@@ -746,10 +791,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useStaleBuildReload(state.connected, secondaryViewOpen);
 
   const swipeChatId = joinedId ? state.selectedId : (group ?? bot)?.id;
+  const lastChatId = useRef(swipeChatId);
+  if (!forum) lastChatId.current = swipeChatId;
+  // The Forum covers the chat, which stays built under it: leaving the Forum shows it again instead of building it anew.
+  const builtChatId = forum ? lastChatId.current : swipeChatId;
   const selectSwipe = useCallback((id: string) => {
     dispatch({ type: "select", id });
   }, [dispatch]);
-  const sidebarChats = useSidebarRooms().state;
   const swipeOrder = () => swipeChatIds(sidebarChats.bots, sidebarChats.groups, loadSidebarOrder(), swipeChatId);
   const closeDrawer = () => {
     setDrawerOpen(false);
@@ -841,10 +889,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   useEffect(() => {
     if (!backNavigation.current) return;
-    const root = state.bots.find((candidate) => candidate.chiefOfStaff)?.id ?? state.bots[0]?.id;
+    const root = sidebarChats.bots.find((candidate) => candidate.chiefOfStaff)?.id ?? sidebarChats.bots[0]?.id;
     const trail = selectionTrail.current;
     const exists = (id: string) =>
-      latestState.current.bots.some((candidate) => candidate.id === id) || latestState.current.groups.some((candidate) => candidate.id === id);
+      readStore().bots.some((candidate) => candidate.id === id) || readStore().groups.some((candidate) => candidate.id === id);
     if (root) followSelection(trail, root, state.selectedId, exists);
     else trail.length = 0;
     const chats: BackLayer[] = trail.slice(1).map((id, index) => ({
@@ -913,6 +961,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       data-phone-menu={!preview || undefined}
       data-side={sidebarOnRight ? "right" : "left"}
       data-terminal-covers={terminalCovers || undefined}
+      data-forum={forum || undefined}
       data-arrival-glow={menuArrival.playing || undefined}
       onAnimationEnd={preview ? undefined : menuArrival.onAnimationEnd}
       className={`absolute z-30 rounded-md p-1.5 text-ink-secondary hover:text-ink md:hidden ${sidebarOnRight ? DRAWER_BUTTON_RIGHT : DRAWER_BUTTON_LEFT}${menuAsking ? " needs-you-glow" : ""}${menuArrival.playing ? " arrival-glow" : ""}`}
@@ -922,9 +971,23 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     </button>
   );
 
+  const latestSidebar = useRef({ closeDrawer, openTerminalAttention, unfold: () => {} });
+  latestSidebar.current = {
+    closeDrawer,
+    openTerminalAttention,
+    // closePane first, so a pane Bot Details pushed out stays shut too
+    unfold: () => { closePane(); slotPanels.forEach((panel) => closeSlot(panel)); },
+  };
+  // The list is memo'd: fresh handlers here would redraw it with every line of the open chat.
+  const sidebarHandlers = useMemo(() => ({
+    onClose: () => latestSidebar.current.closeDrawer(),
+    onTerminalAttention: (attention: TerminalAttention) => latestSidebar.current.openTerminalAttention(attention),
+    onUnfold: () => latestSidebar.current.unfold(),
+  }), []);
+
   return (
     <div className="flex h-full flex-col">
-      {(window.ogb?.platform === "win32" || window.pointDevice) && <PointAsk bot={bot} state={state} dispatch={dispatch} />}
+      {(window.ogb?.platform === "win32" || window.pointDevice) && <PointAskHost bot={bot} />}
       {/* Windows titleBarOverlay drag strip; height reserved via body padding. */}
       {typeof window !== "undefined" && window.ogb?.platform === "win32" ? (
         <div className="orbit-windows-caption" aria-hidden />
@@ -932,6 +995,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       {/* the one tip layer for every title in the app */}
       <GlobalTooltip />
       <CallHostSlot />
+      <ChatChores />
       {/* fixed-position popup, bottom-left — outside the layout flow */}
       <StorageHeadsUp aiChecked={state.instances !== initialState.instances && aiChecked} />
       {themeToast && (
@@ -943,7 +1007,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           {themeToast}
         </div>
       )}
-      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1">
+      <div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">
       {phoneMenu()}
       <div
         aria-hidden
@@ -954,13 +1018,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Sidebar
         open={drawerOpen}
         onOverlayChange={setSidebarOverlay}
-        onClose={closeDrawer}
-        onTerminalAttention={openTerminalAttention}
+        {...sidebarHandlers}
         folded={slotShown}
-        // closePane first, so a pane Bot Details pushed out stays shut too
-        onUnfold={() => { closePane(); slotPanels.forEach((panel) => closeSlot(panel)); }}
       />
-      {boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}
+      {/* its own slot: a page put in beside the list and the chat restyles both whole, by the "* + *" rules */}
+      <div className="contents">{boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}</div>
       {noEngines ? (
         <LazyView fallback={<BootFallback />}>
           <NoEngines allowProviders={firstWindowsSignIn} />
@@ -970,17 +1032,16 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           <div className="text-[14px] text-ink">{t("chrome.botsUnreadable")}</div>
           <div className="text-[12px]">{t("chrome.botsUnreadableHint")}</div>
         </main>
-      ) : forum ? null : swipeChatId ? (
+      ) : builtChatId ? (
+        <Activity mode={forum ? "hidden" : "visible"}>
         <div ref={conversationRef} className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip md:flex-row ${watchDock}`}>
-          <PhoneChatPages id={swipeChatId} enabled={!terminalCovers && !nativeViewOverlayOpen} menuVisible={phoneMenuVisible} hidden={terminalCovers} rider={menuButtonRef} order={swipeOrder} onSelect={selectSwipe}>
+          <PhoneChatPages id={builtChatId} enabled={!terminalCovers && !nativeViewOverlayOpen} menuVisible={phoneMenuVisible} hidden={terminalCovers} rider={menuButtonRef} order={swipeOrder} onSelect={selectSwipe}>
             {(id, preview) => {
               const roomId = joinedRoomIdOf(id);
-              const pageGroup = state.groups.find((candidate) => candidate.id === id);
-              const pageBot = state.bots.find((candidate) => candidate.id === id);
               return <div className="flex min-h-0 min-w-0 flex-1">
                 {preview && phoneMenu(true)}
                 <ChatPreviewContext.Provider value={preview}>
-                  {roomId ? <JoinedRoomView key={roomId} roomId={roomId} hidden={nativeViewOverlayOpen} />
+                  <PageChat id={id}>{(pageGroup, pageBot) => roomId ? <JoinedRoomView key={roomId} roomId={roomId} hidden={nativeViewOverlayOpen} />
                     : pageGroup && isTeamRoom(pageGroup) ? <TeamRoomView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
                     : pageGroup ? <GroupView key={pageGroup.id} group={pageGroup} hidden={nativeViewOverlayOpen} />
                     : pageBot && <ChatView
@@ -991,7 +1052,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                       findBlocked={preview || paletteOpen || terminalCovers}
                       onOpenTerminal={openMainTerminal}
                       onOpenTerminalPane={openTerminalPane}
-                    />}
+                    />}</PageChat>
                 </ChatPreviewContext.Provider>
               </div>;
             }}
@@ -1011,7 +1072,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           )}
           {withWatch && watchPanel(terminalCovers || nativeViewOverlayOpen)}
         </div>
-      ) : (
+        </Activity>
+      ) : forum ? null : (
         <BootFallback
           label={state.connected && state.hydrated ? t("chrome.noBots") : t("chrome.connecting")}
           hint={
@@ -1097,6 +1159,16 @@ function setOnboardingDone() {
 // On by default; the PC still keeps a choice saved since this screen read it.
 const turnOnStats = () => api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
 
+/** Setup's sign-in screen again, for a browser that finished setup but holds no sign-in any more. */
+function SignInAgain() {
+  const { state, reconnectLive } = useStore(["signedOut"]);
+  return state.signedOut && (
+    <LazyView overlay fallback={null}>
+      <Onboarding refused onDone={reconnectLive} />
+    </LazyView>
+  );
+}
+
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !onboardingDone());
   const [setupShown] = useState(onboardingOpen);
@@ -1111,7 +1183,7 @@ export default function App() {
       <DesktopCapabilitiesProvider>
       <StoreProvider>
         <Shell onboardingOpen={onboardingOpen} />
-        {onboardingOpen && (
+        {onboardingOpen ? (
           <LazyView overlay fallback={window.ogb ? <div className="orbit-inset-aware fixed inset-0 z-50 bg-app" /> : null}>
             <Onboarding
               onDone={() => {
@@ -1120,7 +1192,7 @@ export default function App() {
               }}
             />
           </LazyView>
-        )}
+        ) : <SignInAgain />}
       </StoreProvider>
       </DesktopCapabilitiesProvider>
     </I18nProvider>

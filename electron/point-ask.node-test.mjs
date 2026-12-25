@@ -309,6 +309,26 @@ test("a card load failure after the click releases focus and leaves the next pic
   assert.equal(cards.length, 2);
 });
 
+test("Enter takes the square off the screen, the helper stays for its picture", t => {
+  for (const early of [true, false]) {
+    const { choose, click, cards, sent } = setup(t);
+    choose();
+    const child = click();
+    child.line(spot);
+    const parts = [1, 2].map(n => Buffer.concat([png, Buffer.of(n)]));
+    const bytes = Buffer.concat(parts);
+    child.line({ type: "picture", bytes: parts.map(part => part.length) });
+    child.stdout.emit("data", bytes.subarray(0, early ? 12 : bytes.length));
+    cards[0].submit(" ");
+    assert.equal(child.input.length, 1);
+    cards[0].submit("explain");
+    assert.deepEqual(child.input.slice(1), [{ type: "fade" }]);
+    if (early) child.stdout.emit("data", bytes.subarray(12));
+    assert.ok(!child.ended && !cards[0].closed);
+    assert.deepEqual(sent.map(row => row.images), [parts]);
+  }
+});
+
 test("a split area arrives in order followed by its context, with one send", t => {
   const { choose, click, cards, sent } = setup(t);
   choose();

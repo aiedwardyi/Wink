@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ChatPreviewContext } from "@/lib/chat-preview";
 import { I18nProvider, t } from "@/lib/i18n";
 import { StoreProvider } from "@/state/store";
 
@@ -23,7 +24,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mountComposer({ hold = false } = {}) {
+async function mountComposer({ hold = false, neighbor = false } = {}) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   const bodies: number[] = [];
@@ -41,7 +42,8 @@ async function mountComposer({ hold = false } = {}) {
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(createElement(I18nProvider, null,
-    createElement(StoreProvider, null, createElement(Composer, {})),
+    createElement(StoreProvider, null, createElement(Composer, {}),
+      neighbor && createElement(ChatPreviewContext.Provider, { value: true }, createElement(Composer, {}))),
   )));
   unmount = async () => {
     await act(async () => root.unmount());
@@ -102,6 +104,14 @@ describe("0-byte image paste", () => {
     expect(composer.bodies).toEqual([]);
     expect(composer.chips()).toBe(0);
   });
+});
+
+it("a drop while a swipe shows the neighbor chat goes only to the open one", async () => {
+  const composer = await mountComposer({ neighbor: true });
+  expect(composer.host.querySelectorAll("textarea")).toHaveLength(2);
+  await act(async () => intakes.find(([name]) => name === "drop")![1](composer.host));
+  await vi.waitFor(() => expect(composer.chips()).toBeGreaterThan(0));
+  expect(composer.bodies).toEqual([3]);
 });
 
 describe("many files", () => {

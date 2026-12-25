@@ -873,6 +873,87 @@ it("keeps a held card reply for the replacement feed when the old socket closes"
   expect(closed).toEqual(["pc-b"]);
 });
 
+describe("live-sync answers to a PC that lacks lines", () => {
+  const asks = { "x-wink-live-missing": "1" };
+  const kinds = (res: FakeResponse) => parseSseFrames(res.chunks).map(({ frame }) => frame.kind);
+  const packetSeqs = (res: FakeResponse) => parseSseFrames(res.chunks).flatMap(({ frame }) => frame.kind === "packets" ? [frame.packets.map(({ seq }) => seq)] : []);
+  const ask = { v: 1, kind: "missing.ask", source: "pc-b", threadId: "thread-1", first: 3, last: 400 } as const;
+
+  function rowsFeed(seqs: number[], extra: Partial<LiveSyncFeedOptions> = {}) {
+    const packets = seqs.map((seq) => rawPacket(seq, JSON.stringify({ seq })));
+    return feedPair({ source: {
+      writerId: "writer-a",
+      progress: () => [{ botSyncId: "bot-1", threadId: "thread-1", seen: { "writer-a": seqs.at(-1) ?? 0 } }],
+      localPackets: (threadId, afterSeq = 0, limit = 128) => ({ botSyncId: "bot-1", threadId, writerId: "writer-a", packets: packets.filter(({ seq }) => seq > afterSeq).slice(0, limit) }),
+    }, ...extra });
+  }
+
+  it("sends the question before a reply that starts in the same tick", async () => {
+    const { feed, client } = rowsFeed([1]);
+    const res = await connectPeer(feed, client);
+    feed.publishCommit({ botSyncId: "bot-1", threadId: "thread-1", writerId: "writer-a", firstSeq: 1, lastSeq: 1 });
+    feed.publishDelta({ threadId: "thread-1", turnId: "t1", itemId: "a1", text: "Looking now " });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(kinds(res)).toEqual(["hello", "packets", "delta"]);
+  });
+
+  it("tells a returning PC how far each chat is, after what it missed, and an older one nothing new", async () => {
+    const { feed, client } = rowsFeed([1, 2, 3]);
+    const first = await connectPeer(feed, client, asks);
+    const [hello] = parseSseFrames(first.chunks);
+    first.emit("close");
+    feed.publishCommit({ botSyncId: "bot-1", threadId: "thread-1", writerId: "writer-a", firstSeq: 1, lastSeq: 3 });
+    await new Promise((resolve) => setImmediate(resolve));
+    const since = { "last-event-id": hello!.frame.kind === "hello" ? hello!.frame.cursor : "" };
+    expect(kinds(await connectPeer(feed, client, { ...asks, ...since }))).toEqual(["hello", "packets", "progress"]);
+    expect(kinds(await connectPeer(feed, client, since))).toEqual(["hello", "packets"]);
+  });
+
+  it("answers with the lines asked for, one page an ask, and never past a line it does not have", async () => {
+    const { feed, client } = rowsFeed([...Array.from({ length: 200 }, (_, index) => index + 1), 203, 204]);
+    const res = await connectPeer(feed, client, asks);
+    feed.answerMissing("pc-b", { ...ask, first: 3, last: 7 });
+    feed.answerMissing("pc-b", ask);
+    feed.answerMissing("pc-b", { ...ask, first: 195 });
+    expect(packetSeqs(res).map((seqs) => [seqs[0], seqs.at(-1)])).toEqual([[3, 7], [3, 130], [195, 200]]);
+    expect(parseSseFrames(res.chunks).filter(({ frame }) => frame.kind === "packets").every(({ id }) => id === undefined)).toBe(true);
+    res.chunks = [];
+    feed.answerMissing("pc-b", { ...ask, first: 201 });
+    feed.answerMissing("pc-b", { ...ask, first: 9, last: 8 });
+    expect(parseSseFrames(res.chunks).map(({ frame }) => frame.kind === "missing.none" ? frame.first : frame.kind)).toEqual([201, 9]);
+  });
+
+  it("gives no line of a chat it does not share", async () => {
+    const { feed, client } = rowsFeed([1, 2, 3], { isThreadEligible: () => false });
+    const res = await connectPeer(feed, client, asks);
+    feed.answerMissing("pc-b", { ...ask, first: 1 });
+    expect(kinds(res)).toEqual(["hello", "missing.none"]);
+  });
+
+  it("keeps an answer out of the way of new lines on a slow link", async () => {
+    const { feed, client } = rowsFeed(Array.from({ length: 300 }, (_, index) => index + 1), { maxPendingFrames: 2 });
+    const res = await connectPeer(feed, client, asks);
+    res.chunks = [];
+    res.pauseWrites = true;
+    feed.sendMissing("pc-b", ask);
+    feed.answerMissing("pc-b", ask);
+    feed.clearPreview({ threadId: "thread-2", reason: "aborted" });
+    feed.clearPreview({ threadId: "thread-3", reason: "aborted" });
+    res.releaseDrain();
+    expect(res.wasDestroyed).toBe(false);
+    expect(kinds(res)).toEqual(["missing.ask", "packets", "preview.clear", "preview.clear"]);
+  });
+
+  it("sends an older PC neither the question nor an answer", async () => {
+    const { feed, client } = rowsFeed([1, 2, 3]);
+    const older = await connectPeer(feed, client);
+    expect(feed.sendMissing("pc-b", ask)).toBe(false);
+    feed.answerMissing("pc-b", ask);
+    expect(kinds(older)).toEqual(["hello"]);
+    expect(older.wasDestroyed).toBe(false);
+  });
+});
+
 // Same stitching rules as applyPeerPreviewDelta in src/lib/live-sync-preview.ts: never stitch across missing characters.
 function previewTextFrom(chunks: readonly string[]): string {
   let text = "";

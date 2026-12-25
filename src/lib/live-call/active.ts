@@ -3,7 +3,7 @@ import { pauseReading } from "@/lib/tts/reading";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import type { AppState, Bot } from "@/state/store-types";
-import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome } from "../../../shared/live-call";
+import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome, VoiceRefusal } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
 import type { CallState } from "./controller";
 import { holdReloadOpen } from "../reload-hold";
@@ -11,13 +11,14 @@ import { keepScreenOn } from "../screen-lock";
 import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
 
-/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `handoff` the audio and mute of the session it took over from. */
-export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; handoff?: { audio: CallAudio; muted: boolean } };
+/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `tookOver` why OpenAI did not answer, so Gemini does; `handoff` the audio and mute of the session it took over from. */
+export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; tookOver?: VoiceRefusal; handoff?: { audio: CallAudio; muted: boolean } };
 
 let calls = 0;
 let call: ActiveCall | null = null;
-let session: { revoke(): void } | undefined;
-export type CallNote = Pick<CallState, "error" | "notice"> & { botId: string; inChat: boolean; threadId?: string; sendId?: string };
+export type Owner = { readonly callId?: string; revoke(): void; takenOver(): void };
+let session: Owner | undefined;
+export type CallNote = Pick<CallState, "error" | "notice"> & { botId: string; callId?: string; inChat: boolean; threadId?: string; sendId?: string };
 let note: CallNote | null = null;
 const deliveries = new Map<string, CallNote>();
 let inView = 0;
@@ -62,7 +63,7 @@ export function callsSupported(): boolean {
   return typeof AudioContext !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia);
 }
 
-export function claimCall(active: ActiveCall, owner: { revoke(): void }) {
+export function claimCall(active: ActiveCall, owner: Owner) {
   if (active === call) session = owner;
 }
 
@@ -93,16 +94,16 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
 export function switchAnswer(from: ActiveCall, answer: CallAnswer, handoff: NonNullable<ActiveCall["handoff"]>): boolean {
   if (call !== from) return false;
   session = undefined;
-  call = { ...from, id: ++calls, opener: undefined, answer, handoff };
+  call = { ...from, id: ++calls, opener: undefined, tookOver: undefined, answer, handoff };
   notify();
   return true;
 }
 
 /** OpenAI could not start this call, so Gemini answers it on the same tap. */
-export function fallBack(from: ActiveCall, muted: boolean): boolean {
+export function fallBack(from: ActiveCall, muted: boolean, tookOver: VoiceRefusal): boolean {
   if (call !== from) return false;
   session = undefined;
-  call = { ...from, id: ++calls, muted };
+  call = { ...from, id: ++calls, muted, tookOver };
   delete call.openaiTrial;
   notify();
   return true;
@@ -151,6 +152,22 @@ export function revokeCall(active: ActiveCall) {
   dropCall(active);
 }
 
+const taken = new Set<string>();
+
+/** The person's call went on on another device: this one ends as on End, and one that already failed says nothing more. */
+export function callTaken(callId: string) {
+  taken.add(callId);
+  if (session?.callId === callId) session.takenOver();
+  if (note?.callId === callId) dismissCallNote();
+}
+
+/** A call learns its own id late, so it may have been taken over before that. */
+export function wasTaken(callId: string) { return taken.has(callId); }
+
+export function endTaken(active: ActiveCall) {
+  if (active === call) session?.takenOver();
+}
+
 export function useEndCallUnlessAllowed(active: ActiveCall | null, allowed: boolean, configured?: boolean) {
   // A missing key can start setup. Removing the key ends a call that used it.
   const keyed = useRef<CallSound | null>(null);
@@ -165,13 +182,14 @@ export function useEndCallUnlessAllowed(active: ActiveCall | null, allowed: bool
 export function dropCall(ended: ActiveCall, failure?: CallState) {
   if (call !== ended) return;
   releaseUnclaimed();
+  const callId = session?.callId;
   session = undefined;
   call = null;
   releaseReload?.();
   releaseReload = null;
   releaseScreen?.();
   releaseScreen = null;
-  if (failure) note = { botId: ended.botId, inChat: inView > 0, error: failure.error, notice: failure.notice };
+  if (failure) note = { botId: ended.botId, callId, inChat: inView > 0, error: failure.error, notice: failure.notice };
   notify();
 }
 

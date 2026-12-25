@@ -1,14 +1,14 @@
 // Per-PC presence records in the sync folder so a phone can jump between PCs.
 // Presence records can carry a public device key for peer checks.
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { homedir, hostname, platform, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import { z } from "zod";
 
-import { labelFromHost } from "../shared/relay-protocol.ts";
+import { LABEL_RE, labelFromHost } from "../shared/relay-protocol.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { pcLoadSchema, type createPcLoadReceipts, type PcLoad, type ReceivedPcLoad } from "./pc-load.ts";
 import { isSeatKey } from "./rooms/seat-key.ts";
@@ -42,7 +42,11 @@ const deviceSchema = z.object({
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
   removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
+  /** Proven relay labels of the members who may make bots work in the groups this PC hosts. */
+  memberLabels: z.array(z.string().regex(LABEL_RE)).optional().catch(undefined),
   load: pcLoadSchema.optional().catch(undefined),
+  /** Bots this PC starts on GitHub activity, by start key, with since when. */
+  prStarts: z.record(z.string().regex(/^[0-9a-f]{16}$/), z.number().int().nonnegative()).optional().catch(undefined),
 }).refine((device) => device.host || (device.syncWriter && device.syncKey));
 
 export type DeviceRecord = z.infer<typeof deviceSchema>;
@@ -72,7 +76,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, syncRelayHost: record.syncRelayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, syncRelayHost: record.syncRelayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, memberLabels: record.memberLabels?.length ? record.memberLabels : undefined, load: record.load, prStarts: record.prStarts });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);
@@ -159,33 +163,8 @@ function samePc(a: DeviceRecord, b: DeviceRecord): boolean {
   return !!a.host && a.host !== a.relayHost && a.host === b.host;
 }
 
-export function readOsMachineId(): string | undefined {
-  const options = { encoding: "utf8", stdio: "pipe", timeout: 1_000 } as const;
-  let value: string | undefined;
-  try {
-    switch (platform()) {
-      case "win32":
-        value = execFileSync("reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"], { ...options, windowsHide: true })
-          .match(/\bMachineGuid\s+REG_SZ\s+(\S+)/i)?.[1];
-        break;
-      case "darwin":
-        value = execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { ...options, windowsHide: true })
-          .match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1];
-        break;
-      case "linux":
-        value = readFileSync("/etc/machine-id", "utf8").trim();
-        break;
-    }
-  } catch {
-    return undefined;
-  }
-  const id = value?.replaceAll("-", "").toLowerCase();
-  return id && /^[0-9a-f]{32}$/.test(id) && !/^0+$/.test(id) ? id : undefined;
-}
-
 /** Stable across a reinstall on one PC; different on a PC that got a copied ~/.orbit, or for a second data dir on one PC. */
-export function machineKey(dataDir: string): string | undefined {
-  const id = readOsMachineId();
+export function machineKey(dataDir: string, id: string | undefined): string | undefined {
   if (!id) return undefined;
   let user = "";
   try {
@@ -209,7 +188,7 @@ export function heldRemovals(folder: string, removed: Record<string, number>): R
  * This PC's own app also gets the trusted relay host of a PC it opens on the tailnet, for that window's pairing page.
  */
 export function pickerDevices(items: DeviceListItem[], relayBase: string | null, teamBase: string | null = null, now = Date.now(), localDesktop = false): Omit<DeviceListItem, "unreachable">[] {
-  return items.flatMap(({ relayHost, syncRelayHost: _syncRelayHost, unreachable, ...item }) => {
+  return items.flatMap(({ relayHost, syncRelayHost: _syncRelayHost, memberLabels: _memberLabels, unreachable, ...item }) => {
     if (!item.host) return [];
     if (relayBase === null) {
       const team = teamBase !== null && relayHost !== undefined && labelFromHost(relayHost, teamBase) !== null;

@@ -71,11 +71,21 @@ test("pairing uses the requesting window's stored device origin", () => {
     complete({ statusCode: 401, webContentsId, resourceType: "mainFrame", url });
   }
   assert.deepEqual(windows[0].loads, ["data:pairing-0"]);
-  assert.deepEqual(windows[1].loads, ["data:pairing-1"]);
+  assert.deepEqual(windows[1].loads, ["data:pairing-1#refused"]);
   complete({ statusCode: 403, webContentsId: 0, resourceType: "image", url: DEVICE_URL });
   assert.deepEqual(refused, []);
   complete({ statusCode: 403, webContentsId: 0, resourceType: "mainFrame", url: DEVICE_URL });
   assert.deepEqual(refused, [DEVICE_URL]);
+});
+
+test("a refused link comes back to the paste page that says so, also after its own page asked the PC", () => {
+  const { complete, windows: [win] } = completionFixture();
+  win.webContents.getURL = () => `${ORIGIN}/remote?key=used`;
+  complete({ statusCode: 401, webContentsId: 0, resourceType: "xhr", url: `${ORIGIN}/api/bots` });
+  assert.deepEqual(win.loads, ["data:pairing-0#refused"]);
+  win.webContents.getURL = () => "data:pairing-0#refused";
+  complete({ statusCode: 401, webContentsId: 0, resourceType: "xhr", url: `${ORIGIN}/api/bots` });
+  assert.equal(win.loads.length, 1);
 });
 
 function recoveryFixture() {

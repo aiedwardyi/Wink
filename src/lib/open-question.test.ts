@@ -292,6 +292,8 @@ describe("the chat moving on from a question", () => {
     expect(chatMovedOn([question, typed("u1")], question)).toBe(true);
     expect(chatMovedOn([question, botText("b1")], question)).toBe(true);
     expect(chatMovedOn([typed("u2"), botText("b2")], question)).toBe(false);
+    const call = { id: "c-0123456789ab" };
+    expect(chatMovedOn([question, { ...typed("s1"), call }, { ...botText("v1"), call }], question)).toBe(false);
   });
 });
 
@@ -304,37 +306,37 @@ describe("questionJumpId", () => {
   const asked = (replyId?: string) => ask("q", replyId ? { staysOpen: true, replyId } : { staysOpen: true });
   const jump = (messages: Message[], question: Message, hasMore = false) => questionJumpId(messages, question, pinnedQuestion({ messages }), hasMore);
 
-  it.each<[string, (q: Message) => Message[], string | undefined]>([
+  it.each<[string, (q: Message) => Message[], string]>([
     ["typed turn, reply then card", (q) => [typed("u0"), tool("a0"), botText("b1"), q], "b1"],
-    ["turn woken by a pane note, no text", (q) => [typed("u0"), botText("b-prev"), paneNote("n1"), tool("a1"), tool("a2"), q], undefined],
-    ["turn woken by a peer note, no text", (q) => [typed("u0"), botText("b-prev"), peer("p1"), tool("a1"), q], undefined],
-    ["turn woken by wake_me, no text", (q) => [typed("u0"), botText("b-prev"), wake("w1"), tool("a1"), q], undefined],
-    ["turn started by a routine run, no text", (q) => [typed("u0"), botText("b-prev"), routine("r1"), tool("a1"), q], undefined],
-    ["three woken turns with no text", (q) => [typed("u0"), botText("b-old"), paneNote("n1"), tool("a1"), paneNote("n2"), tool("a2"), paneNote("n3"), tool("a3"), q], undefined],
-    ["a later woken turn writes text", (q) => [typed("u0"), tool("a0"), q, paneNote("n1"), tool("a1"), botText("b-later")], undefined],
-    ["person steers mid-turn before the card", (q) => [typed("u0"), botText("b1"), { ...typed("u1"), steered: true }, tool("a1"), q], undefined],
+    ["turn woken by a pane note, no text", (q) => [typed("u0"), botText("b-prev"), paneNote("n1"), tool("a1"), tool("a2"), q], "q"],
+    ["turn woken by a peer note, no text", (q) => [typed("u0"), botText("b-prev"), peer("p1"), tool("a1"), q], "q"],
+    ["turn woken by wake_me, no text", (q) => [typed("u0"), botText("b-prev"), wake("w1"), tool("a1"), q], "q"],
+    ["turn started by a routine run, no text", (q) => [typed("u0"), botText("b-prev"), routine("r1"), tool("a1"), q], "q"],
+    ["three woken turns with no text", (q) => [typed("u0"), botText("b-old"), paneNote("n1"), tool("a1"), paneNote("n2"), tool("a2"), paneNote("n3"), tool("a3"), q], "q"],
+    ["a later woken turn writes text", (q) => [typed("u0"), tool("a0"), q, paneNote("n1"), tool("a1"), botText("b-later")], "q"],
+    ["person steers mid-turn before the card", (q) => [typed("u0"), botText("b1"), { ...typed("u1"), steered: true }, tool("a1"), q], "q"],
     ["room: ada text, max text, ada asks", (q) => [typed("u0"), by("ada", botText("ada-1")), by("max", botText("max-1")), by("ada", q)], "ada-1"],
-    ["room: max calls ada back, ada asks with no text", (q) => [typed("u0"), by("ada", botText("ada-round1")), by("max", botText("max-asks-ada")), by("ada", tool("a1")), by("ada", q)], undefined],
-  ])("lands on the asking turn's own text only: %s", (_name, shape, replyId) => {
-    const messages = shape(asked(replyId));
+    ["room: max calls ada back, ada asks with no text", (q) => [typed("u0"), by("ada", botText("ada-round1")), by("max", botText("max-asks-ada")), by("ada", tool("a1")), by("ada", q)], "q"],
+  ])("lands on the asking turn's own text, else on the question: %s", (_name, shape, target) => {
+    const messages = shape(asked(target === "q" ? undefined : target));
     const question = messages.find((message) => message.id === "q")!;
-    expect(jump(messages, question)).toBe(replyId ?? null);
+    expect(jump(messages, question)).toBe(target);
   });
 
-  it("pages in a reply older than the loaded tail, and does nothing once no older page is left", () => {
+  it("pages in a reply older than the loaded tail, and lands on the question once no older page is left", () => {
     const question = asked("b-unloaded");
     expect(jump([tool("a1"), tool("a2"), question, tool("a3"), botText("b-after")], question, true)).toBe("b-unloaded");
-    expect(jump([tool("a1"), tool("a2"), question], question, false)).toBeNull();
+    expect(jump([tool("a1"), tool("a2"), question], question, false)).toBe("q");
   });
 
-  it("does nothing for an older record with no stamped turn, even with text just before it", () => {
+  it("lands on the question for an older record with no stamped turn, even with text just before it", () => {
     const question = ask("q1");
-    expect(jump([typed("u0"), botText("b1"), activity("a1"), question], question)).toBeNull();
+    expect(jump([typed("u0"), botText("b1"), activity("a1"), question], question)).toBe("q1");
   });
 
-  it("does nothing when the stamped text is hidden", () => {
+  it("lands on the question when the stamped text is hidden", () => {
     const question = asked("b1");
-    expect(jump([typed("u0"), { ...botText("b1"), summarized: true }, question], question)).toBeNull();
+    expect(jump([typed("u0"), { ...botText("b1"), summarized: true }, question], question)).toBe("q");
   });
 
   it("keeps an older question's own record as the target, only while it is shown", () => {
@@ -342,7 +344,7 @@ describe("questionJumpId", () => {
     const newest = ask("q2", { staysOpen: true });
     const messages = [typed("u0"), botText("b1"), old, newest];
     expect(questionJumpId(messages, old, pinnedQuestion({ messages }))).toBe("q1");
-    expect(questionJumpId(messages, newest, pinnedQuestion({ messages }))).toBeNull();
+    expect(questionJumpId(messages, newest, pinnedQuestion({ messages }))).toBe("q2");
     // edited away: the older card sits on a branch the chat no longer shows
     expect(questionJumpId([typed("u2"), botText("b2"), newest], old, newest)).toBeNull();
   });

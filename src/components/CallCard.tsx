@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Phone } from "lucide-react";
 
 import { isVoiceLine } from "../../shared/live-call";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { callLength, callStripe, callSummary } from "@/lib/live-call/call-card";
@@ -55,7 +56,7 @@ export function CallCard({ rows, live, botName, forceOpen = false }: { rows: Mes
                 type="button"
                 onClick={() => setOpen((value) => !value)}
                 aria-expanded={open}
-                className="mt-1 -ml-1 flex items-center gap-1 rounded px-1 py-0.5 text-[12.5px] text-ink-secondary hover:bg-raised/50 hover:text-ink"
+                className={cn(CARD_BUTTON, "mt-1 -ml-1 flex items-center gap-1 px-1 py-0.5 text-[12.5px] text-ink-secondary hover:bg-raised/50 hover:text-ink")}
               >
                 {t(open ? "chat.callHideTranscript" : "chat.callShowTranscript")}
                 <ChevronDown size={13} className={cn("transition-transform", open && "rotate-180")} />

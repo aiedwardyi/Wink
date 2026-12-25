@@ -120,6 +120,21 @@ describe("packaging identity", () => {
     assert.doesNotMatch(linuxVerify, /Maintainer: Milind Soni/);
   });
 
+  it("asks for the microphone as Wink, under the bundle id people already allowed", () => {
+    const plist = read("electron/resources/speech-helper-Info.plist");
+    const value = (key) => plist.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`))?.[1];
+    assert.equal(value("CFBundleIdentifier"), "com.openmausbot.app.speech-helper");
+    assert.equal(value("CFBundleDisplayName"), "Wink");
+    assert.equal(value("CFBundleName"), "Wink");
+    for (const key of ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"]) assert.match(value(key), /^Wink /);
+  });
+
+  it("tells a refused microphone from a broken one", () => {
+    const helper = read("electron/resources/speech-helper.swift");
+    assert.match(helper, /authorizationStatus\(for: \.audio\)[\s\S]*"mic-not-authorized"/);
+    for (const reason of ["mic-failed", "recognition-error"]) assert.match(helper, new RegExp(`failListening\\("${reason}"\\)`));
+  });
+
   it("asks the macOS permission prompts in Korean on a Korean Mac", () => {
     const builder = read("electron-builder.yml");
     const mac = builder.match(/^mac:\n((?:  .*\n|\n)*)/m)?.[1] ?? "";

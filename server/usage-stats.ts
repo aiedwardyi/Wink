@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { StatsEvent } from "../shared/usage-stats.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { loadAnalyticsChoice, loadAnalyticsConsent, saveAnalyticsConsent } from "./analytics-consent.ts";
+import { renameRetrying } from "./atomic.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { classifyError } from "./drivers/retry.ts";
 import { onLoopStall } from "./loop-stalls.ts";
@@ -138,6 +139,7 @@ function clientOf(sender: { agent: string; local: boolean } | undefined): Client
 
 export function createUsageStats(options: UsageStatsOptions) {
   const queue = join(options.dataDir, "stats-queue.ndjson");
+  const fresh = `${queue}.tmp`;
   const idFile = join(options.dataDir, "stats-id");
   const marker = join(options.dataDir, "stats-active");
   const available = /^https:\/\/|^http:\/\/127\.0\.0\.1[:/]/.test(options.url);
@@ -149,6 +151,15 @@ export function createUsageStats(options: UsageStatsOptions) {
   let dropped = 0;
   // Bumped by off and quit, so work already in flight writes nothing afterwards.
   let generation = 0;
+  // Bumped by off alone: a quit keeps the queue.
+  let offs = 0;
+  // Rows a flush has taken but not begun to write, then the text it is appending: a quit saves either.
+  let checking: Row[] = [];
+  let appending = "";
+  // What the last run was appending as it quit, until the queue is seen to hold it.
+  let unsure = "";
+  // Appended by a quit while a shorter queue was being written.
+  let late = "";
   let schema: Schema | undefined;
   let chain: Promise<void> = Promise.resolve();
   let ui: Row | undefined;
@@ -160,7 +171,9 @@ export function createUsageStats(options: UsageStatsOptions) {
   let active: AbortController | undefined;
   let session: { start: number; day?: number } | undefined;
   let desktop: { start: number; seq: number } | undefined;
-  const closes: (DesktopExit & { at: number })[] = [];
+  const closes: (DesktopExit & { at: number; waited?: boolean })[] = [];
+  // When the desktop window's last batch came.
+  let heard = 0;
   let previous: { clean: boolean; min: number; cold: boolean } | undefined;
   let spans: Record<string, number> | undefined;
   let flushTimer: ReturnType<typeof setInterval> | undefined;
@@ -176,7 +189,14 @@ export function createUsageStats(options: UsageStatsOptions) {
   const load = async () => (schema ??= await import("../shared/usage-stats.ts"));
   const run = (work: () => Promise<void>) => (chain = chain.then(work).catch(() => {}));
   const lines = async () => (await readFile(queue, "utf8").catch(() => "")).split("\n").filter(Boolean);
-  const save = (rows: string[]) => writeFile(queue, rows.length ? `${rows.join("\n")}\n` : "");
+  // Written beside the queue, then swapped in: a quit halfway leaves the old queue whole.
+  const save = async (rows: string[]) => {
+    const off = offs;
+    await writeFile(fresh, rows.length ? `${rows.join("\n")}\n` : "", { mode: 0o600 });
+    if (off !== offs) return rmSync(fresh, { force: true });
+    if (late) appendFileSync(fresh, late);
+    renameRetrying(fresh, queue);
+  };
 
   const enqueue = (row: Row) => {
     if (buffer.length >= BUFFER_MAX) {
@@ -194,10 +214,11 @@ export function createUsageStats(options: UsageStatsOptions) {
 
   // The private port can beat the closing screen's HTTP post. Assign positions
   // when draining, after any screen rows, using the actual close time.
-  const desktopRows = () => {
+  const desktopRows = (due: (close: (typeof closes)[number]) => boolean = () => true) => {
     const rows: Row[] = [];
     if (!session) return rows;
-    for (const { what, reason, source, at } of closes.splice(0)) {
+    while (closes[0] && due(closes[0])) {
+      const { what, reason, source, at } = closes.shift()!;
       const h = Math.floor(at / HOUR);
       if (!desktop) {
         desktop = { start: session.start, seq: 1 };
@@ -248,11 +269,20 @@ export function createUsageStats(options: UsageStatsOptions) {
 
   const flush = () => run(async () => {
     if (!on) return;
-    // A window alone may still have its first screen batch in flight.
-    if (desktop || closes.some((close) => close.what === "app-close")) buffer.push(...desktopRows());
+    // A closed window may still have its last screen batch in flight: its close waits for that batch, or for the next flush.
+    const quitting = closes.some((close) => close.what === "app-close");
+    if (desktop || quitting) buffer.push(...desktopRows((close) => quitting || close.waited === true || heard >= close.at));
+    for (const close of closes) close.waited = true;
+    if (unsure) {
+      const raw = await readFile(queue, "utf8").catch(() => "");
+      if (!on) return;
+      if (!raw.includes(unsure)) await appendFile(queue, unsure, { mode: 0o600 });
+      unsure = "";
+    }
     if (!buffer.length) return;
-    const rows = buffer;
+    const rows = checking = buffer;
     const gen = generation;
+    const off = offs;
     buffer = [];
     const lists = await load();
     const checked: string[] = [];
@@ -262,10 +292,12 @@ export function createUsageStats(options: UsageStatsOptions) {
       // A full buffer takes about 20 ms to check: give requests a turn every 100 rows.
       if (index % 100 === 99) await new Promise((resolve) => setImmediate(resolve));
     }
-    const text = checked.join("\n");
-    if (gen !== generation || !text) return;
-    await appendFile(queue, `${text}\n`, { mode: 0o600 });
-    if (gen !== generation) return rmSync(queue, { force: true });
+    if (gen !== generation) return;
+    checking = [];
+    if (!checked.length) return;
+    appending = `${checked.join("\n")}\n`;
+    try { await appendFile(queue, appending, { mode: 0o600 }); } finally { appending = ""; }
+    if (off !== offs) return rmSync(queue, { force: true });
     await trim(gen);
   });
 
@@ -392,7 +424,8 @@ export function createUsageStats(options: UsageStatsOptions) {
           dropped -= envelope.dropped;
           if (state) {
             session.day = today;
-            await writeFile(marker, JSON.stringify(session)).catch(() => {});
+            // In one turn: a write still open at quit would replace what the quit saves there.
+            try { writeFileSync(marker, JSON.stringify(session)); } catch {}
           }
         }
       } else if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
@@ -423,7 +456,7 @@ export function createUsageStats(options: UsageStatsOptions) {
   const begin = () => {
     // After paint, prepare for a native quit before the first minute's flush.
     if (options.desktop) void load().catch(() => {});
-    let last: { start?: number; end?: number; day?: number; exits?: Row[] } | undefined;
+    let last: { start?: number; end?: number; day?: number; exits?: Row[]; appending?: string } | undefined;
     let seen = 0;
     try {
       last = JSON.parse(readFileSync(marker, "utf8"));
@@ -435,6 +468,7 @@ export function createUsageStats(options: UsageStatsOptions) {
       if (Array.isArray(last.exits)) {
         for (const row of last.exits.slice(-BUFFER_MAX)) if (row?.e === "session" || row?.e === "exit") enqueue(row);
       }
+      unsure = last.appending ?? "";
       const min = Math.max(0, ((last.end ?? seen) - last.start!) / MIN);
       previous = { clean: Number.isFinite(last.end), min, cold: seen < Date.now() - uptime() * 1000 };
       if (!previous.clean) capture({ e: "crash", process: "server", kind: "unclean-exit", up: min < 1 ? 0 : min < 10 ? 1 : min < 60 ? 2 : 3 });
@@ -463,12 +497,16 @@ export function createUsageStats(options: UsageStatsOptions) {
     session = undefined;
     desktop = undefined;
     closes.length = 0;
+    heard = 0;
     on = false;
   };
 
   const purge = (keep?: number) => {
     halt();
+    offs++;
     buffer = [];
+    checking = [];
+    unsure = late = "";
     dropped = 0;
     pending = undefined;
     period = keep ?? next();
@@ -477,7 +515,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     senders.clear();
     workers.clear();
     options.off?.();
-    for (const path of [queue, idFile, marker]) try { rmSync(path, { force: true }); } catch {}
+    for (const path of [queue, fresh, idFile, marker]) try { rmSync(path, { force: true }); } catch {}
   };
 
   return {
@@ -557,12 +595,15 @@ export function createUsageStats(options: UsageStatsOptions) {
       if (batch.data.lang) lang = batch.data.lang;
       const h = hourOf();
       const elapsed = batch.data.desktopSeconds;
+      const before = heard;
+      if (elapsed !== undefined) heard = Date.now();
       for (const event of batch.data.events) {
         if (elapsed !== undefined && event.c === "desktop" && journeyRow(event)) {
           const seq = desktopSequence.safeParse(event.seq);
           if (seq.success) {
-            // Finish the previous window before a new session replaces its clock.
-            if (desktop && event.e === "session" && closes.length) buffer.push(...desktopRows());
+            // Finish the previous window before a new session replaces its clock. A session from before the close, in
+            // the first batch since, is the closing window's own.
+            if (desktop && event.e === "session") buffer.push(...desktopRows((close) => before >= close.at || heard - elapsed * 1000 >= close.at));
             const at = closes[0]?.at ?? Date.now();
             desktop = { start: at - elapsed * 1000, seq: seq.data };
           }
@@ -631,18 +672,21 @@ export function createUsageStats(options: UsageStatsOptions) {
       if (!on || !session) return;
       try {
         const native = desktopRows();
-        const rows = schema ? buffer.flatMap((row) => clean(row, schema!) ?? []) : [];
+        const rows = schema ? [...checking, ...buffer].flatMap((row) => clean(row, schema!) ?? []) : [];
         const pack = (events: Row[]) => events.map((row) => JSON.stringify(row)).join("\n");
         // With no pending work, use only the marker write quit already makes.
-        const idle = rows.every((row) => row.e === "session" || row.e === "exit") && !native.some((row) => row.what === "window-close");
+        const idle = rows.every((row) => row.e === "session" || row.e === "exit");
         const all = [...rows, ...native];
         const text = pack(all);
         const overflow = text.length >= QUIT_MAX;
         const append = idle ? "" : overflow ? pack(rows.filter((row) => !journeyRow(row))) : text;
-        if (append && append.length < QUIT_MAX) appendFileSync(queue, `${append}\n`, { mode: 0o600 });
+        if (append && append.length < QUIT_MAX) {
+          appendFileSync(queue, `${append}\n`, { mode: 0o600 });
+          late = `${append}\n`;
+        }
         const carry = overflow ? native : idle ? all : [];
         const exits = carry.length ? carry : undefined;
-        writeFileSync(marker, JSON.stringify({ ...session, end: Date.now(), exits }), { mode: 0o600 });
+        writeFileSync(marker, JSON.stringify({ ...session, end: Date.now(), exits, appending: appending || unsure || undefined }), { mode: 0o600 });
       } catch {}
       halt();
     },

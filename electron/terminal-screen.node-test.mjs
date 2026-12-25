@@ -47,6 +47,34 @@ test("reuses screen text for repeated reads and refreshes it after screen change
   assert.equal(trims, 0);
 });
 
+test("a status redraw rebuilds only its row, even as other rows move to scrollback", () => {
+  const screen = createTerminalScreen({ cols: 120, rows: 30 });
+  screen.consume("first\r\nsecond\x1b[30;1Hworking");
+  screen.text();
+  const join = Array.prototype.join;
+  let rows = 0;
+  Array.prototype.join = function (separator) {
+    if (this.length === 120 && separator === "") rows++;
+    return join.call(this, separator);
+  };
+  try {
+    for (const char of "1234567890") {
+      screen.consume("\r\x1b[Kstep " + char);
+      assert.equal(screen.text().split("\n").at(-1), "step " + char);
+    }
+    screen.consume("\r\n");
+    assert.equal(screen.snapshot().recentText, "first");
+    assert.equal(screen.text().split("\n")[0], "second");
+  } finally {
+    Array.prototype.join = join;
+  }
+  assert.equal(rows, 10);
+  for (const [edit, expected] of [["\rabc", "abc"], ["\u0301", "abc\u0301"], ["\r\x1b[P", "bc\u0301"], ["\x1b[@", " bc\u0301"], ["\x1b[2K", ""]]) {
+    screen.consume(edit);
+    assert.equal(screen.text().split("\n").at(-1), expected);
+  }
+});
+
 test("keeps the main screen while a TUI uses the alternate buffer", () => {
   const screen = createTerminalScreen({ cols: 12, rows: 3 });
   screen.consume("shell prompt\r\nready");

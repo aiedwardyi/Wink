@@ -31,6 +31,7 @@ export interface LocalHost {
   baseUrl: string;
   apiKey?: string;
   apiKeyEnv?: string;
+  baseUrlEnv?: string;
 }
 
 export const LOCAL_HOSTS: LocalHost[] = [
@@ -43,9 +44,15 @@ export const LOCAL_HOSTS: LocalHost[] = [
   { id: "unsloth_api", label: "Unsloth", baseUrl: "http://127.0.0.1:8888/v1", apiKeyEnv: "UNSLOTH_STUDIO_AUTH_TOKEN" },
 ];
 
+/** The name a person reads, everywhere: a new version is this one word. */
+export const GLIMMER_NAME = "Jennova 0.1";
+/** Wink's own AI. Not in LOCAL_HOSTS: it is an engine of its own, never a custom model under the others. */
+export const GLIMMER_HOST: LocalHost = { id: "glimmer", label: "Jennova", baseUrl: "http://127.0.0.1:8091/v1", apiKey: "glimmer", baseUrlEnv: "GLIMMER_BASE_URL" };
+export const GLIMMER_SERVES = "muse-15";
+
 export const INJECT_SEP = "::";
 
-const HOST_BY_ID = new Map(LOCAL_HOSTS.map((host) => [host.id, host]));
+const HOST_BY_ID = new Map([...LOCAL_HOSTS, GLIMMER_HOST].map((host) => [host.id, host]));
 export const LOCAL_MODEL_ID = /^[\w][\w./:+-]*$/;
 
 function decodeProviderModel(id: string | null | undefined): { host: string; model: string } | null {

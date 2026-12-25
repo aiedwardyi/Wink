@@ -1,5 +1,6 @@
 // The timeline rail's index of one chat: every turn on the active path,
 // columnar so a long thread stays near 100 bytes a turn on the wire.
+import { pathRows, rowKind } from "../shared/path-rows.ts";
 import { isTurn, turnMedia, turnWords } from "../shared/turn-index.ts";
 
 import type { Message } from "./store.ts";
@@ -15,17 +16,28 @@ export interface TurnIndex {
   first: string | null;
 }
 
+type TurnCard = { words: string; media: number };
+const cardByRow = new WeakMap<Message, TurnCard>();
+
+function turnCard(row: Message): TurnCard {
+  let card = cardByRow.get(row);
+  if (!card) cardByRow.set(row, (card = { words: turnWords(row.text ?? ""), media: turnMedia(row.text ?? "") }));
+  return card;
+}
+
+const isTurnRow = rowKind((row: Message) => isTurn(row), turnCard);
+
 export function turnIndex(path: readonly Message[]): TurnIndex {
-  const index: TurnIndex = { ids: [], at: [], words: [], media: [], first: null };
+  const first = path.find((row) => row.kind === "text" && !(row.role === "bot" && row.summarized));
+  const index: TurnIndex = { ids: [], at: [], words: [], media: [], first: first?.id ?? null };
   let previous = 0;
-  for (const message of path) {
-    if (index.first === null && message.kind === "text" && !(message.role === "bot" && message.summarized)) index.first = message.id;
-    if (!isTurn(message)) continue;
+  for (const message of pathRows(path, isTurnRow)) {
     const at = Math.floor(message.at / 1000);
+    const { words, media } = turnCard(message);
     index.ids.push(message.id);
     index.at.push(at - previous);
-    index.words.push(turnWords(message.text ?? ""));
-    index.media.push(turnMedia(message.text ?? ""));
+    index.words.push(words);
+    index.media.push(media);
     previous = at;
   }
   return index;

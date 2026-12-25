@@ -9,10 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 import { EngineRow, EnginesSettings } from "./EnginesSettings";
+import { EngineSetup } from "./EngineSetup";
 import { Onboarding } from "./Onboarding";
 import { inStore, stubSetupFetch } from "./Onboarding.test-store";
-import { RoomToolChip } from "./GroupView";
-import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { BUILT_IN_DRIVERS } from "../../server/drivers/builtIn.ts";
 import { registerEngineInstall, type InstallHandler } from "../../electron/engine-install.mjs";
 import { openEngineSignIn } from "../../electron/engine-signin.mjs";
@@ -101,7 +100,6 @@ function bridge(code: number | "missing", blankCode = code) {
   return {
     calls, copied, copy, blank,
     install: vi.fn((id: string, installOnly?: boolean) => handle({}, id, installOnly)),
-    allowDispatch: () => { code = 0; },
     openManual: async (command: string) => { copy(command); return blank(); },
     signIn: (id: string) => openEngineSignIn(id, {
       resolve: async () => ({ ...spec(id), command: spec(id).signInCommand! }),
@@ -131,7 +129,8 @@ vi.mock("@/state/store", async (original) => {
   } };
 });
 
-const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => new Response(JSON.stringify({ instances: fleet })));
+// This PC says no to an install without a window, so the press opens Terminal.
+const fetcher = vi.fn(async (url: string, _options?: RequestInit) => new Response(JSON.stringify({ instances: fleet }), { status: url.endsWith("/install") ? 409 : 200 }));
 beforeEach(() => {
   fleet = rows();
   host = document.createElement("div");
@@ -186,46 +185,6 @@ function failInstaller(dispatchScript: string) {
 }
 
 describe("Mac first launch", () => {
-  it.each(["opened", "copied", "running"])("keeps room paste help with the clipboard after Astra Update (%s)", async (status) => {
-    const b = bridge(1, status === "opened" ? 0 : 1);
-    useBridge(b);
-    fleet.find((row) => row.instanceId === "codex")!.snapshot = { state: "available", version: "0.177.0", authenticated: true };
-    await act(async () => root.render(createElement(I18nProvider, null,
-      createElement(RoomToolChip, { message: {
-        id: "grok", at: 1, role: "bot", kind: "activity", from: { botId: "grok", name: "Grok", color: "blue" },
-        tool: { name: "error: cli missing", ok: false, setup: true },
-      } }),
-      createElement(RoomToolChip, { message: {
-        id: "codex", at: 2, role: "bot", kind: "activity", from: { botId: "codex", name: "Codex", color: "blue" },
-        tool: { name: CODEX_ASTRA_UPDATE, updateInstanceId: "codex" },
-      } }),
-    )));
-    const grok = host.firstElementChild!;
-    const update = host.lastElementChild!.querySelector("button")!;
-    await act(async () => grok.querySelector("button")!.click());
-    expect(b.copied).toEqual([spec("grok").command]);
-    expect(grok.textContent).toContain("Command copied");
-    if (status === "running") b.allowDispatch();
-    await act(async () => update.click());
-    expect(b.install).toHaveBeenLastCalledWith("codex", true);
-    expect(update.disabled).toBe(true);
-    if (status === "running") {
-      expect(b.copied).toEqual([spec("grok").command]);
-      expect(grok.textContent).toContain("Command copied");
-      expect(update.title).toBe("");
-      return;
-    }
-    expect(b.copied.at(-1)).toBe(spec("codex").command);
-    expect(grok.textContent).not.toMatch(/Command copied|paste/i);
-    expect(update.textContent).toBe(status === "opened" ? "Terminal opened" : "Command copied");
-    expect(update.title).toContain(status === "opened" ? "Paste the command in Terminal" : "Open Terminal, paste");
-    await act(async () => grok.querySelector("button")!.click());
-    expect(b.copied.at(-1)).toBe(spec("grok").command);
-    expect(update.title).toBe("");
-    expect(update.textContent).toBe("Update");
-    expect(update.disabled).toBe(false);
-  });
-
   describe.each(["en", "ko"] as const)("Terminal tab ownership in %s", (locale) => {
     describe.each(["onboarding", "Settings"])("%s", (surface) => {
       it.each([
@@ -314,12 +273,12 @@ describe("Mac first launch", () => {
     }
   });
 
-  it("restores Copy in Show Commands when setup times out", async () => {
+  it("restores Copy in the setup card when setup times out", async () => {
     const b = bridge(0);
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-    await onboard(b);
-    await act(async () => host.querySelector<HTMLButtonElement>("[data-engine-connect-panel] button[aria-controls]")!.click());
-    const card = host.querySelector<HTMLElement>("[data-engine-connect-commands] [data-sign-in-card]")!;
+    useBridge(b);
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, { instance: fleet[0] }))));
+    const card = host.querySelector<HTMLElement>("[data-sign-in-card]")!;
     const copy = card.querySelector<HTMLButtonElement>('[aria-label="Copy Command"]')!;
     await act(async () => card.querySelector("button")!.click());
     expect(copy.disabled).toBe(true);
@@ -358,17 +317,6 @@ describe("Mac first launch", () => {
     expect(b.copied).toEqual([spec("claude").command, spec("codex").command]);
   });
 
-  it.each(["onboarding", "Settings"] as const)("keeps one Terminal heads-up in %s after the first install starts", async (surface) => {
-    const b = bridge(0);
-    const notices = () => host.textContent?.match(/A black Terminal window/g) ?? [];
-    if (surface === "onboarding") await onboard(b);
-    else await settings(b);
-    expect(notices()).toHaveLength(1);
-    const claude = host.querySelector<HTMLElement>('[data-engine-connect="claude"], [data-engine-row="claude"]')!;
-    await act(async () => claude.querySelector("button")!.click());
-    expect(claude.textContent).toContain("Setting up Claude");
-    expect(notices()).toHaveLength(1);
-  });
   it("keeps paste help visible after a nonzero dispatch, including past the setup deadline", async () => {
     const b = bridge(1);
     await onboard(b);
@@ -537,18 +485,16 @@ describe("Mac first launch", () => {
   });
 
   it.each([
-    ["en", "black Terminal window", "Follow any prompts", "usually takes a minute or two"],
-    ["ko", "검은색 터미널 창", "안내가 나오면", "보통 1~2분"],
-  ] as const)("explains Terminal before setup and shows progress in %s", async (locale, terminal, allow, timing) => {
+    ["en", "usually takes a minute or two"],
+    ["ko", "보통 1~2분"],
+  ] as const)("shows progress in %s once Terminal is needed, and not before", async (locale, timing) => {
     persistPreference(locale);
     const b = bridge(0);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
     b.holdDispatch(() => pending);
     await onboard(b);
-    expect(row().textContent).toContain(terminal);
-    expect(row().textContent).toContain(allow);
-    expect(row().querySelector("[data-sign-in-card]")).not.toBeNull();
+    expect(row().querySelector("[data-sign-in-card]")).toBeNull();
     expect(b.calls).toEqual([]);
     await press();
     expect(row().textContent).toContain(timing);
@@ -561,8 +507,8 @@ describe("Mac first launch", () => {
   it("shows the same selected command and paste help in Settings Connections", async () => {
     const b = bridge(1);
     useBridge(b);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { instance: fleet[0], showInstallGuide: true }))));
-    expect(host.querySelector("[data-sign-in-card]")?.textContent).toContain("A black Terminal window");
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { instance: fleet[0] }))));
+    expect(host.textContent).not.toContain("Terminal");
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toContain("Command copied");
     expect(host.textContent).toContain("Open Terminal, paste and press Return.");

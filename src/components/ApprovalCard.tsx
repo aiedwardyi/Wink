@@ -6,6 +6,7 @@
 // own behavior instead of being matched by their label text.
 import { Check, ShieldCheck, X } from "lucide-react";
 import { type Bot, type Message } from "@/state/store";
+import { ApprovalDetail } from "./ApprovalDetail";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 
@@ -78,13 +79,11 @@ export function ApprovalCard({
       </div>
 
       {/* what, exactly */}
-      <pre
-        tabIndex={0}
-        aria-label={isRoutineRequest ? t("approval.routineDetails") : t("approval.details")}
+      <ApprovalDetail
+        card={card}
+        label={isRoutineRequest ? t("approval.routineDetails") : t("approval.details")}
         className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink"
-      >
-        {card.subtitle}
-      </pre>
+      />
 
       {card.held && (
         <div className="mt-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] text-warning">

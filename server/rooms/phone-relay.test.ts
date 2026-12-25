@@ -127,7 +127,7 @@ beforeAll(async () => {
     onChange: () => {}, timing: { retryMs: 50, maxRetryMs: 200 },
   });
   const handler = app({
-    PORT: 0, REMOTE_HOST: undefined, REMOTE_KEY: undefined, phoneAccess: access, store, guestClient: guest,
+    PORT: 0, REMOTE_HOST: undefined, remoteSignIns: { open: () => null }, phoneAccess: access, store, guestClient: guest,
     isRelayRequest, isLiveSyncPath: () => false, requestCredentials, roomDoorPath, json, readBody, apiRequestAuthorized,
     authorizedComms: (value: string) => value === `Bearer ${COMMS}` || value === BOT,
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
@@ -196,7 +196,8 @@ describe("rooms through the fake phone relay", () => {
     expect(recentRoomEntries(group.hosted.roomId, 10).map((e) => e.text)).toEqual(["from the phone", "phone.png", "notes.txt"]);
     expect((await call(`/api/threads/${group.threadId}/messages`)).body.messages.map((m: { text: string }) => m.text)).toEqual(["from the phone", "phone.png", "notes.txt"]);
     const heic = await call(`${base}/files?name=iphone.heic&uploadId=${randomUUID()}`, { method: "POST", body: Buffer.from("00000018667479706865696300000000", "hex") });
-    expect(heic.status).toBe(415);
+    expect(heic.status).toBe(200);
+    expect(heic.body.file).toMatchObject({ name: "iphone.heic", type: "application/zip" });
   });
 
   it("joins by code, lists and reads the joined room, sends and leaves", async () => {

@@ -131,7 +131,7 @@ static partial class PointAsk {
         readonly Point start;
         readonly Action<Rectangle, Point> submit;
         Rectangle shown;
-        bool submitted, closing;
+        bool submitted, closing, ended;
         int opacity = 255, from;
 
         public AreaLayer(Rectangle display, float scale, Drag drag, Point start, Action<Rectangle, Point> submit) {
@@ -252,7 +252,16 @@ static partial class PointAsk {
                     submit(rect, end);
                     motion.Start();
                     break;
+                case Trigger.Scroll:
+                    if (Trigger.Excluded(m.WParam.ToInt32(), m.LParam.ToInt32())) return;
+                    goto case Trigger.Fade;
+                case Trigger.Fade:
+                    if (closing) return;
+                    goto case Trigger.Clear;
                 case Trigger.Clear:
+                    ended |= m.Msg == Trigger.Clear;
+                    if (ended && opacity == 0) { Application.ExitThread(); return; }
+                    Trigger.FreeWheel();
                     Trigger.Cover(Handle, true);
                     closing = true;
                     from = opacity;
@@ -262,7 +271,12 @@ static partial class PointAsk {
                     double t = Math.Min(1, motion.Elapsed.TotalMilliseconds / (closing ? 100 : 140));
                     double k = Math.Pow(1 - t, 3);
                     opacity = (int)(closing ? from * k : 142 + 113 * k);
-                    if (closing && t == 1) { Application.ExitThread(); return; }
+                    if (closing && t == 1) {
+                        // The picture can still be on its way, only a clear ends the helper.
+                        if (ended) Application.ExitThread();
+                        else SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x97);
+                        return;
+                    }
                     Present(shown, opacity);
                     if (t == 1) return;
                     break;

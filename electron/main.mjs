@@ -30,6 +30,7 @@ import { recoverWorkers } from "./worker-resume.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { createCredentialWriter } from "./credential-writer.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
+import { stageGiveWay } from "./give-way.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
 import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
@@ -56,7 +57,7 @@ import {
   windowsAppUserModelId,
   withToastCapability,
 } from "./desktop-notify.mjs";
-import { pollServerIdentity } from "./server-boot-probe.mjs";
+import { pollServerIdentity, startOnPorts } from "./server-boot-probe.mjs";
 import { createServerRevival } from "./server-revival.mjs";
 import { brandForRenderer, brandTaskbar, brandWindowOptions, holdBrandTitle, readBrandOverride } from "./brand-override.mjs";
 import { crashReportsEnv, createErrorReports, errorReportDsn } from "./error-reports.mjs";
@@ -104,6 +105,7 @@ import {
   resolveLocale as resolveUiLocale,
   translate as translateNative,
   uiFontStack,
+  utf8Locale,
   writePreference as writeLocalePreference,
 } from "./i18n.mjs";
 import { readSecureCredentials } from "./secure-credentials.mjs";
@@ -124,12 +126,13 @@ const { createDisplayMediaGuard, invokeDisplayMediaCallback, selectCaptureSource
 const { STAGE_PREFIX: APPIMAGE_CUA_STAGE_PREFIX } = require("./cua-linux-bundle.cjs");
 const { desktopViewerWindowOptions, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
-const { handleDeviceLinkedFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
+const { handleDeviceLinkedFile, keepFrames, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const { setDevicePermissions } = require("./device-permissions.cjs");
 const { setMainPermissions } = require("./main-permissions.cjs");
-const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("./window-state.cjs");
+const { normalizeUnreadCount, parseWindowState, resolveWindowState, revealWindow, showWhenDrawn } = require("./window-state.cjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+Object.assign(process.env, utf8Locale(process.env));
 const verifyProbe = process.env.OMB_VERIFY_PROBE_ROOT ? (await import("./verify-probe-bootstrap.mjs")).prepareVerifyProbe({ app, dialog }) : null;
 const verifyProbePort = verifyProbe ? await verifyProbe.allocatePort() : null;
 // release.yml bakes google-client.json into the package; self-built copies have none.
@@ -312,7 +315,7 @@ function activateMainWindow() {
   const target = liveMainWindow(mainWindow);
   if (!target) {
     if (!startupWindowCreated) return;
-    createWindow();
+    revealWindow(createWindow());
     return;
   }
   activateExistingWindow([target]);
@@ -392,7 +395,12 @@ const terminalHost = createTerminalHost({
   paneCleanup: createPaneCleanupWorker({ home: app.getPath("home"), tempRoot: scratchRoot, worktreeRoot: process.env.ORBIT_WORKTREE_ROOT || path.join(app.getPath("home"), "orbit-wt"), dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit"), warn: slog }),
   snag: (snag) => spoolTeamSnag(path.join(app.getPath("userData"), "team-snags"), errorReports.consent, snag),
   loadPty: () => ({ spawn: (shell, args, options) => spawnTerminalPty(ptyModule(), shell, args, options) }),
-  hostPty: workerHost.spawn,
+  hostPty: process.platform === "win32" ? workerHost.open : null,
+  priorityHelper: process.platform === "win32" ? stageGiveWay(path.join(app.getPath("userData"), "worker-host")).catch((error) => {
+    slog(`worker priority unavailable: ${error.message}`);
+    return null;
+  }) : null,
+  log: slog,
   async resolveCwd(botId) {
     if (app.isPackaged && !serverToken) throw new Error("Server is not ready");
     const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
@@ -544,7 +552,13 @@ async function saveSecureCredentials(credentials) {
   fs.mkdirSync(path.dirname(CREDENTIALS_FILE), { recursive: true });
   const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(credentials));
   const temporary = `${CREDENTIALS_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, encrypted, { mode: 0o600 });
+  const handle = fs.openSync(temporary, "w", 0o600);
+  try {
+    fs.writeFileSync(handle, encrypted);
+    fs.fsyncSync(handle);
+  } finally {
+    fs.closeSync(handle);
+  }
   fs.renameSync(temporary, CREDENTIALS_FILE);
 }
 
@@ -960,6 +974,11 @@ async function gatherDiagnostics() {
     },
     configSummary: serverStatus ?? {},
     logTail: log?.tail ?? "",
+    scrub: {
+      home: os.homedir(),
+      user: process.env.USERNAME ?? process.env.USER ?? "",
+      app: app.isPackaged ? process.resourcesPath : app.getAppPath(),
+    },
   });
 }
 
@@ -982,7 +1001,7 @@ async function startServerOn(port) {
     OMB_DOWNLOADS_DIR: app.getPath("downloads"),
     OMB_PACKAGED: "1",
     ...(BRAND?.leadBot && { OMB_BRAND_LEAD_BOT: JSON.stringify(BRAND.leadBot) }),
-    OMB_STARTUP_WINDOW_MS: String(startupWindowMs),
+    ...(startupWindowMs && { OMB_STARTUP_WINDOW_MS: String(startupWindowMs) }),
     OMB_STARTUP_FORK_MS: String(Math.round(process.uptime() * 1000)),
     ...(childEnvCredentials.composioApiKey
       ? { COMPOSIO_API_KEY: childEnvCredentials.composioApiKey }
@@ -1073,29 +1092,18 @@ async function startServerOn(port) {
 }
 
 async function startServerPackaged() {
-  // two passes: a quit-and-reopen relaunch can race the dying instance's
-  // server during teardown — one settle-and-retry covers it
-  let everyPortForeignOwned = true;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    for (const port of verifyProbe ? [verifyProbePort] : [8799, 18799, 28799]) {
-      const started = await startServerOn(port);
-      if (started.proc) {
-        serverProc = started.proc;
-        SERVER_PORT = port;
-        serverToken = started.token;
-        void crashStats.flush();
-        appAuthorization.bind(`http://127.0.0.1:${port}`, serverToken);
-        updateCompanionHarness(port, serverToken);
-        return true;
-      }
-      // A child that exited or timed out is not evidence of a port conflict —
-      // only "another process answered health checks" is.
-      if (started.reason !== "foreign-owner") everyPortForeignOwned = false;
-    }
-    await new Promise((r) => setTimeout(r, 2500));
+  const started = await startOnPorts({ ports: verifyProbe ? [verifyProbePort] : [8799, 18799, 28799], start: startServerOn });
+  if (!started.proc) {
+    serverStartConflictOnly = started.everyPortForeignOwned;
+    return false;
   }
-  serverStartConflictOnly = everyPortForeignOwned;
-  return false;
+  serverProc = started.proc;
+  SERVER_PORT = started.port;
+  serverToken = started.token;
+  void crashStats.flush();
+  appAuthorization.bind(`http://127.0.0.1:${SERVER_PORT}`, serverToken);
+  updateCompanionHarness(SERVER_PORT, serverToken);
+  return true;
 }
 
 const reviveServer = createServerRevival({
@@ -1116,7 +1124,7 @@ const reviveServer = createServerRevival({
     if (serverReady && !verifyProbe) {
       const mailboxUrl = `http://127.0.0.1:${SERVER_PORT}`;
       const published = terminalBridgeAccess ? publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog) : Promise.resolve();
-      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).catch(slog);
+      void published.then(() => deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns)).then(() => terminalHost.shareOpen()).catch(slog);
     }
     livePackagedWindow()
       ?.loadURL(state === "restarting" ? connectingPageHref(undefined, "packaged.restarting") : packagedWindowHref())
@@ -1387,7 +1395,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
     const rename = (next) => {
       if (!next || next === name || win.isDestroyed()) return;
       const page = win.webContents.getURL();
-      const linking = page === deviceLinkPages.get(win);
+      const linking = page.startsWith(deviceLinkPages.get(win));
       const connecting = page === connectingPage();
       name = next;
       title = deviceWindowTitle(name, url.hostname);
@@ -1425,8 +1433,10 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
         if (!win.isDestroyed()) win.off("closed", abort);
         if (win.isDestroyed()) return;
         if (result === "signed-in") {
-          win.show();
-          win.focus();
+          if (revealWindow(win)) {
+            win.show();
+            win.focus();
+          }
           return void win.loadURL(url.toString()).catch(() => {});
         }
         slog(`device window ${url.hostname}: sign-in ${result}`);
@@ -1456,11 +1466,14 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
       const [origin, target] = [...deviceWindows].find(([, open]) => !open.isDestroyed() && open.webContents.id === webContentsId) ?? [];
       if (!target || !sameDesktopViewerOrigin(href, origin)) return;
       if (statusCode === 403) return deviceLoads.get(target)?.refused(href);
+      const page = deviceLinkPages.get(target);
+      const shown = target.webContents.getURL();
       // Not a data: check: a retry from the unreachable page answers 401 before it commits.
-      if (target.webContents.getURL() === deviceLinkPages.get(target)) return;
+      if (shown.startsWith(page)) return;
       const pair = devicePairing.get(target);
       if (pair) void pair();
-      else void target.loadURL(deviceLinkPages.get(target));
+      // The refused link's own page asks the PC too, so its address counts like the link's.
+      else void target.loadURL([href, shown].some((at) => at.startsWith(`${origin}/remote?`)) ? `${page}#refused` : page);
     });
     win.on("page-title-updated", (event) => {
       event.preventDefault();
@@ -1495,6 +1508,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
     win.webContents.on("before-input-event", (event, input) => {
       routeWindowZoomKeys(event, input, win.webContents);
     });
+    keepFrames(win.webContents, () => url.origin);
     win.webContents.on("will-navigate", async (event, target) => {
       if (linkedFile(target)) {
         event.preventDefault();
@@ -1631,8 +1645,18 @@ const closeGuard = createCloseGuard({
   botBusy: () => botBusy,
   reveal() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    revealWindow(mainWindow);
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (process.platform === "darwin") mainWindow.show();
     mainWindow.focus();
+  },
+  putAway() {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (!win.isFullScreen()) return win.hide();
+    // Hiding a full-screen window leaves its empty black space behind.
+    win.once("leave-full-screen", () => win.hide());
+    win.setFullScreen(false);
   },
   async confirm({ key, vars }) {
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
@@ -1666,7 +1690,7 @@ function createWindow() {
     ...restored.bounds,
     minWidth: 600,
     minHeight: 480,
-    // Recolor from the stored skin (omb-skin / last desktop:skin), then show.
+    // Recolor from the stored skin (omb-skin / last desktop:skin); reveal below shows it.
     // Waiting for the renderer IPC races a 5s fallback and hides a ready
     // Ledger window until the page loads.
     show: false,
@@ -1692,6 +1716,7 @@ function createWindow() {
     callback({ requestHeaders: appAuthorization.headers(details, mainWindow?.webContents) });
   });
   win.webContents.on("did-navigate", () => terminalHost.unwatch());
+  keepFrames(win.webContents, rendererOrigin);
   win.webContents.on("will-navigate", (event, url) => {
     const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
     if (new URL(url).origin !== origin) event.preventDefault();
@@ -1699,10 +1724,25 @@ function createWindow() {
   if (isKnownSkin(persistedSkin)) {
     win.setBackgroundColor(chrome.color);
   }
-  if (!win.isDestroyed() && !win.isVisible()) win.show();
-  installWindowStatePersistence(win);
-  applyUnreadBadge(win);
-  if (restored.maximized) win.maximize();
+  if (process.platform === "win32" && app.isPackaged) {
+    // Maximizing a page that is already drawn uncovers undrawn parts, so it is drawn at that size while hidden.
+    if (restored.maximized) win.setBounds(screen.getDisplayMatching(win.getBounds()).workArea);
+    showWhenDrawn(win, () => {
+      // The saved numbers, because the ones the window reports are rounded up on a scaled display.
+      if (restored.maximized) win.setBounds(restored.bounds);
+      if (!win.isMinimized()) {
+        if (restored.maximized) win.maximize();
+        else win.show();
+      }
+      installWindowStatePersistence(win);
+    });
+    applyUnreadBadge(win);
+  } else {
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+    installWindowStatePersistence(win);
+    applyUnreadBadge(win);
+    if (restored.maximized) win.maximize();
+  }
   win.once("closed", () => {
     if (mainWindow === win) {
       if (!quitting) reportDesktopExit("window-close", "clean");
@@ -2111,7 +2151,7 @@ ipcMain.handle("desktop:skin", (event, skin, font, danger) => {
   const chrome = skinChrome(skin);
   win.setBackgroundColor(chrome.color);
   if (process.platform === "win32") applyWindowsTitleBarOverlay(win, chrome);
-  if (!win.isVisible()) win.show();
+  else if (process.platform !== "darwin" && !win.isVisible()) win.show();
   return true;
 });
 
@@ -2302,6 +2342,7 @@ app.whenReady().then(async () => {
   keepAwake.setOnBattery(powerMonitor.isOnBatteryPower());
   powerMonitor.on("on-ac", () => keepAwake.setOnBattery(false));
   powerMonitor.on("on-battery", () => keepAwake.setOnBattery(true));
+  if (process.platform === "darwin") powerMonitor.on("shutdown", () => closeGuard.leaveBriefly());
   let resetFailed = false;
   if (app.isPackaged) {
     try {
@@ -2385,13 +2426,17 @@ app.whenReady().then(async () => {
   const credentialsReady = loadSecureCredentials();
   const win = createWindow();
   startupWindowCreated = true;
-  startupWindowMs = Math.round(process.uptime() * 1000);
+  const windowShown = () => {
+    startupWindowMs = Math.round(process.uptime() * 1000);
+    slog(`window shown packaged=${app.isPackaged} serverReady=${serverReady} uptime=${process.uptime().toFixed(2)}s`);
+  };
+  if (win.isVisible()) windowShown();
+  else win.once("show", windowShown);
   if (resetFailed) void dialog.showMessageBox(win, { type: "info", message: nativeText("settings.startFresh.error") });
-  slog(`window shown packaged=${app.isPackaged} serverReady=${serverReady} uptime=${process.uptime().toFixed(2)}s`);
   if (!verifyProbe) startUpdater(win, nativeText, () => terminalHost.liveWorkerCount({ closing: true }));
   // Register before the packaged harness wait: on Darwin, closing the
   // connecting window does not quit, and a dock click in that interval
-  // must be able to open a new one.
+  // must be able to bring it back.
   app.on("activate", () => {
     activateMainWindow();
   });
@@ -2432,9 +2477,13 @@ app.whenReady().then(async () => {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
-    void adoptWorkers({ client: workerHost, runs: paneRuns, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
+    const takeWorkers = detached => adoptWorkers({ client: workerHost, runs: paneRuns, detached, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
       // Queued reports reach their bots before any KEPT or RESTARTED note.
       const result = serverReady ? await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns).catch(slog) : undefined;
+      for (const report of result?.reports ?? []) {
+        const end = kept.get(report.pane)?.finished;
+        if (end && report.bot === end.run.botId && report.teacher === (end.run.teacher ?? end.run.botId)) end.reported = true;
+      }
       const held = new Set();
       for (const panes of paneRuns.restarted().values()) {
         for (const run of panes) {
@@ -2445,11 +2494,18 @@ app.whenReady().then(async () => {
         ...paneRuns,
         restarted: () => paneRuns.restarted(held),
         forget: botId => paneRuns.forget(botId, held),
-        missed: botId => paneRuns.missed(botId, held),
+        missed: (botId, _, id) => paneRuns.missed(botId, held, id),
       };
       await recoverWorkers({ runs, host: terminalHost, mailbox: paneMailbox, notePane: postPaneNote, warn: slog, kept });
       if (serverReady) await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns);
+      await terminalHost.shareOpen();
     } }).catch(slog);
+    workerHost.onDisconnect((ids, fenced) => {
+      if (fenced) return paneRuns.fence();
+      const detached = paneRuns.detached(ids);
+      if (detached.length) void takeWorkers(detached);
+    });
+    void takeWorkers();
   }
   // The companion the user left on comes back without anyone finding the
   // toggle again — one attempt, after the harness port is settled, with the
@@ -2512,16 +2568,20 @@ const requestSignalQuit = () => {
 process.once("SIGINT", requestSignalQuit);
 process.once("SIGTERM", requestSignalQuit);
 
-// app.quit() emits this before any window close, so every in-app quit skips the prompt.
-app.on("before-quit", () => closeGuard.leave());
-app.on("before-quit", () => googleAccount.cancel());
+// First, because the listeners below end things and only run for a quit that goes on.
+app.on("before-quit", (e) => {
+  if (isUpdateInstallPending() || startFreshRequested || signalQuitRequested) closeGuard.leave();
+  void closeGuard.handleQuit(e, () => app.quit());
+});
+app.on("before-quit", (e) => e.defaultPrevented || googleAccount.cancel());
 
 // Report the exit once, in its own listener, so the quit handler below still sets quitting first.
-app.on("before-quit", () => {
-  if (!quitting && serverProc) reportDesktopExit("app-close", isUpdateInstallPending() ? "update" : "quit");
+app.on("before-quit", (e) => {
+  if (!e.defaultPrevented && !quitting && serverProc) reportDesktopExit("app-close", isUpdateInstallPending() ? "update" : "quit");
 });
 
 app.on("before-quit", (e) => {
+  if (e.defaultPrevented) return;
   quitting = true;
   if (cuaCleanedUp) return;
   errorReports.stop();

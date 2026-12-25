@@ -4,6 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { enableHarnessCompileCache } from "./compile-cache.ts";
 import { startEarlyListen } from "./early-listen.ts";
+import "./machine-id.ts";
 import { startupTiming } from "./startup-timing.ts";
 import { waitForFirstPage } from "./renderer-ready.ts";
 

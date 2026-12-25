@@ -21,6 +21,11 @@ const promise = (text: string) => ({ ask: text, promise: true as const });
 const settle = (rows: Message[], asks: TaskAsk[]) => fileLeftovers({ asks, lastAskId: asks.length }, turnLeftovers(rows), 9)?.asks ?? asks;
 
 describe("turn leftovers", () => {
+  it("files no question said on a call, which the voice answered", () => {
+    const call = { id: "c-0123456789ab" };
+    expect(turnLeftovers([user("Which blue is it?", { call }), user("Make the ramp blue."), bot("Done.")])).toEqual([]);
+  });
+
   it("files the promises Codex's hidden notes made and the question a steer talked over, each its own ask; the steer's own waits for a switch", () => {
     const left = turnLeftovers([
       user("How does Wink keep my work when I switch models? Also keep the picker changes moving."),

@@ -10,6 +10,7 @@ import { FakeDrive } from "./testing/fake-drive.ts";
 import type { Message } from "./store.ts";
 import type { SyncHead, SyncVersion, ThreadSyncV2 } from "./thread-sync-v2.ts";
 import { testBootReads } from "./testing/boot-rows.ts";
+import { freshModules } from "./testing/fresh-modules.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 
 let root: string;
@@ -32,7 +33,7 @@ afterEach(async () => {
 
 async function boot(google = false) {
   await close();
-  vi.resetModules();
+  freshModules();
   const { Store } = await import("./store.ts");
   const queue = await import("./steer-queue.ts");
   const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
@@ -77,7 +78,7 @@ async function boot(google = false) {
     pullSyncedThread: pull, noteTalked: noop, broadcast: noop, resolveReplyTarget: () => undefined,
     turnStartClaims: new Map(), dispatchedAt: () => undefined, botHasActiveTurn: () => false, clearUnattended: noop, resumePaneWakes: noop,
     paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: drain,
-    closeOpenApprovals: noop, routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop },
+    closeOpenApprovals: noop, routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop },
   } as unknown as Parameters<typeof createBotChatRoutes>[0];
   const routes = createBotChatRoutes(deps);
   const post = async (body: object, stop = false) => {

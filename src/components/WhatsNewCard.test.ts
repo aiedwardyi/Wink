@@ -485,9 +485,9 @@ describe("whats new card", () => {
     }
   });
 
-  it("opens Settings > Themes at the four new themes from its Show me", () => {
-    const { tile, text } = showMe("1.0.273", "Four new themes that move");
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
+  it("opens Settings > Themes at the new themes from its Show me", () => {
+    const { tile, text } = showMe("1.0.273", "New themes that move");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp"] });
     expect(tile.textContent).toBe(text);
     expect(tile.querySelector(".whats-new-show")!.hasAttribute("aria-expanded")).toBe(false);
   });
@@ -594,7 +594,7 @@ describe("whats new card", () => {
     expect(entry.tiles.every((tile) => !tile.still)).toBe(true);
   });
 
-  it("shows the four new themes as one tile in 1.0.273, in English and Korean", () => {
+  it("shows the new themes as one tile in 1.0.273, in English and Korean", () => {
     const entry = WHATS_NEW["1.0.273"];
     expect(entry.tiles).toHaveLength(1);
     for (const locale of ["en", "ko"] as const) {
@@ -607,8 +607,7 @@ describe("whats new card", () => {
       expect(tiles[0].querySelector(".whats-new-tile-title")?.textContent).toBe(entry.tiles[0].title[locale]);
       expect(tiles[0].textContent).toContain(entry.tiles[0].line[locale]);
     }
-    for (const name of ["Samurai Ink", "Night Rain", "Warp", "Circuit"]) expect(entry.tiles[0].line.en).toContain(name);
-    for (const name of ["사무라이 잉크", "나이트 레인", "워프", "서킷"]) expect(entry.tiles[0].line.ko).toContain(name);
+    expect(entry.tiles[0].line).toEqual({ en: "Samurai Ink, Night Rain and Warp.", ko: "사무라이 잉크, 나이트 레인, 워프." });
   });
 
   it("holds a still frame while the app is idle or motion is reduced", async () => {

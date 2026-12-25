@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botChain, CHAIN_PENDING_MS, handsOff } from "./bot-chain.ts";
+import { botChain, CHAIN_PENDING_MS, handoffTargets, handsOff } from "./bot-chain.ts";
 
 const rando = { id: "b-rando", name: "Rando" };
 const star = { id: "tb-star", name: "스타줌" };
@@ -14,6 +14,16 @@ describe("handsOff", () => {
     expect(handsOff(line("bot", star.id, "Done: Sat 7:30. @Edward @JJ"), bots, people)).toBe(false);
     expect(handsOff(line("bot", star.id, "@스타줌 note to self"), bots, people)).toBe(false);
     expect(handsOff(line("person", "p1", "@스타줌 hi"), bots, people)).toBe(false);
+  });
+});
+
+describe("handoffTargets", () => {
+  it("names every other bot a bot's line tags, once and in order, and none from code or a file's caption", () => {
+    const tags = (text: string, extra = {}) => handoffTargets({ ...line("bot", rando.id, text), ...extra }, [...bots, { id: "b-mini", name: "Mini" }], people).map((bot) => bot.id);
+    expect(tags("@Mini do the map, @스타줌 do the table, @Mini check, @Rando @Edward")).toEqual(["b-mini", star.id]);
+    expect(tags("Like this:\n```text\n@Mini go\n```\n@스타줌 go")).toEqual([star.id]);
+    expect(tags("@Mini", { files: [{}] })).toEqual([]);
+    expect(tags("@Mini couldn't finish this.", { askEnd: "failed" })).toEqual([]);
   });
 });
 
