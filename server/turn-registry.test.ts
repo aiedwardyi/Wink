@@ -8,6 +8,15 @@ it("binds a prepared user turn before its tools run", () => {
   expect(registry.current("t")).toEqual({ turnId: "one", botId: "a", threadId: "t", owner: "user", depth: 0, rootId: null, nowWatch: [] });
 });
 
+it("scopes Stop to live senders in that room", () => {
+  const registry = new TurnRegistry();
+  registry.start("one", { botId: "a", threadId: "room", owner: "room", depth: 0 }, "side");
+  registry.start("two", { botId: "b", threadId: "private", owner: "user", depth: 0 });
+  const stopped = registry.liveAtStop("room");
+  expect(stopped.has(registry.get("one")!)).toBe(true);
+  expect(stopped.has(registry.get("two")!)).toBe(false);
+});
+
 it("keeps independent room callers on the same public thread", () => {
   const registry = new TurnRegistry();
   for (const botId of ["a", "b"]) {

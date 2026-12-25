@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
@@ -215,6 +215,43 @@ it("repairs a question reply without arming a restart wake", () => {
   expect(rows[0].origin).toBeUndefined();
   expect(wakeSender).not.toHaveBeenCalled();
   expect(mailForTurn(bus.store, from.threadId)[0].text).toContain("Which branch?");
+});
+
+it.each(["old chat file", "bot list"])("a start whose %s does not read keeps an unposted reply, and a later start posts it once", (what) => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { store, target } = setup();
+  const other = store.createBot();
+  const third = store.createBot({}, { seedMessages: false });
+  store.flushSaves();
+  const finishing = (id: string, threadId: string, botId: string) => {
+    const mailKey = `${id}:reply:${threadId}`;
+    recordDelegationReceipt({ id, sourceThreadId: threadId, toBotId: target.id, toBotName: target.name, source: { botId, threadId, turnId: "source" }, kind: "delegation", state: "finishing", status: "done", result: "All green", publish: [{ threadId, mailKey, row: { role: "bot", kind: "activity", text: "All green", comm: { groupId: "dm", withBotId: target.id, withName: target.name, withColor: target.color, peer: "reply", taskId: id, mailKey, state: "done" } } }] });
+  };
+  finishing("reads", other.threadId, other.id);
+  finishing("waits", third.threadId, third.id);
+  recordDelegationReceipt({ id: "cut-off", sourceThreadId: third.threadId, toBotId: target.id, toBotName: target.name, source: { botId: third.id, threadId: third.threadId, turnId: "source" }, kind: "delegation", state: "running", status: "running" });
+  const path = join(DATA_DIR, what === "bot list" ? "bots.json" : `messages-${third.threadId}.json`);
+  const whole = what === "bot list" ? readFileSync(path, "utf8") : JSON.stringify([{ id: "first", role: "user", kind: "text", text: "Keep me", at: 1 }]);
+  const start = () => {
+    const next = new Store(() => ({ instanceId: "claude", model: "fake" }));
+    _loadPending();
+    discardOrphanedDelegations({ store: next, broadcast: () => {} });
+    return (threadId: string) => next.messagesFor(threadId).filter((row) => row.comm?.taskId).map((row) => row.text ?? row.tool?.name);
+  };
+  writeFileSync(path, whole.slice(0, -5));
+  const bad = start();
+  expect(bad(other.threadId)).toEqual(what === "bot list" ? [] : ["All green"]);
+  expect(findDelegationReceipt("waits")?.state).toBe("finishing");
+  expect(findDelegationReceipt("cut-off")?.state).not.toBe("failed");
+
+  writeFileSync(path, whole);
+  for (let round = 0; round < 2; round++) {
+    const rows = start();
+    expect(rows(other.threadId)).toEqual(["All green"]);
+    expect(rows(third.threadId).sort()).toEqual(["All green", "interrupted by a restart"]);
+  }
+  expect(["reads", "waits", "cut-off"].map((id) => findDelegationReceipt(id)?.state)).toEqual(["done", "done", "failed"]);
+  error.mockRestore();
 });
 
 it("keeps a deleted chat's delegation reply in the receipt and channel only", async () => {

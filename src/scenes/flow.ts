@@ -45,7 +45,8 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
     let capAt = Infinity;
     let bloom = { x: 0, y: 0, age: -1 };
 
-    const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
+    // Without a graphics card the processor would draw every frame, so the still picture stays.
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
     const U: Record<string, WebGLUniformLocation | null> = {};
     let ready = false;
     let shown = "";

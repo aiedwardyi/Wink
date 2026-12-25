@@ -1,11 +1,34 @@
-import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { MessageChannel, Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import fs from "node:fs";
 import { createRequire } from "node:module";
+import net from "node:net";
+import path from "node:path";
 import { spawnGate, startTerminal } from "./spawn-gate.mjs";
 
 const require = createRequire(import.meta.url);
+// Windows commits a thread's whole stack up front, 4 MB by default; these threads only pass text on.
+const SMALL_STACK = process.platform === "win32" ? { stackSizeMb: 1 } : undefined;
+const FLUSH_MS = 1_000;
+let relay = null;
+
+// ConPTY needs its output read off the pane's own thread. node-pty starts a thread per pane for that; here one serves them all.
+// It is never the main thread, which may be waiting at the spawn gate for the very start that needs the reader.
+function relayPort() {
+  if (!relay) {
+    const thread = relay = new Worker(new URL(import.meta.url), { workerData: { conoutRelay: true }, resourceLimits: SMALL_STACK });
+    const gone = () => { if (relay === thread) relay = null; };
+    thread.on("error", gone);
+    thread.on("exit", gone);
+    thread.unref();
+  }
+  const { port1, port2 } = new MessageChannel();
+  relay.postMessage(port1, [port1]);
+  return port2;
+}
 
 export function spawnTerminalPty(modulePath, shell, args, options) {
-  const worker = new Worker(new URL(import.meta.url), { workerData: { modulePath, shell, args, options, gate: spawnGate } });
+  const conout = process.platform === "win32" ? relayPort() : null;
+  const worker = new Worker(new URL(import.meta.url), { workerData: { modulePath, shell, args, options, gate: spawnGate, conout }, transferList: conout ? [conout] : [], resourceLimits: SMALL_STACK });
   const dataListeners = new Set();
   const exitListeners = new Set();
   const errorListeners = new Set();
@@ -121,8 +144,49 @@ export function spawnTerminalPty(modulePath, shell, args, options) {
   return handle;
 }
 
+// Stands in for node-pty's ConoutConnection, which starts the thread this saves.
+function shareConout(modulePath, port) {
+  const file = path.join(path.dirname(modulePath), "windowsConoutConnection.js");
+  if (!fs.existsSync(file)) return;
+  require(file).ConoutConnection = class {
+    constructor(pipe) {
+      this.pipe = pipe;
+      port.postMessage(pipe);
+    }
+    onReady(listener) { port.once("message", listener); }
+    connectSocket(socket) { socket.connect(`${this.pipe}-worker`); }
+    dispose() {
+      clearTimeout(this.closing);
+      this.closing = setTimeout(() => port.close(), FLUSH_MS);
+    }
+  };
+}
+
+if (!isMainThread && workerData?.conoutRelay) {
+  parentPort.on("message", (port) => port.once("message", (pipe) => {
+    const conout = new net.Socket();
+    let out = null;
+    const server = net.createServer((socket) => {
+      server.close();
+      out = socket.on("error", end);
+      conout.pipe(out);
+    });
+    // The port closes when the pane's thread ends, however it ends.
+    const end = () => {
+      server.close();
+      conout.destroy();
+      out?.destroy();
+    };
+    port.on("close", end);
+    server.on("error", end);
+    conout.on("error", end);
+    conout.connect(pipe, () => server.listen(`${pipe}-worker`, () => port.postMessage("ready")));
+  }));
+}
+
 if (!isMainThread && workerData?.modulePath) {
   try {
+    if (workerData.conout) shareConout(workerData.modulePath, workerData.conout);
     const killRequests = new Set();
     const pty = startTerminal(workerData.gate, () => require(workerData.modulePath).spawn(workerData.shell, workerData.args, workerData.options));
     pty.onData((data) => parentPort.postMessage({ type: "data", data }));

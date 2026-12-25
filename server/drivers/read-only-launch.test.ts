@@ -19,6 +19,7 @@ import { AntigravityDriver } from "./antigravity.ts";
 import { BUILT_IN_DRIVERS } from "./builtIn.ts";
 import { ClaudeDriver } from "./claude.ts";
 import { CodexDriver, READ_ONLY_FEATURES_OFF } from "./codex.ts";
+import { GlimmerDriver } from "./glimmer.ts";
 import { MspMuseAgentDriver } from "./msp/muse.ts";
 import { lineWords } from "../replies.ts";
 
@@ -99,6 +100,21 @@ const ENGINES: Record<string, Engine> = {
       const deny = JSON.parse(after(argv, "--settings")).permissions.deny as string[];
       for (const dir of [join(testHome(), ".ssh"), join(testHome(), ".codex"), join(testHome(), ".claude"), DATA_DIR, join(DATA_DIR, "accounts")]) expect(deny).toContain(rule(dir));
     },
+  },
+  glimmerAgent: {
+    async launch(readOnly) {
+      vi.stubGlobal("fetch", async () => Response.json({ data: [{ id: "muse-15" }] }));
+      const instance = await GlimmerDriver.create({ instanceId: "ro-glimmer", displayName: undefined, environment: { OPENMAUSBOT_PROBE_LOCAL_INJECT: "1" }, enabled: true, config: { cli: fake("fake-claude-cli.ts"), permissionMode: "bypassPermissions" } });
+      live.push(instance);
+      await instance.modelsReady;
+      setEnv("FAKE_CLAUDE_DUMP", join(scratch, "glimmer.json"));
+      await run(instance, "t-glimmer", { integrations: { agents, composio }, ...(readOnly && { readOnly }) });
+      vi.unstubAllGlobals();
+      const { argv, mcpConfig } = dumped("glimmer.json");
+      return { argv, mcpServers: Object.keys(mcpConfig?.mcpServers ?? {}).sort() };
+    },
+    // the Claude CLI carries its turns, so the same restriction must show
+    restricted: (launch) => ENGINES.claudeAgent!.restricted(launch),
   },
   codex: {
     async launch(readOnly) {
@@ -486,5 +502,11 @@ describe("read-only launch contract", () => {
 
   it.each(Object.keys(ENGINES))("%s launches a normal turn exactly as before", async (kind) => {
     expect(normalized(await ENGINES[kind]!.launch(false))).toMatchSnapshot();
+  });
+
+  it.each(Object.keys(ENGINES))("%s keeps Wink's own tools and rules, Glimmer alone starts without them", async (kind) => {
+    await ENGINES[kind]!.launch(false);
+    const { adapter, refreshWindow } = live.at(-1)!;
+    expect([Boolean(adapter.capabilities.ownToolsOnly), Boolean(refreshWindow)]).toEqual([kind === "glimmerAgent", kind === "glimmerAgent"]);
   });
 });

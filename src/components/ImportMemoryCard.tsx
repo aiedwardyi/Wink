@@ -14,7 +14,7 @@ import { Fold } from "./Fold";
 import { ImportProviderButtons } from "./ImportProviderButtons";
 import { LocalNotesRow, type LocalNotesSaved } from "./LocalNotesRow";
 import { SegmentedRow } from "./Segmented";
-import { ROW_BUTTON } from "./SettingsPrimitives";
+import { NO_LONE_WORD, ROW_BUTTON } from "./SettingsPrimitives";
 
 type Scope = "all" | "bot";
 type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[]; sources?: LocalNotesSaved["sources"] };
@@ -328,7 +328,7 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
   );
 
   return (
-    <section data-import-card className={cn("w-full overflow-hidden rounded-xl border border-hairline bg-card text-ink", settings ? "shrink-0" : "max-w-[560px]")}>
+    <section data-import-card className={cn(NO_LONE_WORD, "w-full overflow-hidden rounded-xl border border-hairline bg-card text-ink", settings ? "shrink-0" : "max-w-[560px]")}>
       <div className="flex items-center gap-1 py-[11px] pl-[14px] pr-2">
         {settings ? <div className="flex min-w-0 flex-1 items-center gap-3">{heading}</div> : (
           <>
@@ -349,8 +349,8 @@ export function ImportMemoryCard({ botId, onClose, settings }: ImportMemoryProps
           {settings && <LocalNotesRow onSaved={settings.onSaved} />}
           <Step step={1} title={t("importCard.step1")}>
             <ImportProviderButtons prompt={t("aboutYou.prompt")} copy />
-            {/* the chips' hit area takes the gap above, so this one grows down to 40 px */}
-            <button type="button" onClick={() => setPrompt(!prompt)} aria-expanded={prompt} className="relative flex w-fit items-center gap-1.5 text-[12.5px] text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-top-0.5 [@media(pointer:coarse)]:after:-bottom-[19px]">
+            {/* the chips' hit area takes the gap above, so this one grows down to 44 px, over the next row */}
+            <button type="button" onClick={() => setPrompt(!prompt)} aria-expanded={prompt} className="relative flex w-fit items-center gap-1.5 text-[12.5px] text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-top-0.5 [@media(pointer:coarse)]:after:-bottom-6 [@media(pointer:coarse)]:after:z-[1]">
               {prompt ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
               {prompt ? t("importCard.hidePrompt") : t("importCard.showPrompt")}
             </button>

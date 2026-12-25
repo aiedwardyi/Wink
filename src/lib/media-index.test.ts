@@ -29,6 +29,11 @@ describe("media index", () => {
       { id: "p1", name: "image.png", type: "image/png", bytes: 10 },
       { id: "v1", name: "clip.mp4", type: "video/mp4", bytes: 4096 },
     ];
+    const text = [{ id: "h1", name: "trip.html", type: "text/plain", bytes: 9 }, { id: "s1", name: "logo.svg", type: "text/plain", bytes: 9 }];
+    const page = "/api/rooms/room-1/files/h1/page";
+    const drawing = "/api/rooms/room-1/files/s1/page";
+    expect(roomMedia("t1", "room-1", text.map((file) => ({ ...file, at })))).toMatchObject([{ src: page, tap: { src: page, path: "trip.html" } }, { src: drawing, image: true }]);
+    expect(chatMedia("t1", [{ id: "m1", at, role: "user", kind: "text", text: "", roomFiles: text } as Message], "room-1").map((file) => file.src).sort()).toEqual([page, drawing]);
     const message = { id: "m1", at, role: "user", kind: "text", text: "", roomFiles } as Message;
     const picture = "/api/rooms/room-1/files/p1/preview";
     const clip = "/api/rooms/room-1/files/v1";
@@ -40,6 +45,17 @@ describe("media index", () => {
     expect(decodeMedia("t1", wire)).toEqual(chatMedia("t1", [message], "room-1"));
     // a chat that is no hosted group's has no room to read from
     expect(chatMedia("t1", [message])).toEqual([]);
+  });
+
+  it("downloads a page or a drawing whose bytes are neither, from its plain address", () => {
+    const at = AT * 1000;
+    const roomFiles = ["trip.html", "logo.svg"].map((name, id) => ({ id: `x${id}`, name, type: "application/zip", bytes: 9 }));
+    const src = roomFiles.map((file) => `/api/rooms/room-1/files/${file.id}`);
+    const live = chatMedia("t1", [{ id: "m1", at, role: "user", kind: "text", text: "", roomFiles } as Message], "room-1");
+    for (const files of [roomMedia("t1", "room-1", roomFiles.map((file) => ({ ...file, at }))), live]) {
+      expect(files.map((file) => file.src).sort()).toEqual(src);
+      expect(files.map((file) => [file.image, tapOpen(file.tap!)])).toEqual([[undefined, "download"], [undefined, "download"]]);
+    }
   });
 
   it("opens a hosted group's room clip by the type its room sniffed, as the room's own list does", () => {
@@ -71,7 +87,7 @@ describe("media index", () => {
       { key: "https://example.com/chart.png", name: "chart.png", at, src: "https://example.com/chart.png", image: true },
       { key: deck, name: "deck.pdf", at, src: deck, path: "C:\\w\\deck.pdf", size: 300, tap: { threadId: "t1", path: "C:\\w\\deck.pdf" } },
       { key: shot, name: "shot.png", at, src: shot, path: "C:\\w\\shot.png", image: true, tap: { threadId: "t1", path: "C:\\w\\shot.png" } },
-      { key: "/api/attachments/abc-1.png", name: "abc-1.png", at, src: "/api/attachments/abc-1.png", image: true },
+      { key: "/api/attachments/abc-1.png", name: "abc-1.png", at, src: "/api/attachments/abc-1.png", image: true, retryPicture: true },
       { key: "C:\\att\\notes.docx", name: "notes.docx", at, src: linkedFileSrc("t1", "C:\\att\\notes.docx"), path: "C:\\att\\notes.docx", size: 2048, tap: { threadId: "t1", path: "C:\\att\\notes.docx" } },
     ]);
   });

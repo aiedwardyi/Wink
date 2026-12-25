@@ -14,7 +14,7 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise(resolve => server.close(resolve));
 });
 
-async function fixture(status = 200) {
+async function fixture(status = 200, answer = {}, whole = () => true) {
   const profile = await fs.mkdtemp(path.join(testHome(), "outbox-"));
   const dir = path.join(profile, "mailbox-outbox");
   await fs.mkdir(dir);
@@ -23,7 +23,8 @@ async function fixture(status = 200) {
     let text = "";
     for await (const chunk of req) text += chunk;
     posts.push(JSON.parse(text));
-    res.writeHead(status).end("{}");
+    const body = JSON.stringify(answer);
+    res.writeHead(status, { "Content-Length": body.length }).end(whole() ? body : body.slice(0, 10));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   servers.push(server);
@@ -91,6 +92,71 @@ it("retires only the acknowledged prior report before worker recovery", async ()
   await deliverMailboxOutbox(f.profile, f.url, runs);
   expect(runs.restarted().get("bot").map(run => run.id)).toEqual(["other"]);
   expect(createPaneRuns(ledger).restarted().get("bot").map(run => run.id)).toEqual(["other"]);
+});
+
+it("keeps a prior helper and its question when a queued BLOCKED report arrives", async () => {
+  const f = await fixture();
+  const ledger = path.join(f.profile, "pane-runs.json");
+  await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running" }]));
+  const entry = f.entry(Date.now());
+  entry.payload.text = "BLOCKED Which folder?";
+  await f.write(Date.now(), entry);
+  const runs = createPaneRuns(ledger);
+  const result = await deliverMailboxOutbox(f.profile, f.url, runs);
+  expect(result.delivered).toBe(1);
+  expect(result.reports).toEqual([]);
+  for (const records of [runs, createPaneRuns(ledger)]) {
+    expect(records.restarted().get("bot")).toMatchObject([{ id: "pane", blocked: "Which folder?" }]);
+  }
+});
+
+it.each([
+  ["DONE Shipped it", { state: "reported", doneReported: true, done: true }],
+  ["BLOCKED Which folder?", { state: "running", blocked: "Which folder?" }],
+])("records a queued %s on a helper whose host cannot be asked yet", async (text, saved) => {
+  const f = await fixture();
+  const ledger = path.join(f.profile, "pane-runs.json");
+  await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running" }]));
+  const entry = f.entry(Date.now());
+  entry.payload.text = text;
+  await f.write(Date.now(), entry);
+  const runs = createPaneRuns(ledger);
+  runs.held("pane");
+  expect((await deliverMailboxOutbox(f.profile, f.url, runs)).delivered).toBe(1);
+  expect(createPaneRuns(ledger).left()).toMatchObject([{ id: "pane", ...saved }]);
+});
+
+it.each(["DONE First task", "FAIL First task", "BLOCKED Which folder?"])("leaves a helper on its next task when an old %s arrives late", async text => {
+  for (const held of [true, false]) {
+    const f = await fixture(200, { ok: true, id: "note", historical: true });
+    const ledger = path.join(f.profile, "pane-runs.json");
+    await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running" }]));
+    const entry = f.entry(Date.now());
+    entry.payload.text = text;
+    await f.write(Date.now(), entry);
+    const runs = createPaneRuns(ledger);
+    if (held) runs.held("pane");
+    const before = createPaneRuns(ledger).left();
+    expect(await deliverMailboxOutbox(f.profile, f.url, runs)).toEqual({ delivered: 1, reports: [], pendingReports: [], unreadable: false });
+    expect(createPaneRuns(ledger).left()).toEqual(before);
+    expect((await fs.readdir(f.dir)).filter(file => file.endsWith(".json"))).toEqual([]);
+  }
+});
+
+it("tells an old report again when the reply that calls it old was cut short", async () => {
+  let whole = false;
+  const f = await fixture(200, { ok: true, id: "note", historical: true }, () => whole);
+  const ledger = path.join(f.profile, "pane-runs.json");
+  await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running" }]));
+  await f.write(Date.now());
+  const runs = createPaneRuns(ledger);
+  const before = createPaneRuns(ledger).left();
+  for (const delivered of [0, 1]) {
+    expect((await deliverMailboxOutbox(f.profile, f.url, runs)).delivered).toBe(delivered);
+    expect(createPaneRuns(ledger).left()).toEqual(before);
+    whole = true;
+  }
+  expect((await fs.readdir(f.dir)).filter(file => file.endsWith(".json"))).toEqual([]);
 });
 
 it("delivers after a sender crash leaves a fresh lock file", async () => {

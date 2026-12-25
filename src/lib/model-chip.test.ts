@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
@@ -12,6 +13,8 @@ import {
   modelChipTitle,
   modelFamilyAccent,
 } from "./model-chip";
+import { contrast, hex } from "./terminal-appearance";
+import { mixUps, shade } from "./testing/color-distance";
 
 const grok = {
   displayName: "Grok",
@@ -123,6 +126,11 @@ describe("modelChipTitle", () => {
     expect(modelChipTitle({ mode: "pinned", instance: grok, model: "grok-4.5" }, t)).toBe(
       "Grok · Grok 4.5",
     );
+  });
+
+  it("writes Jennova once, with its version", () => {
+    const jennova = { displayName: "Jennova", driverKind: "glimmerAgent", models: { default: "glimmer-1.5", options: [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }] } };
+    expect(modelChipTitle({ mode: "pinned", instance: jennova, model: "glimmer-1.5", effort: "high" }, t)).toBe("Jennova · 0.1 · High");
   });
 
   it("keeps the tooltip truthful with the derived tier for suffixed ids", () => {
@@ -297,6 +305,7 @@ describe("modelFamilyAccent", () => {
     ["geminiAgent", "#aa7bfa"],
     ["antigravityAgent", "#aa7bfa"],
     ["grokAgent", "#8b929c"],
+    ["glimmerAgent", "light-dark(#dfa200, #ffd23f)"],
   ])("paints the %s chip with %s", (driverKind, accent) => {
     expect(modelFamilyAccent(driverKind)).toBe(accent);
   });
@@ -304,6 +313,32 @@ describe("modelFamilyAccent", () => {
   it("falls back to the grok grey when the driver is unknown", () => {
     expect(modelFamilyAccent("mysteryDriver")).toBe("#8b929c");
     expect(modelFamilyAccent(undefined)).toBe("#8b929c");
+  });
+
+  const sheet = (name: string) => readFileSync(`src/components/${name}`, "utf8");
+  const both = (driverKind: string, lab: string) => [modelFamilyAccent(driverKind), sheet("ModelIndexSection.css").match(new RegExp(`--mi-${lab}: ([^;]+);`))![1]!];
+
+  it("keeps Glimmer's color apart from the other five, for color-blind eyes too", () => {
+    expect(mixUps(modelFamilyAccent("glimmerAgent"), {
+      Claude: both("claudeAgent", "anthropic"),
+      Codex: both("codex", "openai"),
+      Gemini: both("antigravityAgent", "google"),
+      Grok: both("grokAgent", "xai"),
+      Muse: both("museAgent", "meta"),
+    })).toEqual([]);
+  });
+
+  it("writes Glimmer's name in a gold that reads on light and dark", () => {
+    const words = sheet("ModelDividers.css").match(/\[data-handoff-provider="glimmerAgent"\] \{ color: ([^;]+);/)![1]!;
+    expect(contrast(shade(words, "light"), "#ffffff")).toBeGreaterThan(4.5);
+    expect(contrast(shade(words, "dark"), "#101114")).toBeGreaterThan(4.5);
+  });
+
+  it("gives Glimmer the same color in every stylesheet that names it", () => {
+    const accent = modelFamilyAccent("glimmerAgent");
+    for (const name of ["ModelPicker.css", "ModelIndexSection.css"]) expect(sheet(name), name).toContain(accent);
+    expect(sheet("ModelDividers.css")).toContain(`, ${shade(accent, "dark")}); }`);
+    expect(readFileSync("src/glass/glass.css", "utf8")).toContain(`.glass-badge.glimmerAgent { background: rgba(${hex(shade(accent, "dark"))!.join(", ")}, 0.15); }`);
   });
 });
 

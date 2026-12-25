@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONFLICT_NOTICE_V2 } from "./thread-sync.ts";
 import { noticesOnPath, onActivePath, PATH_ROWS, pathHolds, syncPathChanged } from "./thread-sync-path.ts";
 import { depthLead } from "./thread-sync-v2-depth.ts";
+import { loopFinder } from "./thread-sync-v2-loops.ts";
+import { rowReader, staysAbove } from "./thread-sync-v2-split.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 
 type Row = { id: string; at: number; role: string; kind: string; text?: string; parentId?: string | null; tool?: { name: string } };
@@ -102,6 +104,50 @@ describe("random chats read as the whole-chat walks read them", () => {
       expect(asked > 0).toBe(size > PATH_ROWS);
     });
   }
+
+  it("finds the loops of a page and the lines it cuts off as a walk of every row does", () => {
+    let loops = 0, whole = 0, cut = 0;
+    for (let seed = 1; seed <= 3_000; seed++) {
+      const pick = random(seed);
+      const { db, rows, any } = tree(pick, seed % 50 ? 14 : 300);
+      const stored = new Map(rows.map((row) => [row.id, row]));
+      const parents: Record<string, string | null> = {};
+      const above = (id: string) => Object.hasOwn(parents, id) ? parents[id]! : stored.get(id)?.parentId ?? null;
+      const way = (from: string | null, up: (id: string) => string | null) => {
+        const passed = new Set<string>();
+        for (let at = from; at && !passed.has(at); at = up(at)) passed.add(at);
+        return passed;
+      };
+      const looped = (id: string) => { const up = above(id); return Boolean(up) && way(up, above).has(id); };
+      if (rows.some((row) => looped(row.id))) continue;
+      // SAFETY: active_leaf_id is a nullable TEXT column.
+      const leaf = db.prepare("SELECT active_leaf_id AS id FROM thread_state").get()?.id as string | null ?? null;
+      const shown = way(leaf, above);
+      if (pick(3) === 0) parents[`absent${pick(3)}`] = any();
+      if (pick(3) === 0) parents.new0 = any();
+      for (let left = 1 + pick(4); left; left--) {
+        const row = rows[pick(Math.max(rows.length, 1))];
+        // a notice is this PC's own, no other PC puts it elsewhere
+        if (row && row.kind !== "activity") parents[row.id] = pick(5) ? any() : pick(2) ? "new0" : null;
+      }
+      const read = rowReader(db, "t");
+      const finder = loopFinder(db, "t", read, parents);
+      finder.look();
+      for (const id of Object.keys(parents)) {
+        expect(way(parents[id]!, finder.up).has(id), `tree ${seed}, ${id}`).toBe(looped(id));
+        if (looped(id)) loops++;
+      }
+      if (Object.keys(parents).some(looped)) continue;
+      const moved = Object.keys(parents).flatMap((id) => { const from = stored.get(id)?.parentId; return from && from !== parents[id] ? [{ id, from }] : []; });
+      const now = way(leaf, above);
+      const lost = [...shown].some((id) => !now.has(id));
+      if (lost) cut++;
+      if (!moved.length || !moved.every(({ id, from }) => staysAbove(db, "t", leaf, id, from, parents, read))) continue;
+      expect(lost, `tree ${seed}`).toBe(false);
+      whole++;
+    }
+    expect(Math.min(loops, whole, cut)).toBeGreaterThan(100);
+  });
 
   it("ranks two heads as counting every row under each did, while the chat grows and is edited", () => {
     const signs = new Set<number>();

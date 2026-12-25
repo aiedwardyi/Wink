@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { aboutYouNote } from "../shared/about-you-note.ts";
+import { takenBack } from "../shared/open-question.ts";
 import { catalogs, type MessageKey } from "../src/lib/i18n-catalog.ts";
 import { aboutYouFacts, addToAboutYou, day, declineImport, importDeclined } from "./about-you.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -32,7 +33,7 @@ const offerOpen = () => !importDeclined() && !aboutYouFacts();
 export function importMemoryTool(messages: Iterable<Pick<Message, "role" | "kind">>, unsent = 0): boolean {
   let typed = unsent;
   // stops past the first few typed lines, so a long chat costs nothing
-  for (const message of messages) if (message.role === "user" && message.kind === "text" && ++typed > TOOL_TURNS) return false;
+  for (const message of messages) if (message.role === "user" && message.kind === "text" && !takenBack(message) && ++typed > TOOL_TURNS) return false;
   return Boolean(typed) && offerOpen();
 }
 
@@ -51,7 +52,7 @@ function pastedAnswer(messages: readonly Message[]): string {
   let latest: string | undefined;
   for (let i = messages.length - 1, seen = 0; i >= 0 && seen <= TOOL_TURNS; i--) {
     const message = messages[i];
-    if (message.role !== "user" || message.kind !== "text" || !typedByHost(message) || (message.quick && !message.steered)) continue;
+    if (message.role !== "user" || message.kind !== "text" || !typedByHost(message) || takenBack(message) || (message.quick && !message.steered)) continue;
     seen++;
     const text = message.text ?? "";
     if (/^\s*Source:/m.test(text)) return text;

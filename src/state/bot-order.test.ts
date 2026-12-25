@@ -72,6 +72,7 @@ async function mountStore() {
   await vi.waitFor(() => expect(order()).toEqual(["a", "b", "c"]));
   return {
     order,
+    bot: (id: string) => current().state.bots.find((candidate) => candidate.id === id)!,
     dispatch: (action: Action) => act(async () => current().dispatch(action)),
     error: () => current().state.error,
     orderRequests,
@@ -307,6 +308,20 @@ describe("group patches", () => {
       await settle();
       store.answerPatch(1, new Response(JSON.stringify({ error: "conflict" }), { status: 409 }));
       await vi.waitFor(() => expect(store.current().state.groups[0]?.name).toBe("first"));
+    } finally {
+      await store.unmount();
+    }
+  });
+  it("puts a bot back after a refused save without reading anyone's messages", async () => {
+    const store = await mountStore();
+    try {
+      await store.dispatch({ type: "messageAdded", threadId: "a-thread", message: { id: "m1", role: "bot", kind: "text", text: "Kept", at: 1 } });
+      await store.dispatch({ type: "updateBot", botId: "a", patch: { name: "Refused" } });
+      await vi.waitFor(() => expect(store.refetchCount()).toBe(1));
+      expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).not.toContain("/api/bots");
+      store.answerRefetch(0, new Response(JSON.stringify({ bots: [{ ...bot("a"), threadId: "next" }], groups: [] }), { status: 200 }));
+      await vi.waitFor(() => expect(store.bot("a").name).toBe("a"));
+      expect(store.bot("a").messages.map((message) => message.id)).toEqual(["m1"]);
     } finally {
       await store.unmount();
     }

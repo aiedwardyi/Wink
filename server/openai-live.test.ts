@@ -157,6 +157,21 @@ describe("OpenAI live session exchange", () => {
     expect(one).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["key", 401, { error: { code: "invalid_api_key", message: "Incorrect API key provided: sk-test-only" } }],
+    ["credit", 429, { error: { code: "insufficient_quota", type: "insufficient_quota", message: "test-only" } }],
+    ["credit", 429, { error: { code: "billing_hard_limit_reached", message: "test-only" } }],
+    ["other", 429, "Too many requests this minute"],
+    ["other", 429, { error: { message: "test-only" } }],
+    ["other", 429, { error: { code: "rate_limit_exceeded", type: "requests", message: "test-only" } }],
+    ["access", 403, { error: { message: "test-only" } }],
+    ["access", 404, { error: { code: "model_not_found" } }],
+    ["other", 500, "test-only"],
+  ])("names why OpenAI refused as %s (%i), never its words", async (why, status, body) => {
+    const send = async () => typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status });
+    expect(await exchangeVoiceOffer(config, request, available, send)).toEqual({ status: 502, body: { error: "Voice session unavailable", why } });
+  });
+
   it("rechecks ownership after negotiation and never returns raw upstream errors", async () => {
     let owner = "chosen";
     const moved = await exchangeVoiceOffer(config, request, () => owner, async () => {

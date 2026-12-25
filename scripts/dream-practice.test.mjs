@@ -11,7 +11,6 @@ import { Ledger, NIGHT_CAP, RESERVE_SEED } from "./dream-ledger.ts";
 import { admitted, afterVerdict, fence, itemPrompt, kitSummarySchema, kitToken, night, prepareArm, sweepPractice, winkEngine } from "./dream-practice.ts";
 
 const KIT = fileURLToPath(new URL("./dream-practice.ts", import.meta.url));
-const CHECK = fileURLToPath(new URL("./dream-check.ts", import.meta.url));
 const STUB = fileURLToPath(new URL("./testing/dream-stub-claude.mjs", import.meta.url));
 const FAKE_WINK = fileURLToPath(new URL("./testing/dream-fake-wink.mjs", import.meta.url));
 const PRELOAD = fileURLToPath(new URL("./dream-engine-env.cjs", import.meta.url));
@@ -325,36 +324,24 @@ describe("kit script", () => {
     return spawnSync(process.execPath, ["--experimental-strip-types", script, ...args], { windowsHide: true, encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp, CLAUDE_CLI: STUB, DREAM_STUB_MARKER: MARKER, ...extra } });
   };
 
-  it("logs the cleaner's fresh and processed spend with check turns off, and runs no check", () => {
+  it("runs no check with check turns off", () => {
     const w = world();
-    mkdirSync(join(w.copy, "workspaces", "bot-a"), { recursive: true });
-    writeFileSync(join(w.copy, "workspaces", "bot-a", "MEMORY.md"), "# Memory\n\n## Notes\n- Uses pnpm\n- Uses pnpm\n");
-    writeFileSync(join(w.copy, "bots.json"), JSON.stringify([{ id: "bot-a", name: "Alpha" }]));
     topicIn(w["dream-practice"]);
-    const ledger = join(w["dream-practice"], "ledger");
-    expect(run(w, CHECK, [w.copy, "--ledger", ledger, "--date", "2026-11-24", "--json", join(w.results, "summary.json")], { CLAUDE_CONFIG_DIR: join(w.root, "claude") }).status).toBe(0);
-    const tidy = JSON.parse(readFileSync(join(ledger, "2026-11-24.json"), "utf8")).kinds.tidy;
-    expect(tidy.calls).toBeGreaterThan(0);
-    expect([tidy.fresh, tidy.processed]).toEqual([1_300 * tidy.calls, 5_300 * tidy.calls]);
-
     const result = run(w, KIT, ["--practice", w["dream-practice"], "--date", "2026-11-24", "--json", join(w.results, "kit.json"), "--build", "9f2983532"]);
     expect(result.status).toBe(0);
     const summary = kitSummarySchema.parse(JSON.parse(readFileSync(join(w.results, "kit.json"), "utf8")));
-    expect([summary.checkTurns, summary.items, summary.spent.fresh, summary.ledger.kinds.check.calls]).toEqual([false, [], tidy.fresh + JSON.parse(readFileSync(join(ledger, "2026-11-24.json"), "utf8")).kinds.check.fresh, 0]);
+    expect([summary.checkTurns, summary.items, summary.ledger.kinds.check.calls]).toEqual([false, [], 0]);
     expect(existsSync(join(w["dream-practice"], "bot-a", "topic-0a1b2c3d", "items.json"))).toBe(false);
   });
 
-  it("files the cleaner's and the kit's spend under one night when --date is left out", () => {
+  it("files its spend under the local night when --date is left out", () => {
     const w = world();
-    mkdirSync(join(w.copy, "workspaces", "bot-a"), { recursive: true });
-    writeFileSync(join(w.copy, "workspaces", "bot-a", "MEMORY.md"), "# Memory\n\n## Notes\n- Uses pnpm\n");
     // 03:50 in Seoul, still the day before in UTC
     const at = Date.parse("2026-11-23T18:50:00Z");
     const clock = `data:text/javascript,${encodeURIComponent(`const Real = Date; const shift = ${at} - Real.now(); globalThis.Date = class extends Real { constructor(...args) { super(...(args.length ? args : [Real.now() + shift])); } };`)}`;
     const { VITEST: _vitest, ...env } = process.env;
     const start = (script, args) => spawnSync(process.execPath, ["--import", clock, "--experimental-strip-types", script, ...args], { windowsHide: true, encoding: "utf8", env: { ...env, HOME: w.home, USERPROFILE: w.home, TMP: w.tmp, TEMP: w.tmp, TMPDIR: w.tmp } });
     const ledger = join(w["dream-practice"], "ledger");
-    start(CHECK, [w.copy, "--no-model", "--ledger", ledger, "--json", join(w.results, "summary.json")]);
     expect(start(KIT, ["--practice", w["dream-practice"], "--json", join(w.results, "kit.json")]).status).toBe(0);
     const local = new Date(at);
     expect(readdirSync(ledger)).toEqual([`${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")}.json`]);

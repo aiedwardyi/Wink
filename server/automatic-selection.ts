@@ -3,7 +3,7 @@ import { hasCapacity } from "./limit-wait.ts";
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { providerDestination, type ModelDestinations } from "../shared/local-models.ts";
-import { hasEngineAccess, isRetiredEngineKind } from "../shared/model-selection.ts";
+import { hasEngineAccess, isHandPickedEngineKind, isRetiredEngineKind } from "../shared/model-selection.ts";
 
 export type AutomaticCapability =
   | "agentsMcp"
@@ -40,7 +40,7 @@ export function hasExplicitProvider(selection: ModelSelection, candidates: reado
 
 export function supportsAutomaticBot(candidate: AutomaticCandidate, required: readonly AutomaticCapability[]): boolean {
   return candidate.available && !candidate.accountOf && !!candidate.defaultModel &&
-    !isRetiredEngineKind(candidate.driverKind) &&
+    !isRetiredEngineKind(candidate.driverKind) && !isHandPickedEngineKind(candidate.driverKind) &&
     required.every((capability) => candidate.capabilities[capability] === true);
 }
 

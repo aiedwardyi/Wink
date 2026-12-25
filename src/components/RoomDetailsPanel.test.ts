@@ -49,7 +49,7 @@ const section = (id: string) => host.querySelector<HTMLElement>(`[data-room-deta
 const peopleRoot = () => host.querySelector<HTMLElement>("[data-people-list]")!;
 const button = (label: string) => [...document.querySelectorAll("button")].find((each) => each.textContent === label || each.getAttribute("aria-label") === label)!;
 const order = () => [...host.querySelectorAll("[data-room-details-section]")].map((each) => each.getAttribute("data-room-details-section"));
-const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] [data-member-more]")];
 const clickBotRemove = async (name: string) => {
   await act(async () => button(`More actions for ${name}`).click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
@@ -64,6 +64,12 @@ const type = (box: HTMLTextAreaElement, text: string) => act(async () => {
   box.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const confirm = (label: string) => act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [role="alertdialog"] button')].filter((each) => each.textContent === label).at(-1)!.click());
+
+const openPersonMenu = async (name: string, locale: "en" | "ko" = "en") => {
+  const label = locale === "en" ? `More actions for ${name}` : `${name} 더 보기`;
+  await act(async () => button(label).click());
+  return document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])')!;
+};
 
 async function open(props: { group?: Group; joinedId?: string }, answer: (path: string, method: string) => Response = () => json({}), locale: "en" | "ko" = "en") {
   localStorage.setItem("omb-locale", locale);
@@ -593,12 +599,6 @@ describe("People tab: Bots management", () => {
 });
 
 describe("People tab: People management", () => {
-  const openPersonMenu = async (name: string, locale: "en" | "ko" = "en") => {
-    const label = locale === "en" ? `More actions for ${name}` : `${name} 더 보기`;
-    await act(async () => button(label).click());
-    return document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])')!;
-  };
-
   it("lists people and lets the host invite and remove someone after confirming", async () => {
     await openPeople({ group: shared([{ id: "p1", name: "Seo-yeon Park" }]) }, (_path, method) => {
       if (method === "DELETE") return json({ ok: true, codeChanged: true });
@@ -643,32 +643,32 @@ describe("People tab: People management", () => {
     expect(peopleRoot().querySelector('[role="status"]')?.textContent).toBe("The group code changed. Send the new one to your team.");
   });
 
-  it.each(["en", "ko"] as const)("gives the host one Can make bots work item in each person's menu, off for a new joiner (%s)", async (locale) => {
-    const joon = { id: "joon", name: "Joon", works: true };
-    const room = shared([{ id: "mina", name: "Mina" }, joon], []);
-    await openPeople({ group: room }, (path) => json(path.endsWith("/works") ? { ok: true } : { code: "old-code" }), locale);
-    expect(peopleRoot().querySelector('[role="switch"], [data-can-work-row]')).toBeNull();
-    const label = locale === "en" ? "Can make bots work" : "봇에게 일 시키기";
-    const joonMenu = await openPersonMenu("Joon", locale);
-    const joonWork = joonMenu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
-    expect([joonWork.textContent?.trim(), joonWork.getAttribute("aria-checked")]).toEqual([label, "true"]);
-    const minaMenu = await openPersonMenu("Mina", locale);
-    const minaWork = minaMenu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
-    expect([minaWork.textContent?.trim(), minaWork.getAttribute("aria-checked")]).toEqual([label, "false"]);
-    await act(async () => minaWork.click());
+  it.each(["en", "ko"] as const)("shares one of the host's own bots from its menu, never a teammate's bot or a person (%s)", async (locale) => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Pip")];
+    const room = { ...shared([{ id: "p1", name: "Peter" }]), memberIds: ["b1", "b2"], room: { name: "Channel", people: [{ id: "p1", name: "Peter" }], shared: ["b2"], joins: [], teamBots: [{ id: "tb-A", name: "Pete-Coder", color: "teal", owner: "p1" }] } };
+    await openPeople({ group: room }, (path) => json(path.endsWith("/share") ? { ok: true } : { code: "old-code" }), locale);
+    const items = (menu: HTMLElement) => [...menu.querySelectorAll('[role^="menuitem"]')].map((each) => each.textContent?.trim());
+    const share = locale === "en" ? "Share with everyone" : "모두와 함께 쓰기";
+    const wink = await openPersonMenu("Wink", locale);
+    expect(items(wink)).toEqual([share, locale === "en" ? "Remove" : "내보내기"]);
+    expect(wink.querySelector('[data-menu-action="share"]')!.getAttribute("aria-checked")).toBe("false");
+    expect((await openPersonMenu("Pip", locale)).querySelector('[data-menu-action="share"]')!.getAttribute("aria-checked")).toBe("true");
+    for (const other of ["Pete-Coder", "Peter"]) expect(items(await openPersonMenu(other, locale))).not.toContain(share);
+    const again = await openPersonMenu("Wink", locale);
+    await act(async () => again.querySelector<HTMLButtonElement>('[data-menu-action="share"]')!.click());
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain(locale === "en" ? "Share Wink with everyone in Channel?" : "Channel의 모두와 Wink 봇을 함께 쓸까요?");
+    expect(calls).not.toContainEqual({ method: "POST", path: "/api/rooms/r1/bots/b1/share" });
+    await confirm(locale === "en" ? "Share" : "함께 쓰기");
     await settle();
-    expect(calls).toContainEqual({ method: "POST", path: "/api/rooms/r1/people/mina/works" });
-    expect(mock.dispatched).toContainEqual({ type: "groupPatched", group: { id: "group-1", room: { ...room.room, people: [{ id: "mina", name: "Mina", works: true }, joon] } } });
+    expect(calls).toContainEqual({ method: "POST", path: "/api/rooms/r1/bots/b1/share" });
   });
 
-  it("turns a switch back off when the server refuses it", async () => {
-    const room = shared([{ id: "mina", name: "Mina" }], []);
-    await openPeople({ group: room }, (path) => (path.endsWith("/works") ? json({ error: "nope" }, 500) : json({ code: "old-code" })));
-    const minaMenu = await openPersonMenu("Mina");
-    await act(async () => minaMenu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!.click());
-    await settle();
-    expect(mock.dispatched.at(-1)).toEqual({ type: "groupPatched", group: { id: "group-1", room: { ...room.room, people: [{ id: "mina", name: "Mina", works: false }] } } });
-    expect(peopleRoot().querySelector('[role="alert"]')).not.toBeNull();
+  it.each([[[], ""], [["b1"], " They can also use the shared bot: Wink."], [["b1", "b2"], " They can also use the shared bots: Wink, Pip."]])("says beside the group code what a shared bot opens: %j", async (on, line) => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Pip")];
+    const room = { ...shared([]), memberIds: ["b1", "b2"], room: { name: "Channel", people: [], shared: on, joins: [], teamBots: [] } };
+    await open({ group: room }, () => json({ code: "old-code", group: room }));
+    expect(document.body.textContent).toContain(`messages from before it was shared.${line}`);
+    expect(document.body.textContent!.includes("They can also use")).toBe(on.length > 0);
   });
 
   it("lists a teammate's bot indented directly under them, and Remove takes one out", async () => {
@@ -864,9 +864,7 @@ describe("a joined room", () => {
     expect(memberSequence()).toEqual(["Mina", "tb-A", "Edward", "h1", "Seo-yeon Park", "tb-B"]);
     expect(peopleRoot().textContent).toContain("EdwardHost");
     expect([button("More actions for Mini"), button("More actions for EdBot")]).toEqual([undefined, undefined]);
-    await act(async () => button("More actions for Seo-yeon Park").click());
-    expect(document.querySelector('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')).toBeNull();
-    await act(async () => button("More actions for Seo-yeon Park").click());
+    expect(button("More actions for Seo-yeon Park")).toBeUndefined();
     await clickBotRemove("Scout");
     expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-A" });
     await confirm("Remove");
@@ -932,35 +930,58 @@ describe("a joined room", () => {
     expect(peopleRoot().querySelector('[role="alert"]')).toBeNull();
   });
 
-  it.each(["en", "ko"] as const)("gives the host and each teammate a Can make bots work item in their menu for this PC's bots (%s)", async (locale) => {
-    mock.joined = [{ ...joined, state: { ...joined.state!, teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }], works: ["host"] }];
-    await openPeople({ joinedId: "j1" }, () => json({ works: true }), locale);
-    expect(peopleRoot().querySelector('[role="switch"], [data-can-work-row]')).toBeNull();
-    const openMenu = async (name: string) => {
-      await act(async () => button(locale === "en" ? `More actions for ${name}` : `${name} 더 보기`).click());
-      return document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])')!;
-    };
-    const label = locale === "en" ? "Can make bots work" : "봇에게 일 시키기";
-    const hostWork = (await openMenu("Edward")).querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
-    expect([hostWork.textContent?.trim(), hostWork.getAttribute("aria-checked")]).toEqual([label, "true"]);
-    const peerWork = (await openMenu("Seo-yeon Park")).querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
-    expect([peerWork.textContent?.trim(), peerWork.getAttribute("aria-checked")]).toEqual([label, "false"]);
-    await act(async () => peerWork.click());
+  const joinedBots = {
+    ...joined.state!, workers: [], hostSeats: ["me"], bots: [{ id: "h1", name: "Rover", color: "blue", shared: true }],
+    teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }, { id: "tb-B", name: "Nova", color: "pink", owner: "p2" }],
+  };
+  const shareRow = async (name: string) => (await openPersonMenu(name)).querySelector<HTMLButtonElement>('[data-menu-action="share"]');
+
+  it("shares the bot this PC brought to a joined group, and no one else's", async () => {
+    mock.joined = [{ ...joined, state: { ...joinedBots, hostSeats: [] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    await openPeople({ joinedId: "j1" }, () => json({ shared: true }));
+    for (const other of ["Nova", "Rover"]) expect(button(`More actions for ${other}`)).toBeUndefined();
+    const row = await shareRow("Scout");
+    expect(row!.getAttribute("aria-checked")).toBe("false");
+    await act(async () => row!.click());
+    await confirm("Share");
     await settle();
-    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/people/p2/works" });
-    const updated = (await openMenu("Seo-yeon Park")).querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
-    expect(updated.getAttribute("aria-checked")).toBe("true");
+    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/bots/tb-A/share" });
   });
 
-  it("turns a joined switch back off when this PC refuses it", async () => {
-    mock.joined = [{ ...joined, myBots: [{ id: "tb-A", botId: "b1" }], works: [] }];
-    await openPeople({ joinedId: "j1" }, () => json({ error: "nope" }, 500));
-    await act(async () => button("More actions for Seo-yeon Park").click());
-    await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="can-work"]')!.click());
+  it("shares the host's bots from the owner's other PC, and turns one off in one tap", async () => {
+    mock.joined = [{ ...joined, me: { ...joined.me, host: true }, state: joinedBots, myBots: [] }];
+    await openPeople({ joinedId: "j1" }, () => json({ shared: true }));
+    expect(await shareRow("Nova")).toBeNull();
+    const row = await shareRow("Rover");
+    expect(row!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => row!.click());
     await settle();
-    await act(async () => button("More actions for Seo-yeon Park").click());
-    expect(document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="can-work"]')!.getAttribute("aria-checked")).toBe("false");
-    expect(peopleRoot().querySelector('[role="alert"]')).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/bots/h1/share" });
+  });
+
+  it("switches a teammate's own bot on and off in a group on an older host", async () => {
+    const olderHost = (shared?: boolean) => [{ ...joined, works: ["host"], state: { ...joinedBots, workers: undefined, teamBots: joinedBots.teamBots.map((bot) => bot.id === "tb-A" ? { ...bot, shared } : bot) }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    mock.joined = olderHost();
+    await openPeople({ joinedId: "j1" }, () => json({ shared: true }));
+    expect(button("More actions for Rover")).toBeUndefined();
+    await act(async () => (await shareRow("Scout"))!.click());
+    await confirm("Share");
+    await settle();
+    expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/bots/tb-A/share" });
+    mock.joined = olderHost(true);
+    await openPeople({ joinedId: "j1" }, () => json({ shared: false }));
+    const row = await shareRow("Scout");
+    expect(row!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => row!.click());
+    await settle();
+    expect(calls.filter(({ path }) => path.endsWith("/share"))).toHaveLength(2);
+  });
+
+  it("shows no share row on the owner's other PC while the host is older", async () => {
+    mock.joined = [{ ...joined, me: { ...joined.me, host: true }, state: { ...joinedBots, workers: undefined }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    await openPeople({ joinedId: "j1" }, () => json({}));
+    expect(await shareRow("Scout")).toBeNull();
   });
 
   it("keeps Leave open with an error when this PC can't leave", async () => {
@@ -1091,7 +1112,7 @@ describe("every bot Remove in People tab", () => {
       await openPeople({ joinedId: "j1" });
     }],
   ];
-  const removes = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+  const removes = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] [data-member-more]")];
   const changes = () => [...calls.filter((call) => call.method !== "GET"), ...mock.dispatched.filter((action) => action.type === "patchGroup" || action.type === "removeGroupBot")];
   const ways: Array<[string, () => Promise<void>]> = [
     ["Cancel", () => act(async () => button("Cancel").click())],
@@ -1131,7 +1152,7 @@ describe("every bot Remove in People tab", () => {
     mock.state.bots = [bot("b2", "Wink")];
     await openPeople({ group: { ...hostRoom(), memberIds: ["b2"] } }, () => json({ code: "old-code" }), locale);
     const look = async (row: string, name: string) => {
-      await act(async () => host.querySelector<HTMLButtonElement>(`${row} button`)!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>(`${row} [data-member-more]`)!.click());
       await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
       const dialog = document.querySelector('[role="dialog"]')!.parentElement!;
       const html = dialog.outerHTML.replaceAll(name, "NAME").replace(/id="[^"]*"/g, "").replace(/aria-(labelledby|describedby)="[^"]*"/g, "");

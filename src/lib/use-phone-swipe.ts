@@ -33,7 +33,7 @@ type Drag = {
 };
 
 const TAP_ENTER_PX = 32;
-const FLICK_STILL_MS = 100;
+export const FLICK_STILL_MS = 100;
 
 /** Over an animated theme only a tapped chat's parts fade in: the painting is up already, and fading it would show the bare page.
  *  They do not slide, because the scene calms itself under the text column where it stands in this frame. */

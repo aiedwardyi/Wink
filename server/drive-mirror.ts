@@ -9,7 +9,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DriveClientError, type DriveChange, type DriveClient, type DriveFile } from "./drive-client.ts";
 import { driveOwnIdsSchema, type DriveOwnIds } from "./drive-own-ids.ts";
 import { decodeThreadHead } from "./thread-sync-v2-engine.ts";
-import { DRIVE_HEAD_COPY, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
+import { DRIVE_HEAD_COPY, SYNC_RELAY_FILE, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 
 const ownerSchema = z.object({ issuer: z.literal("https://accounts.google.com"), sub: z.string().min(1) }).strict();
 export type DriveOwner = z.infer<typeof ownerSchema>;
@@ -64,7 +64,7 @@ export interface DriveMirrorSummary {
 
 /** Local md5s by path, trusted while size and mtime hold; outlives one mirror so later passes skip rehashing. */
 export type DriveHashes = Map<string, { size: bigint; mtimeNs: bigint; md5: string }>;
-type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; bulk?: boolean; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
+type Options = { owner: DriveOwner; mirrorPath: string; statePath: string; kindsPath?: string; allowKindRescan?: boolean; ownIds: DriveOwnIds; client: DriveClient; now?: () => number; uploads?: boolean; hashes?: DriveHashes; rateLimit?: { strikes: number }; chatFirst?: boolean; openThread?: string | null; bulk?: boolean; downloaded?: (path: string) => void; behind?: (paths: ReadonlySet<string>, landed?: string) => void; listed?: (files: ReadonlyMap<string, readonly DriveFile[]> | null) => void };
 const passes = new Set<string>();
 const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
@@ -85,7 +85,7 @@ export function decodeDrivePath(name: string): string | null {
 }
 
 // Bump when a sync path kind or payload family becomes readable.
-export const DRIVE_READER_REVISION = 9;
+export const DRIVE_READER_REVISION = 10;
 
 export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   if (!validPath(path)) return "unknown";
@@ -99,11 +99,16 @@ export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   if (root === "devices" && parts.length === 2 && parts[1].endsWith(".json")) return parts[1] === `${ids.profileDeviceId}.json` ? "own" : "peer";
   if (/^memory-v2(?: \([1-9]\d*\))?$/.test(root) && parts.length === 3 && /^[0-9a-f]{12}\.json$/.test(parts[2])) return parts[2] === `${ids.memoryDeviceId}.json` ? "own" : "peer";
   if (/^threads-v2(?: \([1-9]\d*\))?$/.test(root) && parts.length === 5) {
-    if (/^seg-[1-9]\d*-[1-9]\d*\.json\.gz$/.test(parts[4])) return "once";
+    if (sealedChatFile(parts[4])) return "once";
     if (parts[4] === "head.json") return parts[3] === ids.writerId ? "own" : "peer";
   }
   if (root === "board" && parts.length === 3 && /^(?:p[0-9a-f]{24}|deleted)\.json$/.test(parts[2])) return parts[1] === ids.profileDeviceId ? "own" : "peer";
   return "unknown";
+}
+
+/** A chat file that never changes once written; a head may need it, so it travels first. */
+function sealedChatFile(name: string): boolean {
+  return /^seg-[1-9]\d*-[1-9]\d*\.json\.gz$/.test(name) || SYNC_RELAY_FILE.test(name);
 }
 
 function priority(path: string, rule: DrivePathRule, chatFirst = false, openThread?: string | null, bulk = true): number {
@@ -118,7 +123,7 @@ function priority(path: string, rule: DrivePathRule, chatFirst = false, openThre
   if (chatFirst && chat) return chat.thread === openThread ? 2 + Number(chat.head) : 4;
   const offset = chatFirst ? 4 : 0;
   if (path.startsWith("pictures/")) return 2 + offset;
-  if (/\/seg-[1-9]\d*-[1-9]\d*\.json\.gz$/.test(path)) return 3 + offset;
+  if (chat && !chat.head) return 3 + offset;
   if (path.startsWith("changes/")) return 4 + offset;
   if (/^memory-v2(?: \([1-9]\d*\))?\//.test(path)) return 6 + offset;
   if (path.endsWith("/head.json")) return 7 + offset;
@@ -127,8 +132,8 @@ function priority(path: string, rule: DrivePathRule, chatFirst = false, openThre
 }
 
 function chatPart(path: string): { thread: string; head: boolean } | null {
-  const match = /^threads-v2(?: \([1-9]\d*\))?\/[^/]+\/([^/]+)\/[^/]+\/(seg-[1-9]\d*-[1-9]\d*\.json\.gz|head\.json)$/.exec(path);
-  return match && { thread: match[1], head: match[2] === "head.json" };
+  const match = /^threads-v2(?: \([1-9]\d*\))?\/[^/]+\/([^/]+)\/[^/]+\/([^/]+)$/.exec(path);
+  return match && (match[2] === "head.json" || sealedChatFile(match[2])) ? { thread: match[1], head: match[2] === "head.json" } : null;
 }
 
 function canonicalPath(path: string): string {
@@ -768,7 +773,7 @@ export function createDriveMirror(options: Options) {
     }));
     options.behind?.(behind);
     const landed = (path: string) => {
-      if (behind.delete(path)) options.behind?.(behind);
+      if (behind.delete(path)) options.behind?.(behind, path);
     };
     let stopped = false;
     async function one(path: string): Promise<void> {

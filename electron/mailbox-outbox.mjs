@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { blockedQuestion } from "./pane-runs.mjs";
 
 const WEEK = 7 * 86_400_000;
 // Node omits libuv's Windows exclusive-sharing flag from its public constants.
@@ -96,21 +97,25 @@ async function drain(profile, url, budgetMs) {
           method: "POST", headers: { ...entry.headers, "content-type": "application/json" },
           body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
-        await response.arrayBuffer();
-        return response.ok;
+        // a reply cut short is no receipt: reading it throws, and the file is told again
+        const answer = await response.json();
+        return response.ok && { historical: answer.historical === true };
       };
       // Keep both receipts together until the exit is acknowledged. Either reply may have been lost.
       if (entry.retryStart === true && entry.payload.event === "exit" && entry.headers["X-Orbit-Helper"] === "1") {
         await post({ run: entry.payload.run, event: "start" }).catch(() => false);
       }
-      if (!await post(entry.payload)) continue;
-      if (report) {
-        const retired = await new Promise(resolve => {
+      const receipt = await post(entry.payload);
+      if (!receipt) continue;
+      // An old report says nothing about the task its helper has now.
+      if (report && !receipt.historical) {
+        const blocked = blockedQuestion(entry.payload.text);
+        const saved = await new Promise(resolve => {
           parentPort.once("message", resolve);
-          parentPort.postMessage({ type: "retire", report });
+          parentPort.postMessage({ type: "report", report, blocked, text: entry.payload.text });
         });
-        if (!retired) continue;
-        reports.push(report);
+        if (!saved) continue;
+        if (!blocked) reports.push(report);
       }
       await fs.unlink(file);
       pendingReports.delete(file);
@@ -128,12 +133,17 @@ export function deliverMailboxOutbox(profile, url, runs, { budgetMs = 10_000 } =
     const worker = new Worker(new URL(import.meta.url), { workerData: { mailboxOutbox: true, profile: key, url, budgetMs } });
     let result;
     worker.on("message", async value => {
-      if (value.type !== "retire") { result = value; return; }
+      if (value.type !== "report") { result = value; return; }
       const report = value.report;
       try {
-        const prior = runs?.restarted().get(report.bot)?.find(run => run.id === report.pane && (run.teacher ?? run.botId) === report.teacher);
-        const retired = !prior || await runs.closed(prior.id);
-        worker.postMessage(Boolean(retired));
+        const its = run => run.id === report.pane && (run.teacher ?? run.botId) === report.teacher;
+        const prior = runs?.restarted().get(report.bot)?.find(its);
+        // The worker host may still run this one, so its record stays.
+        const held = runs?.heldBy(report.bot).find(its);
+        const run = prior ?? held;
+        const saved = !run || (value.blocked ? runs.blocked(run.id, value.blocked)
+          : prior ? await runs.closed(run.id) : runs.reported(run.id, /^\s*(?:DONE|FAIL)\b/.test(value.text), !run.personTyped && /^\s*DONE\b/.test(value.text)));
+        worker.postMessage(Boolean(saved));
       } catch { worker.postMessage(false); }
     });
     worker.once("error", reject);

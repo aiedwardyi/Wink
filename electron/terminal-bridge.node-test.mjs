@@ -533,13 +533,14 @@ test("GET /v1/terminal/pane-counts returns worker counts for that grant only", a
   await bridge.close();
 });
 
-test("storage sizes and Clean up answer only the storage grant", async () => {
+test("storage sizes and Clean up answer only the storage grant", async (t) => {
   const report = { measuring: false, cleaning: false, at: 1, total: 10, bots: [{ botId: "bot-1", bytes: 10, folders: 1 }], cleaned: null };
   const calls = [];
   const bridge = createTerminalBridge({
     token: "bridge-secret",
-    host: { readBot: () => ({}), sendBot: () => ({}), storage: () => { calls.push("storage"); return report; }, cleanStorage: async () => { calls.push("clean"); return { ...report, cleaning: true }; } },
+    host: { readBot: () => ({}), sendBot: () => ({}), storage: () => { calls.push("storage"); return report; }, cleanStorage: async (at) => { calls.push(["clean", at]); return { ...report, cleaning: true }; } },
   });
+  t.after(() => bridge.close());
   const connection = await bridge.start();
   assert.equal(storageGrant("bridge-secret"), serverStorageGrant("bridge-secret"));
   assert.notEqual(storageGrant("bridge-secret"), terminalPaneCountsGrant("bridge-secret"));
@@ -551,14 +552,14 @@ test("storage sizes and Clean up answer only the storage grant", async () => {
   assert.deepEqual(calls, []);
   // A desktop from before failed measures were reported reads as one whose measure did not fail.
   assert.deepEqual(await storageResponse(connection, false), { status: 200, body: { ...report, failed: false } });
-  assert.deepEqual(await storageResponse(connection, true), { status: 200, body: { ...report, cleaning: true, failed: false } });
-  assert.deepEqual(calls, ["storage", "clean"]);
+  assert.deepEqual(await storageResponse(connection, true, 7), { status: 200, body: { ...report, cleaning: true, failed: false } });
+  await storageResponse(connection, true);
+  assert.deepEqual(calls, ["storage", ["clean", 7], ["clean", null]]);
   assert.deepEqual(await storageResponse(null, false), { status: 503, body: { error: "storage unavailable" } });
-  await bridge.close();
   const bare = createTerminalBridge({ token: "bridge-secret", host: { readBot: () => ({}), sendBot: () => ({}) } });
+  t.after(() => bare.close());
   const plain = await bare.start();
   assert.deepEqual(await storageResponse(plain, false), { status: 503, body: { error: "storage unavailable" } });
-  await bare.close();
 });
 
 test("pane counts keep a bot with more than 8 workers, and past 192", () => {

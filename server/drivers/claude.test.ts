@@ -7,12 +7,13 @@
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
 import * as cp from "node:child_process";
-import { spawn as spawnChild } from "node:child_process";
+import { spawn as spawnChild, type ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,22 +25,28 @@ import ts from "typescript";
 import * as autoApprove from "../auto-approve.ts";
 import { autoVerdict } from "../auto-approve.ts";
 import { DATA_DIR, ensureDirs, PROVIDER_CREDENTIAL_ENV, saveConfig, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
-import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
+import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import { resetPathCacheForTests } from "../env-path.ts";
 import * as procs from "../procs.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { ClaudeDriver, claudeToolSummary, claudeUserContent, permissionSocketPath, type ClaudeConfig } from "./claude.ts";
 import { warmPool } from "./warm-pool.ts";
+import { wakeClock } from "../pc-wake.ts";
 import { createQuietEnd } from "../quiet-end.ts";
 import { inputDigest } from "../repeat-detector.ts";
 import type { Message } from "../store.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { spawnTestNode } from "../testing/harness-auth.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { CHAT_PARTS } from "../tidy-note.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>() }));
+vi.mock("./warm-pool.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./warm-pool.ts")>();
+  return { ...actual, warmPool: actual.createWarmPool({ totalmem: () => 32 * 1024 ** 3, freemem: () => 16 * 1024 ** 3, cpus: () => 16 }) };
+});
 
 const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
@@ -678,6 +685,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     [{ command: "pnpm test" }, "Permission to use Bash has been denied.", true, undefined],
     [{ command: "pnpm test" }, "Command exceeded 120000ms timeout and was moved to the background (ID: b2).", false, undefined],
     [{ command: "pnpm test" }, "Command is now running in the background (ID: b3) so a new message can be delivered.", false, undefined],
+    [{ command: "pnpm test" }, "Command was manually backgrounded by user with ID: b4. Output is being written to: b4.output.", false, undefined],
     [{ command: 'rg -n "TODO" src' }, "Exit code 1", true, undefined],
   ])("reports a Bash exit code only when the CLI gives one for a run it saw end: %j %j", async (input, content, isError, shell) => {
     expect((await capture("Bash", input, content, isError, false)).shell).toEqual(shell);
@@ -1341,7 +1349,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name)).toContain("search_my_chats");
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
-    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group"]);
+    expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group", "post_to_owner"]);
     expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_705);
   });
 
@@ -1600,7 +1608,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       threadId: `t-resume-fallback-${diagnostic.replaceAll(" ", "-")}`,
       text: "continue",
       resumeCursor: "missing-session",
-      resumeFallback: { text: "durable task record and recent work\n\ncontinue" },
+      system: "held notes",
+      resumeFallback: { text: "durable task record and recent work\n\ncontinue", freshSystem: () => "current notes" },
     });
     await recorder.until((event) => event.type === "turn.retrying" && event.reason === "resume_cursor");
     const done = await recorder.until((event) => event.type === "turn.completed");
@@ -1608,6 +1617,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv).not.toContain("--resume");
     expect(seen.prompt.message.content).toBe("durable task record and recent work\n\ncontinue");
+    expect(seen.systemPrompt).toBe("current notes");
     // the relaunch is the same logical turn: the harness records the new
     // session only for the turn id it holds as live
     expect(recorder.events.filter((event) => event.type === "session.started").at(-1)).toMatchObject({ turnId });
@@ -1742,7 +1752,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(resumed.argv).toEqual(expect.arrayContaining(["--resume", cursor, "--effort", "high"]));
   });
 
-  it("relaunches a crashed turn on the effort it was moved to", async () => {
+  it("never relaunches a crashed turn that ran a command, also on another effort", async () => {
     process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
     const efforts = join(scratch, "efforts.log");
     const dump = join(scratch, "effort-dump.json");
@@ -1752,14 +1762,9 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "item.completed" && e.itemType === "tool");
     const first = JSON.parse(readFileSync(dump, "utf8"));
     await expect(instance.adapter.applyEffort?.("t-effort-crash", "high")).resolves.toBe(true);
-    const tools = () => recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "tool").length;
-    await recorder.until(() => tools() === 2);
-    await instance.adapter.steer!("t-effort-crash", "done");
-    await expect(recorder.until((e) => e.type === "turn.completed")).resolves.toMatchObject({ turnId, ok: true });
-    const relaunch = JSON.parse(readFileSync(dump, "utf8"));
-    expect(relaunch.pid).not.toBe(first.pid);
-    expect(relaunch.argv).toEqual(expect.arrayContaining(["--effort", "high"]));
-    expect(readFileSync(efforts, "utf8").split("\n").filter(Boolean)).toEqual(["max", "high", "high"]);
+    await expect(recorder.until((e) => e.type === "turn.completed")).resolves.toMatchObject({ turnId, ok: false });
+    expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(first.pid);
+    expect(readFileSync(efforts, "utf8").split("\n").filter(Boolean)).toEqual(["max"]);
   });
 
   it("holds the turn open for a steer that missed the final request", async () => {
@@ -1852,7 +1857,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   ])("reports once whether the model took a steer in: %s", async (_, mode, failSteer, taken) => {
     await create(mode, { FAKE_CLAUDE_FAIL_STEER: failSteer });
     await instance.adapter.sendTurn({ threadId: "t-taken", text: "first" });
-    await recorder.until((e) => e.type === (mode === "hang" ? "session.started" : "content.delta"));
+    // the opening reply is a delta too, and a steer written before the CLI's `requesting` status is counted as already sent
+    await recorder.until((e) => mode === "hang" ? e.type === "session.started" : e.type === "content.delta" && e.delta === "working");
     const consumed = vi.fn();
     await expect(instance.adapter.steer!("t-taken", "note", consumed)).resolves.toBe(true);
     if (mode === "hang") await instance.adapter.interruptTurn("t-taken");
@@ -1981,7 +1987,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await create("think-steer", { FAKE_CLAUDE_INTERRUPT: interrupt, FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log"), ...environment });
       return instance.adapter.sendTurn({ threadId, text: "first" });
     };
-    const stalledRestart = async (interrupt: "result" | "hold", resultDelay = 0, rejectResume = false) => {
+    // the nth resumed launch exits with the nth of resumeErrors
+    const stalledRestart = async (interrupt: "result" | "hold", resultDelay = 0, ...resumeErrors: string[]) => {
       process.env.OMB_CLAUDE_MERGE_GUARD_MS = "400";
       const cli = join(scratch, "stalled-restart.mjs");
       const log = join(scratch, "prompts.jsonl");
@@ -2019,8 +2026,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   const text = message.message.content;
   appendFileSync(log, JSON.stringify({ pid: process.pid, argv, text }) + "\\n");
-  if (resume && ${rejectResume}) {
-    process.stderr.write("session not found\\n");
+  const resumeError = resume && ${JSON.stringify(resumeErrors)}[readFileSync(log, "utf8").split("--resume").length - 2];
+  if (resumeError) {
+    process.stderr.write(resumeError + "\\n");
     process.exit(1);
   }
   if (text === "earlier" || (!resume && text.includes("\\n\\n"))) {
@@ -2155,16 +2163,49 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     it("keeps both messages when a stalled restart's resume cursor is rejected", async () => {
-      const fake = await stalledRestart("result", 0, true);
+      const fake = await stalledRestart("result", 0, "session not found");
       const { turnId } = await instance.adapter.sendTurn({ threadId: "t-stall-resume", text: "first" });
       await recorder.until(thought);
-      await instance.adapter.steer!("t-stall-resume", "and also this", undefined, { fromUser: true });
+      const consumed = vi.fn();
+      await instance.adapter.steer!("t-stall-resume", "and also this", consumed, { fromUser: true });
       const done = await recorder.until((e) => e.type === "turn.completed", 2_000);
       expect(done).toMatchObject({ turnId, ok: true });
       expect(replies()).toEqual(["reply to: first\n\nand also this"]);
       expect(fake.prompts().map((prompt) => prompt.text)).toEqual(["first", "and also this", "and also this", "first\n\nand also this"]);
       expect(turnCount("turn.started")).toBe(1);
       expect(turnCount("turn.completed")).toBe(1);
+      expect(consumed.mock.calls).toEqual([[true]]);
+    });
+
+    it("tells of a line once when the restart that carries it is tried again", async () => {
+      process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
+      const fake = await stalledRestart("result", 0, "claude: API error (503): service temporarily unavailable");
+      await instance.adapter.sendTurn({ threadId: "t-stall-retry", text: "first" });
+      await recorder.until(thought);
+      const consumed = vi.fn();
+      await instance.adapter.steer!("t-stall-retry", "and also this", consumed, { fromUser: true });
+      expect(await recorder.until((e) => e.type === "turn.completed", 4_000)).toMatchObject({ ok: true });
+      expect(fake.prompts().map((prompt) => prompt.text)).toEqual(["first", "and also this", "and also this", "and also this"]);
+      expect(replies()).toEqual(["reply to: first + steered: and also this"]);
+      expect(consumed.mock.calls).toEqual([[true]]);
+    });
+
+    it("gives the line back once when Stop lands before that restart is tried again", async () => {
+      process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
+      await stalledRestart("result", 0, "claude: API error (503): service temporarily unavailable");
+      const consumed = vi.fn();
+      const unsubscribe = instance.adapter.onEvent((event) => {
+        if (event.type === "turn.retrying" && event.reason !== "timeout") void instance.adapter.interruptTurn("t-stall-retry-stop");
+      });
+      try {
+        await instance.adapter.sendTurn({ threadId: "t-stall-retry-stop", text: "first" });
+        await recorder.until(thought);
+        await instance.adapter.steer!("t-stall-retry-stop", "and also this", consumed, { fromUser: true });
+        expect(await recorder.until((e) => e.type === "turn.completed", 4_000)).toMatchObject({ ok: false, stopReason: "interrupted" });
+        expect(consumed.mock.calls).toEqual([[false]]);
+      } finally {
+        unsubscribe();
+      }
     });
 
     it("settles once without a relaunch when Stop lands in the restart handoff", async () => {
@@ -2391,6 +2432,93 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const next = JSON.parse(readFileSync(dump, "utf8"));
     expect(next.pid).not.toBe(first.pid);
     expect(next.argv).toEqual(expect.arrayContaining(["--resume", announced]));
+  });
+
+  describe("a kept process and the PC's network", () => {
+    const on = (address: string) => vi.spyOn(os, "networkInterfaces").mockReturnValue({
+      "Wi-Fi": [{ address, netmask: "255.255.255.0", family: "IPv4", mac: "02:00:00:00:00:01", internal: false, cidr: `${address}/24` }],
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    const twoTurns = async (threadId: string, between: () => void | Promise<void>) => {
+      const dump = join(scratch, `${threadId}.json`);
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      const first = await instance.adapter.sendTurn({ threadId, text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      const { pid } = JSON.parse(readFileSync(dump, "utf8"));
+      const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
+      await between();
+      const second = await instance.adapter.sendTurn({ threadId, text: "two", resumeCursor: announced });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+      const next = JSON.parse(readFileSync(dump, "utf8"));
+      const at = next.argv.indexOf("--resume");
+      return { reused: next.pid === pid, resumed: at > 0 && next.argv[at + 1] === announced };
+    };
+
+    it("resumes the conversation on a new process after a change of network", async () => {
+      await create();
+      on("192.168.0.7");
+      expect(await twoTurns("t-net", () => { on("10.0.0.4"); })).toEqual({ reused: false, resumed: true });
+    });
+
+    it("replaces an idle process on opening the chat after a network change", async () => {
+      await create();
+      on("192.168.0.7");
+      const spawn = vi.spyOn(procs, "spawnCli");
+      const threadId = "t-net-open";
+      expect(await twoTurns(threadId, async () => {
+        on("10.0.0.4");
+        await instance.prepare!(undefined, { threadId });
+        expect(spawn).toHaveBeenCalledTimes(2);
+      })).toEqual({ reused: false, resumed: true });
+      expect(spawn).toHaveBeenCalledTimes(2);
+    });
+
+    it("resumes the conversation on a new process after the PC slept", async () => {
+      await create();
+      const tick = wakeClock(10_000);
+      expect(await twoTurns("t-slept", () => {
+        tick(Date.now() - 100_000);
+        tick(Date.now());
+      })).toEqual({ reused: false, resumed: true });
+    });
+
+    it("keeps a process whose background work still runs", async () => {
+      await create("background-task");
+      on("192.168.0.7");
+      expect(await twoTurns("t-net-bg", async () => {
+        on("10.0.0.4");
+        await instance.prepare!(undefined, { threadId: "t-net-bg" });
+      })).toEqual({ reused: true, resumed: false });
+    });
+
+    it("leaves a running turn alone and keeps its process", async () => {
+      await create("edit");
+      on("192.168.0.7");
+      const dump = join(scratch, "t-net-running.json");
+      process.env.FAKE_CLAUDE_DUMP = dump;
+      const asked = new Set<string>();
+      const finish = async (turnId: string, onAsk?: () => Promise<void>) => {
+        for (;;) {
+          const e = await recorder.until((e) => (e.type === "request.opened" && !asked.has(e.requestId!)) || (e.type === "turn.completed" && e.turnId === turnId));
+          if (e.type !== "request.opened") return e;
+          asked.add(e.requestId!);
+          await onAsk?.();
+          await instance.adapter.respondToRequest("t-net-running", e.requestId!, { behavior: "allow" });
+        }
+      };
+      const first = await instance.adapter.sendTurn({ threadId: "t-net-running", text: "one", cwd: scratch, approval: "ask" });
+      expect(await finish(first.turnId, async () => {
+        on("10.0.0.4");
+        await instance.prepare!(undefined, { threadId: "t-net-running", approval: "ask" });
+      })).toMatchObject({ ok: true });
+      expect(asked.size).toBeGreaterThan(0);
+      const { pid } = JSON.parse(readFileSync(dump, "utf8"));
+      const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
+      const second = await instance.adapter.sendTurn({ threadId: "t-net-running", text: "two", cwd: scratch, approval: "ask", resumeCursor: announced });
+      expect(await finish(second.turnId)).toMatchObject({ ok: true });
+      expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(pid);
+    });
   });
 
   it("turns a recorded signed-out reply into a sign-in error", async () => {
@@ -2664,6 +2792,31 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(instance.adapter.hasSession("t-late-wake")).toBe(false);
   });
 
+  it("keeps a permission card open past 15 minutes until answered", async () => {
+    const rawSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= 15 * 60_000) longTimers.push(() => fn(...args));
+      return rawSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await create("late-wake");
+      const first = await instance.adapter.sendTurn({ threadId: "t-wait-perm", text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      const started = await recorder.until((e) => e.type === "turn.started" && e.turnId !== first.turnId);
+      const opened = await recorder.until((e) => e.type === "request.opened" && e.turnId === started.turnId);
+      for (const fire of longTimers) fire();
+      expect(longTimers).toHaveLength(0);
+      expect(recorder.events.filter((e) => e.type === "request.resolved")).toEqual([]);
+      await expect(
+        instance.adapter.respondToRequest("t-wait-perm", (opened as { requestId: string }).requestId, { behavior: "allow" }),
+      ).resolves.toBe("allowed-once");
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === started.turnId)).toMatchObject({ ok: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("steers a send into a continuation turn so it lands before the replies", async () => {
     const stdinLog = join(scratch, "stdin.log");
     await create("late-wake", { FAKE_CLAUDE_STDIN_LOG: stdinLog });
@@ -2865,7 +3018,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   describe("an idle switch", () => {
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
     const firstCursor = () => (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
     const stdin = () => readFileSync(join(scratch, "stdin.log"), "utf8").split("\n").filter(Boolean);
     const stalled = async (threadId: string) => {
@@ -2880,6 +3036,40 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return { cursor, pending };
     };
     const prompts = () => readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { text: string }).text);
+
+    it.each([
+      ["Claude acknowledges it", true],
+      ["3 seconds pass without an answer", false],
+    ])("holds the prompt until %s", async (_name, answered) => {
+      const gate = join(scratch, "model-gate");
+      process.env.FAKE_CLAUDE_PROMPT_LOG = join(scratch, "prompts.jsonl");
+      await create(undefined, { FAKE_CLAUDE_MODEL_GATE: gate, FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log") });
+      const spawn = vi.spyOn(procs, "spawnCli");
+      // only the driver's clock stands still: a busy PC cannot use up the 3 seconds
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = await instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "one", model: "claude-one", effort: "max" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      let sent = false;
+      const pending = instance.adapter.sendTurn({ threadId: "t-switch-hold", text: "switched", model: "claude-other", effort: "max", resumeCursor: firstCursor() })
+        .finally(() => { sent = true; });
+      await new Promise<void>((resolve) => {
+        const poll = setInterval(() => {
+          if (!stdin().includes("set_model")) return;
+          clearInterval(poll);
+          resolve();
+        }, 10);
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(sent).toBe(false);
+      expect(spawn).toHaveBeenCalledOnce();
+      if (answered) writeFileSync(gate, "");
+      else await vi.advanceTimersByTimeAsync(1);
+      const { turnId } = await pending;
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(spawn).toHaveBeenCalledTimes(answered ? 1 : 2);
+      const last = JSON.parse(readFileSync(join(scratch, "prompts.jsonl"), "utf8").trim().split("\n").at(-1)!);
+      expect(last).toMatchObject({ pid: spawn.mock.results.at(-1)!.value.pid, text: "switched" });
+    });
 
     it("is stopped before its prompt reaches Claude", async () => {
       const { cursor, pending } = await stalled("t-switch-stop");
@@ -2995,6 +3185,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     };
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
       delete process.env.FAKE_CLAUDE_EAGER_INIT;
     });
@@ -3045,12 +3236,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       ["effort", { model: "claude-one", effort: "high" as const }],
     ])("switches a prepared process's %s in place when the pick moves before Send", async (_name, pick) => {
       const { spawn, cursor } = await closed();
+      // the driver's clock stands still: the prompt goes out on the answer alone, with no wait of its own
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await instance.prepare!(undefined, { ...focus, model: "claude-one", effort: "max" });
       expect(spawn).toHaveBeenCalledTimes(2);
-      const started = Date.now();
       const { turnId } = await instance.adapter.sendTurn({ threadId: focus.threadId, text: "two", approval: "ask", resumeCursor: cursor, ...pick });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
-      expect(Date.now() - started).toBeLessThan(2_000);
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(prompts().at(-1)).toMatchObject({ pid: spawn.mock.results[1]!.value.pid, text: "two" });
     });
@@ -3085,7 +3276,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     it("keeps one prepared process per instance, the focused bot's", async () => {
-      const { spawn } = await closed([focus.threadId, "t-prep-b"]);
+      const { spawn } = await closed([focus.threadId, "t-prep-b"], "2000");
       await instance.prepare!(undefined, focus);
       const first = spawn.mock.results[2]!.value.pid!;
       await instance.prepare!(undefined, { ...focus, threadId: "t-prep-b" });
@@ -3104,6 +3295,216 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
       await next(cursor);
       expect(spawn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("a line typed while a command runs", () => {
+    const stdinLog = () => readFileSync(join(scratch, "stdin.log"), "utf8").trim().split("\n");
+    // a line typed before the reply's end was read carries Wink's note, and the fake CLI echoes it
+    const plain = (text: string) => text.replace(/\[Wink note: [^\]]*\]\s+/, "");
+    const said = () => recorder.events.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [plain(e.text)] : []));
+    const endCommand = () => writeFileSync(join(scratch, "command-done"), "");
+    const ended = () => recorder.until((e) => e.type === "turn.completed");
+    const start = async (threadId: string, how = "", turn: Partial<SendTurnInput> = {}, env: Record<string, string> = {}) => {
+      process.env.FAKE_CLAUDE_TASK_GATE = join(scratch, "command-done");
+      await create("command", { FAKE_CLAUDE_COMMAND: how, FAKE_CLAUDE_STDIN_LOG: join(scratch, "stdin.log"), ...env });
+      const started = await instance.adapter.sendTurn({ threadId, text: "first", ...turn });
+      await recorder.until((e) => e.type === "item.started" && e.itemType === "tool");
+      return started;
+    };
+    const typed = (threadId: string, text: string, consumed?: (taken: boolean) => void, approval?: "ask" | "auto") =>
+      instance.adapter.steer!(threadId, text, consumed, { fromUser: true, typed: true, approval });
+    const answered = (text: string) => recorder.until((e) => e.type === "item.completed" && e.itemType === "assistant_text" && plain(e.text) === text);
+    const row = () => recorder.events.flatMap((e) => (e.type === "item.completed" && e.itemType === "tool" ? [e] : []));
+    const turns = () => recorder.events.flatMap((e) => (e.type === "turn.started" || e.type === "turn.completed" ? [e.type] : []));
+    const quick = "reply to: first + steered: and also this";
+    const told = "background task done";
+
+    it("keeps the turn's notes and chat after a moved command's first reply", async () => {
+      const threadId = "t-command-recall";
+      const noteBack = vi.fn(() => undefined);
+      const chatBack = vi.fn(() => ["the current chat"]);
+      await start(threadId, "recall", { noteBack, chatBack, integrations: { agents: { command: process.execPath, args: [], env: {} } } });
+      await typed(threadId, "and also this");
+      const compacted = await recorder.until((e) => e.type === "session.compacted");
+      endCommand();
+      await ended();
+      expect(noteBack).toHaveBeenCalledOnce();
+      expect(chatBack).toHaveBeenCalledOnce();
+      expect(compacted).toMatchObject({ chatBack: true });
+    });
+
+    it.each(["", "late"])("is read before the command ends, which goes on and reports once in the same turn (registered: %s)", async (how) => {
+      const threadId = `t-command${how}`;
+      const { turnId } = await start(threadId, how);
+      const consumed = vi.fn();
+      await expect(typed(threadId, "and also this", consumed)).resolves.toBe(true);
+      await answered(quick);
+      expect(stdinLog()).toEqual(["user", "user", "background_tasks"]);
+      expect(consumed.mock.calls).toEqual([[true]]);
+      expect(instance.adapter.hasBackgroundWork!(threadId)).toBe(true);
+
+      await expect(typed(threadId, "and one more")).resolves.toBe(true);
+      await answered("reply to: and one more");
+      expect(turns()).toEqual(["turn.started"]);
+
+      endCommand();
+      await expect(ended()).resolves.toMatchObject({ turnId, ok: true, usage: { input: 30, output: 15 } });
+      expect(said()).toEqual([quick, "reply to: and one more", told]);
+      expect(turns()).toEqual(["turn.started", "turn.completed"]);
+      expect(instance.adapter.hasBackgroundWork!(threadId)).toBe(false);
+    });
+
+    it("leaves a line for the next turn when it needs another mode than the running command", async () => {
+      await start("t-command-mode", "", { approval: "auto" });
+      await typed("t-command-mode", "and also this", undefined, "auto");
+      await answered(quick);
+      await expect(typed("t-command-mode", "ask me first", undefined, "ask")).resolves.toBe(false);
+      await expect(typed("t-command-mode", "and one more", undefined, "auto")).resolves.toBe(true);
+      endCommand();
+      await ended();
+      const session = recorder.events.find((e) => e.type === "session.started") as { sessionId: string };
+      const next = await instance.adapter.sendTurn({ threadId: "t-command-mode", text: "ask me first", approval: "ask", resumeCursor: session.sessionId });
+      await recorder.until((e) => e.type === "item.started" && e.itemType === "tool" && e.turnId === next.turnId);
+      expect(said().filter((text) => text === told)).toHaveLength(1);
+    });
+
+    it("moves no command for a line sent after a change from Auto to Ask", async () => {
+      await start("t-command-ask", "", { approval: "auto" });
+      await expect(typed("t-command-ask", "ask me first", undefined, "ask")).resolves.toBe(false);
+      expect(stdinLog()).toEqual(["user"]);
+      await instance.adapter.interruptTurn("t-command-ask");
+    });
+
+    it("keeps the turn open between the end of the command and the answer about it", async () => {
+      const wake = join(scratch, "wake");
+      await start("t-command-between", "", {}, { FAKE_CLAUDE_WAKE_RESULT: wake });
+      await typed("t-command-between", "and also this");
+      await answered(quick);
+      endCommand();
+      await vi.waitFor(() => expect(row()).toHaveLength(1));
+      await expect(instance.adapter.sendTurn({ threadId: "t-command-between", text: "next", model: "other" })).rejects.toThrow("a turn is already running on this thread");
+      writeFileSync(wake, "ok");
+      await expect(ended()).resolves.toMatchObject({ ok: true });
+      expect(said()).toEqual([quick, told]);
+    });
+
+    it.each([["", true, {}], ["1", false, { exitCode: 1 }]])("shows the command as running until it ended, then its real end (fails: %s)", async (fails, ok, shell) => {
+      await start(`t-command-row${fails}`, "", {}, { FAKE_CLAUDE_COMMAND_FAIL: fails });
+      await typed(`t-command-row${fails}`, "and also this");
+      await answered(quick);
+      expect(row()).toEqual([]);
+      endCommand();
+      await ended();
+      expect(row()).toMatchObject([{ itemId: "tu-task", ok, ...(fails ? { shell, summary: "npm test · exit 1" } : {}) }]);
+    });
+
+    it("shows a failed answer as failed, and tells the command's result in a turn of its own", async () => {
+      const { turnId } = await start("t-command-fails");
+      await typed("t-command-fails", "and also this");
+      await answered(quick);
+      await typed("t-command-fails", "fail this");
+      await expect(ended()).resolves.toMatchObject({ turnId, ok: false });
+      endCommand();
+      await answered(told);
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId !== turnId);
+      expect(turns()).toEqual(["turn.started", "turn.completed", "turn.started", "turn.completed"]);
+    });
+
+    it("Stop after the quick answer ends the command, and no turn starts from it", async () => {
+      const dump = join(scratch, "command-stop.json");
+      const { turnId } = await start("t-command-stop", "", {}, { FAKE_CLAUDE_DUMP: dump });
+      await typed("t-command-stop", "and also this");
+      await answered(quick);
+      const { pid } = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
+      await instance.adapter.interruptTurn("t-command-stop");
+      await expect(ended()).resolves.toMatchObject({ turnId, ok: false, stopReason: "interrupted" });
+      expect(await exited(pid)).toBe(true);
+      endCommand();
+      expect(turns()).toEqual(["turn.started", "turn.completed"]);
+      expect(said()).toEqual([quick]);
+    });
+
+    it("says so once when the program dies while the command runs", async () => {
+      await start("t-command-die", "die");
+      await typed("t-command-die", "and also this");
+      await answered(quick);
+      endCommand();
+      await expect(ended()).resolves.toMatchObject({ ok: false });
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toHaveLength(1);
+      expect(turns()).toEqual(["turn.started", "turn.completed"]);
+    });
+
+    it.each([["a room", { hosted: true as const }, { fromUser: true, typed: true }], ["a bot or an outside tool", {}, { fromUser: true }]])("leaves the command alone for a line from %s", async (_who, turn, opts) => {
+      await start("t-command-other", "", turn);
+      await instance.adapter.steer!("t-command-other", "and also this", undefined, opts);
+      endCommand();
+      await ended();
+      expect(stdinLog()).toEqual(["user", "user"]);
+      expect(said()).toEqual([quick]);
+    });
+
+    it("takes two waiting lines with one move, each read once", async () => {
+      await start("t-command-two", "late-two");
+      const first = vi.fn();
+      const second = vi.fn();
+      await typed("t-command-two", "and also this", first);
+      await typed("t-command-two", "and more", second);
+      await answered("reply to: first + steered: and also this | and more");
+      expect(stdinLog()).toEqual(["user", "user", "user", "background_tasks"]);
+      expect(said()).toEqual(["reply to: first + steered: and also this | and more"]);
+      expect([first.mock.calls, second.mock.calls]).toEqual([[[true]], [[true]]]);
+    });
+
+    it("moves both of two commands that run at once", async () => {
+      await start("t-command-pair", "pair");
+      await typed("t-command-pair", "and also this");
+      await answered(quick);
+      expect(stdinLog()).toEqual(["user", "user", "background_tasks", "background_tasks"]);
+      endCommand();
+      await ended();
+      expect(row().map((e) => e.itemId)).toEqual(["tu-task", "tu-second"]);
+      expect(said()).toEqual([quick, told]);
+    });
+
+    it("leaves the command alone for a note or a report", async () => {
+      await start("t-command-note");
+      await instance.adapter.steer!("t-command-note", "helper done");
+      endCommand();
+      await ended();
+      expect(stdinLog()).toEqual(["user", "user"]);
+      expect(said()).toEqual(["reply to: first + steered: helper done"]);
+    });
+
+    it.each(["web", "helper", "batch"])("waits as before for a tool that cannot move (%s)", async (how) => {
+      await start(`t-command-${how}`, how);
+      await typed(`t-command-${how}`, "and also this");
+      endCommand();
+      await ended();
+      expect(stdinLog()).toEqual(["user", "user"]);
+      expect(said()).toEqual(["reply to: first + steered: and also this"]);
+    });
+
+    it("waits as before, without an error, when an older CLI refuses the move", async () => {
+      await start("t-command-old", "old");
+      await typed("t-command-old", "and also this");
+      await vi.waitFor(() => expect(stdinLog()).toContain("background_tasks"));
+      endCommand();
+      await expect(ended()).resolves.toMatchObject({ ok: true });
+      expect(stdinLog()).toEqual(["user", "user", "background_tasks"]);
+      expect(said()).toEqual(["reply to: first + steered: and also this"]);
+      expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([]);
+    });
+
+    it.each(["hold", "exit"])("hands the line back once when the turn is cut off during the move (%s)", async (how) => {
+      await start(`t-command-${how}`, how);
+      const consumed = vi.fn();
+      await typed(`t-command-${how}`, "and also this", consumed);
+      await vi.waitFor(() => expect(stdinLog()).toContain("background_tasks"));
+      if (how === "hold") await instance.adapter.interruptTurn(`t-command-${how}`);
+      await expect(ended()).resolves.toMatchObject({ ok: false });
+      expect(consumed.mock.calls).toEqual([[false]]);
+      expect(said()).toEqual([]);
     });
   });
 
@@ -3704,6 +4105,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await recorder.until((e) => e.type === "turn.completed" && e.ok === false);
     expect(recorder.events.some((e) => e.type === "content.delta" && e.streamKind === "assistant_text")).toBe(true);
     expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
+  }, 20_000);
+
+  it.each(["command", "answer"])("never sends the prompt again once the turn has a whole %s", async (what) => {
+    process.env.FAKE_CLAUDE_TRANSIENTS = "9";
+    process.env.FAKE_CLAUDE_PARTIAL_FAILS = what;
+    process.env.FAKE_CLAUDE_STATE = join(scratch, `launches-whole-${what}`);
+    process.env.FAKE_CLAUDE_RETRY_SCALE = "0.001";
+    await create();
+    await instance.adapter.sendTurn({ threadId: `t-whole-${what}`, text: "go" });
+
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
+    expect(readFileSync(process.env.FAKE_CLAUDE_STATE, "utf8")).toBe("1");
   }, 20_000);
 
   it("an interrupt during the retry backoff cancels cleanly without a zombie relaunch", async () => {
@@ -4425,6 +4839,263 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(seen.argv[seen.argv.indexOf("--setting-sources") + 1]).toBe("project");
     expect(seen.argv.filter((a: string) => a === "--setting-sources")).toHaveLength(1);
     expect(seen.argv).not.toContain("--bare");
+  });
+
+  it("says once per tidy that the CLI shortened the session, for its own and not a subagent's", async () => {
+    const boundary = { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 367_000 } };
+    const call = (id: string, name = "Bash") => ({ type: "assistant", message: { id: `msg-${id}`, content: [{ type: "tool_use", id, name, input: {} }] } });
+    const fixture = join(scratch, "tidy.json");
+    writeFileSync(fixture, JSON.stringify([
+      call("a", "Task"), { ...boundary, parent_tool_use_id: "a" }, call("b"), boundary, call("c"), boundary,
+      { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "Done." },
+    ]));
+    await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture });
+    await instance.adapter.sendTurn({ threadId: "t-tidy", text: "go", cwd: scratch });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(recorder.events.filter((e) => ["session.compacted", "item.started", "turn.completed"].includes(e.type)).map((e) => e.type))
+      .toEqual(["item.started", "item.started", "session.compacted", "item.started", "session.compacted", "turn.completed"]);
+  });
+
+  it("hands a found note to the running turn with its next tool call, once, never to a helper or on the last call of a quiet turn", async () => {
+    const fixture = join(scratch, "note-back.json");
+    const log = join(scratch, "note-back.jsonl");
+    writeFileSync(fixture, JSON.stringify([
+      { tool_hook: { tool_name: "Read", agent_id: "helper" } }, { tool_hook: { tool_name: "mcp__agents__no_reply_needed" } }, { tool_hook: { tool_name: "Read", session_id: "another" } }, { tool_hook: { tool_name: "Read" } }, { tool_hook: { tool_name: "Bash" } },
+      { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "Done." },
+    ]));
+    await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture, FAKE_CLAUDE_COMPACT_LOG: log });
+    let waiting = true;
+    const noteBack = vi.fn(() => waiting ? { text: "Sidebar width: 240 px", given: () => { waiting = false; return () => { waiting = true; }; } } : undefined);
+    await instance.adapter.sendTurn({ threadId: "t-note-back", text: "go", cwd: scratch, integrations: { agents: { command: process.execPath, args: [], env: {} } }, noteBack });
+    await recorder.until((e) => e.type === "turn.completed");
+    const answers = readFileSync(log, "utf8").trim().split("\n").map((row) => (JSON.parse(row) as Array<{ id: string; response: object }>).find(({ id }) => id === "note-back")!.response);
+    expect(answers).toEqual([{}, {}, {}, { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sidebar width: 240 px" } }, {}]);
+    expect(noteBack).toHaveBeenCalledTimes(2);
+  });
+
+  describe("the chat a shortened session gets back through its own hook", () => {
+    const integrations = { agents: { command: process.execPath, args: [], env: {} } };
+    const boundary = { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 67_000 } };
+    const call = (id: string, prompt = 20_000) => ({ type: "assistant", message: { id: `msg-${id}`, model: "claude-fake", content: [{ type: "tool_use", id, name: "Bash", input: {} }], usage: { input_tokens: prompt, output_tokens: 5 } } });
+    const calls = (from: number, count: number) => Array.from({ length: count }, (_, at) => call(`c${from + at}`, 20_000 + (from + at) * 1_000));
+    const log = () => join(scratch, "compact.jsonl");
+    const run = async (messages: object[], turn: Partial<SendTurnInput> = {}, environment: Record<string, string> = {}) => {
+      const fixture = join(scratch, "compact.json");
+      writeFileSync(fixture, JSON.stringify([...messages, { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "Done." }]));
+      await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture, FAKE_CLAUDE_COMPACT_LOG: log(), ...environment });
+      await instance.adapter.sendTurn({ threadId: "t-chat-back", text: "go", cwd: scratch, integrations, ...turn });
+      await recorder.until((e) => e.type === "turn.completed");
+    };
+    /** per shortening, the texts the CLI took, and how many callbacks it asked */
+    const answers = () => readFileSync(log(), "utf8").trim().split("\n").map((line) => {
+      const asked = JSON.parse(line) as Array<{ id: string; response: { hookSpecificOutput?: { hookEventName: string; additionalContext: string } } }>;
+      for (const { response } of asked) if (!response.hookSpecificOutput) expect(response).toEqual({});
+      return { asked: asked.length, texts: asked.flatMap(({ response }) => response.hookSpecificOutput?.hookEventName === "SessionStart" ? [response.hookSpecificOutput.additionalContext] : []) };
+    });
+    const shortenings = () => recorder.events.flatMap((e) => e.type === "session.compacted" ? [e.chatBack] : []);
+
+    it("answers each part under its own id, says so, and asks with the session's own sizes", async () => {
+      const chatBack = vi.fn(() => ["one", "two", "three"]);
+      await run([call("a", 21_000), call("b", 60_000), boundary], { chatBack });
+      expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: ["one", "two", "three"] }]);
+      expect(chatBack.mock.calls).toEqual([[{ first: 21_000, last: 60_000 }]]);
+      expect(shortenings()).toEqual([true]);
+    });
+
+    it("gives an old picture as its words only", async () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
+      const text = `User: what is this <attached-image path="${saveImage(png, "image/png").path}" />`;
+      await run([call("a"), boundary], { chatBack: () => [text] });
+      expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: [text] }]);
+      expect(readFileSync(log(), "utf8")).not.toContain(png.toString("base64"));
+    });
+
+    it("gives nothing to a helper inside the session", async () => {
+      const chatBack = vi.fn(() => ["one"]);
+      await run([call("a"), { ...boundary, parent_tool_use_id: "a" }], { chatBack });
+      expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: [] }]);
+      expect(chatBack).not.toHaveBeenCalled();
+      expect(shortenings()).toEqual([]);
+    });
+
+    it.each([["no chat", undefined], ["no room", () => []]])("says the chat was not given: %s", async (_, chatBack) => {
+      await run([call("a"), boundary], { chatBack });
+      expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: [] }]);
+      expect(shortenings()).toEqual([undefined]);
+    });
+
+    it("says the chat was not given when the person turned hooks off or the CLI refuses them", async () => {
+      const chatBack = vi.fn(() => ["one"]);
+      await run([call("a"), boundary], { chatBack }, { FAKE_CLAUDE_INIT_REPLY: "error" });
+      const off = join(scratch, "hooks-off");
+      mkdirSync(off);
+      writeFileSync(join(off, "settings.json"), JSON.stringify({ disableAllHooks: true }));
+      recorder.stop();
+      await instance.dispose();
+      const refused = shortenings();
+      await run([call("a"), boundary], { chatBack }, { CLAUDE_CONFIG_DIR: off });
+      expect([refused, shortenings()]).toEqual([[undefined], [undefined]]);
+      expect(chatBack).not.toHaveBeenCalled();
+      expect(existsSync(log())).toBe(false);
+    });
+
+    /** several turns of one process; `post` comes after the turn's result */
+    const turns = async (...each: Array<{ messages: object[]; chatBack?: SendTurnInput["chatBack"]; post?: object[]; turn?: Partial<SendTurnInput> }>) => {
+      const fixture = join(scratch, "compact.json");
+      await create(undefined, { FAKE_CLAUDE_REPLY_FIXTURE: fixture, FAKE_CLAUDE_COMPACT_LOG: log() });
+      let resumeCursor: unknown;
+      for (const { messages, chatBack, post = [], turn } of each) {
+        writeFileSync(fixture, JSON.stringify([...messages, { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "Done." }, ...post]));
+        const { turnId } = await instance.adapter.sendTurn({ threadId: "t-chat-back", text: "go", cwd: scratch, integrations, chatBack, resumeCursor, ...turn });
+        await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+        resumeCursor = recorder.events.findLast((e) => e.type === "session.started")!.sessionId;
+      }
+    };
+
+    it.each([["between turns", []], ["in a wake of its own", [call("w", 61_000)]]])("gives no turn's chat to a shortening %s, and names its session", async (_, wake) => {
+      const chatBack = vi.fn(() => ["one"]);
+      await turns({ messages: [call("a"), call("b", 60_000)], chatBack, post: [...wake, boundary] });
+      const shortened = await recorder.until((e) => e.type === "session.compacted");
+      expect(answers()).toEqual([{ asked: CHAT_PARTS, texts: [] }]);
+      expect(chatBack).not.toHaveBeenCalled();
+      const { sessionId } = await recorder.until((e) => e.type === "session.started") as Extract<RuntimeEvent, { type: "session.started" }>;
+      expect(shortened).toMatchObject({ sessionId, point: 67_000, prompt: wake.length ? { first: 61_000, last: 61_000 } : undefined });
+      expect(shortenings()).toEqual([undefined]);
+    });
+
+    it("opens a wake with the latest note reader and the chat including the finished turn", async () => {
+      const first = vi.fn(() => undefined);
+      const latest = vi.fn(() => undefined);
+      await turns(
+        { messages: [call("a")], turn: { noteBack: first } },
+        { messages: [call("b")], chatBack: () => ["before"], turn: { noteBack: latest, wakeChatBack: () => ["after"] },
+          post: [call("w"), { tool_hook: { tool_name: "Read" } }, boundary] },
+      );
+      await recorder.until((e) => e.type === "session.compacted");
+      expect(first).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledOnce();
+      expect(answers().at(-1)?.texts).toEqual(["after"]);
+    });
+
+    it("keeps the launch system separate from reminders lost to shortening", async () => {
+      await turns(
+        { messages: [call("a")], turn: { system: "original" } },
+        { messages: [call("b"), boundary], turn: { system: "revised" }, chatBack: () => ["chat"] },
+      );
+      const event = recorder.events.find((e) => e.type === "session.compacted")!;
+      expect(instance.adapter.sessionSystem?.("t-chat-back", event.sessionId!)).toBe("original");
+      expect(instance.adapter.sessionSystem?.("t-chat-back", "another")).toBeUndefined();
+    });
+
+    it("carries no part into the next turn", async () => {
+      await turns(
+        { messages: [call("a"), { ...boundary, ask: { dropped: true } }], chatBack: () => ["old"] },
+        { messages: [call("b"), boundary], chatBack: () => ["new"] },
+      );
+      expect(answers().map(({ texts }) => texts)).toEqual([["old"], ["new"]]);
+      expect(shortenings()).toEqual([true]);
+    });
+
+    it.each([
+      ["one part of two", ["one", "two"], { parts: [0] }, ["one"], false],
+      ["a part there is none of", ["one"], { parts: [39] }, [], undefined],
+      ["every ask taken back", ["one"], { cancel: true }, ["one"], undefined],
+      ["another session", ["one"], { session: "someone-else" }, [], undefined],
+    ])("says the chat was not given, or only a part of it: %s", async (_, chat, ask, texts, said) => {
+      await run([call("a"), { ...boundary, ask }], { chatBack: () => chat });
+      expect(answers().map((given) => given.texts)).toEqual([texts]);
+      expect(shortenings()).toEqual([said]);
+    });
+
+    const ask = (id: string, input: object = {}) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "chat-back-0", input: { hook_event_name: "SessionStart", source: "compact", ...input } } });
+    const taken = (id: string) => ({ type: "control_cancel_request", request_id: id });
+    const quiet = { ...boundary, ask: { parts: [] } };
+
+    it.each([
+      ["a part asked twice", [ask("first"), ask("second")], true],
+      ["the empty one of two taken back", [ask("first"), ask("second"), taken("second")], true],
+      ["the one with the text taken back", [ask("first"), ask("second"), taken("first")], undefined],
+      ["asked again after it was taken back", [ask("first"), taken("first"), ask("second")], true],
+      ["another call before the shortening", [ask("first"), call("b", 61_000)], undefined],
+    ])("counts only the answer that carried the text: %s", async (_, asked, given) => {
+      await run([call("a"), ...asked, quiet], { chatBack: () => ["one"] });
+      expect(shortenings()).toEqual([given]);
+    });
+
+    it("says the chat was not given when its answer could not be written", async () => {
+      const children = channel("child_process");
+      const refuse = (message: unknown) => {
+        const { process: child } = message as { process: ChildProcess };
+        child.once("spawn", () => {
+          const stdin = child.stdin!;
+          const write = stdin.write.bind(stdin) as (line: string, done: (error?: Error | null) => void) => boolean;
+          stdin.write = ((line: string, done: (error?: Error | null) => void) => {
+            if (!line.includes("additionalContext")) return write(line, done);
+            queueMicrotask(() => done(new Error("closed")));
+            return false;
+          }) as typeof stdin.write;
+        });
+      };
+      children.subscribe(refuse);
+      try {
+        await run([call("a"), ask("first"), { ...boundary, ask: { parts: [39] } }], { chatBack: () => ["one"] });
+      } finally {
+        children.unsubscribe(refuse);
+      }
+      expect(shortenings()).toEqual([undefined]);
+    });
+
+    it("changes nothing on a start or a shortening of a helper or another session, and answers a session start only", async () => {
+      const chatBack = vi.fn(() => ["one"]);
+      await run([
+        call("a"), { type: "system", subtype: "init", session_id: "another", model: "claude-fake", parent_tool_use_id: "a" }, { ...quiet, session_id: "another" }, { ...quiet, parent_tool_use_id: "a" },
+        ask("first", { hook_event_name: "PreCompact" }), ask("second", { session_id: "another" }), quiet,
+      ], { chatBack });
+      expect(chatBack).not.toHaveBeenCalled();
+      const started = recorder.events.flatMap((e) => e.type === "session.started" ? [e.sessionId] : []);
+      expect(started).toHaveLength(1);
+      expect(recorder.events.flatMap((e) => e.type === "session.compacted" ? [e.sessionId] : [])).toEqual(started);
+    });
+
+    it("follows its own session to the new id a resume gave it", async () => {
+      const chatBack = vi.fn(() => ["one"]);
+      const next = { session_id: "s-new" };
+      await run([{ type: "system", subtype: "init", model: "claude-fake", ...next }, call("a"), ask("first", next), { ...quiet, ...next }], { chatBack, resumeCursor: "s-old" });
+      expect(recorder.events.flatMap((e) => e.type === "session.started" ? [e.sessionId] : []).at(-1)).toBe("s-new");
+      expect(recorder.events.find((e) => e.type === "session.compacted")).toMatchObject({ sessionId: "s-new", chatBack: true });
+      const spawn = vi.spyOn(procs, "spawnCli");
+      await instance.adapter.sendTurn({ threadId: "t-chat-back", text: "go on", cwd: scratch, integrations, resumeCursor: "s-new" });
+      await recorder.until((e) => e.type === "turn.completed" && recorder.events.filter((one) => one.type === "turn.completed").length === 2);
+      expect(spawn).not.toHaveBeenCalled();
+    });
+
+    it("does not hold the chat once the turn is over", async () => {
+      await create(undefined, { FAKE_CLAUDE_COMPACT_LOG: log() });
+      const input: SendTurnInput = { threadId: "t-chat-back", text: "go", cwd: scratch, integrations, chatBack: () => ["one"] };
+      await instance.adapter.sendTurn(input);
+      await recorder.until((e) => e.type === "turn.completed");
+      expect(input.chatBack).toBeUndefined();
+    });
+
+    it("says which session was shortened and how big its prompts were", async () => {
+      await run([call("a", 21_000), call("b", 60_000), boundary], { chatBack: () => ["one"] });
+      const { sessionId } = await recorder.until((e) => e.type === "session.started") as Extract<RuntimeEvent, { type: "session.started" }>;
+      expect(recorder.events.find((e) => e.type === "session.compacted")).toMatchObject({ sessionId, prompt: { first: 21_000, last: 60_000 }, point: 67_000, chatBack: true });
+    });
+
+    it("counts distinct requests and frames between shortenings when message ids are missing", async () => {
+      const frames = calls(1, 4).map(({ message, ...frame }, index) => ({
+        ...frame, message: { ...message, id: undefined }, request_id: index < 2 ? `r${index}` : undefined, uuid: `u${index}`,
+      }));
+      await run([call("a"), boundary, ...frames, boundary, ...frames.slice(0, 3), { ...frames[0], uuid: "copy" }, boundary], { chatBack: () => ["one"] });
+      expect(shortenings()).toEqual([true, true, undefined]);
+    });
+
+    it("gives it again at a later shortening, but not at one three calls or fewer after the last", async () => {
+      await run([call("a"), boundary, ...calls(1, 4), boundary, ...calls(5, 3), boundary, ...calls(8, 3), boundary, ...calls(11, 4), boundary], { chatBack: () => ["one"] });
+      expect(answers().map(({ texts }) => texts.length)).toEqual([1, 1, 0, 0, 1]);
+      expect(shortenings()).toEqual([true, true, undefined, undefined, true]);
+    });
   });
 
   it.each([128, 256])("opts into a %i-character skill cap and keeps Ask rules in the same settings", async (cap) => {

@@ -58,10 +58,14 @@ export interface LiveEventsHandlers {
   /** Rebuild the consumer's complete snapshot after the server says its
    * replay gap cannot be filled. The transport commits the new cursor only
    * after this succeeds; false/rejection closes the stream and retries from
-   * the last known-good boundary. */
-  onSnapshotRequired: (cursor?: string) => Promise<boolean>;
-  onOpen?: () => void;
+   * the last known-good boundary. A cursor: the snapshot ends there, before
+   * the hello, and the stream opens again from it. */
+  onSnapshotRequired: (cursor?: string) => Promise<boolean | string>;
+  /** `lost`: the link was really down since it last opened, also when `onError` kept quiet about it. */
+  onOpen?: (lost: boolean) => void;
   onError?: () => void;
+  /** The link went silent or offline: requests from before may never answer. Runs before the new stream needs a connection. */
+  onSilent?: () => void;
   /** The server's clock off each hello and ping; undefined from a server that sends none. */
   onServerTime?: (now?: number) => void;
   screens?: boolean;
@@ -200,7 +204,7 @@ export function openLiveEvents(
   if (!platform) {
     handlers.onError?.();
     const stop = () => {};
-    return Object.assign(stop, { reconnect: stop });
+    return Object.assign(stop, { reconnect: stop, lost: stop });
   }
 
   const staleMs = handlers.staleMs ?? LIVE_EVENTS_STALE_MS;
@@ -212,6 +216,7 @@ export function openLiveEvents(
   let stopped = false;
   let source: LiveEventSourceLike | null = null;
   let linkOpen = false;
+  let lost = false;
   let wakeQuietTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryAttempt = 0;
@@ -240,6 +245,7 @@ export function openLiveEvents(
   };
 
   const reportLost = () => {
+    lost = true;
     if (wakeQuietMs > 0 && (wakeQuietTimer !== null || !platform.isVisible())) return;
     handlers.onError?.();
   };
@@ -314,7 +320,8 @@ export function openLiveEvents(
       markColdOpen("sseOpen");
       noteSse("open");
       retryAvatars();
-      handlers.onOpen?.();
+      handlers.onOpen?.(lost);
+      lost = false;
     };
     current.onerror = () => {
       noteSse("error");
@@ -355,7 +362,7 @@ export function openLiveEvents(
             newestFrameCursor: null,
           };
           void (async () => {
-            let loaded = false;
+            let loaded: boolean | string = false;
             try {
               loaded = await handlers.onSnapshotRequired(frame.cursor);
             } catch {
@@ -373,6 +380,12 @@ export function openLiveEvents(
             if (!loaded) {
               pendingSnapshot = null;
               connectionLost(current);
+              return;
+            }
+            if (loaded !== true) {
+              cursor = loaded;
+              closeSource();
+              connect();
               return;
             }
             // The consumer resolved only after applying every frame it held
@@ -420,12 +433,15 @@ export function openLiveEvents(
       wakePending = wake;
       // Failures from before the page went away say nothing about the network now.
       if (wake) retryAttempt = 0;
+      if (stale || lost) handlers.onSilent?.();
       // A wake replay of a stream that still pinged is not an outage; reporting
       // one re-renders the app twice before the restored window's first frame.
       reconnectNow(source !== null && stale);
     }
   };
   const onOnline = () => recover(true);
+  // a request from before may hang although the stream has not noticed
+  const onOffline = () => void (lost = true);
   const onReturn = () => {
     // a closed link counts as a wake too
     if (wasHidden || !linkOpen) holdReportsForWake();
@@ -453,6 +469,7 @@ export function openLiveEvents(
   connect();
   const staleTimer = setInterval(() => recover(), staleCheckMs);
   platform.windowTarget?.addEventListener("online", onOnline);
+  platform.windowTarget?.addEventListener("offline", onOffline);
   platform.windowTarget?.addEventListener("focus", onFocus);
   platform.windowTarget?.addEventListener("pageshow", onPageShow);
   platform.documentTarget?.addEventListener("visibilitychange", onVisibilityChange);
@@ -465,9 +482,14 @@ export function openLiveEvents(
     clearWakeQuiet();
     closeSource();
     platform.windowTarget?.removeEventListener("online", onOnline);
+    platform.windowTarget?.removeEventListener("offline", onOffline);
     platform.windowTarget?.removeEventListener("focus", onFocus);
     platform.windowTarget?.removeEventListener("pageshow", onPageShow);
     platform.documentTarget?.removeEventListener("visibilitychange", onVisibilityChange);
   };
-  return Object.assign(stop, { reconnect: () => reconnectNow(false) });
+  // a send that found nobody proves the link is gone before the stream notices
+  const lose = () => {
+    if (source && linkOpen) connectionLost(source);
+  };
+  return Object.assign(stop, { reconnect: () => reconnectNow(false), lost: lose });
 }

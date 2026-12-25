@@ -30,7 +30,9 @@ const bot: Bot = {
 async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   localStorage.setItem("omb-onboarding-done", "true");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const fetchMock = vi.fn((url: string, _init?: RequestInit) => url.includes("/sign-in") ? Promise.resolve(Response.json({})) : new Promise<Response>(() => {}));
+  const fetchMock = vi.fn((url: string, _init?: RequestInit) => url.includes("/sign-in") ? Promise.resolve(Response.json({}))
+    // No hidden install here, so the window opens.
+    : url.endsWith("/install") ? Promise.resolve(new Response("{}", { status: 404 })) : new Promise<Response>(() => {}));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
   Object.assign(window, { ogb: { platform, openEngineInstall: vi.fn(async () => "running") } });
@@ -97,6 +99,20 @@ describe("a sign-in the install window already opened", () => {
       await act(async () => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
       await vi.waitFor(() => expect(host.querySelector('[role="dialog"][aria-labelledby="create-bot-title"]')).toBeNull());
       await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
+      await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("holds Name your bot for a sign-in that only its row knows of, with another AI ready", async () => {
+    const { host, cleanup } = await installThenSignInPending([], "win32");
+    try {
+      const codex = { ...claude({ state: "available", authenticated: true }), instanceId: "codex", driverKind: "codex", displayName: "Codex" };
+      await act(async () => store.dispatch!({ type: "instances", instances: [codex, { ...claude({ state: "available", authenticated: false }), loginState: "pending" }] }));
+      expect(host.textContent).not.toContain("Name your bot");
+      expect(host.textContent).toContain("Connect an AI");
+      await act(async () => store.dispatch!({ type: "instances", instances: [codex, claude({ state: "available", authenticated: false })] }));
       await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
     } finally {
       await cleanup();

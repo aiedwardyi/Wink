@@ -170,8 +170,7 @@ describe("PC-local accounts", () => {
     const added = await Promise.all([service.add("claude"), service.add("codex"), service.add("claude")]);
     expect(added.map((row) => row.id)).toEqual(service.snapshot.map((row) => row.id));
     const map = instanceConfigs({}, service.snapshot);
-    expect(Object.keys(map).slice(0, 6)).toEqual(Object.keys(instanceConfigs({})));
-    expect(Object.keys(map).slice(6)).toEqual(added.map((row) => row.id));
+    expect(Object.keys(map)).toEqual([...Object.keys(instanceConfigs({})), ...added.map((row) => row.id)]);
     expect(Object.values(map).find((entry) => entry.driver === "claudeAgent")?.account).toBeUndefined();
     expect(service.list().filter((row) => row.of === "claude").map((row) => row.id)).toEqual(["claude", added[0].id, added[2].id]);
   });

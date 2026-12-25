@@ -5,6 +5,7 @@ import { stateForBot } from "@/lib/mascot";
 import { WorkingFolderField } from "./WorkingFolderField";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { cn } from "@/lib/cn";
+import { DRAWER_PANEL_HEADER } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
 import { memoryNotesEnabled } from "@/lib/feature-flags";
 import { showBotVoiceAndStartupSettings, showDisabledShareTerminal } from "@/lib/friends-chrome";
@@ -290,14 +291,15 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   const [open, setOpen] = useState(false);
   // a conflict needs its buttons, so it opens the file and leaves it open
   const expanded = open || conflict !== null;
-  const [wide, setWide] = useState(false);
+  // undefined until the map is laid out
+  const [wide, setWide] = useState<boolean>();
   // where the file opens is settled when it opens, so typing never jumps between the map and the fold
   const [inMap, setInMap] = useState(false);
   const [editing, setEditing] = useState(false);
   // so is the empty layout, or the first key typed into an empty file mounts the map over the editor
   const [editEmpty, setEditEmpty] = useState(false);
   const openFile = (next: boolean) => {
-    if (next && !expanded) setInMap(wide);
+    if (next && !expanded) setInMap(wide === true);
     setOpen(next);
   };
   useEffect(() => {
@@ -405,6 +407,12 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     setLoadFailed(false);
     setTruncated(result.truncated);
     setTopics(result.topics);
+  };
+
+  const undoLesson = (line: string) => {
+    setError(null);
+    void api(`/api/bots/${botId}/memory/lesson/undo`, { method: "POST", body: JSON.stringify({ line }) })
+      .then(() => refresh(), (cause) => setError(cause instanceof Error ? cause.message : String(cause)));
   };
 
   const edit = (next: string) => {
@@ -544,7 +552,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
       {/* a phone's lazy map would suspend after its rows had shown, so there it still waits for the read */}
       {(editing ? editEmpty : empty) && !(expanded && inMap) ? <MemoryEmpty /> : up && (mapReady || !loading || loadFailed) && (
         <LazyView>
-          <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} />
+          <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} onUndoLesson={undoLesson} sleep={run?.rest && { sleptAt: run.at, rest: run.rest, resting: run.resting ?? [], movedOut: run.movedOut ?? [], undone: run.undoneAt !== null, onUndo: run.undoable ? undo : undefined, onUndoNight: undo }} />
         </LazyView>
       )}
       <MemoryGroup>
@@ -556,7 +564,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
         />
       </MemoryGroup>
       <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onEdit={startFile} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
-        {run && <MemoryCleanRow run={run} onUndo={undo} nonce={target && "cleanup" in target.target ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
+        {run && !run.rest && <MemoryCleanRow run={run} onUndo={undo} nonce={target && "cleanup" in target.target && !loading && (empty || wide !== undefined) ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
         <Fold open={inFold}>
           <div className="px-4 pb-4 pt-3">
             {loading && <div className="text-[13px] text-ink-secondary">{t("bot.memoryLoading")}</div>}
@@ -713,7 +721,7 @@ export function SettingsPanel({
         z-30 to cover the drawer button, still under the drawer itself at z-40. */}
     <aside ref={panelRef} data-settings-panel="" data-side-panel="" data-closing={closing || undefined} inert={closing} style={cover} className={cn(slideIn && "max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", "relative z-20 flex h-full w-[400px] shrink-0 flex-col border-l border-hairline/40 bg-panel [&_:is(button:not(:disabled),summary)]:cursor-pointer md:data-closing:-ml-[400px] max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-full")}>
       {/* Header */}
-      <div className="flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0">
+      <div className={cn("flex h-16 items-center justify-between pl-4 pr-1.5 max-md:pr-0", DRAWER_PANEL_HEADER)}>
         <span className="text-[15px] font-semibold text-ink">{t("bot.details")}</span>
         <button
           onClick={closeSettings}
@@ -879,7 +887,12 @@ export function SettingsPanel({
               </div>
 
               <BotAlarms
+                key={bot.id}
                 routines={state.routines.filter((each) => each.botId === bot.id)}
+                onCreate={async (input) => {
+                  const { routine } = await api("/api/routines", { method: "POST", body: JSON.stringify({ ...input, botId: bot.id }) });
+                  dispatch({ type: "routinePatched", routine });
+                }}
                 onDelete={(routineId) =>
                   api(`/api/routines/${routineId}`, { method: "DELETE" })
                     .then(() => dispatch({ type: "routineDeleted", routineId }))

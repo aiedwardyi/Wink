@@ -19,11 +19,13 @@ import { roomFile, saveRoomFile, sweepRoomFiles } from "./files.ts";
 import { hostFileRoute } from "./file-routes.ts";
 import { shareGroup } from "./share.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { ownLineDeps } from "../testing/own-lines.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 const js = (code: string) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 
 function load(name: string, deps: Record<string, unknown>) {
+  deps = { ...ownLineDeps(deps), ...deps };
   const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
   expect(node).toBeDefined();
   return new Function(...Object.keys(deps), `${js(node!.getText(index))}\nreturn ${name};`)(...Object.values(deps));

@@ -1,6 +1,6 @@
 import type { Message } from "@/state/store";
 
-const NOTED = /\s+\(noted (\d{4})-(\d{2})-(\d{2})\)\s*$/;
+const NOTED = /\s+\((?:from [^(),]+, )?noted (\d{4})-(\d{2})-(\d{2})\)\s*$/;
 
 export function memoryLineText(line: string): string {
   return line.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(NOTED, "");

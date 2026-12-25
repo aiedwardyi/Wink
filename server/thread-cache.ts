@@ -1,3 +1,5 @@
+import { keepPlaces, placed, trackPlaces, tracksPlaces } from "../shared/path-rows.ts";
+import { sendClock } from "../shared/send-clock.ts";
 import type { Message } from "./store.ts";
 
 // Loaded transcripts, least recently used first; one budget over their stored size, since a 237k-row chat holds ~146 MB.
@@ -12,11 +14,46 @@ export const rowChars = (message: Message): number => JSON.stringify(message).le
 export interface ThreadState {
   readonly messages: readonly Message[];
   activeLeafId: string | null;
-  path?: { leafId: string | null; rows: Message[] };
+  path?: ThreadPath;
+  /** The newest stamp on a row; a send reads it instead of every row. */
+  newest?: number;
 }
+
+/** The last path walked, and the writes to its rows and under its leaf since. */
+export interface ThreadPath {
+  leafId: string | null;
+  rows: Message[];
+  added?: Message[];
+  patched?: Array<[was: Message, row: Message]>;
+}
+
+/** `path` with the writes since taken in, or undefined when only a walk finds `leafId`. */
+export function pathNow(path: ThreadPath, leafId: string | null): ThreadPath | undefined {
+  const { added = [], patched = [] } = path;
+  const count = path.leafId === leafId ? 0 : added.findIndex((row) => row.id === leafId) + 1;
+  if (!count && path.leafId !== leafId) return undefined;
+  if (!count && !patched.length) return path;
+  const rows = [...path.rows, ...added.slice(0, count)];
+  const changed = Array.from({ length: count }, (_, index) => path.rows.length + index);
+  for (const [was, row] of patched) {
+    // a patched row is most often a recent one
+    const at = rows.lastIndexOf(was);
+    if (at < 0) continue;
+    rows[at] = row;
+    changed.push(at);
+  }
+  Object.freeze(rows);
+  keepPlaces(path.rows, rows, changed);
+  return { leafId, rows, added: added.slice(count) };
+}
+
+export const stampOf = (row: Message) => sendClock([row], 0) - 1;
 
 /** Launch and permission rows in branch order, shared by plans on the same path. */
 export const workerEventsByPath = new WeakMap<readonly Message[], readonly Message[]>();
+
+/** A join often moves a block from one end of a chat to the other. Index from both ends only as far as needed. */
+export const rowPlaces = new WeakMap<readonly Message[], { places: Map<string, number>; length: number; first: number; last: number }>();
 
 // Room views show every row. Only the slots on the merged path change order.
 export function orderRoomRows(messages: Message[], leaf: string | null): void {
@@ -93,6 +130,7 @@ export class ThreadCache {
   set(threadId: string, state: ThreadState, chars: number): void {
     this.entries.delete(threadId);
     this.entries.set(threadId, { state, chars });
+    if (!tracksPlaces(state.messages)) trackPlaces(state.messages);
     this.trim();
   }
 
@@ -100,15 +138,19 @@ export class ThreadCache {
   offer(threadId: string, state: ThreadState, chars: number): boolean {
     if (this.entries.has(threadId) || this.total() + chars > this.chars) return false;
     this.entries = new Map([[threadId, { state, chars }], ...this.entries]);
+    if (!tracksPlaces(state.messages)) trackPlaces(state.messages);
     return true;
   }
 
   push(threadId: string, message: Message): void {
     const entry = this.entries.get(threadId);
     if (!entry) return;
-    // activePath can extend its last path by a child of its leaf; any other row may be an ancestor it was missing
-    if (entry.state.path?.leafId !== (message.parentId ?? null)) entry.state.path = undefined;
-    (entry.state.messages as Message[]).push(message);
+    // activePath can extend its last path by rows under its leaf; any other row may be an ancestor it was missing
+    const { path, newest } = entry.state;
+    if (path && (path.added?.at(-1)?.id ?? path.leafId) === (message.parentId ?? null)) (path.added ??= []).push(message);
+    else entry.state.path = undefined;
+    if (newest !== undefined) entry.state.newest = Math.max(newest, stampOf(message));
+    placed(entry.state.messages, (entry.state.messages as Message[]).push(message) - 1);
     entry.chars += rowChars(message);
     this.trim();
   }
@@ -116,6 +158,7 @@ export class ThreadCache {
   /** Undoes a push whose write failed. */
   pop(threadId: string): void {
     const entry = this.entries.get(threadId);
+    if (entry) rowPlaces.delete(entry.state.messages);
     const message = entry && this.rows(entry).pop();
     if (message) entry.chars -= rowChars(message);
   }
@@ -123,8 +166,21 @@ export class ThreadCache {
   put(threadId: string, index: number, message: Message): void {
     const entry = this.entries.get(threadId);
     if (!entry) return;
-    entry.chars += rowChars(message) - rowChars(entry.state.messages[index]!);
-    this.rows(entry)[index] = message;
+    const was = entry.state.messages[index]!;
+    if (was.id !== message.id) rowPlaces.delete(entry.state.messages);
+    entry.chars += rowChars(message) - rowChars(was);
+    const { path, newest } = entry.state;
+    // SAFETY: as rows() below; a put keeps what was read from the other rows
+    (entry.state.messages as Message[])[index] = message;
+    placed(entry.state.messages, index);
+    entry.state.path = undefined;
+    if (newest !== undefined) entry.state.newest = stampOf(message) < stampOf(was) ? undefined : Math.max(newest, stampOf(message));
+    if (path && was.id === message.id && was.parentId === message.parentId) {
+      entry.state.path = path;
+      const at = path.added?.lastIndexOf(was) ?? -1;
+      if (at >= 0) path.added![at] = message;
+      else (path.patched ??= []).push([was, message]);
+    }
     this.trim();
   }
 
@@ -132,6 +188,7 @@ export class ThreadCache {
     const entry = this.entries.get(threadId);
     if (!entry) return;
     const rows = this.rows(entry);
+    rowPlaces.delete(rows);
     rows.length = 0;
     for (const message of messages) rows.push(message);
     entry.chars = messages.reduce((sum, message) => sum + rowChars(message), 0);
@@ -140,6 +197,8 @@ export class ThreadCache {
 
   private rows(entry: Entry): Message[] {
     entry.state.path = undefined;
+    entry.state.newest = undefined;
+    trackPlaces(entry.state.messages);
     // SAFETY: cached arrays are plain arrays; readonly only keeps writers outside the cache from skipping the weighing.
     return entry.state.messages as Message[];
   }

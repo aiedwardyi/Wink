@@ -9,12 +9,13 @@ export function closePrompt({ workers, botBusy }) {
 
 const SESSION_END_WAIT_MS = 30_000;
 
-/** Ask before the main window closes while work is running. macOS keeps the app alive on close, so it never asks. */
-export function createCloseGuard({ platform, workerCount, closingScript, botBusy, confirm, reveal }) {
+/** Ask before work that is running ends: at the main window's close, and on macOS at the quit, because a close there only puts the window away. */
+export function createCloseGuard({ platform, workerCount, closingScript, botBusy, confirm, reveal, putAway }) {
   let leaving = false;
   let briefly = null;
   let asking = false;
   let confirmed = false;
+  const runningPrompt = () => closingScript?.() ? { key: "close.both" } : closePrompt({ workers: workerCount(), botBusy: botBusy() });
   return {
     /** Deliberate quits (update install, start fresh, signals, shutdown) reach here via `before-quit` or session end. */
     leave() {
@@ -31,12 +32,18 @@ export function createCloseGuard({ platform, workerCount, closingScript, botBusy
       briefly.unref?.();
     },
     async handleClose(event, closeWindow) {
-      if (platform === "darwin" || leaving || briefly) return "close";
+      if (leaving || briefly) return "close";
+      if (platform === "darwin") {
+        event.preventDefault();
+        if (asking) return "ignored";
+        putAway();
+        return "hidden";
+      }
       if (confirmed) {
         confirmed = false;
         return "close";
       }
-      const prompt = closingScript?.() ? { key: "close.both" } : closePrompt({ workers: workerCount(), botBusy: botBusy() });
+      const prompt = runningPrompt();
       if (!prompt) return "close";
       event.preventDefault();
       if (asking) return "ignored";
@@ -47,6 +54,26 @@ export function createCloseGuard({ platform, workerCount, closingScript, botBusy
         confirmed = true;
         closeWindow();
         return "close";
+      } finally {
+        asking = false;
+      }
+    },
+    /** `before-quit`. Everywhere but macOS the window has already asked. */
+    async handleQuit(event, quit) {
+      const prompt = platform === "darwin" && !leaving && !briefly ? runningPrompt() : null;
+      if (!prompt) {
+        this.leave();
+        return "quit";
+      }
+      event.preventDefault();
+      if (asking) return "ignored";
+      asking = true;
+      try {
+        reveal?.();
+        if (!(await confirm(prompt))) return "keep";
+        this.leave();
+        quit();
+        return "quit";
       } finally {
         asking = false;
       }

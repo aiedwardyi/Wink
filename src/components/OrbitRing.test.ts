@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -17,6 +19,24 @@ function reducedMotion(matches: boolean) {
 }
 
 describe("orbit ring geometry", () => {
+  it("leaves at least 3px between the terminal icon corners and the inner edge", () => {
+    document.documentElement.dataset.skin = "terminal";
+    try {
+      const row = document.createElement("div");
+      row.innerHTML = renderToStaticMarkup(createElement(TurnPresence, { avatar: null, driverKind: "grokAgent", visible: true }));
+      const css = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
+      const edge = Number(css.match(/\.orbit-ring-hole\s*\{[^}]*?transparent calc\(100% - ([\d.]+)px/)?.[1]);
+      const ring = row.querySelector<HTMLElement>(".orbit-ring--hole")!;
+      const inset = parseFloat(ring.style.inset || css.match(/\.orbit-ring-hole-box\s*\{\s*inset: (-?\d+px)/)![1]);
+      const size = Number(row.querySelector(".term-blink svg")!.getAttribute("width"));
+      // Grok reaches the corners, which can snap a pixel past the ring's grid in the reply strip.
+      const paintedRadius = Math.SQRT2 * (size / 2 + 1);
+      expect(size / 2 - inset - edge - paintedRadius).toBeGreaterThanOrEqual(3);
+    } finally {
+      delete document.documentElement.dataset.skin;
+    }
+  });
+
   it.each([16, 24, 36])("follows a circle and a rounded square at %ipx", (size) => {
     const circle = workingRingStyle({ size, crop: "circle", image: true });
     const rounded = workingRingStyle({ size, crop: "rounded", image: true });
@@ -64,6 +84,17 @@ describe("orbit ring presence", () => {
     expect(docked).not.toContain("data-orbit-ring");
     expect(docked).toContain("Thinking");
     vi.unstubAllGlobals();
+  });
+
+  it("keeps a still ring under reduced motion where nothing else says working", () => {
+    reducedMotion(true);
+    const ring = (orbitRing: boolean | "still") => renderToStaticMarkup(createElement(BotAvatar, { bot: { name: "A", color: "pink" }, size: 22, orbitRing })).includes("data-orbit-ring");
+    expect([ring(true), ring("still")]).toEqual([false, true]);
+    vi.unstubAllGlobals();
+    const css = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
+    const reduced = css.slice(css.indexOf("  .orbit-ring { display: none; }")).split("\n}")[0]!;
+    expect(reduced).toContain("[data-member] .orbit-ring { display: block; }");
+    expect(reduced).toContain("[data-member] .orbit-ring-spin { animation: none; }");
   });
 
   it("rings the working-row bot avatar on its own shape", () => {

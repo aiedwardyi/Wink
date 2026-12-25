@@ -571,11 +571,13 @@ export function instanceConfigs(cfg: AppConfig, accounts?: readonly import("./ac
     antigravity: { driver: "antigravityAgent" },
     muse: { driver: "museAgent" },
     computer: { driver: "boxAgent" },
+    glimmer: { driver: "glimmerAgent" },
   };
   // New default-fleet engines that existing product configs would otherwise
   // never see.
   const PRODUCT_FLEET_ADDITIONS = {
     muse: { driver: "museAgent" },
+    glimmer: { driver: "glimmerAgent" },
   } as const;
   const configured = cfg.instances && Object.keys(cfg.instances).length ? cfg.instances : null;
   const map: InstanceConfigMap = configured ? { ...configured } : { ...DEFAULT_FLEET };

@@ -45,13 +45,13 @@ describe("ciShards", () => {
     expect(serial).toEqual(expect.arrayContaining(files.filter(file => /^(server|electron)\//.test(file))));
     expect(serial).toContain("src/components/MacTerminalInstall.test.ts");
     expect(serial).not.toContain("scripts/vitest-shards.test.mjs");
-    expect(shards.filter(shard => shard.workers === 2)).toHaveLength(2);
+    expect(shards.filter(shard => shard.workers === 2)).toHaveLength(3);
   });
 
   it("names the file or shard and a remedy when either outgrows its budget", () => {
-    const files = ["server/a", "server/b", "src/a", "src/b"];
-    expect(() => ciShards(files, { "server/a": 271 }, 3)).toThrow(/server\/a.*Split/);
-    expect(() => ciShards(files, { "server/a": 190, "server/b": 171 }, 3)).toThrow(/shard 1.*361s.*rebalance/);
+    const files = ["server/a", "server/b", "src/a", "src/b", "src/c"];
+    expect(() => ciShards(files, { "server/a": 271 }, 4)).toThrow(/server\/a.*Split/);
+    expect(() => ciShards(files, { "server/a": 190, "server/b": 171 }, 4)).toThrow(/shard 1.*361s.*rebalance/);
   });
 });
 

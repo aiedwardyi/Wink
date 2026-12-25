@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { isAskUserCard } from "../shared/open-question.ts";
 import { isOrder } from "./quick-route.ts";
+import type { Message } from "./store.ts";
 
 const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
 // parked is saved as open with until, so the user's screen shows it as before
@@ -283,16 +285,18 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
 }
 
 const clippedTitle = /…[?？]?$/;
-const currentKey = (ask: TaskAsk) => ask.matchKey ?? ask.key ?? (clippedTitle.test(ask.ask) ? undefined : askKeyOf(ask.ask));
+const titleWords = (text: string) => text.trim().split(/\s+/)
+  .map((word) => /[\\/]|[\p{L}\p{N}_-]\.[\p{L}\p{N}]/u.test(word) ? word : word.toLowerCase()).join(" ");
+const askKeyOf = (text: string) => createHash("sha256").update(titleWords(text)).digest("hex");
 
 function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
-  const title = words(text);
+  const title = titleWords(text);
   let key = matchKey;
   return asks.find((ask) => {
     if (!isOpenAsk(ask)) return false;
     if (matchKey && ask.kind) return false;
-    if (matchKey || ask.matchKey || clippedTitle.test(ask.ask)) return currentKey(ask) === (key ??= askKeyOf(text));
-    return words(ask.ask) === title;
+    if (ask.matchKey) return ask.matchKey === (key ??= askKeyOf(text));
+    return !matchKey && !clippedTitle.test(ask.ask) && titleWords(ask.ask) === title;
   });
 }
 
@@ -354,7 +358,7 @@ export function mergeTaskAsks(
       const had = takes && !target.parts ? partsRead(target.ask, status, now, parked ? until : undefined) : partsOf(target);
       if (id && text && (matchKey || text !== target.ask)) {
         target.ask = text;
-        if (target.key) target.key = identity ?? askKeyOf(text);
+        if (target.key) target.key = filingKey(update[parsedKey] ? said : full);
         if (identity) target.matchKey = identity;
         else delete target.matchKey;
       }
@@ -431,10 +435,16 @@ export function addQuestionAsk(book: AskBook | undefined, question: string, choi
   return { asks, lastAskId };
 }
 
+/** A group's asks as `botId` reads them: a skipped question shows only to the bot whose card it was. With no bot, none do. */
+export function asksHeardBy(asks: TaskAsk[] | undefined, rows: readonly Message[], botId?: string): TaskAsk[] | undefined {
+  if (!asks?.some(isQuestion)) return asks;
+  const own = new Set(rows.flatMap((row) => (botId && isAskUserCard(row) && row.from?.botId === botId ? [words(clip(row.card!.subtitle, ASK_LIMITS.ask))] : [])));
+  return asks.filter((ask) => !isQuestion(ask) || own.has(words(ask.ask)));
+}
+
 // an exact repeat of the same kind over the full words before the clip: case, spacing, apostrophe style and closing
 // punctuation aside, so "the icon and layout" is new work beside a done "the icon", and a path keeps its case: src/Header.ts is not src/header.ts
-const askKeyOf = (text: string) => createHash("sha256").update(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, "").trim().split(/\s+/)
-  .map((word) => /[\\/]|[\p{L}\p{N}_-]\.[\p{L}\p{N}]/u.test(word) ? word : word.toLowerCase()).join(" ")).digest("hex");
+const filingKey = (text: string) => askKeyOf(text.replace(/[‘’]/g, "'").replace(/[\s.!?]+$/, ""));
 
 /** Files what a turn may have left open, unchecked, each with its own id: a promise as kind promise with any running line as its ref, never its status, and the user's question as their ask. It only adds: a filed ask, open, done or declined, takes nothing but an exact repeat of its full words. Null when nothing changes. */
 export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: string; promise?: true; note?: string }[], now: number): SavedAsks | null {
@@ -446,18 +456,21 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
   const keys = new Set(asks.flatMap((filed) => {
     if (isQuestion(filed)) return [];
-    const key = currentKey(filed);
+    const key = filed.key ?? (clippedTitle.test(filed.ask) ? filed.matchKey : filingKey(filed.ask));
     return key ? [filedKey(isPromise(filed), key)] : [];
   }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
     const mark = item.promise ? undefined : QUESTION_MARK.exec(item.ask.trim())?.[0];
     const ask = mark ? `${clip(item.ask.trim().slice(0, -1), ASK_LIMITS.ask - 1)}${mark}` : clip(item.ask, ASK_LIMITS.ask);
-    const key = askKeyOf(item.ask);
+    const key = filingKey(item.ask);
     if (!ask || keys.has(filedKey(Boolean(item.promise), key))) continue;
+    const matchKey = clippedTitle.test(ask) ? askKeyOf(item.ask) : undefined;
+    if (matchKey && keys.has(filedKey(Boolean(item.promise), matchKey))) continue;
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not
     const filed: TaskAsk = { id: `A${lastAskId}`, ask, status: "open", shown: 0, key, at: now, changedAt: now };
+    if (matchKey) filed.matchKey = matchKey;
     if (item.promise) filed.kind = "promise";
     if (item.note) filed.ref = clip(item.note, ASK_LIMITS.ref);
     // the full words name its parts as a bot's own filing would
@@ -469,6 +482,13 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   if (lastAskId === first) return null;
   trimClosed(asks);
   return { asks, lastAskId };
+}
+
+/** Drops the questions filed from a line since taken back; one filed before that line, or worked on, stays. Null when none matches. */
+export function dropLeftovers(book: AskBook | undefined, left: readonly { ask: string }[], lineAt: number): SavedAsks | null {
+  const keys = new Set(left.map((item) => filingKey(item.ask)));
+  const asks = book?.asks?.filter((ask) => ask.status !== "open" || ask.kind || isWorked(ask) || !ask.key || !keys.has(ask.key) || ask.at < lineAt);
+  return asks && asks.length < book!.asks!.length ? { asks, lastAskId: lastAskIdOf(book) } : null;
 }
 
 /** A card answered after its question was filed: one filed for this card goes and an older one closes done. A question the bot
@@ -486,6 +506,18 @@ export function answerQuestionAsk(existing: readonly TaskAsk[] | undefined, ques
   } else if (filed.at >= cardAt) asks.splice(index, 1);
   else Object.assign(filed, { status: "done", changedAt: now });
   return asks;
+}
+
+/** Files a skipped question again once the answer sent at `lineAt` is taken back: one that answer only closed opens again, one settled another way since its card stays. */
+export function reopenQuestionAsk(book: AskBook | undefined, question: string, choices: readonly string[], cardAt: number, lineAt: number, now: number): SavedAsks | null {
+  const ask = words(clip(question, ASK_LIMITS.ask));
+  const asks = (book?.asks ?? []).map((item) => ({ ...item }));
+  const same = asks.filter((item) => words(item.ask) === ask);
+  const closed = same.at(-1);
+  if (same.some(isOpenAsk) || !closed || closed.changedAt < cardAt) return addQuestionAsk(book, question, choices, now);
+  if (!isQuestion(closed) || isWorked(closed) || closed.status !== "done" || closed.changedAt < lineAt) return null;
+  Object.assign(closed, { status: "open", changedAt: now });
+  return { asks, lastAskId: lastAskIdOf(book) };
 }
 
 function day(at: number): string {

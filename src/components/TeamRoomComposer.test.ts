@@ -3,9 +3,10 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applyLocale, useI18n, type Translate } from "@/lib/i18n";
+import { groupTasks } from "@/lib/group-tasks";
+import { applyLocale, translate, useI18n, type Translate } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
-import { clearReplyDraft, setMentionPicks, unconfirmedSends, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
+import { clearReplyDraft, noteMentionPick, setMentionPicks, unconfirmedSends, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
@@ -15,6 +16,7 @@ import { JoinedRoomView } from "./JoinedRoomView";
 import { TeamRoomComposer } from "./TeamRoomComposer";
 import { TeamRoomView } from "./TeamRoomView";
 import { Composer } from "./Composer";
+import { useSharedWorkers, type WorkerSource } from "./WorkerRows";
 import { roomResponder } from "../../shared/room-routing";
 import type { Bot } from "@/state/store-types";
 
@@ -31,6 +33,7 @@ vi.mock("@/lib/room-translate", async (importOriginal) => ({
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStoreDispatch: () => (action: unknown) => joined.dispatched.push(action),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
   useStore: () => ({ state: { connected: true, bots: [], acceptedSends: {}, instances: [], pendingQueued: {} }, dispatch: (action: unknown) => joined.dispatched.push(action) }),
   formatTime: () => "",
 }));
@@ -108,7 +111,7 @@ it.each([
   expect(host.querySelector("[data-my-bot-turn]")).toBeNull();
 });
 
-it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work which host bots a line wakes, before Send", async (locale) => {
+it.each(["en", "ko"] as const)("tells a %s teammate which host bots only answer them when a line wakes, before Send", async (locale) => {
   applyLocale(locale);
   const teamBots = [{ id: "tb1", name: "Sora Coder", color: "blue", owner: "p2" }];
   joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }, { id: "p2", name: "Sora" }], bots: [{ id: "b1", name: "Wink", color: "blue" }, { id: "b2", name: "Pip", color: "teal" }], teamBots, answers: { kind: "member", botId: "b2" } };
@@ -116,7 +119,7 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
   expect(hint()).toBeNull();
   await type("@Wink fix the login page");
-  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink 봇은 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
+  expect(hint()).toBe(locale === "en" ? "Wink can read and answer you." : "Wink 봇은 읽고 답할 수 있어요.");
   await type("what's left?");
   expect(hint()).toContain("Pip");
   await type("@Sora lunch?");
@@ -127,6 +130,468 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   await render("joined");
   await type("@Wink fix the login page");
   expect(hint()).toBeNull();
+  // a newer host: one bot shared, the other not
+  Object.assign(joined.view!.state!, { workers: [], bots: [{ id: "b1", name: "Wink", color: "blue", shared: true }, { id: "b2", name: "Pip", color: "teal" }] });
+  await render("joined");
+  await type("@Wink fix the login page now");
+  expect(hint()).toBeNull();
+  await type("@Pip fix it");
+  expect(hint()).toBe(locale === "en" ? "Pip can read and answer you. Hana can share it so it can do more." : "Pip 봇은 읽고 답할 수 있어요. Hana 님이 봇을 모두와 함께 쓰면 더 맡길 수 있어요.");
+  joined.view!.state!.bots![0]!.shared = false;
+  await render("joined");
+  await type("@Wink @Pip fix it");
+  expect(hint()).toBe(locale === "en" ? "Wink, Pip can read and answer you. Hana can share them so they can do more." : "Wink, Pip 봇은 읽고 답할 수 있어요. Hana 님이 봇을 모두와 함께 쓰면 더 맡길 수 있어요.");
+});
+
+it("offers Share with everyone on a question about my own bot beside an older host", async () => {
+  joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }], bots: [], teamBots: [{ id: "tb1", name: "Scout", color: "blue", owner: "p1" }] };
+  joined.view!.myBots = [{ id: "tb1", botId: "b1" }];
+  joined.view!.ownerAsks = [{ id: "ask", botId: "tb1", person: { id: "host", name: "Hana" }, text: "When is lunch?" }];
+  const choices = () => [...host.querySelectorAll('[role="region"][data-pending-question] button')].map((button) => button.textContent).filter(Boolean);
+  await render("joined");
+  expect(choices()).toEqual(["Allow once", "Share with everyone", "Don't allow"]);
+  joined.view!.me.host = true;
+  await render("joined");
+  expect(choices()).toEqual(["Allow once", "Don't allow"]);
+});
+
+it("opens a host bot's question from the Plan on the owner's other PC, and answers or closes it there", async () => {
+  let team: WorkerSource | undefined;
+  const Pane = () => {
+    team = useSharedWorkers("joined:r9");
+    return createElement(JoinedRoomView, { roomId: "r9" });
+  };
+  const show = () => act(async () => root.render(createElement(Pane)));
+  const row = () => groupTasks(team!.jobs!.read(), (key) => translate("en", key))?.current.map(({ state, detail, since, target }) => ({ state, detail, since, target }));
+  const open = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)].find((each) => !each.closest("[inert]"));
+  const card = () => open('[role="region"][data-pending-question]');
+  const shown = () => [card() ? "card" : open("[data-question-row]") ? "row" : "none", card()?.dataset.pendingQuestion];
+  const sent = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes("/owner-asks/")).map(([path, init]) => [path, JSON.parse(String(init?.body))]);
+  const view = joined.view!;
+  view.me.host = true;
+  view.waiting = ["b1"];
+  view.state = { roomName: "Design team", host: "Hana", people: [], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
+  view.entries = [{ seq: 1, id: "e1", at: 9, author: { kind: "bot", id: "b1", name: "Wink" }, text: "Nothing needed from you." }] as unknown as [];
+  const question = (id: string, text: string) => ({ id, botId: "b1", at: 5, text, options: ["North hall", "South hall"] });
+  view.questions = [question("q1", "Which hall?")];
+  await show();
+  expect(row()).toEqual([{ state: "ask", detail: "Which hall?", since: 5, target: "q1" }]);
+  // Wink wrote after it, so it starts as its row, as on the PC that keeps the group
+  expect(shown()[0]).toBe("row");
+  await act(async () => team!.jobs!.onJump("q1"));
+  expect(shown()).toEqual(["card", "q1"]);
+  expect([card()!.textContent!.includes("Wink"), card()!.textContent!.includes("Which hall?")]).toEqual([true, true]);
+  await act(async () => [...card()!.querySelectorAll("button")].find((button) => button.textContent!.includes("South hall"))!.click());
+  expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", { choice: "South hall" }]]);
+  expect(shown()[0]).toBe("none");
+
+  joined.view = { ...view, questions: [question("q2", "Which day?")] };
+  await show();
+  await act(async () => team!.jobs!.onJump("q2"));
+  expect(shown()).toEqual(["card", "q2"]);
+  await act(async () => card()!.querySelector<HTMLButtonElement>(`button[aria-label="${translate("en", "chat.dismissQuestion")}"]`)!.click());
+  expect(sent().at(-1)).toEqual(["/api/joined/rooms/r9/owner-asks/q2", { dismissed: true }]);
+  expect(shown()[0]).toBe("none");
+});
+
+it("gives a teammate's words to their own bot's question, never to the group, and gives them back when it was answered", async () => {
+  const view = joined.view!;
+  view.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina" }], bots: [], teamBots: [{ id: "tb1", name: "Scout", color: "blue", owner: "p1" }] };
+  view.myBots = [{ id: "tb1", botId: "b1" }];
+  view.questions = [{ id: "q1", botId: "tb1", at: 5, text: "Which day?", options: [], own: true }];
+  let ok = false;
+  vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ ok })));
+  await render("joined");
+  const posts = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST" && !String(init.body).includes("seq")).map(([path, init]) => [path, JSON.parse(String(init!.body))]);
+  const box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const send = () => act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await type("Monday");
+  await send();
+  expect(posts()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", { choice: "Monday" }]]);
+  expect(box().value).toBe("Monday");
+  expect(host.textContent).toContain(translate("en", "serverErrors.questionSettled"));
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  ok = true;
+  await render("joined");
+  await type("Tuesday");
+  await send();
+  expect(posts().at(-1)).toEqual(["/api/joined/rooms/r9/owner-asks/q1", { choice: "Tuesday" }]);
+  expect(posts()).toHaveLength(2);
+  expect(box().value).toBe("");
+});
+
+it("keeps a private answer and its attachment in the draft instead of posting them to the room", async () => {
+  const view = joined.view!;
+  view.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina" }], bots: [], teamBots: [{ id: "tb1", name: "Scout", color: "blue", owner: "p1" }] };
+  view.myBots = [{ id: "tb1", botId: "b1" }];
+  view.questions = [{ id: "q1", botId: "tb1", at: 5, text: "Which day?", options: [], own: true }];
+  await render("joined");
+  await type("Monday");
+  await drag("drop", [file("calendar.txt")]);
+  await send();
+  expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).not.toContainEqual(expect.stringMatching(/\/(files|send)\b/));
+  expect(box().value).toBe("Monday");
+  expect(host.textContent).toContain("calendar.txt");
+});
+
+describe("words typed for a question of my own bot", () => {
+  const ask = (...questions: string[]) => {
+    const view = joined.view!;
+    view.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina" }], bots: [], teamBots: [{ id: "tb1", name: "Scout", color: "blue", owner: "p1" }] };
+    view.myBots = [{ id: "tb1", botId: "b1" }];
+    view.questions = questions.map((id) => ({ id, botId: "tb1", at: 5, text: "Which key?", options: [], own: true }));
+  };
+  const sent = () => vi.mocked(fetch).mock.calls.filter(([path]) => /\/(send|owner-asks\/\w+)$/.test(path as string)).map(([path, init]) => [path, JSON.parse(String(init!.body)).text ?? JSON.parse(String(init!.body)).choice]);
+  const away = async () => { await act(async () => root.unmount()); root = createRoot(host); };
+
+  const step = async (direction: "Next" | "Previous") => {
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${direction} question"]`)!;
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+  };
+
+  it.each(["look", "answer", "dismiss", "host", "closed", "back"])("keeps the first private answer while I check a second question (%s)", async (action) => {
+    ask("q1");
+    await render("joined");
+    await type("secret");
+    ask("q1", "q2");
+    const second = joined.view!.questions![1]!;
+    second.text = "Run tests too?";
+    if (action === "host") {
+      delete second.own;
+      second.botId = "b2";
+      joined.view!.state!.bots = [{ id: "b2", name: "Host bot", color: "blue" }];
+    } else if (action !== "look") second.options = ["Yes", "No"];
+    await render("joined");
+    await step("Next");
+    expect(host.textContent).toContain(second.text);
+    if (action === "answer") await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Yes"))!.click());
+    if (action === "dismiss") await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss question"]')!.click());
+    if (action === "back") await step("Previous");
+    if (action === "answer" || action === "dismiss") expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q2", action === "answer" ? "Yes" : undefined]]);
+    if (action === "closed") {
+      joined.view!.questions = [second];
+      await render("joined");
+    }
+    expect(box().value).toBe("secret");
+    await send();
+    if (action === "closed") {
+      expect(sent()).toEqual([]);
+      expect(box().value).toBe("secret");
+      expect(host.textContent).toContain(translate("en", "serverErrors.questionSettled"));
+    } else {
+      expect(sent().filter(([, text]) => text === "secret")).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "secret"]]);
+      expect(box().value).toBe("");
+    }
+  });
+
+  it("keeps a private answer private even when it mentions a bot", async () => {
+    ask("q1");
+    await render("joined");
+    await type("@Scout secret");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "@Scout secret"]]);
+  });
+
+  const others = () => Object.assign(joined.view!.state!, { people: [{ id: "p1", name: "Mina" }, { id: "p2", name: "Sora" }], bots: [{ id: "b2", name: "Wink", color: "blue" }] });
+  const swipeAway = () => act(async () => {
+    const row = host.querySelector("[data-question-row]")!;
+    for (const [type, clientX] of [["touchstart", 0], ["touchend", 300]] as const) {
+      const at = [{ clientX, clientY: 0 }];
+      row.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: type === "touchend" ? [] : at, changedTouches: at }));
+    }
+  });
+
+  it.each(["the key is x9, ask @Wink for more", "@Scout x9, then tell @Wink too", "@x9 is the key"])("keeps %j private, as it opens with no one else's name", async (line) => {
+    ask("q1");
+    others();
+    await render("joined");
+    await type(line);
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", line]]);
+  });
+
+  it.each([["@Sora can you check?", "typed"], ["@Sora can you check?", "p2"], ["**@Wink** run it", "typed"], ["@everyone lunch?", "typed"], ["@everyone lunch?", "__everyone__"]])("sends %j to the group it speaks to (%s)", async (line, pick) => {
+    ask("q1");
+    others();
+    await render("joined");
+    await type(line);
+    if (pick !== "typed") setMentionPicks("joined:r9", [pick], line);
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/send", line]]);
+  });
+
+  it("sends a reply to a teammate's line to the group", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    ask("q1");
+    Object.assign(joined.view!, { entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "person", id: "p2", name: "Sora" }, text: "Lunch?", files: [] }] });
+    await render("joined");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-mid="e1"] button[aria-label="Reply to message"]')!.click());
+    await type("At 12");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/send", "At 12"]]);
+  });
+
+  it.each([["Lunch at 12?", "send"], ["Yes", "owner-asks/q1"]])("sends %j to %s while a question with choices is open", async (line, path) => {
+    ask("q1");
+    joined.view!.questions![0]!.options = ["Yes", "No"];
+    await render("joined");
+    await type(line);
+    await send();
+    expect(sent()).toEqual([[`/api/joined/rooms/r9/${path}`, line]]);
+  });
+
+  const settle = (action: string) => act(async () => (action === "dismiss" ? host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss question"]')
+    : [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Yes")))!.click());
+
+  it.each(["answer", "dismiss"])("keeps words I began for a picked question its own when I %s the next one", async (action) => {
+    ask("q1", "q2");
+    for (const question of joined.view!.questions!) question.options = ["Yes", "No"];
+    await render("joined");
+    await step("Previous");
+    await type("The key is x9");
+    await step("Next");
+    await settle(action);
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q2", action === "answer" ? "Yes" : undefined], ["/api/joined/rooms/r9/owner-asks/q1", "The key is x9"]]);
+  });
+
+  it.each([["dismiss", []], ["dismiss", ["Yes", "x9"]], ["answer", ["Yes", "x9"]]])("keeps an answer private when I %s its question, sent or not (choices %j)", async (action, options) => {
+    for (const online of [false, true]) {
+      vi.mocked(fetch).mockClear();
+      ask(`q${online}`);
+      joined.view!.questions![0]!.options = options;
+      await render("joined");
+      await type("x9");
+      if (!online) vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+      await settle(action);
+      await send();
+      const path = `/api/joined/rooms/r9/owner-asks/q${online}`;
+      expect(sent()).toEqual([[path, action === "answer" ? "Yes" : undefined], ...(online ? [] : [[path, "x9"]])]);
+      expect(box().value).toBe(online ? "x9" : "");
+      if (online) expect(host.textContent).toContain(translate("en", "serverErrors.questionSettled"));
+    }
+  });
+
+  const thanks = "@Scout Red sample 17, thanks @Scout too";
+  describe.each(["", " now"])("followed by %j", (more) => it.each([
+    ["Scout", "Scout Red", "@Scout Red sample 17", "no pick", "", "send"],
+    ["Scout Red", "Scout", "@Scout Red sample 17", "no pick", "", "owner-asks/q1"],
+    ["Scout", "Scout Red", "@Scout Red sample 17", "a first pick", "tb1", "owner-asks/q1"],
+    ["Scout Red", "Scout", "@Scout Red sample 17", "a first pick", "b2", "send"],
+    ["Scout", "Scout Red", thanks, "a first pick", "tb1", "owner-asks/q1"],
+    ["Scout Red", "Scout", thanks, "a first pick", "b2", "send"],
+    ["Scout", "Scout Red", thanks, "a later pick", "tb1", "send"],
+    ["Scout Red", "Scout", thanks, "a later pick", "b2", "owner-asks/q1"],
+    ["Scout Red", "Scout", "@Scout Red sample 17", "a saved pick", "b2", "send"],
+    ["Scout", "Scout Red", thanks, "a saved pick", "tb1", "owner-asks/q1"],
+    ["Scout Red", "Scout", thanks, "a saved pick", "b2", "owner-asks/q1"],
+    ["Everyone Red", "Scout", "@Everyone Red sample 17", "no pick", "", "owner-asks/q1"],
+    ["Scout", "Scout", "@Scout sample 17", "no pick", "", "owner-asks/q1"],
+    ["Scout", "Scout", "@Scout sample 17", "a first pick", "tb1", "owner-asks/q1"],
+    ["Scout", "Scout", "@Scout sample 17", "a first pick", "b2", "send"],
+  ] as const)("my bot %s beside %s: %j with %s %s goes to %s", async (mine, other, line, place, pick, path) => {
+    ask("q1");
+    Object.assign(joined.view!.state!, { bots: [{ id: "b2", name: other, color: "blue" }] });
+    joined.view!.state!.teamBots![0]!.name = mine;
+    await render("joined");
+    await type(line);
+    if (place === "a saved pick") setMentionPicks("joined:r9", [pick], line);
+    else if (pick) noteMentionPick("joined:r9", pick, place === "a later pick" ? line.lastIndexOf("@") : 0, line);
+    if (more) await type(line + more);
+    await send();
+    expect(sent()).toEqual([[`/api/joined/rooms/r9/${path}`, line + more]]);
+  }));
+
+  it.each(["mine", "the host's"])("keeps words that began under a list of choices with the question I stepped to, never with the group (%s)", async (second) => {
+    const both = () => {
+      ask("q1", "q2");
+      joined.view!.questions![0]!.options = ["Yes", "No"];
+      if (second === "mine") return;
+      delete joined.view!.questions![1]!.own;
+      joined.view!.questions![1]!.botId = "b2";
+      others();
+    };
+    ask("q1");
+    joined.view!.questions![0]!.options = ["Yes", "No"];
+    await render("joined");
+    await type("Hm");
+    both();
+    await render("joined");
+    await step("Previous");
+    await type("The key is x9");
+    await step("Next");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "The key is x9"]]);
+  });
+
+  it("keeps an answer in my own words to a picked question with choices private after a look at another chat", async () => {
+    ask("q1", "q2");
+    joined.view!.questions![0]!.options = ["Yes", "No"];
+    await render("joined");
+    await step("Previous");
+    await type("No, the key is x9");
+    await away();
+    await render("joined");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "No, the key is x9"]]);
+  });
+
+  it.each([["before", "send"], ["briefly", "send"], ["after", "owner-asks/after"]])("swiped away %s my first word, sends my line to %s", async (when, path) => {
+    ask(when);
+    await render("joined");
+    if (when !== "after") {
+      await type("x");
+      await swipeAway();
+      await type("");
+    }
+    await type("secret");
+    if (when === "after") await swipeAway();
+    const dot = () => host.querySelector<HTMLButtonElement>("[data-hidden-question]");
+    expect(dot()).not.toBeNull();
+    if (when === "briefly") {
+      await act(async () => dot()!.click());
+      expect(dot()).toBeNull();
+    }
+    await send();
+    expect(sent()).toEqual([[`/api/joined/rooms/r9/${path}`, "secret"]]);
+  });
+
+  it("answers the question picked with an empty box", async () => {
+    ask("q1", "q2");
+    await render("joined");
+    await step("Previous");
+    await step("Next");
+    await type("second");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q2", "second"]]);
+  });
+
+  it.each(["dismiss", "answer"])("frees the draft when I %s its own question", async (action) => {
+    ask("q1");
+    joined.view!.questions![0]!.options = ["Yes", "No"];
+    await render("joined");
+    await type("hi all");
+    const button = action === "dismiss" ? host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss question"]')
+      : [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Yes"));
+    await act(async () => button!.click());
+    await send();
+    expect(sent().at(-1)).toEqual(["/api/joined/rooms/r9/send", "hi all"]);
+  });
+
+  it.each(["while I type", "while I am elsewhere"])("stay in the box and never reach the group once it closed %s", async (when) => {
+    ask("q1");
+    await render("joined");
+    await type("secret");
+    if (when === "while I am elsewhere") await away();
+    ask();
+    await render("joined");
+    await send();
+    await send();
+    expect(sent()).toEqual([]);
+    expect(box().value).toBe("secret");
+    expect(host.textContent).toContain(translate("en", "serverErrors.questionSettled"));
+    await type("");
+    await type("hi all");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/send", "hi all"]]);
+  });
+
+  it("answer it after a look at another chat, without a change", async () => {
+    ask("q1");
+    await render("joined");
+    await type("secret");
+    await away();
+    await render("joined");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "secret"]]);
+    expect(box().value).toBe("");
+  });
+
+  it("keeps a group draft public when a private question arrived while I was away", async () => {
+    ask();
+    await render("joined");
+    await type("Lunch at 12");
+    await away();
+    ask("q1");
+    await render("joined");
+    expect(box().value).toBe("Lunch at 12");
+    await type("Lunch at 12:30?");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/send", "Lunch at 12:30?"]]);
+  });
+
+  it.each(["private", "erased"])("keeps an answer rewritten after coming back to the group with its question (%s draft)", async (draft) => {
+    if (draft === "private") ask("q1");
+    await render("joined");
+    await type("Monday");
+    await away();
+    ask("q1");
+    await render("joined");
+    if (draft === "erased") await type("");
+    await type("Tuesday");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "Tuesday"]]);
+  });
+
+  it("stay private at the second try when a longer name starts with my bot's", async () => {
+    ask("q1");
+    others();
+    joined.view!.state!.people[1]!.name = "Scout Red";
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    await render("joined");
+    await type("@Scout Red x9");
+    noteMentionPick("joined:r9", "tb1", 0, "@Scout Red x9");
+    await send();
+    expect(box().value).toBe("@Scout Red x9");
+    await send();
+    expect(sent()).toEqual(Array(2).fill(["/api/joined/rooms/r9/owner-asks/q1", "@Scout Red x9"]));
+  });
+
+  it("stay private once I delete the line above, which was for a shorter name", async () => {
+    const own = "@Scout Red x9";
+    const both = `@Scout wait\n${own}`;
+    ask("q1");
+    others();
+    joined.view!.state!.teamBots![0]!.name = "Scout Red";
+    joined.view!.state!.people[1]!.name = "Scout";
+    await render("joined");
+    await type(both);
+    noteMentionPick("joined:r9", "p2", 0, both);
+    noteMentionPick("joined:r9", "tb1", both.lastIndexOf("@"), both);
+    await type(own, 0);
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", own]]);
+  });
+
+  it("sends a private answer once when Enter is pressed twice in one tick", async () => {
+    ask("q1");
+    await render("joined");
+    vi.mocked(fetch).mockResolvedValueOnce(reply({ ok: true })).mockResolvedValueOnce(reply({ ok: false }));
+    await type("secret");
+    await act(async () => {
+      for (let i = 0; i < 2; i++) box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "secret"]]);
+    expect(box().value).toBe("");
+    expect(host.textContent).not.toContain(translate("en", "serverErrors.questionSettled"));
+  });
+
+  it("stay with it when they come back beside newer words", async () => {
+    ask("q1");
+    let refuse = (_answer: Response) => {};
+    vi.mocked(fetch).mockImplementation(() => new Promise((resolve) => { refuse = resolve; }));
+    await render("joined");
+    await type("secret");
+    await send();
+    await type("hi all");
+    await act(async () => refuse(reply({ ok: false })));
+    expect(box().value).toBe("secret\n\nhi all");
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "secret"]]);
+    await type("");
+  });
 });
 
 it("counts a sent @mention of a room bot as mention.use", async () => {
@@ -145,8 +610,19 @@ it("tells a teammate what they can do here until they say something", async () =
   const can = () => host.querySelector("[data-room-can]")?.textContent ?? null;
   joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: false }], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
   await render("joined");
-  expect(can()).toBe('You can talk with everyone here. Hana\'s bots read and answer you until Hana turns on "Can make bots work" for you.');
+  expect(can()).toBe("You can talk with everyone here. Hana's bots read and answer you until Hana shares them with everyone.");
   joined.view!.state!.people[0] = { id: "p1", name: "Mina", works: true };
+  await render("joined");
+  expect(can()).toBe("You can talk with everyone here and ask Hana's bots to work.");
+  const three = (...shared: boolean[]) => ({ workers: [], bots: ["Wink", "Pip", "Rag"].map((name, at) => ({ id: name, name, color: "blue", shared: shared[at] })) });
+  Object.assign(joined.view!.state!, three(true, false, true));
+  await render("joined");
+  expect(can()).toBe("You can talk with everyone here and ask Wink and Rag to work.");
+  applyLocale("ko");
+  await render("joined");
+  expect(can()).toBe("여기 있는 모두와 이야기하고 Wink 및 Rag 봇에게 일을 맡길 수 있어요.");
+  applyLocale("en");
+  Object.assign(joined.view!.state!, three(true, true, true));
   await render("joined");
   expect(can()).toBe("You can talk with everyone here and ask Hana's bots to work.");
   Object.assign(joined.view!, { entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "person", id: "p1", name: "Mina" }, text: "hi all" }] });
@@ -165,9 +641,10 @@ async function send() {
   await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })));
 }
 
-async function type(text: string) {
+async function type(text: string, caret = text.length) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+    box().setSelectionRange(caret, caret);
     box().dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -200,21 +677,33 @@ describe("room file drop", () => {
     await render();
     await drag("drop", [file("program.exe", "application/octet-stream")]);
     await send();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Only pictures, video, audio, PDF, zip, Office and text files can be shared.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Only JPG, PNG, GIF and WebP pictures, MP4, MOV and WebM video, MP3, WAV and M4A sound, PDF, zip, Office and text files can be shared.");
     expect(host.textContent).toContain("program.exe");
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it("uses the picker size and count refusals without uploading", async () => {
+  it("refuses an oversized file and keeps all 51 smaller files without uploading", async () => {
     await render();
     const large = file("large.txt");
     Object.defineProperty(large, "size", { value: 10 ** 12 });
     await drag("drop", [large]);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("large.txt is too big. Pictures can be up to 100 MB; other files up to 1 GB.");
-    await drag("drop", Array.from({ length: 51 }, (_, at) => file(`${at}.txt`)));
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Up to 50 files per message.");
     expect(host.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
+    await drag("drop", Array.from({ length: 51 }, (_, at) => file(`${at}.txt`)));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(51);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([["host", "blank.txt is empty.", "en"], ["joined", "blank.txt 파일이 비어 있어요.", "ko"]] as const)("says a file is empty to the %s side and keeps the others", async (side, line, locale) => {
+    applyLocale(locale);
+    await render(side);
+    await drag("drop", [new File([], "blank.txt"), file("notes.txt")]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(line);
+    expect(host.textContent).toContain("notes.txt");
+    await type("here");
+    await send();
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => String(path).split("?")[0].split("/").at(-1))).toEqual(["files", "send"]);
   });
 
   it.each(["en", "ko"] as const)("keeps the %s highlight across nested enters and clears it on drop", async (locale) => {
@@ -696,7 +1185,7 @@ describe("room image preview", () => {
     await drag("drop", [file("board.png", "image/png")]);
     const thumb = host.querySelector<HTMLImageElement>("img[alt='board.png']");
     expect(thumb?.getAttribute("src")).toBe("blob:thumb-1");
-    expect(thumb?.closest("[title='board.png']")?.className).toContain("w-[76px]");
+    expect(thumb?.closest("[title='board.png']")?.className).toContain("w-(--thumb,76px)");
     await act(async () => host.querySelector<HTMLElement>("[aria-label='Remove image']")!.click());
     expect(host.querySelector("img[alt='board.png']")).toBeNull();
     expect(urls.revoked).toContain("blob:thumb-1");
@@ -752,7 +1241,7 @@ describe("room box is the 1:1 box", () => {
 });
 
 describe("room header", () => {
-  const labels = () => [...host.querySelector("main")!.firstElementChild!.querySelectorAll("button")].map((each) => each.getAttribute("aria-label"));
+  const labels = () => [...host.querySelector("main > :not([data-chat-scene])")!.querySelectorAll("button")].map((each) => each.getAttribute("aria-label"));
 
   it("keeps only the name and the side pane, side pane last", async () => {
     await render();

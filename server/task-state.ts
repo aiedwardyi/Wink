@@ -227,6 +227,8 @@ const stagedPath = (path: string): string => `${path}.staged`;
 
 // Older builds reject unknown ask fields, so promise kinds and full-word keys live beside the packet.
 const marksPath = (path: string): string => path.replace(/\.json$/, ".promises.json");
+export const orderPath = (threadId: ThreadId, dir: string): string => taskStatePath(threadId, dir).replace(/\.json$/, ".order.json");
+export { clean as cleanTaskText, fileText as taskFileText };
 const marksSchema = z.record(z.string(), z.union([
   z.number().transform((at) => ({ at, promise: true as const, key: undefined })),
   z.object({ at: z.number(), key: askKeySchema, promise: z.literal(true).optional() }),
@@ -533,6 +535,7 @@ export function deleteTaskResumePacket(
   rmSync(stagedPath(path), { force: true });
   rmSync(marksPath(path), { force: true });
   rmSync(partsPath(path), { force: true });
+  rmSync(orderPath(threadId, options.dir ?? TASK_STATE_DIR), { force: true });
   if (!existsSync(path)) return staged;
   const status = lstatSync(path);
   if (!status.isFile() || status.isSymbolicLink()) return staged;

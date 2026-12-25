@@ -14,6 +14,7 @@ export function keepUnchanged<T extends object>(before: T | undefined, next: T):
 }
 
 function keep(before: Json, next: Json): Json {
+  if (before === next) return next;
   if (Array.isArray(before) && Array.isArray(next)) {
     const byId = new Map(before.map((item) => [idOf(item), item]));
     const kept = next.map((item, at) => keep(idOf(item) === undefined ? before[at] : byId.get(idOf(item)), item));

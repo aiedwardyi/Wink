@@ -235,7 +235,7 @@ it("Stop during a bot-to-bot exchange stops every bot in it and nothing restarts
   await waitFor(async () => stream.frames.slice(from).some((frame: any) =>
     frame.kind === "runtime" && frame.event?.type === "turn.completed" && frame.event?.provider === "codex" && frame.event?.stopReason === "interrupted"), "Beta's interrupted turn to end");
   expect((await fromBot(crew.roomId, "Alpha")).map((entry) => entry.text)).toEqual(["@Beta over to you"]);
-  expect(await fromBot(crew.roomId, "Beta")).toHaveLength(0);
+  expect((await fromBot(crew.roomId, "Beta")).map((entry) => entry.text)).toEqual(["Cancelled."]);
   expect(await groupWorking(crew.id)).toBe(false);
 }, 90_000);
 

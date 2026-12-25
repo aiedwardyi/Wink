@@ -3,14 +3,14 @@ import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { runThread } from "../../shared/working-thread";
 
-type RingRun = Pick<RoutineRun, "runOn" | "status" | "threadId" | "sourceThreadId" | "seenAt">;
+type RingRun = Pick<RoutineRun, "runOn" | "status" | "threadId" | "sourceThreadId" | "seenAt" | "wake">;
 
 // a finished run is only unread; the glow is for runs still working or waiting on you
 const RINGS = new Set(["running", "waiting"]);
 
-/** A local run that fired in its chat and has not been opened there yet. */
+/** A local run that fired in its chat and has not been opened there yet. A hidden wake shows only a card that waits on you. */
 export function isRinging(run: RingRun): boolean {
-  return run.runOn !== "cloud" && !run.threadId && RINGS.has(run.status) && !run.seenAt;
+  return run.runOn !== "cloud" && !run.threadId && RINGS.has(run.status) && !run.seenAt && !(run.wake && run.status === "running");
 }
 
 export function ringingRuns<T extends RingRun>(runs: readonly T[], threadId: string): T[] {

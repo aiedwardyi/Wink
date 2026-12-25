@@ -30,5 +30,6 @@
 [data-handoff-provider="codex"] { color: light-dark(black, white); }
 [data-handoff-provider="claudeAgent"] { --provider: #d97757; }
 [data-handoff-provider="museAgent"] { --provider: #0081fb; }
+[data-handoff-provider="glimmerAgent"] { color: light-dark(#866100, #ffd23f); }
 [data-handoff-provider="antigravityAgent"],
 [data-handoff-provider="geminiAgent"] { --provider: #5b87bf; }

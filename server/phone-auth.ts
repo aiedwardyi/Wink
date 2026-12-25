@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 
 import type { PhoneRelayState } from "../shared/relay-protocol.ts";
 import { linkedFileGrant, PC_HOLDER } from "./linked-files.ts";
-import { LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH } from "./live-sync/auth.ts";
+import { LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, LIVE_SYNC_LINK_PATH } from "./live-sync/auth.ts";
 
 export const PHONE_COOKIE = "__Host-wink_phone";
 /** 400 days, the browser cap; the server re-sets it weekly and expires idle phones itself. */
@@ -76,7 +76,7 @@ export function relayVerdict(req: RelayRequestLine, relayHost: string): RelayVer
   if (path === OPEN_CODE_PATH) return method === "GET" ? { kind: "open-code" } : { kind: "deny", status: 404, error: "not found" };
   const origins = headerValues(req.rawHeaders, "origin");
   // Another PC of the owner proves itself in the live sync handshake, never with a cookie; that handler refuses everything else alike.
-  if (path === LIVE_SYNC_CHALLENGE_PATH || path === LIVE_SYNC_FEED_PATH) return { kind: "live-sync" };
+  if (path === LIVE_SYNC_CHALLENGE_PATH || path === LIVE_SYNC_FEED_PATH || path === LIVE_SYNC_LINK_PATH) return { kind: "live-sync" };
   // The app proves itself with a secret in the body, never a cookie, so it sends no Origin; a page may still only send its own.
   if (path === APP_CLAIM_PATH) {
     if (origins.length > 1 || (origins.length === 1 && origins[0] !== `https://${relayHost}`)) return { kind: "deny", status: 403, error: "forbidden: cross-origin request" };

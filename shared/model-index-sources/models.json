@@ -416,5 +416,19 @@
         "gpt-6-1-terra"
       ]
     }
+  },
+  "glimmer-1.5": {
+    "provider": "glimmer",
+    "label": "Jennova",
+    "free": true,
+    "scored": "full-size Muse Glimmer 1.5",
+    "sources": {
+      "vals": [
+        "meta/muse-glimmer-1.5-30b"
+      ],
+      "aa": [
+        "muse-glimmer-1-5"
+      ]
+    }
   }
 }

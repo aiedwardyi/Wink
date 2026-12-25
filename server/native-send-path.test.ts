@@ -90,6 +90,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     markPaneNotesDelivered: vi.fn(),
     taskByThread: () => task as never,
     activePath: () => [...rows],
+    groupByThread: () => undefined,
     activeLeaf: () => rows.at(-1)?.id ?? null,
     messagesFor: () => rows,
     patchMessage: (_threadId: string, id: string, patch: Partial<Message>) => {
@@ -144,7 +145,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
-      webhook: false,
+      webhook: false, lane: false, joinedRoomThreads: new Set(),
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: instance.driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
       handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
@@ -358,9 +359,9 @@ describe("native send path", () => {
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
     ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
-    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
+    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  if (cut) {"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
-    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n  }\n}"],
+    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n    const now ="],
   ])("resumes a repaired chat after %s", async (_reason, first, last) => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.bot.busy = true;
@@ -368,14 +369,16 @@ describe("native send path", () => {
     expect(h.build.inflight(THREAD)).toBe(false);
     const start = source.indexOf(first);
     expect(start).toBeGreaterThan(0);
-    const release = new Function("scope", `with (scope) { ${source.slice(start, source.indexOf(last, start))} }`);
+    const settledAt = source.indexOf("  const settled = () => queueMicrotask(");
+    const settled = source.slice(settledAt, source.indexOf("\n  });", settledAt) + 6);
+    const release = new Function("scope", `with (scope) { ${settled} ${source.slice(start, source.indexOf(last, start))} }`);
     const noop = () => {};
     const idle = () => { h.bot.busy = false; };
     release({
-      summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
+      summaryBuild: h.build, preparingSends: new Map(), restBack: { onSettled: noop }, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(), groupLines: { busy: () => undefined }, freed: false,
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: idle, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: noop, drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), releaseLane: idle, slot: "other", botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
-      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
+      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false, showToolCallsEnabled: () => false, cfg: {},
       opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();
@@ -930,8 +933,10 @@ describe("native send path", () => {
       automaticCandidate: () => engine, rememberAutomaticAvailability: vi.fn(),
     };
     const begin = source.indexOf("  const task = store.taskByThread(botId, threadId);", source.indexOf("async function startClaimedTurn("));
-    const beforeRoot = source.slice(begin, source.indexOf("  await startupTiming.waitFor(", begin)) +
-      source.slice(source.indexOf("  const selection = opts?.runOn", begin), source.indexOf("  let rootId = rootForStart", begin));
+    const selection = source.indexOf("\n  const selection =", begin);
+    expect(selection).toBeGreaterThan(begin);
+    const beforeRoot = source.slice(begin, source.indexOf("  await engineReady(", begin)) +
+      source.slice(selection, source.indexOf("  let rootId = rootForStart", selection));
     const claim = new Function("scope", "with (scope) { return (async () => {" + ts.transpile(beforeRoot, { target: ts.ScriptTarget.ESNext }) + "return { userMessage }; })(); }");
     const wait = vi.fn(async () => { if (reload) await delayed; });
     const sending = claim({
@@ -1336,7 +1341,9 @@ describe("native send path", () => {
       expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
       const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
       const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-      expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"09a08e266c0197aed04803ccde60e18c94fdfa594a06563fbfa4bce3945e29f4"`);
+      const withoutIds = prepared.transcript.map(({ id: _, ...row }: turnContext.ReplayMessage) => row);
+      expect(createHash("sha256").update(JSON.stringify({ ...output, transcript: withoutIds })).digest("hex")).toBe("09a08e266c0197aed04803ccde60e18c94fdfa594a06563fbfa4bce3945e29f4");
+      expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"a2c2c1ee21699d27fe94b67840586ab9c7bf6aaa7db236e9604fe89e63c8fcef"`);
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
