@@ -17,6 +17,7 @@ import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts"
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { createQuietEnd } from "../quiet-end.ts";
+import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
 import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
@@ -379,6 +380,15 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(recorder.events).toContainEqual(expect.objectContaining({ type: "content.delta", delta: expect.stringContaining("extra") }));
     expect(await instance.adapter.steer!("t-steer", "late")).toBe(false);
+  });
+
+  it("joins no line sent after a change to Ask to a turn that runs on Auto", async () => {
+    await create({ mode: "steer" });
+    await instance.adapter.sendTurn({ threadId: "t-steer-ask", text: "first", approval: "auto" });
+    await recorder.until((e) => e.type === "content.delta");
+    expect(await instance.adapter.steer!("t-steer-ask", "ask me first", undefined, { approval: "ask" })).toBe(false);
+    expect(await instance.adapter.steer!("t-steer-ask", "extra", undefined, { approval: "auto" })).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
   });
 
   it.each([false, true])("tells a C13 follow-up that earlier final answers stay visible (later commentary: %s)", async (commentary) => {
@@ -856,7 +866,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       type: "item.started",
       title: command,
     });
-    expect(opened).toMatchObject({ requestType: "permission", summary: command });
+    expect(opened).toMatchObject({ requestType: "permission", summary: command.slice(0, 200), full: command });
 
     await instance.adapter.respondToRequest("t-windows-command", opened.requestId!, { behavior: "allow" });
     await recorder.until((event) => event.type === "turn.completed");
@@ -1370,7 +1380,8 @@ describe("CodexDriver turns (fake app-server)", () => {
       threadId: "t-fallback",
       text: "go",
       resumeCursor: "gone-thread",
-      resumeFallback: { text: "durable summary and recent tail\n\ngo" },
+      system: "held notes",
+      resumeFallback: { text: "durable summary and recent tail\n\ngo", freshSystem: () => "current notes" },
     });
     const started = await recorder.until((e) => e.type === "session.started");
     expect(started).toMatchObject({ sessionId: "codex-thread-1" });
@@ -1379,6 +1390,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const calls = JSON.parse(readFileSync(dump, "utf8")).calls as Array<{ method: string; params: any }>;
     const input = calls.find((call) => call.method === "turn/start")?.params?.input?.[0]?.text;
     expect(input).toBe("durable summary and recent tail\n\ngo");
+    expect(calls.find((call) => call.method === "thread/start")?.params.developerInstructions).toBe("current notes");
   });
 
   // SAFETY: the fake owns this dump and writes one method and params pair per call.
@@ -1530,6 +1542,53 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.completed");
     // legacy method name → legacy decision vocabulary
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });
+  });
+
+  it("keeps an approval request open past 15 minutes until answered", async () => {
+    const rawSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= 15 * 60_000) longTimers.push(() => fn(...args));
+      return rawSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await create({ mode: "approval" });
+      await instance.adapter.sendTurn({ threadId: "t-wait-approve", text: "clean up" });
+      const opened = await recorder.until((e) => e.type === "request.opened");
+      for (const fire of longTimers) fire();
+      expect(longTimers).toHaveLength(0);
+      expect(recorder.events.filter((e) => e.type === "request.resolved")).toEqual([]);
+      await instance.adapter.respondToRequest("t-wait-approve", opened.requestId!, { behavior: "allow" });
+      expect(await recorder.until((e) => e.type === "request.resolved")).toMatchObject({ behavior: "allow", source: "user" });
+      await recorder.until((e) => e.type === "turn.completed");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  describe("five approval asks in one turn", () => {
+    const opening = `cd /made/up/folder && ${"--quiet ".repeat(30)}`;
+    const command = (n: number, text: string) => ({ method: "item/commandExecution/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `cmd-${n}`, approvalId: `ask-${n}`, startedAtMs: n, command: text, cwd: "/made/up" } });
+    const edit = (n: number, diff: string) => ({ item: { id: `edit-${n}`, type: "fileChange", changes: [{ path: "a.txt", kind: "update", diff }] },
+      method: "item/fileChange/requestApproval", params: { threadId: "native", turnId: "turn", itemId: `edit-${n}`, reason: "write outside the folder" } });
+    const tool = (_n: number, page: string) => ({ method: "mcpServer/elicitation/request", params: { serverName: "notes", mode: "form", message: 'Allow the notes MCP server to run tool "save"?',
+      _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { page } } } });
+
+    it.each([["commands", command], ["edits", edit], ["tool calls", tool]])("counts %s that differ past their short line apart, and the same one as a repeat", async (_kind, ask) => {
+      for (const [same, chips] of [[false, 0], [true, 1]] as const) {
+        await create({ environment: { FAKE_CODEX_ASKS: JSON.stringify([1, 2, 3, 4, 5].map((n) => ask(n, `${opening}test ${same ? 1 : n}`))) } });
+        const threadId = `t-five-${same}`;
+        await instance.adapter.sendTurn({ threadId, text: "go" });
+        await recorder.until(() => recorder.events.filter((e) => e.type === "request.opened").length === 5);
+        const detector = new RepeatDetector({ thresholds: [5] });
+        const opened = recorder.events.filter((e) => e.type === "request.opened");
+        expect(opened.filter((e) => detector.record(threadId, repeatCall(e)!.key).threshold)).toHaveLength(chips);
+        for (const e of opened) await instance.adapter.respondToRequest(threadId, e.requestId!, { behavior: "allow" });
+        await recorder.until((e) => e.type === "turn.completed");
+        recorder.stop();
+        await instance.dispose?.();
+      }
+    });
   });
 
   it("answers Codex 0.149 MCP elicitation with the MCP result shape", async () => {

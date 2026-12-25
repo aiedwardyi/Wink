@@ -20,6 +20,12 @@ describe("turn origin", () => {
     expect(state.origin?.originMs).toBe(100_000);
   });
 
+  it("a line said on a call starts no timer and is no turn's origin", () => {
+    const spoken: Message = { ...user, id: "s1", at: 95_000, call: { id: "c-0123456789ab" } };
+    expect(nextTurnOrigin(idle, { type: "row", row: spoken, now: 95_000 })).toBe(idle);
+    expect(turnOriginRow([user, spoken])).toBe(user);
+  });
+
   it("ignores a replayed dispatch after start and completion", () => {
     let state = nextTurnOrigin(dispatched(), { type: "started", turnKey: "provider-1", now: 100_850 });
     state = nextTurnOrigin(state, { type: "completed" });

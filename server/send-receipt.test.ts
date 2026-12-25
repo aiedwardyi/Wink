@@ -66,9 +66,9 @@ describe("send POST receipt", () => {
     });
     const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
     expect(index).not.toContain('new Error("this send was cancelled")');
-    const beforeAppend = index.slice(index.indexOf("async function startClaimedTurn("), index.indexOf("  let userMessage = opts?.userMessage;"));
-    const cancelled = "if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });";
-    expect(beforeAppend.split("await recovery;")[1]?.trimStart().startsWith(cancelled)).toBe(true);
-    expect(beforeAppend.split(cancelled).slice(1)).toHaveLength(4);
+    const beforeAppend = index.slice(index.indexOf("async function startClaimedTurn("), index.indexOf("  const turnModel = botAccounts.messageModel("));
+    const cancelled = /if \(!ownsSend\(\)\) return startedTurn\((?:opts\?\.)?userMessage, \{ cancelled: true \}\);/g;
+    expect(beforeAppend.split("await recovery;")[1]?.trimStart().search(cancelled)).toBe(0);
+    expect(beforeAppend.match(cancelled), "every wait before the append checks for a cancel").toHaveLength(beforeAppend.match(/\bawait /g)!.length);
   });
 });

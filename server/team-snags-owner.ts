@@ -81,13 +81,20 @@ export function teamSnagNote(snags: ClaimedSnag[], file: string, timeZone?: stri
   return [...parts, pointer].join("\n\n");
 }
 
+/** The relay labels of the owner's own PCs, as far as this PC's device list knows them. */
+export function ownLabels(devices: readonly { host: string; relayHost?: string }[], origin: string): ReadonlySet<string> {
+  const base = teamRelayBase(origin)!;
+  return new Set(devices.flatMap((pc) => [pc.host, pc.relayHost]
+    .map((host) => host ? labelFromHost(host, base) : null).filter((label) => label !== null)));
+}
+
 export const ownerChief = (store: Store) => store.bots.find((bot) => bot.chiefOfStaff && !sectionKey(bot.section)) ?? store.bots.find((bot) => bot.chiefOfStaff);
 
 /** The default section's Chief, else the first Chief, gets a note that cannot schedule a wake. */
-export function postChiefNote(store: Store, deviceId: string | undefined, text: string, ids?: string[], reportIds?: string[], noteType?: Message["noteType"]): boolean {
+export function postChiefNote(store: Store, deviceId: string | undefined, text: string, ids?: string[], reportIds?: string[], noteType?: Message["noteType"], knownReport = false): boolean {
   const chief = ownerChief(store);
   if (!chief) return false;
-  store.appendMessage(chief.threadId, { role: "bot", kind: "note", text, origin: deviceId, quiet: true, ...(ids ? { snagIds: ids } : {}), ...(reportIds ? { reportIds } : {}), ...(noteType ? { noteType } : {}) });
+  store.appendMessage(chief.threadId, { role: "bot", kind: "note", text, origin: deviceId, quiet: true, ...(ids ? { snagIds: ids } : {}), ...(reportIds ? { reportIds } : {}), ...(noteType ? { noteType } : {}), ...(knownReport ? { knownReport } : {}) });
   return true;
 }
 
@@ -148,9 +155,7 @@ export async function claimTeamSnags(options: TeamSnagOwnerOptions): Promise<num
     if (parsed.success) filed = Object.fromEntries(Object.entries(parsed.data).filter(([, at]) => at > now - FILED_KEEP_MS));
   } catch {}
   const posted = options.postedIds?.() ?? new Set<string>();
-  const base = teamRelayBase(origin)!;
-  const own = new Set((options.ownDevices?.() ?? []).flatMap((pc) => [pc.host, pc.relayHost]
-    .map((host) => host ? labelFromHost(host, base) : null).filter((label) => label !== null)));
+  const own = ownLabels(options.ownDevices?.() ?? [], origin);
   const fresh = snags.filter((snag) => !own.has(snag.pc.label) && filed[snag.id] === undefined && !posted.has(snag.id));
   const ack = [...rejected, ...snags.filter((snag) => own.has(snag.pc.label) || filed[snag.id] !== undefined || posted.has(snag.id)).map((snag) => snag.id)];
   let delivered = 0;

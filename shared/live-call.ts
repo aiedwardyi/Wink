@@ -56,16 +56,24 @@ export type VoiceAnswer = {
   byTurn?: true;
   /** Where the final step starts in a row that also holds the lines said before it. */
   answerFrom?: number;
+  /** The request joined a running turn: this is the first text begun after the model read it, and the work goes on. */
+  joined?: true;
+  /** Earlier requests settled with this one. */
+  also?: string[];
 };
 
 /** What a spoken request came to when its answer is not read out. `moving`: another account or AI is taking it over, or its question card is about to appear, so the outcome is still to come. */
-export type VoiceOutcome = Pick<VoiceAnswer, "botId" | "threadId" | "callId" | "sendId"> & {
+export type VoiceOutcome = Pick<VoiceAnswer, "botId" | "threadId" | "callId" | "sendId" | "also"> & {
   outcome: "chat" | "question" | "failed" | "stopped" | "limit" | "moving";
 };
 
 export function voiceAnswerContent(sendId: string, parts: readonly string[]) {
   return JSON.stringify([sendId, ...parts]);
 }
+
+/** Why OpenAI took no call, as a kind only: its own words can quote the key. */
+export const VOICE_REFUSALS = ["key", "credit", "access", "other"] as const;
+export type VoiceRefusal = (typeof VOICE_REFUSALS)[number];
 
 export const CALL_ID = /^c-[0-9a-f]{12}$/;
 
@@ -74,10 +82,12 @@ export const CALL_ANSWERS = ["gemini", "bot"] as const;
 export type CallAnswer = (typeof CALL_ANSWERS)[number];
 
 /** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `quiet` its reason for ending a quiet call, `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
-export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string };
+export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string; line?: string };
 export type CallRoom = { id: string; kind: "host" | "joined" };
-/** `unheard`: a voice line the phone would not sound. */
-export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true };
+/** Lines one request may carry. */
+export const LINES_MAX = 50;
+/** `unheard`: a voice line the phone would not sound. `id`: stays the same when a line is sent again. */
+export type CallLine = { id?: string; who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true };
 const OPEN_MARKERS = ["no speech", "pause", "silence", "noise", "instruction"];
 
 /** Model markers are never speech, including a marker left open at the end of a chunk. */
@@ -130,6 +140,11 @@ export const LIVE_TOOLS = [
 /** Said on the call: never a turn's input, reply or unread. Orders and asks are real sends. */
 export function isVoiceLine(row: { call?: CallTag }): boolean {
   return Boolean(row.call && !row.call.order && !row.call.ask);
+}
+
+/** Text that went to the bot: typed, or an order or ask from a call. */
+export function wasTyped(row: { role: string; kind: string; call?: CallTag }): boolean {
+  return row.role === "user" && row.kind === "text" && !isVoiceLine(row);
 }
 
 /** Leads a voice line wherever it is replayed to a model: the voice checked nothing. */

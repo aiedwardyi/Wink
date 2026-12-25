@@ -28,6 +28,7 @@ import {
   TurnSeeds,
   turnSeedCompactionId,
   turnSeedsSession,
+  withoutRolledNotes,
   withSystemChanges,
   withTaskRecord,
 } from "./turn-context.ts";
@@ -634,6 +635,12 @@ describe("shouldRecycleProviderSession", () => {
     expect(shouldRecycleProviderSession({ compacted: false, rewound: true })).toBe(false);
   });
 
+  it("recycles a session that lost its chat also after a Stop, but not after a rewind", () => {
+    expect(shouldRecycleProviderSession({ compacted: false, recovering: true, shortened: true })).toBe(true);
+    expect(shouldRecycleProviderSession({ compacted: false, recovering: true })).toBe(false);
+    expect(shouldRecycleProviderSession({ compacted: false, rewound: true, recovering: true, shortened: true })).toBe(false);
+  });
+
   it("recycles a new user turn after a heavy tool soak, before the first compact", () => {
     expect(shouldRecycleProviderSession({
       compacted: false,
@@ -1189,6 +1196,30 @@ describe("withSystemChanges", () => {
     expect(withSystemChanges("hi", big("old"), big("new"))).toBeNull();
     expect(withSystemChanges("hi", big("old"), big("new"), Infinity)).toContain("- new note 199");
   });
+
+  describe("withoutRolledNotes", () => {
+    const rule = "- Never deploy on a Friday";
+    const delivered = withMemory(rule, "- Drinks: tea", "- City: Seoul");
+
+    it("names a deleted note as removed, never one that only has no room any more", () => {
+      const system = withMemory("- City: Seoul", "- Job: designer");
+      const notes = ["# Memory", rule, "- City: Seoul", "- Job: designer"].join("\n");
+      expect(withSystemChanges("hi", withoutRolledNotes(delivered, system, notes), system)).toBe(
+        [...reminder("[Removed:]", "- Drinks: tea", "[Added:]", "- Job: designer"), "", "hi"].join("\n"),
+      );
+    });
+
+    it("sends nothing when a note only left the prompt", () => {
+      const system = withMemory("- Drinks: tea", "- City: Seoul");
+      expect(withSystemChanges("hi", withoutRolledNotes(delivered, system, [rule, "- Drinks: tea", "- City: Seoul"].join("\n")), system)).toBe("hi");
+    });
+
+    it("keeps the delivered text as it is while every note loads", () => {
+      const spaced = `${delivered}\n\n`;
+      expect(withoutRolledNotes(spaced, spaced, [rule, "- Drinks: tea", "- City: Seoul"].join("\n"))).toBe(spaced);
+      expect(withoutRolledNotes(spaced, withMemory(rule), "")).toBe(spaced);
+    });
+  });
 });
 
 describe("withTaskRecord", () => {
@@ -1230,10 +1261,10 @@ describe("replay engine provenance", () => {
     expect(buildTurnContext({ ...input, fresh: false, transcript: replay })).toEqual({ turnText: "Continue", resume: true });
   });
 
-  it.each(["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent", "boxAgent"])("leaves call lines untagged for %s", (driverKind) => {
+  it.each(["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent", "boxAgent"].flatMap(kind => [[kind, "geminiAgent"], [kind, "openaiVoice"]] as const))("leaves call lines untagged for %s, said by %s", (driverKind, engine) => {
     const messages = [
       { role: "user" as const, text: "What did we discuss?" },
-      { role: "assistant" as const, text: "Spoken answer", engine: "geminiAgent" },
+      { role: "assistant" as const, text: "Spoken answer", engine },
     ];
     const plain = messages.map(({ role, text }) => ({ role, text }));
     const input = { text: "Continue", driverKind, rewound: false, fresh: true, replaysNatively: false };
@@ -1256,6 +1287,7 @@ describe("replay engine provenance", () => {
     ["antigravityAgent", "Gemini"],
     ["grokAgent", "Grok"],
     ["museAgent", "Muse"],
+    ["glimmerAgent", "Jennova"],
   ])("tags %s history for inline and native replay", (engine, label) => {
     const driverKind = engine === "museAgent" ? "codex" : "museAgent";
     const message = { role: "assistant" as const, text: "Generated a dog image", engine };

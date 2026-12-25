@@ -27,6 +27,15 @@ const CUT = {
   "table cell": table(`<td class="fill c1" data-label>${long}</td>`),
 };
 
+// Parts the kit draws at full width, or as wide as they come.
+const FOLDED = {
+  "a table": "<table><tr><th>When</th><th>What</th></tr><tr><td>9:00</td><td>Standup</td></tr></table>",
+  "a wide drawing": '<svg width="2000" height="40" viewBox="0 0 2000 40"><rect width="2000" height="40" /></svg>',
+  "a wide canvas": '<canvas width="2000" height="40"></canvas>',
+  "a grid": '<div class="grid"><div class="card">One</div><div class="card">Two</div></div>',
+  "a paragraph": "<p>Some words that are long enough to fill the whole line of the fold and then go on to the next one, so the box is as wide as it can be.</p>",
+};
+
 describe.skipIf(!process.env.PLAYWRIGHT)("a page label under the mouse", () => {
   let browser, page;
   beforeAll(async () => {
@@ -66,5 +75,15 @@ describe.skipIf(!process.env.PLAYWRIGHT)("a page label under the mouse", () => {
     expect(rest.hidden).toBe(true);
     expect(over.hidden).toBe(false);
     expect(over.beside).toEqual(rest.beside);
+  });
+
+  it.each(Object.entries(FOLDED))("keeps %s inside its fold, with the same gap left and right", async (_, part) => {
+    await page.setContent(withPageKit(Buffer.from(`<!doctype html><html class="wink"><body><details open><summary>More</summary>${part}</details></body></html>`), new URLSearchParams()).toString());
+    const gap = await page.evaluate(() => {
+      const [fold, inner] = [document.querySelector("details"), document.querySelector("details > :not(summary)")].map((part) => part.getBoundingClientRect());
+      return { left: Math.round(inner.left - fold.left), right: Math.round(fold.right - inner.right) };
+    });
+    expect(gap.right).toBe(gap.left);
+    expect(gap.right).toBeGreaterThan(0);
   });
 });

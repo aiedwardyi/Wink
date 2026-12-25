@@ -10,7 +10,7 @@ import { DATA_DIR } from "./config.ts";
 import { createFoldersPane, pathNames } from "./folders-pane.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
-const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[], made: undefined as ((path: string) => void) | undefined }));
+const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[], listed: undefined as ((path: string) => Promise<void> | void) | undefined, made: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   const bin = (path: unknown) => /[\\/]bin[\\/]/.test(String(path));
@@ -36,6 +36,10 @@ vi.mock("node:fs/promises", async (original) => {
     open: async (...args: Parameters<typeof fs.open>) => {
       if (args[1] === undefined || args[1] === "r") disk.reads.push(String(args[0]));
       return fs.open(...args);
+    },
+    readdir: async (...args: Parameters<typeof fs.readdir>) => {
+      await disk.listed?.(String(args[0]));
+      return fs.readdir(...args);
     },
     readFile: async (...args: Parameters<typeof fs.readFile>) => {
       disk.reads.push(String(args[0]));
@@ -170,6 +174,26 @@ describe("folders pane listing", () => {
     const capped = await get("search", { q: "명세" });
     expect(capped.body.results).toHaveLength(200);
     expect(capped.body.more).toBe(true);
+  });
+
+  it("stops looking once the asker has left", async () => {
+    const deep = Array.from({ length: 40 }, (_, n) => `d${n}`).join("/");
+    put(`${deep}/끝.txt`);
+    const left = new Promise<void>((done) => server.once("request", (_req, res) => res.once("close", done)));
+    const asker = new AbortController();
+    let bottom = 0;
+    disk.listed = async (path) => {
+      if (basename(path) === "d39") bottom++;
+      if (basename(path) !== "d1" || asker.signal.aborted) return;
+      asker.abort();
+      await left;
+    };
+    try {
+      await expect(fetch(`${base}/search?q=x`, { signal: asker.signal })).rejects.toThrow();
+      await left;
+      await get("search", { q: "끝" });
+      expect(bottom).toBe(1);
+    } finally { disk.listed = undefined; }
   });
 });
 

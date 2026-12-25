@@ -12,7 +12,8 @@ import { TurnRegistry } from "./turn-registry.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { EventBus } from "./harness/bus.ts";
-import { drainSteeredMessages, queueSteeredMessage, _queuedCount, _resetSteerQueue, type SteerStore } from "./steer-queue.ts";
+import { orderPrompt } from "./main-order.ts";
+import { drainSteeredMessages, queueSteeredMessage, retryAccountFor, _queuedCount, _resetSteerQueue, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
 import { turnStartedByUser } from "./turn-context.ts";
@@ -325,9 +326,9 @@ describe("joinRunningTurn", () => {
     const workerTurns = createWorkerTurns();
     const scope = {
       bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null,
-      folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
+      folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(), order: "", retryAccountFor,
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
-      opts: { sendId: "send", commsDepth: 0 }, webhook: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
+      opts: { sendId: "send", commsDepth: 0 }, webhook: false, reportTurn: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
       mailParts: [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(),
       ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
@@ -361,6 +362,55 @@ describe("joinRunningTurn", () => {
     await expect(joinRunningTurn(held.adapter, { ...turn, resumeCursor: undefined }, "turn-late")).resolves.toBeNull();
     await expect(joinRunningTurn(held.adapter, { ...turn, systemUpdate: "changed" }, "turn-late")).resolves.toBeNull();
     expect([...idle.steered, ...held.steered]).toEqual([]);
+  });
+
+  it("tells once of a joined line the turn never read, and sends one dropped before that as usual", async () => {
+    let tell!: (taken: boolean) => void;
+    const unread = vi.fn();
+    const adapter = (early: boolean) => ({
+      ...engine(true).adapter,
+      steer: async (_threadId: string, _text: string, consumed?: (taken: boolean) => void) => {
+        tell = consumed!;
+        if (early) tell(false);
+        return true;
+      },
+    });
+    await expect(joinRunningTurn(adapter(true), turn, "turn-late", unread)).resolves.toBeNull();
+    expect(unread).not.toHaveBeenCalled();
+    await expect(joinRunningTurn(adapter(false), turn, "turn-late", unread)).resolves.toEqual({ turnId: "turn-late" });
+    tell(false);
+    expect(unread).toHaveBeenCalledOnce();
+  });
+
+  it.each([["typed as it started", undefined, 7], ["taken from the front of the queue", "queued-1", 0]])("gives a joined line the turn never read its own turn, on the same row and in its place: %s", async (_label, queueId, place) => {
+    let tell!: (taken: boolean) => void;
+    const adapter = { ...engine(true).adapter, steer: async (_threadId: string, _text: string, consumed?: (taken: boolean) => void) => { tell = consumed!; return true; } };
+    const { scope } = joining({ instanceId: "red", driverKind: "claudeAgent", adapter }, "held");
+    Object.assign(scope.live, { account: { id: "red", of: "held", generation: 7 } });
+    const row = { id: "typed", text: "use the blue logo", queueId, steered: undefined as boolean | undefined };
+    const requeueDroppedCall = vi.fn();
+    const drainQueuedSends = () => {};
+    const modelSelection = { instanceId: "held", model: "m" };
+    Object.assign(scope, { selection: { ...modelSelection, instanceId: "red" }, botAccounts: { messageModel: (selection: object) => ({ ...selection, instanceId: "held" }) } });
+    Object.assign(scope, { userMessage: row, text: row.text, claimMark: 7, hostShutdownStarted: false, requeueDroppedCall, drainQueuedSends });
+    Object.assign(scope.store, { patchMessage: (_threadId: string, _id: string, patch: object) => Object.assign(row, patch) });
+    await runJoin(scope);
+    Object.assign(scope.bot, { modelSelection: { instanceId: "codex", model: "picked since" } });
+    tell(false);
+    expect(row.steered).toBe(true);
+    expect(requeueDroppedCall).toHaveBeenCalledExactlyOnceWith(scope.store, "bot", turn.threadId, row, drainQueuedSends, row.text, modelSelection, place, { id: "red", generation: 7 });
+  });
+
+  it.each([true, false])("leaves the standing order for a new turn when a steer lands: %s", async (written) => {
+    const { adapter, steered } = engine(true, written);
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter }, "held");
+    scope.order = "[The user's main order of Monday]\nFinish the harbor map.";
+    const notes = ["Keep the scale."];
+    const current = `Quote this:\n\n${scope.order}\n\nThen check the pier.`;
+    scope.input.text = orderPrompt(notes, current, scope.order);
+    await runJoin(scope);
+    expect(steered).toEqual([orderPrompt(notes, current, "")]);
+    expect(scope.input.text).toBe(orderPrompt(notes, current, scope.order));
   });
 
   it("sends as usual when the running turn ended before the steer landed", async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { createPeerPreviewState, reconcilePeerPreviewRow } from "@/lib/live-sync-preview";
 import { liveReply, threadTurn, type TurnStreamState } from "@/lib/turn-stage";
-import { applyPeerPreviewFrame, withPeerPreviews, type PeerPreviewFrame } from "./peer-preview";
+import { applyPeerPreviewFrame, withPeerPreviews, withTurnsHere, type PeerPreviewFrame } from "./peer-preview";
 
 const empty: TurnStreamState = { streaming: {}, reasoning: {}, signal: {}, gen: {}, turn: {} };
 const delta = (offset: number, text: string): PeerPreviewFrame => ({
@@ -23,10 +23,34 @@ describe("another PC's answer in this PC's live row", () => {
     expect(empty.streaming).toEqual({});
   });
 
-  it("leaves a chat alone while this PC's own answer types in it", () => {
-    const peers = applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "theirs"), "q1");
-    const own: TurnStreamState = { ...empty, streaming: { t1: "mine" }, turn: { t1: "0:q1" } };
-    expect(withPeerPreviews(own, peers, tail)).toBe(own);
+  it.each<TurnStreamState["signal"]>([{ t1: "started" }, {}])("shows beside this PC's own answer and leaves that one alone", (signal) => {
+    const own: TurnStreamState = { ...empty, signal, streaming: { t1: "mine" }, turn: { t1: "0:q1" } };
+    const peers = withTurnsHere(applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "theirs"), "q1"), own);
+    const { beside, reveal, replyTurnId, ...rest } = withPeerPreviews(own, peers, tail);
+    expect(rest).toEqual(own);
+    expect([reveal, replyTurnId]).toEqual([{}, {}]);
+    expect(beside?.t1).toMatchObject([{ text: "theirs" }]);
+    expect(liveReply(withPeerPreviews(own, peers, tail), "t1", "q1")).toMatchObject({ text: "mine" });
+  });
+
+  it("stays a row of its own after the turn here, out of the live row, with the text the glasses read", () => {
+    const peers = withTurnsHere(applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "theirs"), "q1"), { ...empty, signal: { t1: "started" } });
+    const shown = withPeerPreviews(empty, withTurnsHere(peers, empty), tail);
+    expect(shown.streaming.t1).toBe("theirs");
+    expect(liveReply(shown, "t1", "q1")).toBeNull();
+    expect(shown.beside?.t1).toHaveLength(1);
+  });
+
+  it("leaves the glasses' text when it stops unsaved during a turn here, and stays in the chat", () => {
+    const busy: TurnStreamState = { ...empty, signal: { t1: "started" } };
+    const ended = { source: "pc-a", threadId: "t1", turnId: "turn-1", passed: true };
+    const live = applyPeerPreviewFrame(applyPeerPreviewFrame(createPeerPreviewState(), delta(0, "theirs"), "q1"), { kind: "peer.preview", threadId: "t1", ended }, "q1");
+    const opened = applyPeerPreviewFrame(createPeerPreviewState(), { kind: "peer.preview", threadId: "t1", delta: { ...ended, itemId: "text", offset: 0, text: "theirs", replace: true, ended: true } }, "q1");
+    for (const peers of [live, opened]) {
+      const shown = withPeerPreviews(busy, withTurnsHere(peers, busy), tail);
+      expect(shown.streaming).toEqual({});
+      expect(shown.beside?.t1).toMatchObject([{ text: "theirs", ended: true }]);
+    }
   });
 
   it("keeps typing past a tool row, and turns into the saved answer with no second copy", () => {

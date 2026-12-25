@@ -36,7 +36,7 @@ function PairingRow({ owner, onPaired, mobilePc, onPc, on, signIn }: {
   }, [mobilePc]);
   const getCode = (
     <button ref={trigger} type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing"
-      onClick={() => (on || !signIn ? togglePairing() : signIn())} className={cn(ROW_BUTTON, mobilePc && "device-action mt-[9px] border-accent-text")}>
+      onClick={() => (on || !signIn ? togglePairing() : signIn())} className={cn(ROW_BUTTON, mobilePc && "device-action mt-[7px] border-accent-text")}>
       {t("settings.devices.getCode")}
     </button>
   );
@@ -52,7 +52,7 @@ function PairingRow({ owner, onPaired, mobilePc, onPc, on, signIn }: {
   );
 }
 
-export function mobileDevices(phone: boolean) {
+function mobileDevices(phone: boolean) {
   return phone && !window.ogb && !onThisPc();
 }
 
@@ -92,9 +92,9 @@ export function PhoneLinkSettings() {
         codeRow={mobile && pairingRow} pcs={mobile && <PcList roster={roster} mobile />} />
       <section ref={otherWays} data-other-ways="" className="min-w-0">
         <button type="button" aria-expanded={othersOpen} aria-controls="devices-other" onClick={() => setOthersOpen((open) => !open)}
-          className={mobile ? "device-disclosure" : "group flex items-center gap-2 text-[14px] font-semibold leading-5 text-ink"}>
+          className={mobile ? "device-disclosure text-[12px]" : "group flex items-center gap-2 text-[14px] font-semibold leading-5 text-ink"}>
           {t("settings.devices.otherWays")}
-          <ChevronDown size={mobile ? 16 : 14} strokeWidth={2} aria-hidden="true" className={mobile ? "shrink-0" : cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", !othersOpen && "-rotate-90")} />
+          <ChevronDown size={mobile ? 13 : 14} strokeWidth={2} aria-hidden="true" className={mobile ? "shrink-0" : cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", !othersOpen && "-rotate-90")} />
         </button>
         <Fold open={othersOpen} id="devices-other" onOpened={() => revealOnOpen(tailscale.current ?? otherWays.current?.querySelector<HTMLElement>("[role='group']") ?? null)}>
           <DevicesGroup label={t("settings.devices.otherWays")}>

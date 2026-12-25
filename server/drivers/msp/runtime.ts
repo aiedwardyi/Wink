@@ -30,7 +30,7 @@ import { newEventId, newId } from "../../contracts.ts";
 import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
-import { guardInput } from "../../auto-approve.ts";
+import { guardInput, wholeAsk } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
@@ -49,11 +49,7 @@ import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
 const INIT_TIMEOUT = 20_000;
 const SESSION_TIMEOUT = 30_000;
 const INTERRUPT_GRACE_MS = 5_000;
-const ASK_TIMEOUT_MS = 15 * 60_000;
 const HANDSHAKE = "__handshake__";
-
-const DENY_TIMEOUT_NOTE =
-  "Wink: nobody answered this permission request in time. Skip this action and finish what you can without it.";
 
 /** Resumed-session poison: provider-private history the active route cannot
  * replay, including encrypted reasoning from a switched model. A fresh
@@ -116,7 +112,6 @@ interface ApprovalChoice {
 interface AskBase {
   requestId: string;
   finish: (behavior: "allow" | "deny" | "answer", source: AskSource, message?: string) => void;
-  timer: ReturnType<typeof setTimeout>;
 }
 
 interface ApprovalAsk extends AskBase {
@@ -139,7 +134,7 @@ type Ask = ApprovalAsk | UserInputAsk;
 /** Item ids the host opened, for routing item/delta to a text stream. */
 type ItemKinds = Map<string, string>;
 
-const textStreamFor = (kinds: ItemKinds, itemId: string, field: unknown) => {
+export const textStreamFor = (kinds: ItemKinds, itemId: string, field: unknown) => {
   const kind = kinds.get(itemId);
   // Reasoning streams its summary parts as "summary.<n>".
   if (kind === "reasoning" && /^summary\.\d+$/.test(String(field))) return "reasoning_text" as const;
@@ -212,7 +207,7 @@ export function mspMcpServers(
   return Object.keys(servers).length ? servers : undefined;
 }
 
-const initializeHost = async (channel: MspChannel) => {
+export const initializeHost = async (channel: MspChannel) => {
   await channel.request(
     "initialize",
     {
@@ -353,12 +348,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         return env;
       };
 
+      const incarnation = input.incarnation ?? newId();
       const text = support.text?.({
         cli: async () => {
           if (!(await ensureCli(childEnv()))) throw new Error(`${support.displayName} CLI not found`);
           return effectiveCli();
         },
         env: childEnv,
+        owner: { engine: support.driverKind, instanceId, incarnation },
       });
 
       const listeners = new Set<RuntimeEventListener>();
@@ -396,7 +393,6 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         setupError?: unknown;
       }
       type Request = (method: string, params: unknown, timeoutMs: number) => Promise<any>;
-      const incarnation = input.incarnation ?? newId();
       const pool = support.warmPool ?? sharedWarmPool;
       const hosts = new WeakMap<Lease, Host>();
       const preparing = new WeakMap<Lease, Promise<boolean>>();
@@ -995,9 +991,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             // Callers record the cursor from session.started: the fresh id
             // steers Retry onto the recovered session, not the poisoned one.
             emit({ ...base(threadId, turnId), type: "session.started", sessionId: cursor(freshId), model: state.model ?? turn.model ?? null });
-            systemSent = turn.system;
-            const retryText = turn.system
-              ? `${turn.system}\n\n${turn.resumeFallback?.text ?? turn.text}`
+            systemSent = turn.resumeFallback?.freshSystem?.() ?? turn.system;
+            const retryText = systemSent
+              ? `${systemSent}\n\n${turn.resumeFallback?.text ?? turn.text}`
               : (turn.resumeFallback?.text ?? turn.text);
             await startTurnOn(freshId, retryText);
             return true;
@@ -1085,7 +1081,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           if (!approvalId || seenApprovals.has(approvalId)) return;
           seenApprovals.add(approvalId);
           const tool = String(params?.toolName ?? "tool").slice(0, 80);
-          const summary = String(params?.rawArgs ?? params?.toolName ?? tool).slice(0, 200);
+          const args = String(params?.rawArgs ?? params?.toolName ?? tool);
+          const summary = args.slice(0, 200);
           if (turn.readOnly) {
             // a read-only turn approves nothing, whatever the instance's Auto
             void decideApproval({ approvalId, requirementId: params?.currentRequirementId, choices }, "deny").catch(
@@ -1113,7 +1110,6 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             choices,
             finish: (behavior, source) => {
               if (!asks.delete(requestId)) return;
-              clearTimeout(ask.timer);
               const want = behavior === "allow" ? "allow" : "deny";
               void decideApproval(ask, want)
                 .then((decided) => {
@@ -1149,12 +1145,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                   fail(err instanceof Error ? err.message : String(err));
                 });
             },
-            timer: setTimeout(() => {
-              if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
-              asks.get(requestId)?.finish("deny", "timeout");
-            }, ASK_TIMEOUT_MS),
           };
-          ask.timer.unref?.();
           asks.set(requestId, ask);
           emit({
             ...base(threadId, turnId),
@@ -1163,6 +1154,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             requestType: "permission",
             tool,
             summary,
+            ...wholeAsk(args),
             ...guardInput(params),
             choices: choices.map((c: ApprovalChoice) => String(c?.label ?? "")).filter(Boolean),
           });
@@ -1197,7 +1189,6 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             questions,
             finish: (behavior, source, message) => {
               if (!asks.delete(requestId)) return;
-              clearTimeout(ask.timer);
               const done = (outcome: "answer" | "deny") => {
                 emit({ ...base(threadId, turnId), type: "request.resolved", requestId, behavior: outcome, source });
               };
@@ -1232,12 +1223,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                   .catch((err) => fail(err instanceof Error ? err.message : String(err)));
               }
             },
-            timer: setTimeout(() => {
-              if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
-              asks.get(requestId)?.finish("deny", "timeout");
-            }, ASK_TIMEOUT_MS),
           };
-          ask.timer.unref?.();
           asks.set(requestId, ask);
           emit({
             ...base(threadId, turnId),
@@ -1483,7 +1469,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             emit({ ...base(threadId, turnId), type: "session.started", sessionId: cursor(sessionId), model: state.model ?? turn.model ?? null });
             turnTimer.mark("cliReady");
             // A session that already holds this exact system text gets only the turn text.
-            const system = turn.system && (turnHost.fellBack || !systemHeld.holds(cursor(sessionId), turn.system)) ? turn.system : undefined;
+            const system = turnHost.fellBack ? turn.resumeFallback?.freshSystem?.() ?? turn.system
+              : turn.system && !systemHeld.holds(cursor(sessionId), turn.system) ? turn.system : undefined;
             if (system) {
               systemHeld.forget(cursor(sessionId));
               systemSent = system;
@@ -1586,6 +1573,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             return ready;
           }),
         generateText: text?.generateText,
+        keepText: text?.keepText,
         textModel: text?.textModel,
         textTimeoutMs: text?.textTimeoutMs,
         prepare: async (shape?: PrepareTurn) => {

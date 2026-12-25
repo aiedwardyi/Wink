@@ -7,16 +7,16 @@ export interface OpenParts {
   content: HTMLElement[];
   mist: HTMLElement | null;
   specks: HTMLElement | null;
-  /** the panel's width (height from the bottom) over the sheet's, where the sheet starts from */
+  /** the panel's width (height from the top or bottom) over the sheet's, where the sheet starts from */
   from: number;
-  side: "left" | "right" | "bottom";
+  side: "left" | "right" | "bottom" | "top";
 }
 
 const origin = (side: OpenParts["side"]) => `${side} center`;
 
 // 2A: the panel slides out from its side and its text fades in
 function light({ sheet, content, side }: OpenParts) {
-  const at = side === "bottom" ? "translateY(8px)" : `translateX(${side === "right" ? 8 : -8}px)`;
+  const at = side === "bottom" || side === "top" ? `translateY(${side === "top" ? -8 : 8}px)` : `translateX(${side === "right" ? 8 : -8}px)`;
   return [
     sheet.animate([{ opacity: 0, transform: at }, { opacity: 1, transform: "none" }], { duration: MOTION_LARGE_MS, easing: EASE_STANDARD }),
     ...content.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION_MODERATE_MS, delay: MOTION_LARGE_MS - MOTION_MODERATE_MS, easing: EASE_STANDARD, fill: "backwards" })),
@@ -28,7 +28,7 @@ function full({ sheet, content, mist, specks, from, side }: OpenParts, loose: An
   const sign = side === "right" ? -1 : 1;
   const width = sheet.offsetWidth;
   const swing = sheet.animate([
-    { transform: side === "bottom" ? `scaleY(${from}) rotateX(70deg)` : `scaleX(${from}) rotateY(${sign * 70}deg)`, transformOrigin: origin(side), opacity: 0 },
+    { transform: side === "bottom" || side === "top" ? `scaleY(${from}) rotateX(${side === "top" ? -70 : 70}deg)` : `scaleX(${from}) rotateY(${sign * 70}deg)`, transformOrigin: origin(side), opacity: 0 },
     { offset: 0.35, opacity: 1 },
     { transform: "none", transformOrigin: origin(side), opacity: 1 },
   ], { duration: SWING_MS, easing: SWING_EASE });

@@ -12,7 +12,7 @@ import { z } from "zod";
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import {
-  applySyncOperations, createSyncOperation, emptyProfileSyncState, localIdForSyncId, readSyncOperations, writeSyncOperation,
+  applySyncOperations, changesByStamp, createSyncOperation, editStamp, emptyProfileSyncState, fieldStamps, localIdForSyncId, readSyncOperations, writeSyncOperation,
   type ProfileSyncSettings, type ProfileSyncState, type SyncedRoom,
 } from "./profile-sync.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
@@ -58,11 +58,13 @@ const pendingSchema = z.object({
 });
 type Pending = z.infer<typeof pendingSchema>;
 
-/** PC-local. `applied` maps `groupId:field` to the op this PC last took or sent for it; `pending` holds route edits by local bot id. */
+/** PC-local. `applied` maps `groupId:field` to the op this PC last took or sent for it; `stamps` holds the newest stamp known per field;
+ * `pending` holds route edits by local bot id. */
 const fileSchema = z.object({
   scope: z.string().catch(""),
   marked: z.array(z.string()).catch([]),
   applied: z.record(z.string(), z.string()).catch({}),
+  stamps: z.record(z.string(), z.number()).catch({}),
   pending: z.array(pendingSchema).catch([]),
   unresolved: z.record(z.string(), z.object({ members: z.array(z.string()), responder: z.string().optional() })).catch({}),
   /** Team rooms hosted here: the room each pointer names, the seat keys other PCs asked with, and a digest of what each was sealed. */
@@ -78,7 +80,7 @@ const fileSchema = z.object({
 type RoomSyncFile = z.infer<typeof fileSchema>;
 
 const fileOf = (host: RoomSyncHost) => join(host.dataDir, ROOM_SYNC_FILE);
-const empty = (scope = ""): RoomSyncFile => ({ scope, marked: [], applied: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {}, joins: {} });
+const empty = (scope = ""): RoomSyncFile => ({ scope, marked: [], applied: {}, stamps: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {}, joins: {} });
 
 function load(host: RoomSyncHost): RoomSyncFile {
   let raw: string;
@@ -116,13 +118,17 @@ function forget(file: RoomSyncFile, marked: Set<string>, groupId: string): void 
 
 function record(host: RoomSyncHost, entry: Pending): void {
   const file = load(host);
+  const { groupId, at } = entry;
+  const synced = (changes: Pending["changes"]) => Object.keys(toSync(host.store, host.settings().botMap, changes).sync);
+  const edits = entry.deleted ? [entry] : changesByStamp(file.stamps, { entity: "room", entityId: groupId, changes: entry.changes }, at, (field) => synced({ [field]: entry.changes[field] }))
+    .map(({ changes }) => ({ groupId, changes, at: editStamp(file.stamps, "room", groupId, synced(changes), at) }));
   // a later edit of a field replaces the one not sent yet
   for (const older of file.pending) {
     if (older.groupId !== entry.groupId) continue;
     for (const field of Object.keys(entry.changes)) delete older.changes[field];
   }
   file.pending = file.pending.filter((older) => entry.deleted ? older.groupId !== entry.groupId : older.deleted || Object.keys(older.changes).length);
-  file.pending.push(entry);
+  file.pending.push(...edits);
   // a responder picked here outranks one still waiting for its bot
   if ("defaultResponder" in entry.changes) delete file.unresolved[entry.groupId]?.responder;
   save(host, file);
@@ -200,7 +206,11 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
         operationId: randomUUID(), deviceId: settings.deviceId, sequence: settings.nextSequence++, recordedAt: at,
       });
       writeSyncOperation(folder, operation);
-      for (const field of Object.keys(changes)) file.applied[`${groupId}:${field}`] = operation.operationId;
+      for (const field of Object.keys(changes)) {
+        file.applied[`${groupId}:${field}`] = operation.operationId;
+        const key = `room:${groupId}:${field}`;
+        file.stamps[key] = Math.max(at, file.stamps[key] ?? 0);
+      }
       written++;
       return true;
     } catch (error) {
@@ -242,7 +252,8 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
     // A pointer from an earlier build carried the code in the clear; the first one from here clears it.
     const pointed = file.pointers[group.id] === roomId && !marked.has(group.id);
     if ((pointed || (!available && !marked.has(group.id))) && !Object.keys(changes).length) continue;
-    if (!write(group.id, { hosted: true, room: roomId, ...(pointed ? {} : { invite: null }), ...changes }, host.now())) continue;
+    const pointer = { hosted: true, room: roomId, ...(pointed ? {} : { invite: null }), ...changes };
+    if (!write(group.id, pointer, editStamp(file.stamps, "room", group.id, Object.keys(pointer), host.now()))) continue;
     forget(file, marked, group.id);
     file.pointers[group.id] = roomId;
     file.sealed[group.id] = sealed;
@@ -251,7 +262,8 @@ export function publishRooms(host: RoomSyncHost, folder: string): number {
   const asking = Object.entries(file.joins).filter(([, entry]) => entry.state === "waiting" && !entry.code);
   const key = asking.length ? seatKey(host.dataDir) : "";
   for (const [groupId, entry] of asking) {
-    if (entry.asked === key || !write(groupId, { [`${SEAT}${settings.deviceId}`]: key }, host.now())) continue;
+    const field = `${SEAT}${settings.deviceId}`;
+    if (entry.asked === key || !write(groupId, { [field]: key }, editStamp(file.stamps, "room", groupId, [field], host.now()))) continue;
     entry.asked = key;
   }
   const left: Pending[] = [];
@@ -333,6 +345,7 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
   const botMap = host.settings().botMap;
   const file = scoped(host, folder);
   const before = JSON.stringify(file);
+  file.stamps = Object.fromEntries(Object.entries(fieldStamps(state)).filter(([key]) => key.startsWith("room:")));
   const marked = new Set(file.marked);
   let deferred = false;
   for (const key of Object.keys(state.tombstones)) {

@@ -67,13 +67,12 @@ describe("terminal resume route", () => {
       text: "[pane 0f3c9a1e] PERMISSION: Review",
     });
     f.fetchImpl.mockImplementation(async () => new Response(body));
-    const path = f.store.activePath(threadId);
     const appendMessage = vi.fn(() => ({ id: "resume" }));
     const response = error === "main terminal" ? { status: 200, body: { resumed: false } } : { status: 404, body: { error } };
     await Promise.all([
       expect.soft(f.post()).resolves.toEqual(response),
       expect.soft(commitLaunchNote({
-        access: ACCESS, botId: id, threadId, activePath: () => path, appendMessage,
+        access: ACCESS, botId: id, threadId, activeLeaf: () => ask.id, appendMessage,
       }, PANE, true, f.fetchImpl)).resolves.toEqual({ error }),
     ]);
     expect(appendMessage).not.toHaveBeenCalled();
@@ -88,7 +87,7 @@ describe("terminal resume route", () => {
     f.fetchImpl.mockImplementation(async () => Response.json({ sessionId: PANE, label: LABEL }));
     const { id, threadId } = f.bot;
     expect(await commitLaunchNote({
-      access: ACCESS, botId: id, threadId, activePath: () => f.store.activePath(threadId), appendMessage: () => ({ id: "resume" }),
+      access: ACCESS, botId: id, threadId, activeLeaf: () => f.store.activeLeaf(threadId), appendMessage: () => ({ id: "resume" }),
     }, PANE, true, f.fetchImpl)).toEqual({ messageId: "resume" });
     expect(await f.post()).toMatchObject({ status: 201, body: { resumed: true } });
     expect(f.stateNow()).toBe("working");

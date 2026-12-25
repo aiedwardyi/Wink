@@ -1,6 +1,7 @@
 // A picture too big for an engine to take inline also goes as a smaller copy,
 // made in a worker so typing never waits on a 4K decode. Browser only: the
 // server typechecks composer-attachments without the DOM.
+import { uploadPicture } from "./chip-upload";
 import { shrunkImagePath } from "./composer-attachments.ts";
 
 function shrinkImage(file: Blob, maxBytes: number): Promise<Blob | null> {
@@ -13,4 +14,4 @@ function shrinkImage(file: Blob, maxBytes: number): Promise<Blob | null> {
   }).finally(() => worker.terminate());
 }
 
-export const shrunkPicture = (file: Blob & { name: string }) => shrunkImagePath(file, shrinkImage);
+export const shrunkPicture = (file: Blob & { name: string }) => shrunkImagePath(file, shrinkImage, uploadPicture);

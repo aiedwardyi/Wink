@@ -1,6 +1,6 @@
 // Auto bots get the same delete asks in turns from every origin, through the real
 // server. Only a webhook run, and the asks, delegations and helpers it starts, skip
-// the deletes outside their folder; each held turn answers once the test opens it.
+// the deletes outside their folder and the reads of keys; each held turn answers once the test opens it.
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -15,7 +15,7 @@ import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
-const KINDS = ["big", "clean", "helper", "in", "out", "ps"];
+const KINDS = ["big", "clean", "helper", "in", "keys", "out", "ps"];
 
 let child: ChildProcess | undefined;
 let home: string;
@@ -117,13 +117,13 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  for (const name of ["owner", "ownerask", "sched", "manual", "web", "webask", "webdel", "wake", "web2", "busyown", "sched2", "qask", "qdel", "wake2", "roomwake", "summary", "thanks", "lateask", "latedelegate", "latewake"]) open(`guard-${name}`);
+  for (const name of ["owner", "ownerask", "sched", "manual", "room", "web", "webask", "webdel", "wake", "web2", "busyown", "sched2", "qask", "qdel", "wake2", "roomwake", "summary", "thanks", "lateask", "latedelegate", "latewake"]) open(`guard-${name}`);
   for (const gate of ["go2", "late2"]) open(gate);
   await stopHarness(child);
   removeTestData(home);
 });
 
-it("keeps full access for an owner chat, its bot ask, and scheduled and manual routine runs", async () => {
+it("keeps full access for an owner chat, a group, its bot ask, and scheduled and manual routine runs", async () => {
   const { hook, peer } = bots;
   expect((await api("POST", `/api/bots/${hook.id}/messages`, { text: `hold:guard-owner post:Shared:ownpost ask:${peer.id}:ownerask` })).status).toBe(202);
   await answered("owner", false);
@@ -148,14 +148,31 @@ it("keeps full access for an owner chat, its bot ask, and scheduled and manual r
   await poll(() => lines("posts")).toContain("manpost 200");
   open("guard-manual");
   await settled(hook.id);
+
+  const room = await api("POST", "/api/groups", { name: "Desk", memberIds: [hook.id] });
+  expect(room.status).toBe(201);
+  expect((await api("POST", `/api/groups/${room.body.group.id}/messages`, { text: "hold:guard-room" })).status).toBeLessThan(300);
+  await answered("room", false);
+  open("guard-room");
+  await settled(hook.id);
 }, 120_000);
 
 it("skips outside deletes in a webhook run and in what it starts, while a wake keeps full access", async () => {
   const { hook, peer, waker, worker } = bots;
+  const quote = "focus on the ferry map";
+  const orders = [];
+  for (const bot of [hook, peer, waker]) {
+    const { id, at } = (await api("POST", `/api/bots/${bot.id}/messages`, { text: quote })).body.message;
+    orders.push({ threadId: bot.threadId, record: { messageId: id, at, quote, jobMessageId: id, job: "ferry map", readTo: id } });
+    await settled(bot.id);
+  }
   await stopHarness(child);
   const file = join(home, ".orbit", "routines.json");
   const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { version: 1, routines: [], runs: [] };
   const now = Date.now();
+  const dir = join(home, ".orbit", "task-state");
+  mkdirSync(dir, { recursive: true });
+  for (const { threadId, record } of orders) writeFileSync(join(dir, threadId + ".order.json"), JSON.stringify(record));
   data.runs.push({
     id: "webhook-run", routineId: "wh-1", routineName: "Deploy hook", prompt: `hold:guard-web post:Solo:websolo post:Shared:webshared ask:${peer.id}:webask delegate:${worker.id}:webdel`,
     durationMinutes: 30, botId: hook.id, runOn: "maus", scheduledFor: now,
@@ -172,10 +189,10 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
   await answered("web", true);
   await answered("webask", true);
   await poll(() => lines("posts")).toEqual(expect.arrayContaining(["wakeshared 200", "websolo 200", "webshared 403"]));
-  for (const kind of ["out", "ps", "big", "helper"]) expect(lines("notes")).toContain(`origin-guard-web-${kind} ${WEBHOOK_DENY_NOTE}`);
+  for (const kind of ["out", "ps", "big", "helper", "keys"]) expect(lines("notes")).toContain(`origin-guard-web-${kind} ${WEBHOOK_DENY_NOTE}`);
   const run = (await api("GET", "/api/routines")).body.runs.find((entry: any) => entry.id === "webhook-run");
   const rows = (await api("GET", `/api/threads/${run.threadId}/messages`)).body.messages;
-  expect(rows.filter((row: any) => row.tool?.name?.startsWith("Skipped while you were away: "))).toHaveLength(5);
+  expect(rows.filter((row: any) => row.tool?.name?.startsWith("Skipped while you were away: "))).toHaveLength(6);
 
   open("guard-webask");
   open("guard-web");
@@ -183,6 +200,13 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
   open("guard-webdel");
   open("guard-wake");
   for (const bot of [hook, peer, waker, worker]) await settled(bot.id);
+  const prompts = lines("prompts.ndjson").map((line): string => JSON.parse(line).text);
+  expect(prompts.find(text => /hold:guard-wake\b/.test(text))).toContain("main order of");
+  for (const name of [/hold:guard-web\b/, /hold:guard-webask\b/]) {
+    const prompt = prompts.find(text => name.test(text));
+    expect(prompt).toBeDefined();
+    expect(prompt).not.toContain("main order of");
+  }
 }, 120_000);
 
 it("lets the asked bot's next scheduled routine post to a group with guests", async () => {

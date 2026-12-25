@@ -5,8 +5,9 @@
 // ones. Without this, an interrupted writeFileSync produces half-written JSON
 // that fails to parse on next boot and is silently treated as empty state.
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import type { z } from "zod";
 
 /** renameSync, retried a few times while a brief Windows lock holds either file. */
 export function renameRetrying(from: string, to: string): void {
@@ -40,8 +41,14 @@ export function writeFileAtomic(path: string, data: string | Uint8Array, options
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    if (options.keep) linkSync(path, options.keep);
-    renameRetrying(tmp, path);
+    // linked anew for each try: a save that lands while a lock holds the rename back is the file it replaces
+    retryingBusy(() => {
+      if (options.keep) {
+        rmSync(options.keep, { force: true });
+        linkSync(path, options.keep);
+      }
+      renameSync(tmp, path);
+    });
   } catch (e) {
     if (fd !== null) {
       try {
@@ -66,5 +73,22 @@ export function setAsideFile(path: string): void {
     renameSync(path, `${path.slice(0, path.length - ext.length)}.bad-${Date.now()}${ext}`);
   } catch (e) {
     if (!(e instanceof Error && "code" in e && e.code === "ENOENT")) throw e;
+  }
+}
+
+/** What `schema` makes of a JSON file: `none` without one, and after a damaged one is put aside. A file that cannot be read now throws, since the next save would write over it. */
+export function readJsonFile<T>(path: string, schema: z.ZodType<T>, none: T): T {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "ENOENT") return none;
+    throw e;
+  }
+  try {
+    return schema.parse(JSON.parse(text));
+  } catch {
+    setAsideFile(path);
+    return none;
   }
 }

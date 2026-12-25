@@ -303,6 +303,7 @@ function ruleConditions(selector, marker, id) {
   const rest = selector
     .replaceAll("[data-scene-painted]", "")
     .replaceAll(":not([data-terminal-covers])", "")
+    .replaceAll(":not([data-forum])", "")
     .replaceAll(marker, "")
     .replaceAll(`[data-skin="${id}"]`, "")
     .replace(/\[data-side="(?:left|right)"\]/, "")

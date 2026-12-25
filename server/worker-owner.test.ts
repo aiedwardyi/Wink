@@ -24,7 +24,7 @@ function section(from: string, to: string) {
   if (start < 0 || end <= start) throw new Error(from);
   return source.slice(start, end);
 }
-const ownership = section("  const latencySendId = opts?.sendId", "  await startupTiming.waitFor(");
+const ownership = section("  const latencySendId = opts?.sendId", "  await engineReady(");
 const earlyFold = section("  const folded = !webhook && ownsSend()", "  if (folded.length)");
 const lateFold = section("          const queued = foldPeerQueuedSends(", "          if (!queued.length)");
 const runFold = new Function("scope", "batch", `with (scope) {
@@ -35,9 +35,10 @@ const runFold = new Function("scope", "batch", `with (scope) {
 const dispatch = section("        const prepareInput = () => {", "\n      });\n      bindInterruptedTurn");
 const run = new Function("scope", ts.transpile(`with (scope) { return (async () => {
   ${ownership}
-  const userMessage = opts.userMessage ?? { role: "user", kind: "text", text };
+  userMessage ??= { role: "user", kind: "text", text };
   const activeMessages = store.activePath(threadId).slice();
   const inlineNotes = planPaneDelivery(activeMessages, skipTranscript, task, modelContextWindow);
+  ${section("        const freshSystem = () => {", "\n        let resumeCursor =")}
   ${dispatch}
 })(); }`, {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
@@ -78,13 +79,14 @@ function fixture(routed = false) {
   const skipTranscript = new Set<string>();
   const scope = {
     bot, botId: id, threadId, store, task, workerTurns, joinRunningTurn, turnStartedByUser, live: provider("codex", "codex"),
-    planPaneDelivery, finalPaneDelivery, guestTurnInput, skipTranscript, currentPrompt: text, turnPrompt: text, text,
+    planPaneDelivery, finalPaneDelivery, guestTurnInput, skipTranscript, currentPrompt: text, turnPrompt: text, text, order: "",
     modelContextWindow: 200_000, requestedModel: "fixture", effort: undefined, leanStartup: false, astra: false,
+    turnMemory: "", systemSeed: undefined,
     resumeCursor: "session", resumeFallback: text, withLate: (body: string) => body, nativeReplayPrefix: undefined,
-    overhead: 0, system: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
+    ownChat: false, ownWords: false, restNote: undefined, overhead: 0, system: "", allNotes: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
-    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhook: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhook: false, reportTurn: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
     pauseTarget: null, turnMessageOrder: undefined, deliveredPauseSeq: 0,
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),
@@ -178,5 +180,6 @@ it.each([true, false])("resamples delivery and owner access when a steer falls t
   expect(input.attended).toBe(attended);
   expect(input.text.split("PERMISSION: Review")).toHaveLength(2);
   expect(input.resumeFallback?.text.split("PERMISSION: Review")).toHaveLength(2);
+  expect(input.resumeFallback?.freshSystem?.()).toBe(scope.system);
   await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
 });

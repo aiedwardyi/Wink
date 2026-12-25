@@ -145,6 +145,26 @@ describe("buildDiagnosticsReport", () => {
     expect(report).toContain("«redacted private key»");
   });
 
+  it("hides the account, its folders, emails and web logins, and keeps the fault readable", () => {
+    const scrub = { home: "C:\\Users\\Jane Doe", user: "Jane Doe", app: "C:\\Program Files\\Wink\\resources" };
+    const report = buildDiagnosticsReport({ appInfo, configSummary: {}, scrub, logTail: [
+      "Error: EPERM, open 'C:\\Users\\Jane Doe\\.orbit\\bots.json' for Jane Doe",
+      "    at save (C:\\Program Files\\Wink\\resources\\server\\index.js:120:7)",
+      "signed in jane.doe@example.com",
+      "GET https://jane:hunter2@git.example.com/acme/repo failed 403",
+      "read D:\\clients\\acme\\plan.docx",
+    ].join("\r\n") });
+    expect(report).toContain([
+      "Error: EPERM, open '~\\.orbit\\bots.json' for «user»",
+      "    at save («app»\\server\\index.js:120:7)",
+      "signed in «email»",
+      "GET https://git.example.com/… failed 403",
+      "read «path»",
+    ].join("\n"));
+    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    expect(main).toContain("home: os.homedir(),");
+  });
+
   it("leaves ordinary log lines untouched", () => {
     const line = "[2026-08-22T20:00:00.000Z] [out] fork server/index.js port=8799 spawned pid=4242";
     expect(redactSecretsInLine(line)).toBe(line);

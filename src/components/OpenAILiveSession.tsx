@@ -19,7 +19,7 @@ export function OpenAILiveSession({ active, bot }: { active: ActiveCall; bot: Bo
   shown.current = bot;
   const [call] = useState(() => new OpenAICall({
     botId: active.botId, threadId: active.bot.threadId, sound: active.sound, post, korean: locale === "ko",
-    fallBack: (muted) => (moved.current = gemini.current && fallBack(active, muted)),
+    fallBack: (muted, why) => (moved.current = gemini.current && fallBack(active, muted, why)),
     hangUp: (callId, closed) => {
       const tell = () => fetchResponse(`/api/bots/${active.botId}/call/openai/end`, {
         method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ callId, closed }),
@@ -27,6 +27,9 @@ export function OpenAILiveSession({ active, bot }: { active: ActiveCall; bot: Bo
       // Without a network it is said again once, when that is back.
       void tell().catch(() => globalThis.addEventListener?.("online", () => void tell().catch(() => {}), { once: true }));
     },
+    record: (callId, stats) => void post(`/api/bots/${active.botId}/call/end`, {
+      threadId: active.bot.threadId, callId, recordOnly: true, stats: { device: matchMedia("(pointer: coarse)").matches ? "phone" : "desktop", ...stats },
+    }).catch(() => {}),
     // The page holds every version of the chat. Only the one on the screen is read out, with the rows that follow it and are only late.
     rows: () => api(`/api/threads/${active.bot.threadId}/messages?limit=200`).then(({ messages }: { messages?: Message[] }) => {
       const leaf = shown.current.activeLeafId;

@@ -455,6 +455,26 @@ it.each(["en", "ko"] as const)("refreshes the open quick view's accounts on Alt+
   expect(posts()).toHaveLength(claude.length);
 });
 
+it("refreshes on Option+R in a text box on a Mac, unless this keyboard types something else there", async () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const box = document.body.appendChild(document.createElement("textarea"));
+  try {
+    await mount(createElement(ChatPlanMeters, { instanceId: "claude", windows: [], now: usageBoardNow, onOpenUsage: () => {} }));
+    await click("[data-usage-meter]");
+    const optionR = async (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, code: "KeyR", altKey: true, bubbles: true, cancelable: true });
+      await act(async () => { box.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    box.focus();
+    expect(await optionR("ř")).toBe(false);
+    expect(await optionR("®")).toBe(true);
+  } finally {
+    box.remove();
+    platform.mockRestore();
+  }
+});
+
 it.each(["en", "ko"] as const)("shows a Sign In button, not Connected, for a signed-out account in the chat card (%s)", async (locale) => {
   persistPreference(locale);
   h.board!.engines[0]!.accounts[0]!.signIn = "signed-out";

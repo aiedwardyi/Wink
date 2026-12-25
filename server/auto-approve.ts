@@ -17,6 +17,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { countBlanks, LONG_BLANK } from "../shared/blank-runs.ts";
+import type { OptionCardData } from "./store.ts";
+
 const DESTRUCTIVE = [
   /\brm\s+(-[a-z]*\s+)*-[a-z]*[rf]/i, // rm -rf, rm -fr, rm -r -f
   /\bRemove-Item\b[^\r\n|;&]*-(?:Recurse|Force)\b/i,
@@ -60,6 +63,8 @@ export function looksDestructive(text: string): boolean {
   return matchDestructive(text) !== null;
 }
 
+const bareTool = (tool: string) => tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
+
 /** The key an "Always allow" remembers.
  *
  * A bare tool name is far too coarse for a command runner: remembering
@@ -86,6 +91,42 @@ const CHAINED = /[;&|`<>\n\r]|\$\(/;
 // claude.ts askSummary and acp/core.ts cut command summaries at 200 chars, and
 // a cut command can hide its tail. Lower either cut and this must follow.
 const SUMMARY_CUT = 200;
+const CARD_END_CHARS = 10_000;
+
+// marks that draw words in another order than a program reads them
+const TURNS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** The whole text of an ask whose summary cut it. */
+export const wholeAsk = (text: string): { full?: string } => (text.length > SUMMARY_CUT ? { full: text } : {});
+
+/** What the approval box draws: a long text's two ends, and what it leaves out between them. */
+export function cardText({ summary, full: raw = summary }: { summary: string; full?: string }): Pick<OptionCardData, "full" | "fullHidden" | "fullCut"> {
+  const full = raw.replace(TURNS, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const tail = full.length - CARD_END_CHARS;
+  if (tail <= CARD_END_CHARS) return { full };
+  const cut = { at: CARD_END_CHARS, lines: 0, spaces: 0 };
+  let end = tail;
+  // a run of blanks that reaches into the cut is left out and counted whole, or each end would name only its own piece
+  for (const { 0: run, index } of full.matchAll(LONG_BLANK)) {
+    if (index + run.length <= CARD_END_CHARS || index >= tail) continue;
+    const { lines, spaces } = countBlanks(run);
+    cut.lines += lines;
+    cut.spaces += spaces;
+    cut.at = Math.min(cut.at, index);
+    end = Math.max(end, index + run.length);
+  }
+  return { full: full.slice(0, cut.at) + full.slice(end), fullHidden: end - cut.at, fullCut: cut };
+}
+
+/** Long text inside another tool's JSON is data, not a command. */
+function readsAsCommand(tool: string, text: string): boolean {
+  if (COMMAND_TOOLS.has(bareTool(tool))) return true;
+  try {
+    return typeof JSON.parse(text) !== "object";
+  } catch {
+    return true;
+  }
+}
 // A launcher runs whatever program follows it, so its name grants nothing.
 const LAUNCHERS = new Set(["env", "nohup", "nice", "timeout", "xargs", "exec", "command", "time", "watch", "bash", "sh", "zsh", "cmd", "pwsh", "powershell"]);
 const ELEVATORS = new Set(["sudo", "doas", "run0"]);
@@ -477,8 +518,55 @@ function checkDeletes(tool: string, summary: string, workspace?: string) {
   return { blocked, rest: rest.length === segments.length ? summary : rest.join(" ; ") };
 }
 
+// bash and PowerShell end a quoted word differently, so a command is read both ways
+const BASH_WORD = /(?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^]|[^ \t"'\\])+/g;
+const plainWord = (word: string) => word.replace(/["'\\^]/g, "");
+const GIT_VALUE_OPTIONS = new Set(["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"]);
+const GIT_PROGRAM_OPTIONS = ["--upload-pack", "--receive-pack", "--exec"];
+// git takes any unambiguous start of a long option
+const startsOption = (word: string, option: string) => word.length > 2 && option.startsWith(word.split("=")[0]);
+// words the shell can still turn into something else before the program reads them
+const EXPANDS = /[{*?[]|\$['"]/;
+const expandsToOption = (word: string) => /^["']*(?:-[^"']*\{[^"']*,|\{(?:[^"']*,)?-|\$['"])/.test(word);
+
+/** git and npm forms that start another program, which a grant for plain git or npm never covers. */
+function startsProgram(program: string, rest: string): boolean {
+  const name = programName(program).replace(/\.cmd$/, "");
+  if (name !== "git" && name !== "npm") return false;
+  return [argWords(rest), rest.match(BASH_WORD) ?? []].some((raw) => {
+    const words = raw.map(plainWord);
+    return name === "git" ? gitStartsProgram(words, raw) : npmStartsProgram(words, raw);
+  });
+}
+
+function gitStartsProgram(words: string[], raw: string[]): boolean {
+  let i = 0;
+  for (; words[i]?.startsWith("-"); i += GIT_VALUE_OPTIONS.has(words[i]) ? 2 : 1) {
+    if (/^(?:-c|--config-env|--exec-path)/.test(words[i])) return true;
+  }
+  if (raw.slice(0, i + 1).some((word) => EXPANDS.test(word)) || raw.slice(i + 1).some(expandsToOption)) return true;
+  const [sub, ...args] = words.slice(i);
+  const action = args.findIndex((word) => !word.startsWith("-"));
+  return sub === "config"
+    || (sub === "submodule" && (args[action] === "foreach" || EXPANDS.test(raw[i + 1 + action])))
+    || (sub === "bisect" && (args[action] === "run" || EXPANDS.test(raw[i + 1 + action])))
+    || (sub === "rebase" && args.some((word) => /^-[a-z]*x/.test(word)))
+    || (sub === "clone" && args.some((word) => /^-[lnqsv]*[cu]/.test(word) || startsOption(word, "--config")))
+    || args.some((word) => GIT_PROGRAM_OPTIONS.some((option) => startsOption(word, option)));
+}
+
+function npmStartsProgram(words: string[], raw: string[]): boolean {
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].startsWith("-")) continue;
+    if (/^(?:x|exec?)$/.test(words[i]) || EXPANDS.test(raw[i])) return true;
+    // a word after an option may be its value
+    if (!words[i - 1]?.startsWith("-") || words[i - 1].includes("=")) return false;
+  }
+  return false;
+}
+
 export function approvalKey(tool: string, summary: string, scope?: "local-computer"): string | null {
-  const bare = tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
+  const bare = bareTool(tool);
   if (FILE_TOOLS.has(bare) || ANONYMOUS_TOOLS.has(bare)) return null;
   if (!COMMAND_TOOLS.has(bare)) return scope ? `${scope}:${tool}` : tool;
   if (CHAINED.test(summary) || summary.length >= SUMMARY_CUT) return null;
@@ -491,6 +579,7 @@ export function approvalKey(tool: string, summary: string, scope?: "local-comput
   if (/["'\\]/.test(words[i] ?? "")) return null;
   const program = (words[i] ?? "").split(/[\\/]/).pop()?.replace(/[^\w.-]/g, "") ?? "";
   if (!program || program.startsWith("-") || LAUNCHERS.has(programName(program))) return null;
+  if (startsProgram(program, summary.trim().replace(new RegExp(`^(?:\\S+\\s+){${i}}\\S+`), ""))) return null;
   const key = `${tool}:${program}`;
   return scope ? `${scope}:${key}` : key;
 }
@@ -535,9 +624,9 @@ export const UNCHECKED_DESKTOP_DENY_NOTE = {
 export const AWAY_DESKTOP_DENY_NOTE =
   "Wink: desktop control needs the user present. Skip this step and continue with the rest.";
 
-/** The deny for an Auto bot's out-of-folder delete or unreadable step in a run a webhook started. */
+/** The deny for an Auto bot's key read, out-of-folder delete or unreadable step in a run a webhook started. */
 export const WEBHOOK_DENY_NOTE =
-  "Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.";
+  "Wink: this run was started from outside Wink, so reading keys, deletes outside the project folder, and steps Wink can't read in full, are off.";
 
 /** The deny for a helper's ask that only a person could approve, once its turn has ended. */
 export const BACKGROUND_DENY_NOTE =
@@ -592,14 +681,17 @@ export function autoVerdict(
     scope?: "local-computer";
     /** the folder the turn runs in; webhook deletes stay inside it */
     workspace?: string;
+    /** the whole text `summary` was cut from */
+    full?: string;
     /** why a tool call reached the guard without its whole input */
     refused?: "too-large" | "unreadable";
   },
 ): AutoVerdict {
   // the guards outrank the grants, so an "always allow" can never widen
   // into them
-  const destructive = matchDestructive(summary) ?? matchDestructive(tool);
-  const sensitive = destructive ? null : matchFirst(SENSITIVE, summary);
+  const whole = context?.full && readsAsCommand(tool, context.full) ? context.full : summary;
+  const destructive = matchDestructive(summary) ?? matchDestructive(whole) ?? matchDestructive(tool);
+  const sensitive = destructive ? null : matchFirst(SENSITIVE, summary) ?? matchFirst(SENSITIVE, whole);
   // The grant is computed even when a hard block will refuse it: the row
   // worth auditing is "this WOULD have auto-approved, and only the block
   // stood in the way", which cannot be told apart from an ordinary
@@ -619,6 +711,9 @@ export function autoVerdict(
     if (context.refused) return { approve: null, source: "unattended-deny", rule: context.refused };
     const { blocked } = checkDeletes(tool, summary, context.workspace);
     if (blocked) return { approve: null, source: "unattended-deny", rule: blocked.target };
+    // `sensitive` is null next to a delete, which may be allowed here.
+    const keys = matchFirst(SENSITIVE, summary);
+    if (keys) return { approve: null, source: "unattended-deny", rule: keys };
   }
   if (context?.unattended && !bot.autoApprove) {
     // Auto mode covers a turn nobody started, but an Ask bot's grants wait

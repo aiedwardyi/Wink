@@ -371,13 +371,15 @@ describe("group activity over the frames the server sent", () => {
     const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
     const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
-    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end && !member && !roomHeld\))/.test(node.getText(parsed)));
-    const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: null,"))!;
+    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const asked =|const voted =|const end = groupTurn|if \(end && !member\?\.snapshot && !roomHeld\))/.test(node.getText(parsed)));
+    const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: groupLines.busy(roomThreadId),"))!;
     const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
-    const rows: Message[] = [];
+    const rows: Message[] = [hostSays("m1", T0, "@Pixel plan the launch")];
     const group = { id: "g1", busyBotId: "pixel" as string | null };
     let published: Message | undefined;
     const store = {
+      row: (_threadId: string, id: string) => rows.findLast((row) => row.id === id),
+      messagesFor: () => rows,
       rowMark: () => ({ count: rows.length }),
       rowsSince: (_threadId: string, mark: { count: number }) => rows.slice(mark.count),
       patchRow: (_threadId: string, id: string, patch: Partial<Message>) => Object.assign(rows.find((row) => row.id === id)!, patch),
@@ -392,9 +394,9 @@ describe("group activity over the frames the server sent", () => {
     };
     const deps: Record<string, unknown> = {
       store, group, verifyDisposition: { interrupted: true }, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
-      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", member: undefined, roomHeld: false,
+      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", turnOwnerId: "pixel", member: undefined, roomHeld: false,
       summaryBuild: { onSettled() {} }, forumTurnWatcher: { turnStopped() {} },
-      groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
+      groupSpeakers: new Map(), groupLines: { busy: () => null }, activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
     };
     const run = (body: string) => evalSlice(deps, `{${body}}`, "serverStop deps in src/lib/group-jobs.test.ts");
     (deps.unreadTurns as ReturnType<typeof turnUnread>).start("t1", "turn-1", store.rowMark());
@@ -412,7 +414,7 @@ describe("group activity over the frames the server sent", () => {
       turnEnds();
     }
     expect(group).not.toHaveProperty("unread", true);
-    return { rows, published: published! };
+    return { rows: rows.slice(1), published: published! };
   };
 
   for (const order of ["completed first", "completed after Stop"] as const) {
@@ -492,6 +494,15 @@ describe("roomAway: which bots a line waits for while their PC is off", () => {
     expect(away([ask, later, say("r2", now, mochi, { tie: "a2" })])!.waits).toEqual([]);
   });
 
+  it("still waits for the offline bot while two bots here work, and ends when it answers", () => {
+    const vega = { id: "vega", name: "Vega" };
+    const both = { bots: [...bots, vega], working: [{ id: "pixel", since: now - 9, askId: "b1" }, { id: "vega", since: now - 2, askId: "b2" }] };
+    const lines = [say("b1", now - 9, ada, { text: "@Pixel cut the film" }), ask, say("b2", now - 2, ada, { text: "@Vega draw the cover" })];
+    expect(away(lines, both)!.waits).toEqual(waits);
+    expect(away([...lines, say("r1", now - 1, { kind: "bot", ...vega }, { tie: "b2" })], both)!.waits).toEqual(waits);
+    expect(away([...lines, say("r2", now, mochi, { tie: "a1" })], both)!.waits).toEqual([]);
+  });
+
   it("says nothing for a line another bot answers, or one too old to wake the bot", () => {
     expect(away([say("a1", now, ada, { text: "@Pixel check the cover" })])!.waits).toEqual([]);
     expect(away([say("a1", now, ada, { text: "thanks" })])!.waits).toEqual([]);
@@ -522,4 +533,17 @@ describe("roomAway: which bots a line waits for while their PC is off", () => {
     const room = { ...input([], { me: { id: "p-kim" }, people: [], online: ["p-kim"], heard: now }), hostSeats: ["p-ben"] };
     expect(roomAway(room, () => [ask])!.waits).toEqual([{ id: "mochi", name: "Mochi", pc: "Ada" }]);
   });
+});
+
+it("gives each of two bots at work its own row in History, and ends each once", () => {
+  const vega = { kind: "bot" as const, id: "vega", name: "Vega" };
+  const team = { ...host, bots: [pixel, vega] };
+  const asks = [say("u1", 1, ada, { text: "@Pixel cut the film" }), say("u2", 5, ada, { text: "@Vega draw the cover" })];
+  const rows = (lines: JobLine[], working: GroupJobsInput["working"]) =>
+    groupJobs(input([...asks, ...lines], { ...team, working })).map(({ askId, bot, state }) => [askId, bot, state]).sort();
+  const pixelWorks = { id: "pixel", since: 2, askId: "u1" };
+  expect(rows([], [pixelWorks, { id: "vega", since: 6, askId: "u2" }])).toEqual([["u1", "Pixel", "working"], ["u2", "Vega", "working"]]);
+  const cover = say("r2", 8, vega, { tie: "u2" });
+  expect(rows([cover], [pixelWorks])).toEqual([["u1", "Pixel", "working"], ["u2", "Vega", "done"]]);
+  expect(rows([cover, say("r1", 9, pixel, { tie: "u1" })], [])).toEqual([["u1", "Pixel", "done"], ["u2", "Vega", "done"]]);
 });

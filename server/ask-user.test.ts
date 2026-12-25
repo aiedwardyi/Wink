@@ -5,6 +5,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, settledReplayQuestions, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
+import { orderPrompt } from "./main-order.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import type { MausColor, Message, StoreChange } from "./store.ts";
 import type { TaskAsk } from "./task-asks.ts";
@@ -151,7 +152,7 @@ describe("ask-user endpoint", () => {
       const resume = () => { ${replay} };
     `;
     const run = evalSlice<{ hooks: Pick<AskUserDeps<Bot>, "notifyQuestion">; resume(): void }>({
-      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows },
+      buildNotification, alerts, settledReplayQuestions, store: { messagesFor: () => rows, rowsFrom: () => rows },
     }, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + "\nreturn { hooks, resume };", "question replay");
     ask({ ...h.deps, ...run.hooks }, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Which?", choices: ["One", "Two"] });
     rows.push({ ...h.appended[0]!.message, id: "m-1", at: 1 });
@@ -219,10 +220,9 @@ describe("ask-user endpoint", () => {
 
   it("lets a room persist only an ask_user card's answered or dismissed state", () => {
     const source = readFileSync(new URL("./group-routes.ts", import.meta.url), "utf8");
-    const route = source.slice(source.indexOf("patchCard: async ("));
-    const handler = route.slice(0, route.indexOf("return json(res, 200, { message: patched });"));
-    expect(handler).toContain('if (!existing?.card?.askUser) return json(res, 404, { error: "no such card" });');
-    expect(handler).toContain("askUserCardPatchSchema.parse(await readBody(req))");
+    const [route, close] = ["patchCard: async (", "closeCard: async ("].map((from) => source.slice(source.indexOf(from)));
+    expect(route!.slice(0, route!.indexOf("return json("))).toContain("routes.closeCard(m[1], m[2]!, askUserCardPatchSchema.parse(await readBody(req)))");
+    expect(close!.slice(0, close!.indexOf("patchMessage("))).toContain('if (!existing?.card?.askUser) return { status: 404, body: { error: "no such card" } };');
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const cards = index.slice(index.indexOf("m = path.match(/^\\/api\\/groups\\/([\\w-]+)\\/cards\\/([\\w-]+)$/);"));
     const guard = cards.slice(0, cards.indexOf("m = path.match(/^\\/api\\/bots\\/([\\w-]+)\\/messages$/);"));
@@ -244,13 +244,15 @@ const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typ
 describe("closed ask_user card note", () => {
   // startTurn's notes block, run on its own with the real helper.
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const notes = sliceBetween(index, "  const closedAsk = closedAskNotes(", "\n  let turnTranscript", "server/ask-user.test.ts");
+  const notes = ["  const reportTurn =", "  const closedAsk = closedAskNotes("].map((from, i) =>
+    sliceBetween(index, from, i ? "\n  let turnTranscript" : "\n", "server/ask-user.test.ts")).join("\n");
   const run = evalSlice<any>({}, `${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
-    activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
+    opts: undefined, ownWords: false, activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
     recallNotes: [], threadSyncV2: null, webhook: false,
+    ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, orderPrompt,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
     accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
 
@@ -267,10 +269,20 @@ describe("closed ask_user card note", () => {
     expect(turnPrompt([said("u0", "hi"), typed], typed)).toBe("ok");
   });
 
+  it("tells the bot its card closed when a line was said on a call in between", () => {
+    const typed = said("u1", "later");
+    expect(closedAskNotes([askCard("c1", "Ship it?"), said("s1", "hm", { call: { id: "c-0123456789ab" } }), typed], "later", "u1")).toEqual([CLOSED]);
+  });
+
   it("tells the bot its card is still open when it stays open past the typed message", () => {
     const ada = { botId: "bot-a", name: "Ada", color: "teal" as const };
     expect(closedAskNotes([askCard("c1", "Ship it?", {}, { staysOpen: true }), said("u1", "hm")], "hm", "u1")).toEqual([ONE]);
     expect(memberClosedAskNotes([askCard("c1", "Ship it?", { from: ada }, { staysOpen: true }), said("u1", "hm")], "bot-a")).toEqual([ONE]);
+  });
+
+  it("accepts a typed answer when the saved question has no options field", () => {
+    const asked = askCard("c1", "Ship it?", {}, { staysOpen: true, options: undefined });
+    expect(closedAskNotes([asked], "after lunch")).toEqual([]);
   });
 
   it("treats a tapped choice as the answer even before its patch lands", () => {
@@ -365,6 +377,13 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toEqual([]);
     h.append(askCard("c2", "Which branch?", { at: 3 }));
     expect(h.asks()).toEqual([filed("A1", "Ship it?")]);
+  });
+
+  it("files an imported question without an options field when another follows", () => {
+    const h = watched();
+    h.append(askCard("c1", "Ship it?", {}, { options: undefined }), true);
+    h.append(askCard("c2", "Which branch?", { at: 3 }));
+    expect(h.asks()).toEqual([{ ...filed("A1", "Ship it?"), choices: undefined }]);
   });
 
   it("never files a card answered by typing or speaking", () => {

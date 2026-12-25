@@ -16,6 +16,10 @@ export function workerResumeStatus(session) {
 }
 
 function recoveryNote(panes, results) {
+  if (results.get(panes[0]?.id) === "pending") {
+    const pane = panes[0];
+    return `RESUME UNCONFIRMED: ${pane.label || pane.id.slice(0, 8)} is still open. Check its pane before starting another worker.`;
+  }
   const resumed = panes.filter((pane) => results.get(pane.id) === "resumed");
   const failed = panes.filter((pane) => !resumed.includes(pane));
   const text = resumed.length ? `RESUMED: ${resumed.map((pane) => `${pane.label || pane.id.slice(0, 8)} (${pane.session.engine})`).join(", ")}.` : "";
@@ -41,7 +45,7 @@ export async function recoverWorkers({ runs, host, mailbox, notePane, warn = () 
       if (status === "resume failed") return status;
       if (poll < polls) await wait(500);
     }
-    return status === "unexpected menu" ? status : "resume failed";
+    return status;
   };
   for (const panes of runs.restarted().values()) {
     for (const run of panes) {
@@ -58,8 +62,8 @@ export async function recoverWorkers({ runs, host, mailbox, notePane, warn = () 
           if (!pane.sessionId) { results.set(run.id, "resume held by usage policy"); break; }
           loadingMs = STARTING_MS;
           pending.push(monitor(pane).then(async (status) => {
-            if (status !== "resumed") await host.closeForBot(run.botId, pane.sessionId);
-            results.set(run.id, status === "resumed" || status === "unexpected menu" ? status : "resume failed");
+            if (status === "resume failed") await host.closeForBot(run.botId, pane.sessionId);
+            results.set(run.id, status === "unexpected menu" ? "pending" : status);
           }));
           break;
         } catch (error) {

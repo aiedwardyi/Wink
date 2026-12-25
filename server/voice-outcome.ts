@@ -1,11 +1,27 @@
-import { OPENAI_SEND_PREFIX, type VoiceOutcome } from "../shared/live-call.ts";
+import { createHash } from "node:crypto";
+import { OPENAI_SEND_PREFIX, isVoiceLine, voiceAnswerContent, type VoiceAnswer, type VoiceOutcome } from "../shared/live-call.ts";
 import { isSentByPerson } from "../shared/open-question.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 import { voiceTurn, type VoiceTurn } from "./voice-answer.ts";
+import { webhookWork } from "./webhook-work.ts";
+
+/** The caller said it to the OpenAI voice, which reads out the bot's answer. */
+export const isSpokenRequest = ({ sendId, call }: Pick<Message, "sendId" | "call">) =>
+  Boolean(sendId?.startsWith(OPENAI_SEND_PREFIX) && call?.order && !call.ask);
 
 type Told = VoiceOutcome["outcome"];
-type Request = Omit<VoiceOutcome, "outcome"> & { sent?: true; moving?: true };
+type Request = Omit<VoiceOutcome, "outcome" | "also"> & {
+  questionId: string;
+  sent?: true;
+  moving?: true;
+  /** A running turn's model took it in. */
+  joined?: true;
+  /** The next text to begin answers it. */
+  due?: boolean;
+  /** Read out already, by the turn's last text so far or by one before that. */
+  answered?: "last" | "before";
+};
 type Frame = { kind: string; sendId: string };
 // Enough for every request of a call whose window lost its connection.
 const RECENT = 20;
@@ -15,6 +31,10 @@ export class VoiceRequests {
   private readonly open = new Map<string, Request[]>();
   private readonly turns = new Map<string, VoiceTurn>();
   private readonly limited = new Map<string, string | undefined>();
+  /** The text each thread is writing, with the requests that waited when it began. */
+  private readonly writing = new Map<string, Request[]>();
+  private readonly written = new Map<string, { turnId: string | undefined; due: Request[] }>();
+  private readonly movedTo = new Map<string, string>();
   private readonly recent: Frame[] = [];
   private readonly broadcast: (frame: Frame) => void;
 
@@ -22,15 +42,40 @@ export class VoiceRequests {
     this.broadcast = broadcast;
   }
 
-  /** The request's own row landed in the chat. */
+  /** A row landed in the chat: a request's own, or the text that answers one that joined. */
   landed(botId: string, threadId: string, row: Message) {
-    if (!row.sendId?.startsWith(OPENAI_SEND_PREFIX) || !row.call?.order || row.call.ask || row.queued || !isSentByPerson(row)) return;
-    this.open.set(threadId, [...this.of(threadId), { botId, threadId, callId: row.call.id, sendId: row.sendId }]);
+    if (row.role === "bot") return this.said(threadId, row);
+    const { sendId } = row;
+    if (!sendId || !row.call || !isSpokenRequest(row) || row.queued || !isSentByPerson(row)) {
+      // The next text may answer this line instead.
+      if (!isVoiceLine(row)) for (const request of this.of(threadId)) request.due = false;
+      return;
+    }
+    if (this.of(threadId).some(request => request.sendId === sendId)) return;
+    this.open.set(threadId, [...this.of(threadId), { botId, threadId, callId: row.call.id, sendId, questionId: row.id }]);
+  }
+
+  /** A running turn's model took the request in. `read`: every text begun from now on was written with it in view. */
+  joined(threadId: string, sendId: string | undefined, read: boolean) {
+    const request = this.of(threadId).find(open => open.sendId === sendId);
+    if (!request) return;
+    request.sent = true;
+    request.joined = true;
+    request.due = read;
+  }
+
+  /** The person went on in another call. It hears what the one before had asked. */
+  movedOn(from: string, to: string) {
+    for (const [before, now] of this.movedTo) if (now === from) this.movedTo.set(before, to);
+    this.movedTo.set(from, to);
   }
 
   /** A turn that carries the thread's requests goes to its engine. Codex checks its own items, so only the others are followed here. */
   dispatched(threadId: string, turn?: VoiceTurn) {
-    for (const request of this.of(threadId)) request.sent = true;
+    for (const request of this.of(threadId)) {
+      request.sent = true;
+      request.due = !request.joined;
+    }
     if (turn) this.turns.set(threadId, turn);
     else this.turns.delete(threadId);
   }
@@ -45,6 +90,7 @@ export class VoiceRequests {
 
   /** Binds the answer once for every engine: the texts after the turn's last tool call are its final ones. */
   stamp(event: RuntimeEvent, asking: (threadId: string) => boolean): RuntimeEvent {
+    this.follow(event);
     if (event.type === "turn.completed" && event[voiceTurn] && (!this.of(event.threadId).length || asking(event.threadId))) return { ...event, [voiceTurn]: undefined };
     const turn = this.turns.get(event.threadId);
     if (!turn || event.provider === "codex" || !event.turnId) return event;
@@ -85,7 +131,11 @@ export class VoiceRequests {
         this.send(request, "moving");
       });
     }
-    if (event.ok) return this.tell(threadId, "chat", this.sent(threadId));
+    if (event.ok) {
+      // The turn said nothing after the text that was read out.
+      this.close(threadId, this.sent(threadId).filter(request => request.answered === "last"));
+      return this.tell(threadId, "chat", this.sent(threadId));
+    }
     if (!waits) this.failed(threadId, event.turnId);
   }
 
@@ -119,6 +169,45 @@ export class VoiceRequests {
   /** For a window that could not resume its stream. */
   replay() { return this.recent; }
 
+  private follow(event: RuntimeEvent) {
+    const { threadId } = event;
+    const due = () => this.of(threadId).filter(request => request.due);
+    if (event.type === "turn.completed") this.writing.delete(threadId);
+    else if (event.type === "content.delta" && event.streamKind === "assistant_text") {
+      if (!this.writing.has(threadId)) this.writing.set(threadId, due());
+    } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
+      if (!event.summarized) this.written.set(threadId, { turnId: event.turnId, due: this.writing.get(threadId) ?? due() });
+      this.writing.delete(threadId);
+    }
+  }
+
+  private said(threadId: string, row: Message) {
+    const text = this.written.get(threadId);
+    if (!text || row.kind !== "text" || row.replyTurnId !== text.turnId) return;
+    this.written.delete(threadId);
+    const open = this.of(threadId);
+    const due = text.due.filter(request => request.due && open.includes(request));
+    const before = open.filter(request => request.answered);
+    for (const request of due) request.due = false;
+    for (const request of before) request.answered = "before";
+    const request = due.findLast(one => one.joined);
+    if (!request || !text.turnId || !row.text?.trim() || row.comm || row.from || webhookWork(row)) return;
+    request.answered = "last";
+    const others = [...before, ...due].filter(one => one !== request);
+    this.close(threadId, others);
+    const { botId, sendId, questionId } = request;
+    const answer: VoiceAnswer & Frame = {
+      kind: "voice.answer", botId, threadId, callId: this.callOf(request), sendId, questionId, turnId: text.turnId, answerIds: [row.id],
+      answerHash: createHash("sha256").update(voiceAnswerContent(sendId, [row.text])).digest("hex"),
+      joined: true, ...(others.length && { also: others.map(one => one.sendId) }),
+    };
+    this.keep(answer);
+    this.broadcast(answer);
+  }
+
+  /** Only a request that joined goes on in the person's next call. */
+  private callOf({ callId, joined }: Request) { return joined && this.movedTo.get(callId) || callId; }
+
   private of(threadId: string) { return this.open.get(threadId) ?? []; }
   private sent(threadId: string) { return this.of(threadId).filter(request => request.sent); }
 
@@ -128,7 +217,10 @@ export class VoiceRequests {
 
   private tell(threadId: string, outcome: Told, requests: Request[]) {
     this.close(threadId, requests);
-    for (const request of requests) this.send(request, outcome);
+    if (!requests.some(request => request.joined)) return requests.forEach(request => this.send(request, outcome));
+    // One turn did the work of all of them, so its end is told once.
+    const last = requests.findLast(request => !request.answered) ?? requests.at(-1)!;
+    this.send(last, outcome, requests.filter(request => request !== last).map(request => request.sendId));
   }
 
   private close(threadId: string, requests: Request[]) {
@@ -138,8 +230,9 @@ export class VoiceRequests {
     this.limited.delete(threadId);
   }
 
-  private send({ botId, threadId, callId, sendId }: Request, outcome: Told) {
-    const frame = { kind: "voice.outcome", botId, threadId, callId, sendId, outcome };
+  private send(request: Request, outcome: Told, also: string[] = []) {
+    const { botId, threadId, sendId } = request;
+    const frame = { kind: "voice.outcome", botId, threadId, callId: this.callOf(request), sendId, outcome, ...(also.length && { also }) };
     this.keep(frame);
     this.broadcast(frame);
   }

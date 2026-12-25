@@ -40,6 +40,20 @@ it("keeps both receipts without quoting a closed request on first delivery", () 
   }
 });
 
+it("leaves another PC's helper note to the wake there, and in the history here", () => {
+  const theirs = { ...worker("theirs"), origin: "laptop" };
+  const report: Message = { ...worker("report"), origin: "laptop", reportIds: ["r"] };
+  const mail: Message = { ...worker("mail"), kind: "activity", origin: "laptop", comm: { groupId: "g", withBotId: "ana", withName: "Ana", withColor: "green", peer: "reply", wake: true } };
+  const own = { ...worker("own"), origin: "home" };
+  const rows = [theirs, report, mail, own];
+  const wake = planPaneDelivery(rows, new Set(), {}, 100_000, undefined, "home");
+  expect(wake.ids).toEqual(["report", "mail", "own"]);
+  expect(wake.excludeIds.has("theirs")).toBe(false);
+  expect(planPaneDelivery(rows, new Set(), {}, 100_000).ids).toEqual(["theirs", "report", "mail", "own"]);
+  // one that a person's turn here had no room for
+  expect(planPaneDelivery(rows, new Set(), { paneNotesPendingIds: ["theirs"] }, 100_000, undefined, "home").ids).toContain("theirs");
+});
+
 it("rechecks earlier identities replaced in detached guest and branch paths", () => {
   const store = new Store(() => ({ instanceId: "test", model: "test" }));
   const { threadId } = store.createBot({}, { seedMessages: false });

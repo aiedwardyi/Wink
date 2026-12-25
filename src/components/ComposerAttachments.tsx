@@ -35,7 +35,6 @@ export function ComposerAttachments({
   onRemove,
   onDisplayInChatBox,
   allowImages = true,
-  notice,
   onNotice,
   onCancelUpload = onRemove,
   onRetryUpload,
@@ -43,7 +42,6 @@ export function ComposerAttachments({
   localFile,
   onDropFiles,
   dropLabel,
-  roomCopy,
   quote,
 }: {
   disabled?: boolean;
@@ -52,7 +50,6 @@ export function ComposerAttachments({
   onRemove: (id: string) => void;
   onDisplayInChatBox: (attachment: PasteAttachment) => void;
   allowImages?: boolean;
-  notice: string | null;
   onNotice: (notice: string | null) => void;
   onCancelUpload?: (id: string) => void;
   onRetryUpload?: (id: string) => void;
@@ -61,14 +58,13 @@ export function ComposerAttachments({
   localFile?: (id: string) => { file: File; picture: boolean } | undefined;
   onDropFiles?: (files: File[]) => void;
   dropLabel?: string;
-  /** A hosted room's copy of a desktop file, for teammates. */
-  roomCopy?: (file: File) => Promise<string | undefined>;
   /** The reply quote; beside attachments that are only pictures and files, they share one row of small thumbs. */
   quote?: ReactNode;
 }) {
   const { t } = useI18n();
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const previewPresence = usePresence(preview);
+  const [undrawn, setUndrawn] = useState<readonly string[]>([]);
   const dragging = useFileDrop(useCallback(async (files: File[], isActive: () => boolean) => {
     if (onDropFiles) return onDropFiles(files);
     const startedAt = performance.now();
@@ -77,40 +73,27 @@ export function ComposerAttachments({
       allowImages,
       getPath: pathForFile,
       shrunkPath: shrunkPicture,
-      roomCopy,
     });
     if (!isActive()) return;
     if (attachments.length) onAdd(attachments, uploads, startedAt);
     // A concurrent intake's notice must survive this drop.
     if (message) onNotice(message);
-  }, [onAdd, allowImages, onNotice, onDropFiles, roomCopy, t]), disabled);
+  }, [onAdd, allowImages, onNotice, onDropFiles, t]), disabled);
   const row = Boolean(quote) && items.length > 0 && items.every((a) => a.kind === "image" || a.kind === "file" || (a.kind === "upload" && localFile?.(a.id)));
 
   return (
     <>
       {dragging && <FileDropOverlay label={dropLabel ?? t("composer.dropToAttach")} />}
-      {quote && !row && <div className="mb-2 px-1">{quote}</div>}
-
-      {notice && (
-        <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          <span className="min-w-0 flex-1">{notice}</span>
-          <button
-            onClick={() => onNotice(null)}
-            aria-label={t("chat.dismiss")}
-            className="shrink-0 rounded p-0.5"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      {quote && !row && <div className="mb-1 mt-1.5 px-1">{quote}</div>}
 
       {items.length > 0 && (
         <div data-attachment-tray={row ? "row" : ""} className={cn("mb-2", row && "flex items-end gap-3 px-1")}>
         {row && <div className="min-w-0 flex-1">{quote}</div>}
-        <div className={cn("flex gap-2 overflow-x-auto pr-1.5 pt-1.5", row && "max-w-[50%] shrink-0 gap-2.5")}>
+        <div className={cn("flex items-start gap-2 overflow-x-auto pr-1.5 pt-1.5", row && "max-w-[50%] shrink-0 gap-2.5")}>
           {items.map((a) => {
             const local = a.kind === "upload" ? localFile?.(a.id) : undefined;
-            const media = local ? undefined : trayMedia(a.id);
+            const media = local || undrawn.includes(a.id) ? undefined : trayMedia(a.id);
+            const onError = () => setUndrawn((ids) => [...ids, a.id]);
             return a.kind === "upload" && local?.picture ? (
               <LocalPictureChip key={a.id} name={a.name} blob={local.file} onRemove={() => onRemove(a.id)} onPreview={setPreview} small={row} />
             ) : a.kind === "upload" && local ? (
@@ -162,12 +145,12 @@ export function ComposerAttachments({
                 removeLabel={t("composer.uploadCancel")}
                 compact={media ? "thumb" : "file"}
               >
-                <UploadBody upload={a} media={media} onRetry={() => onRetryUpload?.(a.id)} onRepick={() => onRepickUpload?.(a.id)} />
+                <UploadBody upload={a} media={media} onError={onError} onRetry={() => onRetryUpload?.(a.id)} onRepick={() => onRepickUpload?.(a.id)} />
               </Chip>
             ) : media ? (
               <Chip key={a.id} kind={media.type.startsWith("image/") ? "IMAGE" : "FILE"} title={a.path} onRemove={() => onRemove(a.id)} small={row} compact="thumb">
                 <div className={thumbBox(row)}>
-                  <MediaThumb blob={media} name={a.name} small={row} />
+                  <MediaThumb blob={media} name={a.name} small={row} onError={onError} />
                 </div>
               </Chip>
             ) : (
@@ -199,7 +182,7 @@ function FileBody({ name, small = false }: { name: string; small?: boolean }) {
   );
 }
 
-const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-[76px] rounded-xl");
+const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-(--thumb,76px) rounded-xl");
 
 function LocalPictureChip({ name, blob, onRemove, onPreview, small = false }: { name: string; blob: File; onRemove: () => void; onPreview: (image: PreviewImage) => void; small?: boolean }) {
   const url = useMemo(() => URL.createObjectURL(blob), [blob]);
@@ -239,12 +222,12 @@ function useClipLength(src: string | undefined): string | undefined {
 }
 
 /** A picked picture, or a clip's first frame with a play mark and its length, from the file in memory; its box is `relative`. */
-function MediaThumb({ blob, name, small = false }: { blob: Blob; name: string; small?: boolean }) {
+function MediaThumb({ blob, name, small = false, onError }: { blob: Blob; name: string; small?: boolean; onError?: () => void }) {
   const url = useMemo(() => URL.createObjectURL(blob), [blob]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   const video = blob.type.startsWith("video/");
   const length = useClipLength(video ? url : undefined);
-  if (!video) return <img src={url} alt={name} className="size-full object-cover" />;
+  if (!video) return <img src={url} alt={name} onError={onError} className="size-full object-cover" />;
   return (
     <>
       <MediaClip src={url} name={name}>
@@ -258,7 +241,7 @@ function MediaThumb({ blob, name, small = false }: { blob: Blob; name: string; s
   );
 }
 
-function UploadBody({ upload, media, onRetry, onRepick }: { upload: UploadAttachment; media?: Blob; onRetry: () => void; onRepick: () => void }) {
+function UploadBody({ upload, media, onError, onRetry, onRepick }: { upload: UploadAttachment; media?: Blob; onError: () => void; onRetry: () => void; onRepick: () => void }) {
   const { t } = useI18n();
   const percent = upload.size ? Math.min(100, Math.floor((upload.sent / upload.size) * 100)) : 0;
   const action = "mt-0.5 block break-keep text-left text-[10.5px] leading-snug text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60";
@@ -283,7 +266,7 @@ function UploadBody({ upload, media, onRetry, onRepick }: { upload: UploadAttach
       {media ? (
         <>
           <div className={thumbBox(false)}>
-            <MediaThumb blob={media} name={upload.name} />
+            <MediaThumb blob={media} name={upload.name} onError={onError} />
           </div>
           {(status || upload.state === "failed" || upload.state === "repick") && <div className="px-1.5 pb-1">{lines}</div>}
         </>
@@ -324,7 +307,7 @@ function Chip({
   removeLabel?: string;
   /** a 40px thumb with no kind line, for the row beside a reply quote */
   small?: boolean;
-  /** a pending picture, clip or file as a chat app's composer shows it: a 76px thumb, or an icon and name; no size or kind line */
+  /** a pending picture, clip or file as a chat app's composer shows it: a thumb (`--thumb`, 60px in the message box), or an icon and name; no size or kind line */
   compact?: "thumb" | "file";
 }) {
   const { t } = useI18n();
@@ -335,7 +318,7 @@ function Chip({
       title={title}
       className={cn(
         "group relative shrink-0 rounded-xl border border-hairline/40 bg-raised",
-        small ? "size-10 rounded-lg" : compact === "thumb" ? "w-[76px]" : compact === "file" ? "h-[76px] w-[172px] px-2.5" : "w-[172px] px-2.5 py-2",
+        small ? "size-10 rounded-lg" : compact === "thumb" ? "w-(--thumb,76px)" : compact === "file" ? "h-[76px] w-[172px] px-2.5" : "w-[172px] px-2.5 py-2",
         "hover:border-hairline",
       )}
     >

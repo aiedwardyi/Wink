@@ -6,6 +6,7 @@ import { useSkin } from "@/lib/skins";
 import { catchUpTurns, loadTurns } from "@/lib/turn-index";
 import { createTurnRail, type TurnRail as Rail } from "@/lib/turn-rail-view";
 import type { Message } from "@/state/store";
+import { isRealTime } from "../../shared/real-time";
 
 const timeFormats = new Map<string, Intl.DateTimeFormat>();
 const dayFormats = new Map<string, Intl.DateTimeFormat>();
@@ -51,8 +52,9 @@ export const TurnRail = memo(function TurnRail({
     const host = hostRef.current;
     const scroller = scrollRef.current;
     if (!host || !scroller) return;
-    const time = (ms: number) => format(timeFormats, latest.current.locale, () => new Intl.DateTimeFormat(localeTag(latest.current.locale), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).format(ms);
+    const time = (ms: number) => !isRealTime(ms) ? "" : format(timeFormats, latest.current.locale, () => new Intl.DateTimeFormat(localeTag(latest.current.locale), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })).format(ms);
     const day = (ms: number) => {
+      if (!isRealTime(ms)) return "";
       const year = new Date(ms).getFullYear() !== new Date().getFullYear();
       return format(dayFormats, `${latest.current.locale}:${year}`, () =>
         new Intl.DateTimeFormat(localeTag(latest.current.locale), { weekday: "short", month: "short", day: "numeric", year: year ? "numeric" : undefined }),

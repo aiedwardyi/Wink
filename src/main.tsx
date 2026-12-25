@@ -19,7 +19,9 @@ applySkin(readSkin());
 applyGeometry(readGeometry());
 // Windows titleBarOverlay covers the top of the renderer; stamp the platform
 // so CSS can reserve a global 32px caption inset before React mounts.
-if (window.ogb?.platform === "win32") document.documentElement.dataset.orbitCaption = "win32";
+// macOS paints its window buttons over the page's corner; headers clear it there.
+const platform = window.ogb?.platform;
+if (platform === "win32" || platform === "darwin") document.documentElement.dataset.orbitCaption = platform;
 // Before render: it strips the click time while App still reads the notification target from the url.
 startColdOpenTiming();
 installRendererErrorReports();

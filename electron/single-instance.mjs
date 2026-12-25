@@ -1,6 +1,8 @@
 // Single-instance policy for the desktop shell, kept Electron-free so the
 // activation rules stay unit-testable with plain object fakes.
 
+import windowState from "./window-state.cjs";
+
 export function liveMainWindow(mainWindow) {
   return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
 }
@@ -13,6 +15,7 @@ export function activateExistingWindow(windows) {
   const alive = windows.filter((win) => win && !win.isDestroyed());
   if (alive.length === 0) return false;
   const target = alive.findLast((win) => win.isFocused()) ?? alive[0];
+  if (!windowState.revealWindow(target)) return false;
   if (target.isMinimized()) target.restore();
   target.show();
   target.focus();

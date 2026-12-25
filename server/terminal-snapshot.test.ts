@@ -480,7 +480,7 @@ describe("finished panes reminder", () => {
   it("rides a bot's own and group turns once, asked for before the turn's other setup", () => {
     for (const [from, to, sent] of [
       ["async function startClaimedTurn(", "async function runClaimedGroupMemberTurn(", "...(finishedNotice ? [finishedNotice] : [])"],
-      ["async function runClaimedGroupMemberTurn(", "\n}\n", "topics, text, finishedNotice, roomPauseNotice()"],
+      ["async function runClaimedGroupMemberTurn(", "\n}\n", "topics, atWork, restNote?.text, text, finishedNotice, roomPauseNotice()"],
     ] as const) {
       const start = server.indexOf(from);
       const turn = server.slice(start, server.replaceAll("\r", "").length === server.length ? server.indexOf(to, start) : server.indexOf(to.replaceAll("\n", "\r\n"), start));

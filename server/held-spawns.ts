@@ -67,6 +67,9 @@ export function createHeldSpawns(deps: {
       sent.delete(botId);
       for (const [key, hold] of open) if (hold.botId === botId) open.delete(key);
     },
+    stop(threadId: string): void {
+      for (const [key, hold] of open) if (hold.turnThread === threadId) open.delete(key);
+    },
     settled(threadId: string): void {
       if (!open.size) return;
       for (const [key, hold] of open) {

@@ -47,7 +47,7 @@ const routines = new RoutineManager({
   file: join(dataDir, "routines.json"), botState: (botId) => (store.bot(botId) ? "ready" : "missing"),
   createTask: () => null, startTurn: async () => {}, startChatTurn: async () => {},
 });
-const trash = new BotTrash(store, routines, now);
+const trash = new BotTrash(store, routines, now, now);
 trash.start();
 const attachments = join(dataDir, "attachments");
 const ledger = loadMemorySyncLedger(dataDir);
@@ -227,7 +227,7 @@ function places(): Places {
     bots: store.bots.map((bot) => place(bot, workspaceDir(bot.id))).sort(byName),
     trash: store.trash.entries.map((entry) => {
       const dir = existsSync(trashedWorkspaceDir(entry.record.id)) ? trashedWorkspaceDir(entry.record.id) : workspaceDir(entry.record.id);
-      return { ...place(entry.record, dir), syncId: entry.syncId ?? null, daysLeft: trashDaysLeft(entry.arrivedAt, now()) };
+      return { ...place(entry.record, dir), syncId: entry.syncId ?? null, daysLeft: trashDaysLeft(entry.arrivedAt, trash.time()) };
     }).sort(byName),
   };
 }

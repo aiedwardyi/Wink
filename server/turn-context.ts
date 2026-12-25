@@ -6,17 +6,28 @@ export function turnStartedByUser(opts?: { automationSource?: string; commsDepth
 }
 
 
+/** A start nobody waits for: a helper's note or report, another bot's line, keep-going. An alarm or routine lets lines in while it is queued. */
+export function turnStartsByItself(opts?: { commsDepth?: number; paneNoteWake?: boolean; keepGoingWake?: boolean }): boolean {
+  return Boolean(opts?.paneNoteWake || opts?.keepGoingWake || opts?.commsDepth);
+}
+
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
-import { readContextCompaction } from "../shared/context-compaction.ts";
+import { isCompactionRow, rowCompaction } from "../shared/context-compaction.ts";
+import { pathPlaces, pathRows, rowKind } from "../shared/path-rows.ts";
 
 export interface ReplayMessage {
+  id?: string;
+  replyToId?: string;
+  withoutQuote?: string;
   role: "user" | "assistant";
   text: string;
   engine?: string;
   speaker?: { botId: string; name: string };
   /** the day line the replay put at the start of text */
   day?: string;
+  /** the row's id, on a message the bot left here from a group */
+  ownerPost?: string;
 }
 
 // Voice-call provenance is not a chat engine switch.
@@ -26,6 +37,7 @@ export const ENGINE_NAMES = new Map([
   ["antigravityAgent", "Gemini"],
   ["grokAgent", "Grok"],
   ["museAgent", "Muse"],
+  ["glimmerAgent", "Jennova"],
 ]);
 
 export function replayEngineTag(engine?: string, driverKind?: string, model?: string): string {
@@ -62,7 +74,7 @@ export function replayMessageText(message: ReplayMessage, driverKind: string, bo
     : `${day}${tag.trimStart()} ${text}`;
 }
 
-function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
+export function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
   return replayLabeled(message, `${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: `);
 }
 
@@ -248,9 +260,13 @@ export function cappingWindow(driverKind: string, task: { nativePrompt?: NativeP
 
 // A session must also outgrow its own first prompt, or a replay that alone
 // passes a small window's budget would recycle every send.
+export function outgrewFirstPrompt(first: number, last: number, budget: number): boolean {
+  return last - first >= Math.min(NATIVE_PROMPT_GROWTH, Math.floor(budget / 2));
+}
+
 function sessionPromptOverBudget({ first, last, contextWindow }: SessionPrompt, reseedTokens?: number): boolean {
   const budget = nativePromptBudget(contextWindow);
-  return budget > 0 && last > budget && last - first >= Math.min(NATIVE_PROMPT_GROWTH, Math.floor(budget / 2)) &&
+  return budget > 0 && last > budget && outgrewFirstPrompt(first, last, budget) &&
     (reseedTokens === undefined || reseedTokens <= last * RESEED_PROMPT_SHARE);
 }
 
@@ -263,7 +279,7 @@ export interface SessionFatMessage {
 }
 
 function coveredThroughId(message: SessionFatMessage): string | undefined {
-  const read = readContextCompaction({ value: message.compaction });
+  const read = rowCompaction(message);
   return read.status === "valid" ? read.value.coveredThroughId : undefined;
 }
 
@@ -298,16 +314,12 @@ export function countSessionToolRounds(
   boundMessageId?: string,
 ): number {
   let start = 0;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.kind !== "compaction") continue;
+  const compactions = pathPlaces(messages, isCompactionRow);
+  for (let at = compactions.length - 1; at >= 0; at--) {
+    const index = compactions[at]!;
     // A repair re-covers an earlier row's span; the session it would restart never saw it.
-    const covered = coveredThroughId(message);
-    let repair = false;
-    for (let earlier = index - 1; covered !== undefined && !repair && earlier >= 0; earlier--) {
-      repair = messages[earlier]!.kind === "compaction" && coveredThroughId(messages[earlier]!) === covered;
-    }
-    if (repair) continue;
+    const covered = coveredThroughId(messages[index]!);
+    if (covered !== undefined && compactions.slice(0, at).some((earlier) => coveredThroughId(messages[earlier]!) === covered)) continue;
     start = index + 1;
     break;
   }
@@ -339,11 +351,14 @@ export function shouldRecycleProviderSession(input: {
   native?: boolean;
   /** what a reseed would replay */
   reseedTokens?: number;
+  /** the engine shortened this session and the chat could not be given back there */
+  shortened?: boolean;
 }): boolean {
   if (input.rewound) return false;
   // Compaction always forces a recycle regardless of recovery state: a
   // recovered session that was then compacted must start fresh.
   if (input.compacted && !input.native) return true;
+  if (input.shortened) return true;
   if (input.recovering) return false;
   if (input.sessionPrompt) return sessionPromptOverBudget(input.sessionPrompt, input.reseedTokens);
   if ((input.lastTurnToolRounds ?? 0) >= PRE_COMPACT_TOOL_ROUND_LIMIT) return true;
@@ -502,6 +517,43 @@ function linesOnlyIn(from: string[], other: string[]): string[] {
   });
 }
 
+/** Both texts say the same, line for line. */
+export const sameSystem = (one: string, other: string): boolean => systemLines(one).join("\n") === systemLines(other).join("\n");
+
+/** `delivered` less the saved notes `system` has no room for: they still apply,
+ * so a change notice must not list them as removed. */
+export function withoutRolledNotes(delivered: string, system: string, notes: string): string {
+  const saved = new Set(systemLines(notes));
+  for (const line of systemLines(system)) saved.delete(line);
+  const held = systemLines(delivered);
+  const kept = held.filter((line) => !saved.has(line));
+  return kept.length === held.length ? delivered : kept.join("\n");
+}
+
+/** `system` with the saved notes in `delivered` it has no room for, each below the line it stood below: what a resumed
+ * session goes by once it has this text, so a note deleted later is still told to it. */
+export function withRolledNotes(delivered: string, system: string, notes: string): string {
+  const shown = new Set(systemLines(system));
+  const saved = new Set(systemLines(notes));
+  const below = new Map<string, string[]>();
+  let above = "";
+  for (const line of systemLines(delivered)) {
+    if (shown.has(line)) above = line;
+    else if (saved.has(line)) below.set(above, [...(below.get(above) ?? []), line]);
+  }
+  if (!below.size) return system;
+  const rolled = (line: string) => {
+    const last = systemLines(line).at(-1) ?? "";
+    const lines = below.get(last) ?? [];
+    below.delete(last);
+    return lines;
+  };
+  const first = below.get("") ?? [];
+  below.delete("");
+  const text = system.split("\n").flatMap((line) => (line.trim() ? [line, ...rolled(line)] : [line]));
+  return [...first, ...text, ...[...below.values()].flat()].join("\n");
+}
+
 /** A resumed session keeps the system text it started with. Prepends what
  * changed since `delivered` to this turn's text; null when the change is
  * too big for that and the session should recycle instead. */
@@ -632,16 +684,16 @@ function memoryRecordedLines(paths: readonly string[]): string[] {
 
 /** Paths only: recorded refs, then the newest MEMORY_FOLDERS folders, then a count of the rest. */
 export function memoryBlock(input: MemoryBlockInput): string {
+  return localBlock({ ...input, files: input.files.flatMap((ref) => localPath(ref, input.cwd) ?? []) });
+}
+
+/** memoryBlock for files already resolved to local paths. */
+function localBlock(input: MemoryBlockInput): string {
   const recorded = new Set(input.recorded);
-  const newest = new Map<string, true>();
-  for (const ref of input.files) {
-    const path = localPath(ref, input.cwd);
-    if (!path || recorded.has(path)) continue;
-    newest.delete(path);
-    newest.set(path, true);
-  }
+  const newest = new Set<string>();
+  for (let at = input.files.length - 1; at >= 0; at--) if (!recorded.has(input.files[at]!)) newest.add(input.files[at]!);
   const folders = new Map<string, { count: number; names: string[] }>();
-  for (const path of [...newest.keys()].reverse()) {
+  for (const path of newest) {
     const dir = dirname(path);
     const folder = folders.get(dir) ?? { count: 0, names: [] };
     folder.count++;
@@ -674,12 +726,26 @@ export interface ChatMemoryInput {
   work?: string;
 }
 
+const localWrites = new WeakMap<object, { cwd?: string; paths: string[]; anyFolder: boolean }>();
+
+function writtenPaths(row: ChatMemoryInput["messages"][number], cwd?: string): string[] {
+  const known = localWrites.get(row);
+  if (known && (known.anyFolder || known.cwd === cwd)) return known.paths;
+  const refs = row.tool?.writes ?? [];
+  const paths = refs.flatMap((ref) => localPath(ref, cwd) ?? []);
+  localWrites.set(row, { cwd, paths, anyFolder: refs.every((ref) => localPath(ref, undefined)) });
+  return paths;
+}
+
+const namesFiles = rowKind((row: ChatMemoryInput["messages"][number]) => Boolean(row.recorded?.length || row.tool?.writes?.length), (row) => writtenPaths(row));
+
 /** memoryBlock for a chat: the record on this PC, plus what synced rows recorded or wrote. */
 export function chatMemory(input: ChatMemoryInput): string {
-  const recorded = [...input.record?.artifacts ?? [], ...input.messages.flatMap((message) => message.recorded ?? [])]
+  const messages = pathRows(input.messages, namesFiles);
+  const recorded = [...input.record?.artifacts ?? [], ...messages.flatMap((message) => message.recorded ?? [])]
     .map((item) => localPath(item.ref, input.cwd)).filter((path): path is string => path !== null).reverse();
-  return memoryBlock({
-    files: input.messages.flatMap((message) => message.tool?.writes ?? []),
+  return localBlock({
+    files: messages.flatMap((message) => writtenPaths(message, input.cwd)),
     cwd: input.cwd,
     recorded: [...new Set(recorded)],
     work: input.work,

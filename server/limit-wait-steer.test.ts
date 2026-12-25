@@ -48,7 +48,7 @@ function harness(key: "production" | "selection-only") {
     sendSequencer: new SendSequencer(), startTurn: vi.fn(async () => ({})), noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
     ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
-    routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
+    routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, closeOpenApprovals: noop,
     bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
     cancelUsageWait: (botId: string, id?: string, preserveTurn?: boolean) => waits.cancel(botId, id, preserveTurn),
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);

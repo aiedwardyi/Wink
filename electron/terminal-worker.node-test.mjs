@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { existsSync, readFileSync } from "node:fs";
+import test, { after } from "node:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -9,6 +9,17 @@ import path from "node:path";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { mailboxGrant, paneWebGrant } from "./terminal-mailbox.mjs";
 import { codexSessionArgs } from "./worker-session.mjs";
+import { removeTempDir } from "../server/testing/cleanup.ts";
+
+// The server modules pick their data folder on load: a new one, never the one of the Wink on this PC.
+const inheritedData = process.env.OMB_DATA_DIR;
+const scratch = mkdtempSync(path.join(os.tmpdir(), "terminal-worker-data-"));
+process.env.OMB_DATA_DIR = path.join(scratch, "data");
+mkdirSync(process.env.OMB_DATA_DIR);
+const { closeMessageDb } = await import("../server/message-db.ts");
+if (inheritedData === undefined) delete process.env.OMB_DATA_DIR;
+else process.env.OMB_DATA_DIR = inheritedData;
+after(() => { closeMessageDb(); return removeTempDir(scratch); });
 
 const workers = await import("./terminal-worker.mjs").catch(() => null);
 const policy = await import("../server/worker-launch.ts").catch(() => null);

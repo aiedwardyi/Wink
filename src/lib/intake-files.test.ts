@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { composeMessage, intakeFiles, roomCopyPath, uploadAttachmentFile } from "./composer-attachments";
+import { boxFiles, intakeFiles, uploadAttachmentFile } from "./composer-attachments";
 import { applyLocale, t } from "./i18n";
 
 type Fake = Pick<File, "name" | "size" | "type" | "text" | "arrayBuffer">;
@@ -126,26 +126,14 @@ describe("intakeFiles", () => {
   });
 });
 
-describe("a hosted room's copy of a desktop file", () => {
-  it("uploads a document or picture outside the attachments folder so teammates get it, keeping the path for the bot", async () => {
-    const uploader = vi.fn(async (picked: Pick<File, "name">, _document: boolean) => ({ path: `/host/attachments/${picked.name}`, mime: "application/pdf", bytes: 10 }));
-    const out = await intakeFiles([file("plan.pdf", "application/pdf"), file("tool.exe", "")], {
-      t, allowImages: true, getPath: onDisk, roomCopy: (picked) => roomCopyPath(picked, uploader),
-    });
-    expect(out.attachments).toEqual([
-      expect.objectContaining({ kind: "file", path: "/Users/me/plan.pdf", copy: "/host/attachments/plan.pdf" }),
-      expect.objectContaining({ kind: "file", path: "/Users/me/tool.exe" }),
-    ]);
-    expect(out.attachments[1]).not.toHaveProperty("copy");
-    expect(uploader.mock.calls.map(([picked, document]) => [picked.name, document])).toEqual([["plan.pdf", true]]);
-    expect(composeMessage("", out.attachments)).toBe('<attached-file path="/Users/me/plan.pdf" name="plan.pdf" size="10" type="application/pdf" copy="/host/attachments/plan.pdf" />\n\n<attached-file path="/Users/me/tool.exe" name="tool.exe" size="10" />');
+describe("a shared group's files", () => {
+  it("keeps a pathless text file as a file, for teammates get what was picked", async () => {
+    const out = await intakeFiles([file("run.log", "text/plain")], { t, allowImages: true, getPath: () => "", keepFiles: true });
+    expect(out.attachments).toEqual([expect.objectContaining({ kind: "upload", name: "run.log" })]);
   });
 
-  it("keeps the path alone when the copy fails", async () => {
-    const out = await intakeFiles([file("plan.pdf", "application/pdf")], {
-      t, allowImages: true, getPath: onDisk, roomCopy: (picked) => roomCopyPath(picked, async () => { throw new Error("offline"); }),
-    });
-    expect(out.attachments).toEqual([expect.objectContaining({ kind: "file", path: "/Users/me/plan.pdf" })]);
-    expect(out.attachments[0]).not.toHaveProperty("copy");
+  it("names a desktop file by its own path without reading it", async () => {
+    const out = await intakeFiles([file("clip.mp4", "video/mp4")], { t, allowImages: true, getPath: onDisk, keepFiles: true });
+    expect(boxFiles(out.attachments)).toEqual([{ path: "/Users/me/clip.mp4", name: "clip.mp4" }]);
   });
 });

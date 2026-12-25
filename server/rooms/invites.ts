@@ -13,7 +13,8 @@ import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { RateLimiter } from "../phone-auth.ts";
 import { MAX_PAIRING_ATTEMPTS, sameText, sha256 } from "../phone-devices.ts";
-import { RoomError, roomById, type RoomPerson } from "./db.ts";
+import { hostBotAccess } from "./bot-sharing.ts";
+import { RoomError, roomById, roomPeople, type RoomPerson } from "./db.ts";
 import { endDoorPerson } from "./door-streams.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
 import { OWNER_SEAT_PREFIX } from "./seat-key.ts";
@@ -98,6 +99,7 @@ function open(): DatabaseSync {
       expires_at INTEGER NOT NULL
     );
   `);
+  if (!db.prepare("PRAGMA table_info(room_devices)").all().some((column) => column.name === "label")) db.exec("ALTER TABLE room_devices ADD COLUMN label TEXT");
   return db;
 }
 
@@ -289,7 +291,7 @@ export function joinRoom(inviteId: string, secret: string, taken: readonly strin
     if (typeof joiner.device === "string" && DEVICE.test(joiner.device)) {
       database.prepare(`
         INSERT INTO room_devices (room_id, device, person_id) VALUES (?, ?, ?)
-        ON CONFLICT(room_id, device) DO UPDATE SET person_id = excluded.person_id, removed = 0
+        ON CONFLICT(room_id, device) DO UPDATE SET person_id = excluded.person_id, removed = 0, label = NULL
         WHERE NOT EXISTS (SELECT 1 FROM room_host_seats WHERE room_id = room_devices.room_id AND person_id = room_devices.person_id)
       `).run(invite.room_id, joiner.device, person.id);
     }
@@ -312,6 +314,26 @@ export function guestByKey(key: string, device?: string | string[]): { roomId: s
     database.prepare("INSERT OR IGNORE INTO room_devices (room_id, device, person_id) VALUES (?, ?, ?)").run(row.room_id, device, row.id);
   }
   return row ? { roomId: row.room_id, person: { id: row.id, name: row.name, joinedAt: row.joined_at, works: row.works === 1, ...(row.host ? { host: true } : {}) } } : null;
+}
+
+/** Keeps the relay label this person's PC proved. False when nothing changed. */
+export function keepMemberLabel(roomId: string, personId: string, device: string, label: string): boolean {
+  return db().prepare("UPDATE room_devices SET label = ? WHERE room_id = ? AND device = ? AND person_id = ? AND label IS NOT ?")
+    .run(label, roomId, device, personId, label).changes > 0;
+}
+
+/** The proven relay labels of the people in these rooms who may make one of the host's own bots there work now. */
+export function memberLabels(rooms: readonly { roomId: string; botIds: readonly string[] }[]): string[] {
+  return [...new Set(rooms.flatMap(({ roomId, botIds }) => {
+    const proven = db().prepare(`
+      SELECT d.person_id, d.label FROM room_devices d JOIN people p ON p.room_id = d.room_id AND p.id = d.person_id
+      WHERE d.room_id = ? AND d.removed = 0 AND d.label IS NOT NULL
+    `).all(roomId);
+    if (!proven.length) return [];
+    const people = roomPeople(roomId, true);
+    const bots = botIds.map((botId) => hostBotAccess(roomId, botId, people));
+    return proven.filter((row) => bots.some((access) => access(String(row.person_id)) !== "answer")).map((row) => String(row.label));
+  }))].sort();
 }
 
 /** The room a live invite or room code is for, without spending a try. */

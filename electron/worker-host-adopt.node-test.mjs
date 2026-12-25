@@ -6,11 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildGiveWay, stageGiveWay } from "./give-way.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers, createReplayPacer, keptNoteText } from "./worker-host-adopt.mjs";
+import { holdWorkerHostLock } from "./worker-host-identity.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { sweepWorkerHostRuntime } from "./worker-host-runtime.mjs";
+import { WORKER_HOST_PROTOCOL } from "./worker-host-protocol.mjs";
 import { hostLockReleased } from "./worker-host.test.fixture.mjs";
 import { recoverWorkers } from "./worker-resume.mjs";
 
@@ -33,7 +36,7 @@ async function until(check, timeoutMs = 90_000) {
 }
 
 // One run of the app: its own client, pane records and terminal host over a shared data folder.
-function app(root, runtimeRoot, { names = null } = {}) {
+function app(root, runtimeRoot, { names = null, giveWayFile = null } = {}) {
   const home = path.join(root, "home");
   for (const folder of ["Roaming", "Local"]) fs.mkdirSync(path.join(home, folder), { recursive: true });
   const events = [];
@@ -49,9 +52,10 @@ function app(root, runtimeRoot, { names = null } = {}) {
     env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, "Roaming"), LOCALAPPDATA: path.join(home, "Local"), TEST_APP_PID: String(process.pid), POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
     freeMemory: () => 64 * 1024 ** 3,
     paneRuns: runs,
-    hostPty: (request, local) => {
+    priorityHelper: giveWayFile,
+    hostPty: (request) => {
       spawned.push(request.id);
-      return client.spawn(request, local);
+      return client.open(request);
     },
   });
   const of = (channel) => events.filter(([name]) => name === channel).map(([, value]) => value);
@@ -62,8 +66,8 @@ function app(root, runtimeRoot, { names = null } = {}) {
 }
 
 if (process.argv[2] === "app") {
-  const { root, runtimeRoot, count, command, typed, reported } = JSON.parse(process.argv[3]);
-  const first = app(root, runtimeRoot);
+  const { root, runtimeRoot, count, command, typed, reported, giveWayFile } = JSON.parse(process.argv[3]);
+  const first = app(root, runtimeRoot, { giveWayFile });
   assert.equal(await first.client.prewarm(), true);
   process.send({ host: first.client.state().host.pid });
   const panes = [];
@@ -100,9 +104,11 @@ test.after(async () => {
 // The first run of the app is a real process, so it can be quit or killed for real.
 async function left(t, { count = 1, end = "quit", command = LOOP, typed = "one", reported = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
+  const installed = path.join(root, "installed");
+  const giveWayFile = process.platform === "win32" ? await stageGiveWay(runtimeRoot, buildGiveWay(installed)) : null;
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const child = fork(fileURLToPath(import.meta.url), ["app", JSON.stringify({ root, runtimeRoot, count, command, typed, reported })], { env, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  const child = fork(fileURLToPath(import.meta.url), ["app", JSON.stringify({ root, runtimeRoot, count, command, typed, reported, giveWayFile })], { env, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
   const gone = new Promise((resolve) => child.once("exit", resolve));
   const first = {};
   const told = new Promise((resolve) => child.on("message", (message) => {
@@ -118,6 +124,7 @@ async function left(t, { count = 1, end = "quit", command = LOOP, typed = "one",
     await remove(root);
   });
   await Promise.race([told, gone.then((code) => { throw new Error(`The first app ended early: ${code}`); })]);
+  await remove(installed);
   if (end === "quit") child.send("quit");
   else child.kill();
   await gone;
@@ -137,6 +144,8 @@ async function adopted(t, { count, end }) {
   const before = await left(t, { count, end });
   assert.equal(alive(before.host), true);
   assert.deepEqual(before.panes.map((pane) => alive(pane.pid)), before.panes.map(() => true));
+  for (const pane of before.panes) os.setPriority(pane.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL);
+  assert.deepEqual(before.panes.map((pane) => os.getPriority(pane.pid)), before.panes.map(() => os.constants.priority.PRIORITY_BELOW_NORMAL));
   assert.deepEqual(record(before.root).map((run) => [run.state, run.kept === true]), before.panes.map(() => ["running", end === "quit"]));
 
   const second = app(before.root, runtimeRoot);
@@ -151,11 +160,10 @@ async function adopted(t, { count, end }) {
   assert.equal(second.host.liveWorkerCount({ closing: true }), 0);
   assert.deepEqual(record(before.root).map((run) => [run.state, run.kept === true]), before.panes.map(() => ["running", false]));
 
-  const bots = sorted(new Set(before.panes.map((pane) => pane.botId)));
-  assert.deepEqual(sorted(second.notes.map((note) => note.bot)), bots);
+  assert.equal(second.notes.length, count);
   for (const note of second.notes) {
-    const mine = before.panes.filter((pane) => pane.botId === note.bot);
-    assert.equal(note.text, `KEPT RUNNING: ${mine.map((pane) => `${pane.label} [pane ${pane.sessionId.slice(0, 8)}] (script) still running`).join("; ")}.`);
+    const mine = before.panes.find((pane) => pane.sessionId === note.pane && pane.botId === note.bot);
+    assert.equal(note.text, `KEPT RUNNING: ${mine.label} [pane ${mine.sessionId.slice(0, 8)}] (script) still running.`);
   }
 
   for (const pane of before.panes) {
@@ -172,7 +180,7 @@ async function adopted(t, { count, end }) {
 
   await second.adopt();
   assert.equal(second.of("terminal:opened").length, count);
-  assert.equal(second.notes.length, bots.length);
+  assert.equal(second.notes.length, count);
   assert.equal(second.host.adoptPane(record(before.root)[0], listed[0], { pty: null, replayed: Promise.resolve() }), null);
   assert.equal((await second.client.panes()).length, count);
   await closeAll(second, before.panes);
@@ -232,14 +240,15 @@ test("a pane that finished while the app was closed is told to its bot once, and
   const [quiet, told, gone] = before.panes;
   // A pane adoption could not take back is held with only a warning, so the warnings show why one is missing from the note.
   assert.deepEqual([sorted(second.notes.map((note) => `${note.bot}: ${note.text}`)), warned, second.events.filter(([channel, value]) => value.id === gone.sessionId && /opened|exit|error/.test(channel)).map(([channel, value]) => [channel, value.exitCode ?? value.message])], [[
-    `bot-0: FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${quiet.sessionId.slice(0, 8)}] command ended, no report: read it, then close it; KEEP-2 [pane ${gone.sessionId.slice(0, 8)}] exit 3, no report: read it, then close it.`,
+    `bot-0: FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${quiet.sessionId.slice(0, 8)}] command ended, no report: read it, then close it.`,
+    `bot-0: FINISHED WHILE WINK WAS DOWN: KEEP-2 [pane ${gone.sessionId.slice(0, 8)}] exit 3, no report: read it, then close it.`,
     `bot-1: FINISHED WHILE WINK WAS DOWN: KEEP-1 [pane ${told.sessionId.slice(0, 8)}] reported (report above).`,
   ], [], [["terminal:opened", undefined], ["terminal:exit", 3]]]);
   assert.match(second.host.watchBot("bot-0", quiet.sessionId, { send: () => 0, drop() {}, end() {} }).snapshot.output, /WORK=42/);
   await until(async () => (await second.client.panes()).length === 2, 30_000);
   assert.deepEqual(second.of("terminal:closed").map((pane) => pane.id), [told.sessionId]);
   await second.adopt();
-  assert.equal(second.notes.length, 2);
+  assert.equal(second.notes.length, 3);
   assert.equal(second.host.liveWorkerCount(), 1);
   await closeAll(second, [quiet, gone]);
 });
@@ -291,29 +300,136 @@ async function finishedPane(t, wrongFirst) {
 
 test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, (t) => finishedPane(t));
 
+// Each takes the finished helper's host away in its own way before the app starts again.
+const ENDS = {
+  "its host died with the shell still open": { command: SHORT, after: (before) => process.kill(before.host) },
+  "an older host took the slot over": { command: GONE, taken: (slot) => fs.writeFileSync(path.join(slot, "panes.json"), JSON.stringify({ host: 1, nonce: "older", panes: [] })) },
+  "another app of the same slot looked first": { command: GONE, taken: (slot, second) => adoptWorkers({ client: second.client, runs: createPaneRuns(path.join(path.dirname(slot), "other-runs.json")), host: second.host }) },
+  "the app crashed once the next host was up": { command: GONE, taken: (slot, second) => second.client.prewarm() },
+};
+for (const [name, { command, after = () => {}, taken = () => {} }] of Object.entries(ENDS)) {
+  test(`a finished helper is not started again when ${name}`, { ...windows, timeout: 120_000 }, async (t) => {
+    const before = await left(t, { command, typed: null });
+    const [pane] = before.panes;
+    const slot = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`);
+    if (command === SHORT) {
+      const look = createWorkerHostClient({ root: path.join(before.root, "data"), ptyModule: () => require.resolve("node-pty"), adopt: true });
+      await until(async () => await look.prewarm() && (await look.panes())[0]?.mark?.kind === "D");
+      look.close();
+    }
+    after(before);
+    await until(() => !alive(before.host) && hostLockReleased(before.root));
+    // Only a run that can be resumed would start its job again.
+    const [run] = record(before.root);
+    fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify([{ ...run, session: { engine: "codex", nativeId: run.id, source: "startup", lifecycle: "running", template: { executable: "codex", args: [] } } }]));
+    const second = app(before.root, runtimeRoot);
+    const resume = t.mock.method(second.host, "openForBot", async () => ({}));
+    try {
+      await taken(slot, second);
+      await second.adopt({ wait: async () => { throw new Error("adoption retried"); } });
+      assert.deepEqual([resume.mock.callCount(), second.notes.map((note) => note.text), record(before.root)], [0, [
+        `FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${pane.sessionId.slice(0, 8)}] ${command === GONE ? "exit 3" : "command ended"}, no report: its pane closed with the worker host.`,
+      ], []]);
+      assert.equal(fs.existsSync(path.join(slot, "ended", pane.sessionId)), false);
+    } finally {
+      await second.client.prewarm();
+      await second.host.dispose();
+      second.client.close();
+    }
+  });
+}
+
+test("a finished helper is neither started again nor called over while Windows holds its end, and is told once it can be read", { ...windows, timeout: 120_000 }, async (t) => {
+  const before = await left(t, { command: GONE, typed: null });
+  const [pane] = before.panes;
+  await until(() => !alive(before.host) && hostLockReleased(before.root));
+  const [run] = record(before.root);
+  fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify([{ ...run, session: { engine: "codex", nativeId: run.id, source: "startup", lifecycle: "running", template: { executable: "codex", args: [] } } }]));
+  const folder = path.join(before.root, "data", `v${WORKER_HOST_PROTOCOL}`, "ended");
+  const locks = [fs.openSync(folder, fs.constants.O_RDONLY | 0x10000000), holdWorkerHostLock(path.join(folder, pane.sessionId))];
+  const release = () => { for (const lock of locks.splice(0)) fs.closeSync(lock); };
+  const second = app(before.root, runtimeRoot);
+  const resume = t.mock.method(second.host, "openForBot", async () => ({}));
+  const waits = [];
+  try {
+    assert.throws(() => fs.readFileSync(path.join(folder, pane.sessionId), "utf8"), { code: "EBUSY" });
+    assert.equal(second.client.ended([pane.sessionId]).get(pane.sessionId), "unknown");
+    await second.adopt({ wait: async () => {
+      waits.push([resume.mock.callCount(), second.notes.length, record(before.root).map((run) => run.id)]);
+      release();
+    } });
+    assert.deepEqual(waits, [[0, 0, [pane.sessionId]]]);
+    assert.deepEqual([resume.mock.callCount(), second.notes.map((note) => note.text), record(before.root)], [0, [
+      `FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${pane.sessionId.slice(0, 8)}] exit 3, no report: its pane closed with the worker host.`,
+    ], []]);
+  } finally {
+    release();
+    await second.client.prewarm();
+    await second.host.dispose();
+    second.client.close();
+  }
+});
+
+test("a helper whose end cannot be read waits alone: once known it is offered again, and one its bot closed meanwhile is not told", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
+  try {
+    const file = path.join(root, "pane-runs.json");
+    const [cut, held, closed] = [1, 2, 3].map((n) => `${n}1111111-aaaa-4bbb-8ccc-00000000000${n}`);
+    fs.writeFileSync(file, JSON.stringify([cut, held, closed].map((id) => ({ id, botId: "bot-1", teacher: "bot-1", label: "RUN", cwd: root, spawnedAt: 1, state: "running", kept: true }))));
+    const runs = createPaneRuns(file);
+    const answers = [
+      new Map([[held, "unknown"], [closed, "unknown"]]),
+      new Map([[held, "unknown"], [closed, "unknown"]]),
+      new Map([[closed, 3]]),
+    ];
+    const asked = [];
+    const client = { left: () => "none", ended: (ids) => { asked.push(ids); return answers.shift(); }, clearEnded() {}, prewarm: async () => true, panes: async () => [], state: () => ({}) };
+    const told = [];
+    let waits = 0;
+    await adoptWorkers({ client, runs, host: {}, recover: async (notes) => {
+      told.push([[...notes].map(([, note]) => note.text), [...runs.restarted().values()].flat().map((run) => run.id)]);
+      runs.forget("bot-1");
+    }, wait: async () => { if (++waits === 2) runs.closed(closed); } });
+    assert.deepEqual(told, [[[], [cut]], [[], [held]]]);
+    assert.deepEqual(asked, [[cut, held, closed], [held, closed], [held, closed]]);
+  } finally {
+    await remove(root);
+  }
+});
+
 for (const first of ["unknown", "kept"]) {
   test(`the finished pane check catches a wrong first "${first}" with no reachable host`, { ...windows, timeout: 120_000 }, async (t) => {
     await assert.rejects(finishedPane(t, first), /adoption retried: requested 30000 ms, worker host unreachable/);
   });
 }
 
-test("a kept pane with no record or an unknown owner never becomes a row and is stopped", { ...windows, timeout: 300_000 }, async (t) => {
+test("a missing record is not permission to end a live pane or show it to a bot", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
+  t.after(() => remove(root));
+  const runs = createPaneRuns(path.join(root, "pane-runs.json"));
+  const calls = [];
+  const client = { left: () => "kept", prewarm: async () => true, panes: async () => [{ id: "missing", tag: "bot-1" }],
+    drop: (id) => calls.push(["drop", id]), attach: (id) => calls.push(["attach", id]) };
+  await adoptWorkers({ client, runs });
+  assert.deepEqual(calls, []);
+});
+
+test("a kept pane with a mismatched owner stays hidden and alive", { ...windows, timeout: 300_000 }, async (t) => {
   const before = await left(t, { count: 3, end: "kill" });
   const [stray, orphan, kept] = before.panes;
   fs.writeFileSync(path.join(before.root, "pane-runs.json"), JSON.stringify(record(before.root).filter((run) => run.id !== stray.sessionId).map((run) => run.id === orphan.sessionId ? { ...run, botId: "bot-gone" } : run)));
   const second = app(before.root, runtimeRoot, { names: { "bot-0": "Zero", "bot-1": "One" } });
-  let recheck;
-  const rechecked = new Promise((resolve) => { recheck = resolve; });
-  await second.adopt({ unknownBotMs: 600_000, wait: (ms) => ms === 600_000 ? rechecked : new Promise(() => {}) });
+  await second.adopt();
   assert.deepEqual(second.of("terminal:opened").map((pane) => pane.id), [kept.sessionId]);
-  await until(() => !alive(stray.pid), 30_000);
+  assert.equal(alive(stray.pid), true);
   assert.equal(alive(orphan.pid), true);
   assert.deepEqual([...second.runs.restarted().keys()], []);
-  recheck();
+  second.client.drop(stray.sessionId);
+  second.client.drop(orphan.sessionId);
   await until(() => !alive(orphan.pid), 30_000);
   await until(async () => (await second.client.panes()).length === 1, 30_000);
   assert.deepEqual(second.of("terminal:opened").map((pane) => pane.id), [kept.sessionId]);
-  assert.deepEqual(record(before.root).map((run) => run.id), [kept.sessionId]);
+  assert.deepEqual(record(before.root).map((run) => run.id), [orphan.sessionId, kept.sessionId]);
   await closeAll(second, [kept]);
 });
 
@@ -350,7 +466,7 @@ test("a host the app cannot reach blocks both adoption and restart until it is g
     let tick;
     const client = { left: () => state, ended: () => new Map(), prewarm: async () => { calls.push("prewarm"); return false; }, panes: async () => [], attach: () => { calls.push("attach"); return null; }, drop: () => calls.push("drop"), state: () => ({ fault: { detail: "protocol 9" } }) };
     const kept = [];
-    const done = adoptWorkers({ client, runs, host: { adoptPane: () => null, closeForBot: async () => {} }, recover: async (notes) => { kept.push([[...notes].map(([botId, note]) => `${botId}: ${note.text}`), [...runs.restarted().keys()]]); }, wait: () => new Promise((resolve) => { tick = resolve; }) });
+    const done = adoptWorkers({ client, runs, host: { adoptPane: () => null, closeForBot: async () => {} }, recover: async (notes) => { kept.push([[...notes].map(([, note]) => `${note.pane.botId}: ${note.text}`), [...runs.restarted().keys()]]); }, wait: () => new Promise((resolve) => { tick = resolve; }) });
     await until(() => kept.length === 1 && tick);
     assert.deepEqual(kept[0], [["bot-1: WORKERS UNAVAILABLE: Wink cannot reach its background worker host, so it cannot tell whether these panes still run: LOST-1 [pane 11111111]. It does not restart them, and checks again every 30 s."], []]);
     const asked = tick;

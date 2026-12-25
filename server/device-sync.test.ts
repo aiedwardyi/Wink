@@ -1,8 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { hostname, platform, tmpdir, userInfo } from "node:os";
+import { join, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -21,7 +24,10 @@ import {
   scanDevices,
   writeDeviceRecord,
 } from "./device-sync.ts";
+import { osMachineId, readOsMachineId } from "./machine-id.ts";
+import { memoryJobMachine } from "./memory-sync.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
+import { testHome } from "./testing/test-home.ts";
 
 const { relayDeviceUrl } = createRequire(import.meta.url)("../electron/device-window.cjs");
 
@@ -34,6 +40,17 @@ const rec = (id: string, host = `${id}.tail1234.ts.net`) => ({ deviceId: id, nam
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:os", { spy: true });
+vi.mock("node:worker_threads", { spy: true });
+
+/** A tool that answers after the caller moved on, like reg.exe does. */
+function osAnswers(text: string) {
+  return vi.mocked(Worker).mockImplementation(function () {
+    const worker = new EventEmitter();
+    setImmediate(() => worker.emit("message", text));
+    // SAFETY: readOsMachineId only listens to the worker.
+    return worker as Worker;
+  });
+}
 
 describe("device sync", () => {
   it("keeps launch presence checking until its mirror record is known", () => {
@@ -201,31 +218,65 @@ describe("relay presence", () => {
     expect(listDevices(folder, "home", NOW).map((d) => d.deviceId)).toEqual(["relay-new", "home", "lap-new"]);
   });
 
-  it("keys a PC by machine and data dir", () => {
+  it("keys a PC by machine and data dir", async () => {
     const os = vi.mocked(platform).mockReturnValue("darwin");
-    const query = vi.mocked(execFileSync).mockReturnValue('    "IOPlatformUUID" = "11111111-2222-3333-4444-555555555555"\n');
+    const query = osAnswers('    "IOPlatformUUID" = "11111111-2222-3333-4444-555555555555"\n');
     try {
-      const first = machineKey("/a/.orbit");
+      const id = await readOsMachineId();
+      const first = machineKey("/a/.orbit", id);
       expect(first).toMatch(/^[0-9a-f]{32}$/);
       expect(first).not.toContain("11111111222233334444555555555555");
-      expect(first).toBe(machineKey("/a/.orbit"));
-      expect(first).not.toBe(machineKey("/b/.orbit"));
-      query.mockReturnValue("");
-      expect(machineKey("/a/.orbit")).toBeUndefined();
+      expect(first).toBe(machineKey("/a/.orbit", id));
+      expect(first).not.toBe(machineKey("/b/.orbit", id));
+      osAnswers("");
+      expect(machineKey("/a/.orbit", await readOsMachineId())).toBeUndefined();
     } finally {
       os.mockRestore();
       query.mockRestore();
     }
   });
 
-  it("keeps live PCs with the same name and paths separate from every PC", () => {
+  it("asks the OS for the machine once a start, without holding it up, and gives the same identity", async () => {
     const os = vi.mocked(platform).mockReturnValue("win32");
-    const query = vi.mocked(execFileSync).mockReturnValue("    MachineGuid    REG_SZ    11111111-1111-1111-1111-111111111111\r\n");
+    const query = osAnswers("    MachineGuid    REG_SZ    11111111-1111-1111-1111-111111111111\r\n");
+    query.mockClear();
+    const here = [vi.mocked(execFileSync), vi.mocked(execFile)];
+    for (const run of here) run.mockClear();
     try {
-      const first = machineKey("/a/.orbit");
+      const id = await readOsMachineId();
+      for (const run of here) expect(run).not.toHaveBeenCalled();
+      expect(query).toHaveBeenCalledTimes(1);
+      const dir = resolve("/a/.orbit");
+      const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+      expect(id).toBe("1".repeat(32));
+      const local = ["wink-device", hostname(), userInfo().username, testHome(), dir].join("\0");
+      expect(machineKey(dir, id)).toBe(hash(local).slice(0, 16) + hash(`${local}\0${id}`).slice(0, 16));
+      expect(memoryJobMachine(dir, id)).toBe(hash(`wink-memory-jobs\0${id}\0${dir}`).slice(0, 12));
+      expect(query).toHaveBeenCalledTimes(1);
+      vi.resetModules();
+      expect((await import("./machine-id.ts")).osMachineId).toBe(osMachineId);
+      expect(query).toHaveBeenCalledTimes(1);
+    } finally {
+      os.mockRestore();
+      query.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")("reads this PC's own id from the OS", async () => {
+    const answer = execFileSync("reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"], { encoding: "utf8", windowsHide: true });
+    const id = await readOsMachineId();
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(answer.replaceAll("-", "").toLowerCase()).toContain(id);
+  });
+
+  it("keeps live PCs with the same name and paths separate from every PC", async () => {
+    const os = vi.mocked(platform).mockReturnValue("win32");
+    const query = osAnswers("    MachineGuid    REG_SZ    11111111-1111-1111-1111-111111111111\r\n");
+    try {
+      const first = machineKey("/a/.orbit", await readOsMachineId());
       const folder = freshDir();
-      query.mockReturnValue("    MachineGuid    REG_SZ    22222222-2222-2222-2222-222222222222\r\n");
-      const second = machineKey("/a/.orbit");
+      osAnswers("    MachineGuid    REG_SZ    22222222-2222-2222-2222-222222222222\r\n");
+      const second = machineKey("/a/.orbit", await readOsMachineId());
       writeDeviceRecord(folder, { ...rec("pc-a"), name: "PC", machine: first }, NOW - 60_000);
       writeDeviceRecord(folder, { ...rec("pc-b"), name: "PC", machine: second }, NOW);
       for (const current of ["pc-a", "pc-b", "observer"]) {
@@ -308,6 +359,18 @@ describe("relay presence", () => {
     ]);
     expect(JSON.stringify(picked)).not.toContain("ts.net");
     expect(JSON.stringify(picked)).not.toContain("relayHost");
+  });
+
+  it("tells the owner's PCs the members' labels, never a page, and drops a list that is not labels", () => {
+    const folder = freshDir();
+    writeDeviceRecord(folder, { ...rec("home"), relayHost: relay("home"), memberLabels: ["m".repeat(16)] }, NOW);
+    writeDeviceRecord(folder, { ...rec("work"), memberLabels: [] }, NOW);
+    const listed = listDevices(folder, "work", NOW);
+    expect(listed.map((pc) => pc.memberLabels)).toEqual([["m".repeat(16)], undefined]);
+    for (const base of [null, BASE]) expect(JSON.stringify(pickerDevices(listed, base))).not.toMatch(/memberLabels|mmmm/);
+    const path = join(folder, DEVICE_DIR, "home.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), memberLabels: ["Not a label"] }));
+    expect(listDevices(folder, "work", NOW)[0]).toMatchObject({ deviceId: "home", memberLabels: undefined });
   });
 
   it("keeps the tailnet picker exactly as before", () => {

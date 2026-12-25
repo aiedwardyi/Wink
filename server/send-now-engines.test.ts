@@ -48,7 +48,7 @@ async function api<T>(method: string, path: string, body?: T, token?: string) {
 beforeAll(async () => {
   mkdirSync(join(home, ".orbit"), { recursive: true });
   mkdirSync(folderGates);
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ features: { memoryNotes: false }, instances: {
     claude: { driver: "claudeAgent", config: config("fake-claude-cli.ts"), environment: { FAKE_CLAUDE_DUMP: dump } },
     codex: { driver: "codex", config: config("fake-codex-app-server.ts"),
       environment: { FAKE_CODEX_TOOL_GATE: codexGate, FAKE_CODEX_TURN_LOG: log } },
@@ -184,7 +184,7 @@ it.each(engines)(
       await sendNow(line);
       await expect.poll(() => existsSync(join(folderGates, "held")), { timeout: 5_000 }).toBe(true);
       await api("POST", path + "/interrupt", { threadId });
-      expect(await chips()).toMatchObject([{ comm: { state: "dropped" }, tool: { name: expect.stringContaining("dropped") } }]);
+      expect(await chips()).toMatchObject([{ comm: { state: "dropped" }, tool: { name: expect.stringMatching(/^Delegation to @.+ dropped - the turn did not finish$/) } }]);
     } finally {
       writeFileSync(join(folderGates, "release"), "");
       finishReplies();

@@ -1,5 +1,6 @@
 import { chmod, lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { buildGiveWay } from "../electron/give-way.mjs";
 import { buildPointAsk } from "../electron/point-ask.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 import {
@@ -140,7 +141,10 @@ export default async function afterPack(context) {
   await validateNodePtyConpty(resources, context.electronPlatformName, Boolean(context.packager));
   await validateMacLocales(resources, context.electronPlatformName, Boolean(context.packager));
   await validateOrtNative(resources, context.electronPlatformName, context.arch, Boolean(context.packager));
-  if (context.packager && context.electronPlatformName === "win32") buildPointAsk(resources);
+  if (context.packager && context.electronPlatformName === "win32") {
+    buildPointAsk(resources);
+    buildGiveWay(resources);
+  }
 
   if (context.electronPlatformName !== "linux") return;
 

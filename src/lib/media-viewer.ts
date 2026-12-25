@@ -4,6 +4,7 @@ import { decodeHref } from "../../shared/markdown-file-target";
 import { defaultUrlTransform } from "react-markdown";
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments";
 import { isShownMessage } from "./shown-message";
+import { waitingPicture } from "./tray-media";
 
 export interface PreviewImage {
   src: string;
@@ -29,8 +30,9 @@ export interface MediaMessage {
 }
 
 export function previewImage(path: string): PreviewImage | null {
-  const src = attachmentImageUrl(path);
-  return src ? { src, name: attachmentBasename(path) } : null;
+  const waiting = waitingPicture(path);
+  const src = waiting ?? attachmentImageUrl(path);
+  return src ? { src, name: attachmentBasename(path), ...(!waiting && { retryPicture: true }) } : null;
 }
 
 const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]+)$/i;

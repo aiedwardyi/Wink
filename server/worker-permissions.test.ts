@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import * as runs from "../src/lib/worker-runs.ts";
 import { listedRuns, listedSessionId, rosterChip, workerProjection, workerRuns } from "../src/lib/worker-runs.ts";
 import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
@@ -15,7 +16,8 @@ import { planPaneDelivery } from "./pane-delivery.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { Store, type Message } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
-import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
+import { countRows } from "./testing/count-rows.ts";
+import { paneLaunch, supersededReport, workerPage, workerPermissions, workerPermissionsJob } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -29,6 +31,89 @@ const close: Message = {
   text: "[pane abc00001] PERMISSION CLOSED: The worker has moved on.",
 };
 const read = (id: string) => workerPermissions(id, storedHead(id) ?? null);
+
+/** Steps the history walk takes during `run`: each step is one page of worker steps. */
+function walked<T>(run: () => T) {
+  const db = messageDatabase();
+  const prepare = db.prepare.bind(db);
+  let steps = 0;
+  const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const statement = prepare(sql);
+    if (!sql.includes(" AS parentId, ")) return statement;
+    const all = statement.all.bind(statement);
+    return Object.assign(statement, { all: (...args: Parameters<typeof all>) => { steps++; return all(...args); } });
+  });
+  try {
+    return { result: run(), steps };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+const sessionOf = (i: number) => `${i.toString(16).padStart(8, "0")}-0000-4000-a000-000000000000`;
+const launched = (i: number): Message => ({ id: "launch" + i, role: "bot", kind: "launch", at: 10 + i, text: `Launched Job${i}\nSession: ${sessionOf(i)}` });
+const reported = (i: number): Message => ({ id: "report" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] DONE Job${i} branch=local sha=12345678 dirty=no\nPlain: Finished.` });
+const requested = (i: number): Message => ({ id: "request" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i), workerPermission: "open",
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] PERMISSION: Review the request in the worker.` });
+const ended = (i: number): Message => ({ id: "ended" + i, role: "bot", kind: "note", at: 10 + i, workerSessionId: sessionOf(i),
+  text: `[pane ${sessionOf(i).slice(0, 8)}] [Job${i}] **PASS** static review only`, queuedReport: { sentAt: 10 + i, turnEnded: true } });
+
+/** A long chat of launches with `extra` rows placed at the given offsets, as one linear branch. */
+function launchChat(threadId: string, extra: Record<number, Message> = {}) {
+  const rows: Message[] = [start];
+  for (let i = 0; i < 600; i++) {
+    const row = extra[i] ?? (i % 3 === 1 ? launched(i) : { ...start, id: "row" + i, role: i % 3 ? "bot" : "user", at: 10 + i, text: "row " + i });
+    rows.push({ ...row, at: 10 + i, parentId: rows.at(-1)!.id });
+  }
+  replaceThread(threadId, rows, rows.at(-1)!.id);
+  closeMessageDb();
+  // The whole branch, projected at once: what the walk must agree with.
+  const workerRows = rows.filter(row => row.kind === "launch" || row.workerPermission || row.text?.startsWith("[pane "));
+  return workerProjection(workerRows);
+}
+
+it("answers a chat of launches without reports or requests without walking it, and still walks the rest", () => {
+  expect(launchChat("launches")).toEqual([]);
+  expect(walked(() => read("launches"))).toEqual({ result: [], steps: 0 });
+  // A report, an open request or a turn ending 300 rows back keeps the walk and its result.
+  for (const [name, row] of [["report", reported(298)], ["request", requested(299)], ["turn end", ended(298)]] as const) {
+    const whole = launchChat(name, { [300]: row });
+    expect.soft(whole, name).not.toEqual([]);
+    const { result, steps } = walked(() => read(name));
+    expect.soft(result, name).toEqual(whole);
+    expect.soft(steps, name).toBeGreaterThan(0);
+  }
+});
+
+it("parses only possible launches for a pane and its queued report", () => {
+  const session = sessionOf(1);
+  launchChat("queued", {
+    1: { ...launched(1), text: `Resumed Job1\nSession:  ${session}  \nSubmitted: 42` },
+    598: { ...launched(598), text: `Resumed Job598\nSession: ${session}-other` },
+  });
+  const leaf = storedHead("queued")!;
+  const parse = vi.spyOn(runs, "parseWorkerLaunch");
+  try {
+    expect(supersededReport("queued", leaf, session, 42)).toBe(false);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(supersededReport("queued", leaf, session, 41)).toBe(true);
+    expect(paneLaunch("queued", leaf, session)?.id).toBe("launch1");
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it("still finds a turn ending when the drive had no room left to build its index", () => {
+  const whole = launchChat("no index", { [300]: ended(298) });
+  messageDatabase().exec("DROP INDEX messages_turn_end");
+  try {
+    expect(whole).not.toEqual([]);
+    expect(read("no index")).toEqual(whole);
+  } finally { closeMessageDb(); }
+  messageDatabase();
+  expect(messageDatabase().prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_turn_end'").get()).toBeDefined();
+});
 
 it("preserves plain Codex turn endings on a cold branch without retiring a resumed turn", () => {
   const session = "abc00001-first";
@@ -514,11 +599,58 @@ it("reads a long linear thread by key and skips its ordinary rows and progress n
     const queries = new Set(prepared.mock.calls.map(([sql]) => sql));
     for (const sql of queries) {
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
-      expect(plan.map((step) => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|m|s)\b|TEMP B-TREE/);
+      expect(plan.map((step) => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|worker_step_rows|m|s)\b|TEMP B-TREE/);
     }
   } finally {
     prepared.mockRestore();
   }
+});
+
+it("projects a long history a few rows per step", () => {
+  const rows = [start];
+  const add = (row: Message) => rows.push({ ...row, parentId: rows.at(-1)!.id, at: 10 + rows.length });
+  for (let i = 0; i < 1_500; i++) {
+    add(launched(i));
+    if (i % 3 === 0) add(requested(i));
+  }
+  replaceThread("paused", rows, rows.at(-1)!.id);
+  const step = workerPermissionsJob("paused", rows.at(-1)!.id);
+  const { has } = Map.prototype;
+  let looks = 0, most = 0;
+  vi.spyOn(Map.prototype, "has").mockImplementation(function (this: Map<unknown, unknown>, key) {
+    looks++;
+    return has.call(this, key);
+  });
+  let found: ReturnType<typeof step>;
+  try {
+    while (!found) {
+      looks = 0;
+      found = step(0);
+      most = Math.max(most, looks);
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(most).toBeLessThan(50);
+  expect(found.snapshot).toEqual(workerProjection(rows.slice(1)));
+  expect(found.snapshot).toHaveLength(500);
+});
+
+it("reads few rows for a history that jumps between two PCs' lines", () => {
+  // every pair of launches is stored below the pair that follows it
+  const order = Array.from({ length: 1_200 }, (_, i) => launched(i));
+  const linked = order.map((row, i): Message => ({ ...row, parentId: order[i - 1]?.id ?? null }));
+  const stored = Array.from({ length: 600 }, (_, pair) => linked.slice(pair * 2, pair * 2 + 2)).toReversed().flat();
+  applySyncedRows("jumps", [...stored, { ...reported(1), at: 5_000, parentId: linked.at(-1)!.id }]);
+  const count = countRows();
+  let found: Message[];
+  try {
+    found = workerPermissions("jumps", "report1");
+  } finally {
+    vi.restoreAllMocks();
+  }
+  expect(found.map((row) => row.id)).toEqual(["report1"]);
+  expect(count.rows).toBeLessThan(1_200 * 8);
 });
 
 it("keeps another pane's completion and resume through repeated reports", () => {
@@ -607,7 +739,7 @@ it("reads the worker history again only when a worker event could have changed i
     const prepared = vi.spyOn(messageDatabase(), "prepare");
     try {
       const settled = workerPage([ask], id, leaf)[0]?.workerPermissionSettled;
-      walks += prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages")).length;
+      walks += prepared.mock.calls.filter(([sql]) => sql.includes(" AS parentId, ")).length;
       return settled;
     } finally {
       prepared.mockRestore();
@@ -659,7 +791,7 @@ it("reads thousands of hidden worker notes once while Show earlier loads page af
       before = page!.messages[0]!.id;
       appendMessage(id, { id: `live${press}`, role: "bot", kind: "text", at: 7000 + press, parentId: storedHead(id)!, text: "still replying" });
     }
-    expect(prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages"))).toHaveLength(1);
+    expect(prepared.mock.calls.filter(([sql]) => sql.includes(" AS parentId, "))).toHaveLength(1);
   } finally {
     prepared.mockRestore();
   }

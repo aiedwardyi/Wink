@@ -14,12 +14,12 @@ main[data-scene] .\@container\/chathead button.text-ink {
 main[data-scene] .thinking-sheen { text-shadow: none; }
 /* The model chip is see-through; over a scene it needs a solid face. */
 main[data-scene] .\@container\/chathead button:has([data-model-label]) { background-color: var(--color-raised); }
-/* The phone menu button floats beside main, so it finds the scene by what follows it. No box: its lines carry a soft shadow to read over the scene. */
-[data-phone-menu]:is(:has(~ main[data-scene]), :has(~ * main[data-scene])) > .lucide { filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.7)); }
+/* The phone menu button floats beside main, so it finds the scene by what follows it, except over the Forum, where the chat is still there but hidden. No box: its lines carry a soft shadow to read over the scene. */
+[data-phone-menu]:not([data-forum]):is(:has(~ main[data-scene]), :has(~ * main[data-scene])) > .lucide { filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.7)); }
 /* Only Samurai Ink's painted moon sits under the button, and only when the drawer opens from the right and no terminal covers it: dark lines and a dark unread dot there, no shadow. Everything else, the unpainted fallback and the terminal included, has dark behind it. scripts/check-skin-contrast.mjs measures each case. */
-[data-skin="samurai-ink"] [data-phone-menu][data-side="right"]:not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) { color: var(--color-accent-ink); }
-[data-skin="samurai-ink"] [data-phone-menu][data-side="right"]:not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) > .lucide { filter: none; }
-[data-skin="samurai-ink"] [data-side="right"]:not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) > [data-menu-unread] { background-color: var(--color-accent-ink); }
+[data-skin="samurai-ink"] [data-phone-menu][data-side="right"]:not([data-forum]):not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) { color: var(--color-accent-ink); }
+[data-skin="samurai-ink"] [data-phone-menu][data-side="right"]:not([data-forum]):not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) > .lucide { filter: none; }
+[data-skin="samurai-ink"] [data-side="right"]:not([data-forum]):not([data-terminal-covers]):is(:has(~ main[data-scene][data-scene-painted]), :has(~ * main[data-scene][data-scene-painted])) > [data-menu-unread] { background-color: var(--color-accent-ink); }
 /* The side pane toggle ends the header, where a scene's moon or light can sit. The desktop keeps its face; the phone gets bare lines with the menu's shadow. */
 @media (min-width: 768px) { main[data-scene] [data-show-pane-button] { background-color: var(--color-raised); } }
 @media (max-width: 767px) {
@@ -64,7 +64,6 @@ main[data-scene="snow"] > [data-chat-scene], [data-mini-scene="snow"]:is([data-l
 [data-skin="samurai-ink"] > [data-mini-thread] { background: url("./tiles/samurai-ink.jpg") center / cover; }
 [data-skin="night-rain"] > [data-mini-thread] { background: url("./tiles/night-rain.jpg") center / cover; }
 [data-skin="warp"] > [data-mini-thread] { background: url("./tiles/warp.jpg") center / cover; }
-[data-skin="circuit"] > [data-mini-thread] { background: url("./tiles/circuit.jpg") center / cover; }
 main[data-scene="glass-waves"] > [data-chat-scene] { --scene-fallback: url("./tiles/glass-waves.jpg") center / cover; }
 main[data-scene="event-horizon"] > [data-chat-scene] { --scene-fallback: linear-gradient(#080710b3, #080710b3), url("./tiles/event-horizon.jpg") center / cover; }
 [data-skin="glass-waves"] > [data-mini-thread] { background: url("./tiles/glass-waves.jpg") center / cover; }
@@ -81,7 +80,6 @@ main[data-scene="sky-palace"] > [data-chat-scene] { --scene-fallback: linear-gra
   [data-skin="samurai-ink"] > [data-mini-thread] { background-image: url("./tiles/samurai-ink-tall.jpg"); }
   [data-skin="night-rain"] > [data-mini-thread] { background-image: url("./tiles/night-rain-tall.jpg"); }
   [data-skin="warp"] > [data-mini-thread] { background-image: url("./tiles/warp-tall.jpg"); }
-  [data-skin="circuit"] > [data-mini-thread] { background-image: url("./tiles/circuit-tall.jpg"); }
   main[data-scene="glass-waves"] > [data-chat-scene] { --scene-fallback: url("./tiles/glass-waves-tall.jpg") center / cover; }
   main[data-scene="event-horizon"] > [data-chat-scene] { --scene-fallback: linear-gradient(#080710b3, #080710b3), url("./tiles/event-horizon-tall.jpg") center / cover; }
   [data-skin="glass-waves"] > [data-mini-thread] { background-image: url("./tiles/glass-waves-tall.jpg"); }
@@ -94,7 +92,7 @@ main[data-scene="sky-palace"] > [data-chat-scene] { --scene-fallback: linear-gra
 [data-mini-scene] { position: absolute; top: 0; left: 0; z-index: -1; width: calc(100% / var(--mini-scale)); height: calc(100% / var(--mini-scale)); transform: scale(var(--mini-scale)); transform-origin: 0 0; overflow: hidden; contain: strict; pointer-events: none; }
 /* Without WebGL the tile keeps its still, not Lagoon's plain fallback. */
 [data-mini-scene="lagoon"] { --mini-scale: 0.45; background: none !important; }
-[data-mini-scene="astra"], [data-mini-scene="neon-grid"], [data-mini-scene="samurai-ink"], [data-mini-scene="night-rain"], [data-mini-scene="warp"], [data-mini-scene="circuit"], [data-mini-scene="glass-waves"], [data-mini-scene="event-horizon"], [data-mini-scene="sky-palace"] { --mini-scale: 0.45; background: none !important; }
+[data-mini-scene="astra"], [data-mini-scene="neon-grid"], [data-mini-scene="samurai-ink"], [data-mini-scene="night-rain"], [data-mini-scene="warp"], [data-mini-scene="glass-waves"], [data-mini-scene="event-horizon"], [data-mini-scene="sky-palace"] { --mini-scale: 0.45; background: none !important; }
 [data-mini-scene="snow"] { --mini-scale: 0.3; }
 /* Snow's flakes are see-through, so its running tile covers the still's own flakes. */
 [data-mini-scene="snow"][data-live] { background-color: var(--color-app); }

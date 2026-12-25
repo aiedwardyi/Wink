@@ -144,6 +144,9 @@ function capitalizeWords(label: string): string {
   return label.replace(/(^|\s)(\S)/g, (_match, space: string, char: string) => space + char.toUpperCase());
 }
 
+/** A model's name beside its lab's, so that "Jennova" does not stand there twice. */
+export const besideLab = (name: string) => name.replace(/^Jennova /, "");
+
 export function modelChipTitle(
   input: {
     mode?: "automatic" | "pinned";
@@ -162,7 +165,7 @@ export function modelChipTitle(
     });
   }
   if (input.instance) {
-    return t("model.pinnedTitle", { engine: input.instance.displayName, model: named });
+    return t("model.pinnedTitle", { engine: input.instance.displayName, model: besideLab(named) });
   }
   return named;
 }
@@ -176,6 +179,7 @@ const FAMILY_ACCENTS = {
   metamuse: "#43ce8b",
   gemini: "#aa7bfa",
   grok: "#8b929c",
+  glimmer: "light-dark(#dfa200, #ffd23f)",
 } as const;
 
 const DRIVER_FAMILIES = new Map<string, keyof typeof FAMILY_ACCENTS>([
@@ -186,6 +190,7 @@ const DRIVER_FAMILIES = new Map<string, keyof typeof FAMILY_ACCENTS>([
   ["geminiAgent", "gemini"],
   ["claudeAgent", "claude"],
   ["museAgent", "metamuse"],
+  ["glimmerAgent", "glimmer"],
 ]);
 
 export function modelFamilyAccent(driverKind?: string): string {

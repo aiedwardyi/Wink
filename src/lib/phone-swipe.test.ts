@@ -641,7 +641,7 @@ describe("useDrawerSwipe", () => {
   it("wires the App drawer, scrim and sidebar side", () => {
     const app = readFileSync(join(here, "../App.tsx"), "utf8");
     expect(app).toContain('useDrawerSwipe(drawerOpen && !sidebarOverlay, sidebarOnRight ? "right" : "left", closeDrawer)');
-    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1">');
+    expect(app).toContain('<div ref={drawerShellRef} className="relative flex min-h-0 flex-1" data-menu-shell="">');
     expect(app).toContain("data-phone-drawer-scrim");
     const sidebar = readFileSync(join(here, "../components/Sidebar.tsx"), "utf8");
     expect(sidebar).toMatch(/aria-label=\{t\("chrome\.navAria"\)\}\r?\n\s+data-phone-drawer\r?\n/);
@@ -650,7 +650,9 @@ describe("useDrawerSwipe", () => {
   it("stays off while a sidebar menu is open and restores focus to the menu button like the Sidebar's own close", () => {
     const app = readFileSync(join(here, "../App.tsx"), "utf8");
     expect(app).toMatch(/const closeDrawer = \(\) => \{\r?\n\s+setDrawerOpen\(false\);\r?\n\s+menuButtonRef\.current\?\.focus\(\);\r?\n\s+\};/);
-    expect(app).toContain("onClose={closeDrawer}");
+    expect(app).toMatch(/latestSidebar\.current = \{\r?\n\s+closeDrawer,/);
+    expect(app).toContain("onClose: () => latestSidebar.current.closeDrawer(),");
+    expect(app).toMatch(/<Sidebar\r?\n[^/]*\{\.\.\.sidebarHandlers\}/);
     expect(app).toContain("useDrawerSwipe(drawerOpen && !sidebarOverlay,");
   });
 });

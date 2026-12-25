@@ -66,6 +66,26 @@ describe("Devices first paint", () => {
     expect(host.querySelector("[data-pc-ready]")).not.toBeNull();
   });
 
+  it("shows the next link at once after a phone used this one, even with an older answer on its way", async () => {
+    store.api.mockResolvedValue(body);
+    await open();
+    const answers: ((value: typeof body) => void)[] = [];
+    store.api.mockReset();
+    store.api.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const used = () => act(async () => { window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: {} })); });
+    await used();
+    expect(answers).toHaveLength(1);
+    await used();
+    await act(async () => { answers[0]!(body); await vi.advanceTimersByTimeAsync(0); });
+    expect(answers).toHaveLength(2);
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const next = "https://fixture.invalid/remote?key=next";
+    await act(async () => { answers[1]!({ ...body, url: next }); });
+    await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === "Copy Link")!.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(next);
+  });
+
   it("keeps Devices and the PC failure alert visible during the refresh probe", async () => {
     const openPc = vi.fn().mockResolvedValue(false);
     const pc = { name: "Laptop", host: "laptop.tail1234.ts.net", relayHost: "laptopaaaaaaaaaa.wink.test" };

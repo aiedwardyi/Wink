@@ -29,14 +29,15 @@ function rpc(frame: Record<string, unknown>, handle = handleRequest): Promise<an
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.stubEnv("OMB_TURN_DEPTH", "0"); });
 afterAll(() => { vi.unstubAllEnvs(); });
 
-it.each([0, 1])("replays recorded agent requests at depth %s", async (depth) => {
+it.each([0, 1, 4])("replays recorded agent requests at depth %s", async (depth) => {
   vi.stubEnv("OMB_TURN_DEPTH", String(depth));
   vi.resetModules();
   const handle = depth === 0 ? handleRequest : (await import("./agents-proxy.ts")).handle;
   const list = await rpc(reply.list, handle);
   const names = list.result.tools.map((tool: { name: string }) => tool.name);
   expect(names).toContain("check_delegation");
-  expect(names.includes("ask_bot")).toBe(depth === 0);
+  const blocked = depth >= 4;
+  expect(names.includes("ask_bot")).toBe(!blocked);
   const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "done", toBotName: "Helper", result: "All done." })));
   vi.stubGlobal("fetch", fetch);
   const result = await rpc({ jsonrpc: "2.0", id: delegation.call.id, method: "tools/call", params: {
@@ -53,20 +54,20 @@ it.each([0, 1])("replays recorded agent requests at depth %s", async (depth) => 
   const ask = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {
     name: "ask_bot", arguments: { bot_id: "helper", message: "hello" },
   } }, handle);
-  expect(ask).toMatchObject({ id: 3, result: { isError: depth > 0, content: [{ type: "text", text: depth > 0
+  expect(ask).toMatchObject({ id: 3, result: { isError: blocked, content: [{ type: "text", text: blocked
     ? "ask_bot is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it."
     : "Helper replied:\nhi from helper" }] } });
-  if (depth > 0) {
+  if (blocked) {
     expect(fetch).not.toHaveBeenCalled();
   } else {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/internal/ask-bot", expect.objectContaining({
-      method: "POST", body: JSON.stringify({ fromBotId: "fixture-bot", fromThreadId: "fixture-thread", toBotId: "helper", message: "hello", depth: 0 }),
+      method: "POST", body: JSON.stringify({ fromBotId: "fixture-bot", fromThreadId: "fixture-thread", toBotId: "helper", message: "hello", depth }),
     }));
   }
 });
 
-it.each([0, 1, 2])("describes the bot roster at depth %s", async (depth) => {
+it.each([0, 1, 4])("describes the bot roster at depth %s", async (depth) => {
   vi.stubEnv("OMB_TURN_DEPTH", String(depth));
   vi.resetModules();
   const handle = (await import("./agents-proxy.ts")).handle;
@@ -79,7 +80,7 @@ it.each([0, 1, 2])("describes the bot roster at depth %s", async (depth) => {
   expect(result.result.isError).toBe(false);
   expect(result.result.content[0].text).toContain("Helper");
   expect(result.result.content[0].text).toContain("section: Work");
-  if (depth === 0) {
+  if (depth < 4) {
     expect(tool.description).toContain("you can message");
     expect(result.result.content[0].text).toContain("message with ask_bot");
   } else {

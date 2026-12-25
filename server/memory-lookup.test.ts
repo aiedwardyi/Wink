@@ -8,11 +8,15 @@ import { z } from "zod";
 
 import { addToAboutYou, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
+import { orderPrompt } from "./main-order.ts";
+import { localDay } from "./memory-desk.ts";
 import { botAsks, buildRecallIndex, createMemoryLookup, RECALL_HEADER, searchable, type MemoryLookup, type MemoryLookupDeps } from "./memory-lookup.ts";
+import { toldMark } from "./note-rest.ts";
+import { currentPicks } from "./picks.ts";
 import { parseJson } from "./schema.ts";
 import type { TaskAsk } from "./task-asks.ts";
 import { removeTestData } from "./testing/test-home.ts";
-import { ensureWorkspace, workspaceDir, writeMemoryFile } from "./workspace.ts";
+import { ensureWorkspace, loadMemory, picksPrompt, readMemoryTopic, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
 const FILLER = Array.from({ length: 120 }, (_, n) => `- Filler kettle${n} harbor${n} lantern${n} note`).join("\n");
 const FIXTURE = readFileSync(new URL("../test/fixtures/memory-lookup/notes.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -64,7 +68,7 @@ async function lookupFor(notes: string | undefined, options: Partial<MemoryLooku
   return { botId, lookup, path };
 }
 
-const ask = (lookup: MemoryLookup, botId: string, text: string, cursor?: string, threadId = "t1") => lookup.take(botId, threadId, cursor, text);
+const ask = (lookup: MemoryLookup, botId: string, text: string, cursor?: string, threadId = "t1", told?: string) => lookup.take(botId, threadId, cursor, text, told);
 
 describe("retrieval replay", () => {
   const forms: Array<[string, RegExp]> = [
@@ -91,6 +95,35 @@ describe("retrieval replay", () => {
   it("repairs a split word against the notes' own joined word", async () => {
     const { botId, lookup } = await lookupFor(FIXTURE);
     expect(ask(lookup, botId, "open ai credit")[0]).toContain("no setup needed");
+  });
+});
+
+describe("Korean particles", () => {
+  const KOREAN = Array.from({ length: 120 }, (_, n) => `- 주전자${n}호 항구${n}호 등불${n}호 메모`).join("\n");
+  const found = async (notes: string[], question: string) => {
+    const { botId, lookup } = await lookupFor([...notes.map((note) => `- ${note}`), KOREAN].join("\n"));
+    return (ask(lookup, botId, question)[0] ?? "").split("\n").slice(1).map((row) => row.replace(/^.*?: (?:- )?/, ""));
+  };
+
+  it.each([
+    ...["보고서", "보고서를", "보고서는", "보고서에서", "보고서까지", "보고서만"].flatMap((asked) => ["보고서", "보고서를", "보고서는", "보고서에서"].map((noted) => [`${noted} 초안`, `초안 ${asked}`])),
+    ["금요일 회식", "회식 금요일에"],
+    ["금요일에 회식", "회식 금요일"],
+    ["민수한테 연락", "민수가 연락"],
+    ["민수가 연락", "민수 씨 연락"],
+    ["Wink에서 다크모드", "wink 다크모드"],
+    ["PDF 견적", "PDF를 견적"],
+    ["2024년도 매출", "2024년 매출"],
+  ])("finds %j when asked %j", async (note, question) => {
+    expect(await found([note], question)).toEqual([note]);
+  });
+
+  it("finds words that only end like a particle by their own name, and no stranger", async () => {
+    const notes = ["고양이는 병원", "고양에서 병원", "회의는 병원", "회 병원", "여의도 병원", "여의사 병원", "사과를 병원", "사 병원"];
+    expect(await found(notes, "고양이 병원")).toEqual(["고양이는 병원"]);
+    expect(await found(notes, "회의를 병원")).toEqual(["회의는 병원"]);
+    expect(await found(notes, "여의도에 병원")).toEqual(["여의도 병원"]);
+    expect(await found(notes, "사과 병원")).toEqual(["사과를 병원"]);
   });
 });
 
@@ -134,10 +167,99 @@ describe("corpus", () => {
     const botId = `bot-${randomUUID()}`;
     const loaded = "- MARMALADE VOLCANO: loaded line already in the system prompt";
     const past = "- ZEPPELIN ORCHARD: tenant stays on the east wing";
-    writeMemoryFile(botId, [loaded, ...Array.from({ length: 205 }, (_, n) => `- pad${n}`), past].join("\n"));
+    const newest = "- CARDAMOM LIGHTHOUSE: newest line, loaded as well";
+    const pads = Array.from({ length: 205 }, (_, n) => `- pad${n}`);
+    writeMemoryFile(botId, [loaded, ...pads.slice(0, 152), past, ...pads.slice(152), newest].join("\n"));
+    expect(loadMemory(botId, { owner: true })!.text).not.toContain("ZEPPELIN");
     const { lookup } = await lookupFor(FILLER, { botId });
     expect(ask(lookup, botId, "marmalade volcano")).toEqual([]);
+    expect(ask(lookup, botId, "cardamom lighthouse")).toEqual([]);
     expect(ask(lookup, botId, "zeppelin orchard")[0]).toContain("east wing");
+  });
+
+  const longNotes = (...middle: string[]) => ["# Memory", ...Array.from({ length: 152 }, (_, n) => `- pad${n}`), ...middle, ...Array.from({ length: 60 }, (_, n) => `- pat${n}`)];
+
+  it("finds recent middle and overflow notes only when Auto Notes leaves them out of the prompt", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const today = localDay(Date.now());
+    writeMemoryFile(botId, [...longNotes(`- Silver sparrow parcel goes to pier six (noted ${today})`, `- Recent middle secret: cobalt lantern shipping code (noted ${today})`), "- Purple finch lives by the west gate"].join("\n"));
+    sideFile(botId, "auto-notes-overflow.md", `- Brass heron plaque hides the gate code (noted ${today})\n`);
+    let enabled = true;
+    const { lookup } = await lookupFor(FILLER, { botId, notesEnabled: () => enabled });
+    const find = (thread: string) => [
+      ...ask(lookup, botId, "silver sparrow parcel", undefined, thread),
+      ...ask(lookup, botId, "brass heron plaque", undefined, thread),
+    ];
+    expect(find("first")).toEqual([]);
+    enabled = false;
+    await lookup.ready(botId);
+    const recalled = find("second").join("\n");
+    expect(recalled).toContain("pier six");
+    expect(recalled).toContain("gate code");
+    expect(ask(lookup, botId, "cobalt lantern shipping code", undefined, "private")).toEqual([]);
+    expect(ask(lookup, botId, "purple finch", undefined, "tail")).toEqual([]);
+    enabled = true;
+    await lookup.ready(botId);
+    expect(find("third")).toEqual([]);
+  });
+
+  it("never answers with an old value whose newer one is in the prompt", async () => {
+    const botId = `bot-${randomUUID()}`;
+    writeMemoryFile(botId, [...longNotes("- Dentist: Oak Dental on Elm street (noted 2026-06-01)", "- Plumber: Alder Pipes on Birch street (noted 2026-06-02)"), "- Dentist: Maple Dental in the harbor mall (noted 2026-11-20)"].join("\n"));
+    const loaded = loadMemory(botId, { owner: true })!.text;
+    expect(loaded).toContain("Maple Dental");
+    expect(loaded).not.toMatch(/Oak Dental|Alder Pipes/);
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "is the dentist Oak Dental on Elm street")).toEqual([]);
+    expect(ask(lookup, botId, "which plumber, Alder Pipes?")[0]).toContain("Birch street");
+  });
+
+  it("finds an old row beside a full file, and leaves a new one to the prompt that carries it", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const row = "- Brass heron plaque hides the gate code (noted 2026-01-05)";
+    sideFile(botId, "auto-notes-overflow.md", `# Auto notes overflow\n\nAuto Notes saved here while MEMORY.md was full.\n\n${row}\n`);
+    writeMemoryFile(botId, `# Memory\n${"- note\n".repeat(198)}`);
+    expect(loadMemory(botId, { owner: true })!.text).not.toContain("heron");
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "brass heron plaque")[0]).toContain("memory/auto-notes-overflow.md");
+    sideFile(botId, "auto-notes-overflow.md", row.replace("2026-01-05", localDay(Date.now())));
+    expect(loadMemory(botId, { owner: true })!.text).toContain("heron");
+    await lookup.refresh(botId);
+    expect(ask(lookup, botId, "brass heron plaque", undefined, "t2")).toEqual([]);
+  });
+
+  it("holds the next turn until a note that just left the prompt can be found", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const note = "- ZEPPELIN ORCHARD: tenant stays on the east wing";
+    const notes = longNotes().slice(0, 196);
+    notes[152] = note;
+    writeMemoryFile(botId, notes.join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(loadMemory(botId, { owner: true })!.text).toContain(note);
+    expect(ask(lookup, botId, "zeppelin orchard")).toEqual([]);
+    writeMemoryFile(botId, [...notes, ...Array.from({ length: 12 }, (_, n) => `- newer${n}`)].join("\n"));
+    expect(loadMemory(botId, { owner: true })!.text).not.toContain(note);
+    void lookup.settled(botId, "t1", undefined);
+    await lookup.ready(botId);
+    expect(ask(lookup, botId, "zeppelin orchard")[0]).toContain("east wing");
+    expect(lookup.ready(botId)).toBeUndefined();
+  });
+
+  it("builds again on a new day, when a note stamped by a clock ahead of this one can come into the prompt", async () => {
+    const botId = `bot-${randomUUID()}`;
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 1, 12).getTime() });
+    try {
+      const note = "- ZEPPELIN ORCHARD: tenant moves out (noted 2026-12-20)";
+      writeMemoryFile(botId, longNotes(note).join("\n"));
+      const { lookup } = await lookupFor(FILLER, { botId });
+      expect(ask(lookup, botId, "zeppelin orchard")[0]).toContain("moves out");
+      vi.setSystemTime(new Date(2026, 11, 21, 12).getTime());
+      expect(loadMemory(botId, { owner: true })!.text).toContain(note);
+      await lookup.refresh(botId);
+      expect(ask(lookup, botId, "zeppelin orchard", undefined, "t2")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("recalls eight-deep text topics using the shared topic walk", async () => {
@@ -156,6 +278,27 @@ describe("corpus", () => {
     const { lookup } = await lookupFor(FILLER, { botId });
     expect(ask(lookup, botId, "cobalt walrus")[0]).toContain("memory/topic.md");
     expect(ask(lookup, botId, "parked llama")).toEqual([]);
+  });
+
+  it("never finds a one-time yes an older version saved, and still finds the pick beside it", async () => {
+    const botId = `bot-${randomUUID()}`;
+    sideFile(botId, "decisions.md", [
+      "# Decision timeline",
+      "",
+      "## 2026-11-17 10:00 | The quokka importer passed its checks. Push it? | current",
+      "- Picked: Push it (my pick)",
+      '- Said: "Push it (my pick)"',
+      "- Tapped: yes",
+      "- Asked: The quokka importer passed its checks. Push it?",
+      "",
+      "## 2026-11-17 10:03 | forum look | current",
+      "- Picked: C - Reddit cards",
+      '- Said: "osprey trellis cards instead"',
+      "",
+    ].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "quokka importer")).toEqual([]);
+    expect(ask(lookup, botId, "osprey trellis")[0]).toContain("memory/decisions.md");
   });
 
   it("never finds a replaced pick in the decision timeline", async () => {
@@ -192,7 +335,113 @@ describe("corpus", () => {
       "",
     ].join("\n"));
     const { lookup } = await lookupFor(FILLER, { botId });
-    expect(ask(lookup, botId, "osprey trellis")[0]).toContain("memory/decisions.md");
+    expect(ask(lookup, botId, "osprey trellis", undefined, "t1", "")[0]).toContain("memory/decisions.md");
+  });
+
+  it("finds a choice by words of its topic, its answer and a tweak together, however long the choice is", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const choice = (more: string[]) => ["# Decision timeline", "", "## 2026-11-17 10:00 | Sidebar layout | current", "- Picked: 240 px fixed rail", '- Tweak 2026-11-18 10:00: "collapse drawer on mobile"', ...more, ""].join("\n");
+    sideFile(botId, "decisions.md", choice([]));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    const found = ask(lookup, botId, "check the sidebar rail on mobile", undefined, "t1", "")[0]!;
+    for (const part of ["Sidebar layout", "240 px fixed rail", "collapse drawer on mobile", "2026-11-18"]) expect(found).toContain(part);
+    sideFile(botId, "decisions.md", choice([`- Asked: Sidebar layout? ${"plain words ".repeat(90)}osprey trellis`]));
+    await lookup.refresh(botId);
+    expect(ask(lookup, botId, "osprey trellis", "next")[0]).toContain("240 px fixed rail");
+  });
+
+  it("sends a long choice with the words it has now, and with those the message asked for", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const choice = (...tweaks: string[]) => ["# Decision timeline", "", "## 2026-11-17 10:00 | Harbor banners | current", `- Picked: cobalt flags ${"on the pier ".repeat(30)}`, ...tweaks.map((said, day) => `- Tweak 2026-11-${18 + day} 10:00: "${said}"`), ""].join("\n");
+    sideFile(botId, "decisions.md", choice("wider gap by the ramp ".repeat(15), "swap to crimson streamers"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    for (const [at, message] of ["crimson streamers", "harbor cobalt flags", "harbor ramp gap"].entries()) {
+      const [found] = ask(lookup, botId, message, undefined, `t${at}`, "");
+      for (const part of ["Harbor banners: latest change: swap to crimson streamers", "picked: cobalt flags"]) expect(found).toContain(part);
+      expect(found!.length).toBeLessThan(900);
+    }
+    expect(ask(lookup, botId, "harbor ramp gap", undefined, "far", "")[0]).toContain("wider gap by the ramp");
+    sideFile(botId, "decisions.md", choice("wider gap by the ramp ".repeat(15), "swap to crimson streamers", "plain linen after all"));
+    await lookup.refresh(botId);
+    // the same chat gets the correction, though it was shown the choice before
+    expect(ask(lookup, botId, "crimson streamers", undefined, "t0", "")[0]).toContain("plain linen after all");
+  });
+
+  it("sends the newest change first, whole and named, however long it is and whatever the message asks", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const long = `allow for the pier banners to be seen from the ticket kiosk, ${"leave room by the ramp for the carts. ".repeat(8)}swap to crimson streamers`;
+    const said = ["keep the pier banners away from the steps by the kiosk ".repeat(4).trim(), "the pier banners need extra cord on the eastern side ".repeat(4).trim(), long];
+    sideFile(botId, "decisions.md", ["# Decision timeline", "", "## 2026-11-17 10:00 | pier banners | current", "- Picked: cobalt flags by the railings, with pier banners along the deck", '- Said: "use cobalt flags for the pier banners"', ...said.map((words, day) => `- Tweak 2026-11-${18 + day} 10:00: "${words}"`), ""].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    for (const message of ["pier banners", "what did we decide for the pier banners?", "crimson streamers", "cobalt flags", "did we change the pier banners to crimson streamers?"]) {
+      const [found] = ask(lookup, botId, message, undefined, message, "");
+      expect(found).toContain(`pier banners: latest change: ${long} | picked: cobalt flags`);
+      expect(found!.length).toBeLessThan(900);
+    }
+  });
+
+  it("never sends a choice whose newest words are withheld", async () => {
+    const botId = `bot-${randomUUID()}`;
+    sideFile(botId, "decisions.md", ["# Decision timeline", "", "## 2026-11-17 10:00 | Harbor router | current", "- Picked: cobalt cabinet", '- Tweak 2026-11-18 10:00: "password: sunflowerfield9"', ""].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "harbor router cobalt cabinet", undefined, "t1", "")).toEqual([]);
+  });
+
+  it("finds a choice by words far apart in it, and prose only by words close together", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const long = `place the samples near the corner facing the front entrance beside the window using maroon tiles ${"with a strip along the wall ".repeat(4)}`;
+    sideFile(botId, "decisions.md", ["# Decision timeline", "", "## 2026-11-17 10:00 | Booth carpet | current", `- Picked: ${long}`, '- Tweak 2026-11-18 10:00: "add an edge of pearl piping"', ""].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "carpet maroon piping", undefined, "t1", "")[0]).toContain("pearl piping");
+    const prose = await lookupFor(`${FILLER}\n- Booth carpet: ${long} add an edge of pearl piping\n`);
+    expect(ask(prose.lookup, prose.botId, "carpet maroon piping")).toEqual([]);
+  });
+
+  it("offers a choice only to a session whose prompt does not hold it", async () => {
+    const botId = `bot-${randomUUID()}`;
+    sideFile(botId, "decisions.md", ["# Decision timeline", "", "## 2026-11-17 10:00 | Sidebar layout | current", "- Picked: osprey rail", '- Said: "the osprey one, quokka told me"', ""].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    const loaded = picksPrompt(botId);
+    expect(ask(lookup, botId, "sidebar osprey rail")).toEqual([]);
+    expect(ask(lookup, botId, "sidebar osprey rail", undefined, "t1", loaded)).toEqual([]);
+    expect(ask(lookup, botId, "sidebar osprey rail", undefined, "t1", "# Memory")[0]).toContain("osprey rail");
+    // what was said beside it is in no prompt
+    expect(ask(lookup, botId, "osprey quokka", undefined, "t2", loaded)[0]).toContain("quokka told me");
+  });
+
+  it("leaves a choice to the notice that brings it back, and out of a chat that was told its words", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const decisions = (...more: string[]) => sideFile(botId, "decisions.md", ["# Decision timeline", "", "## 2026-11-17 10:00 | Sidebar layout | current", "- Picked: osprey rail", '- Said: "the osprey one, quokka told me"', ...more, ""].join("\n"));
+    decisions();
+    const { lookup } = await lookupFor(FILLER, { botId });
+    const [entry] = currentPicks(readMemoryTopic(botId, "decisions.md"));
+    const back = (text: string, chat: { told?: string[]; sends?: string[] }, thread: string) => lookup.take(botId, thread, undefined, text, "# Memory", chat);
+    expect(back("sidebar osprey rail", {}, "t1")[0]).toContain("osprey rail");
+    expect(back("sidebar osprey quokka", { sends: [entry!.id] }, "t2")).toEqual([]);
+    const told = [toldMark(entry!)];
+    expect(back("sidebar osprey rail", { told }, "t3")).toEqual([]);
+    // what was said beside it is in no notice
+    expect(back("osprey quokka", { told }, "t4")[0]).toContain("quokka told me");
+    decisions('- Tweak 2026-11-18 10:00: "narrower on phones"');
+    await lookup.refresh(botId);
+    expect(back("sidebar osprey rail", { told }, "t5")[0]).toContain("latest change: narrower on phones");
+  });
+
+  it("finds a line in the cut part of a long MEMORY.md and none that loaded", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const lines = Array.from({ length: 400 }, (_, n) => `- Shelf ${n} holds crate${n} from pier${n} for the ${"autumn ".repeat(8)}fair`);
+    writeMemoryFile(botId, `# Memory\n\n${lines.join("\n")}\n`);
+    const { lookup } = await lookupFor(FILLER, { botId });
+    const own = loadMemory(botId, { owner: true })!;
+    const text = `${own.text}\n${own.newest ?? ""}`;
+    const inPrompt = (n: number) => text.split("\n").includes(lines[n]!);
+    const numbers = lines.map((_, n) => n);
+    const cut = numbers.find((n) => n > 20 && !inPrompt(n))!;
+    const kept = numbers.find((n) => inPrompt(n))!;
+    expect(ask(lookup, botId, `crate${cut} pier${cut}`)[0]).toContain(`crate${cut} `);
+    expect(ask(lookup, botId, `crate${kept} pier${kept}`, undefined, "t2").join()).not.toContain(`crate${kept} `);
+    // a session that started when the line still loaded has it
+    expect(ask(lookup, botId, `crate${cut} pier${cut}`, undefined, "t3", lines[cut]).join()).not.toContain(`crate${cut} `);
   });
 
   it("never reads another bot's files", async () => {
@@ -600,10 +849,21 @@ describe("archived notes that share a label", () => {
       await lookup.refresh(botId);
       expect(ask(lookup, botId, "when was the root canal booked?").join("\n")).toContain("root canal booked 2026-10-02");
       expect(ask(lookup, botId, "when was the cleaning booked?", undefined, "t2").join("\n")).toContain("cleaning booked 2026-11-02");
+      expect(ask(lookup, botId, "when was the root canal booked?", undefined, "t3")[0]).toContain("- memory/dreamed.md, 2026-11-26, moved out of the notes then, the current notes win: ");
     } finally {
       unflag();
     }
   });
+});
+
+it("puts an archived line behind a current one", async () => {
+  const botId = `bot-${randomUUID()}`;
+  sideFile(botId, "dreamed.md", "# Dreamed notes\n\n## 2026-11-26 (run night)\n- Visitor badges hang in locker 4\n  - from MEMORY.md:3 on 2026-11-26: a newer note replaces it\n");
+  sideFile(botId, "office.md", "- Visitor badges hang in locker 8, on the left side of the hall by the coat rack\n");
+  const { lookup } = await lookupFor(FILLER, { botId });
+  const [found] = ask(lookup, botId, "visitor badges locker");
+  expect(found!.indexOf("locker 8")).toBeGreaterThan(0);
+  expect(found!.indexOf("locker 8")).toBeLessThan(found!.indexOf("locker 4"));
 });
 
 describe("a label shared across files", () => {
@@ -673,34 +933,46 @@ describe("send path wiring", () => {
   };
   const body = [
     section("  const webhook = opts?.automationSource", "\n"),
+    section("  const reportTurn =", "\n"),
     section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
+    "if (scope.recycle) {",
+    section("        const freshSystem = () => {", "\n        let resumeCursor ="),
+    "  let resumeCursor = task.resumeCursors[instanceId];",
+    section("            store.clearResumeCursors(bot.id, threadId);", "\n            // the new session goes by"),
+    "}",
     "return turnPrompt;",
   ].join("\n");
-  const run = new Function("turnStartedByUser", `${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
+  const run = new Function("turnStartedByUser", "orderPrompt", `${ts.transpileModule(`function run(scope) { with (scope) { ${body} } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-  }).outputText}\nreturn run;`)(turnStartedByUser) as (scope: object) => string;
+  }).outputText}\nreturn run;`)(turnStartedByUser, orderPrompt) as (scope: object) => string;
 
-  const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: object = {}) => {
+  const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: { store?: object; [name: string]: unknown } = {}) => {
     const take = vi.fn((): string[] => ["[recall]"]);
     const scope = {
-      opts, memoryLookup: { take }, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
+      opts, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
-      accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra,
+      threadSyncV2: null, mailForTurn: () => [], paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra, store: { otherChatCards: () => [], ...extra.store },
     };
-    return { prompt: run(scope), take };
+    return { prompt: run(scope), take, scope };
   };
 
   it.each(["claudeAgent", "codex", "acp", "antigravity"])("runs on a typed turn on %s", (kind) => {
     const { prompt, take } = turn(undefined, kind);
-    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words");
+    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", undefined, { told: undefined, sends: undefined });
     expect(prompt).toBe("[recall]\n\nCurrent message:\n\nhello");
+  });
+
+  it("tells the search what the running session holds", () => {
+    const { take } = turn(undefined, "codex", [], { ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, restBack: { opens: () => ({ text: "back", ids: ["p1"] }) }, store: { toldSession: () => ({ system: "# Memory", told: ["pick:p2 #0"] }), otherChatCards: () => [] } });
+    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", "# Memory", { told: ["pick:p2 #0"], sends: ["p1"] });
   });
 
   it.each([
     ["pane wake", { cardContinuation: true, paneNoteWake: true }],
     ["keep going wake", { cardContinuation: true, keepGoingWake: true }],
+    ["teammate's report", { cardContinuation: true, paneNoteWake: true, webReader: true }],
     ["peer", { commsDepth: 1 }],
     ["webhook", { automationSource: "webhook" }],
     ["schedule", { automationSource: "schedule" }],
@@ -712,6 +984,21 @@ describe("send path wiring", () => {
 
   it("skips an engine with no workspace", () => {
     expect(turn(undefined, "boxAgent").take).not.toHaveBeenCalled();
+  });
+
+  it("reopens recall for a fresh session when the held system no longer fits", () => {
+    const forum = vi.fn(() => ["forum"]);
+    const { prompt, take, scope } = turn(undefined, "claudeAgent", [], {
+      system: "held notes", systemSeed: undefined, heldSystem: "held notes", turnMemory: "held notes", memory: () => "current notes",
+      recycle: true, ownChat: true, seed: {}, privateWorkspace: true, commsDepth: 0, memoryPass: { mainOrder: () => "" },
+      store: { clearResumeCursors: vi.fn(), markProviderSessionBound: vi.fn(), toldSession: (_bot: string, _thread: string, _engine: string, cursor?: string) => cursor, otherChatCards: () => [] },
+      restBack: { opens: (_bot: string, _thread: string, session?: string) => session ? { text: "already in fresh notes" } : undefined },
+      boardRecall: { take: forum },
+    });
+    expect(scope).toMatchObject({ system: "current notes" });
+    expect(prompt).toBe("[recall]\n\nforum\n\nCurrent message:\n\nhello");
+    expect(take).toHaveBeenLastCalledWith("b1", "t1", undefined, "typed words", undefined, { told: undefined, sends: undefined });
+    expect(forum).toHaveBeenLastCalledWith("b1", "t1", "typed words", "");
   });
 
   it("gives a joined room's or a routine's thread 0 lookups, even when it names a private row", async () => {
@@ -733,6 +1020,12 @@ describe("send path wiring", () => {
     expect(source).toContain('void memoryLookup.refresh(botId, true);');
   });
 
+  it("holds the next turn for the build after Auto Notes save, a synced copy lands or a hand save", () => {
+    expect(section("const memoryPass = createMemoryPass({", "\n});")).toContain("onSaved: (botId) => void memoryLookup.refresh(botId, true),");
+    expect(section("async function syncMemoryPass(", "async function syncMemoryOnce(")).toContain("void memoryLookup.refresh(botId, true);");
+    expect(source).toContain("  refreshLookup: (botId) => memoryLookup.refresh(botId, true),");
+  });
+
   it("holds the first turn after a restart for the startup build", () => {
     expect(section("const memoryLookup = createMemoryLookup(", "\nconst memoryHealthCheck")).toContain("for (const bot of store.bots) void memoryLookup.refresh(bot.id, true);");
   });
@@ -746,21 +1039,21 @@ describe("send path wiring", () => {
     expect(scope.prompt).not.toBe("hello");
     const take = vi.fn((): string[] => []);
     expect(run({
-      opts: undefined, memoryLookup: { take }, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
+      opts: undefined, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
     })).toBe("hello");
-    expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words");
+    expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words", undefined, { told: undefined, sends: undefined });
   });
 
   it("never reaches the system prompt", () => {
-    const system = section("        const system =\n", "\n        // a rewound, Orbit-compacted");
+    const system = section("        let system =\n", "\n        // a rewound, Orbit-compacted");
     expect(system).not.toMatch(/recall|memoryLookup/i);
   });
 
   it("survives the summary rebuild", () => {
-    expect(section("              const notes = [", "\n              turnPrompt = notes.length")).toContain("...recallNotes");
+    expect(section("              turnNotes = [", "\n            }\n            turnTranscript")).toContain("...recallNotes");
   });
 
   it("gives rows back on every path that stops before the provider", () => {

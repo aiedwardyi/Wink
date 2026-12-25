@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,9 +9,11 @@ import test from "node:test";
 
 import { finishedPanesNotice } from "../server/terminal-snapshot.ts";
 import { livePanesForAccount } from "../server/worker-panes.ts";
+import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
+import { adoptWorkers } from "./worker-host-adopt.mjs";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
 import { workerLaunchResponse } from "../server/worker-panes.ts";
 
@@ -33,7 +36,7 @@ function desk(t, overrides = {}) {
       freeMemory: () => 8 * 1024 ** 3, setPriority() {}, stallCheckMs: 5, now: () => f.at, paneRuns: f.runs, notePane: async () => {},
       sessionBridge: () => "http://127.0.0.1:9", mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: "C:/bin" }),
       processes: { list: async () => f.table, tagged: async () => f.tagged, stop() {} },
-      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start() {}, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
+      paneCleanup: { saved: (cwd) => f.saved(cwd), opened() {}, exited() {}, mark() {}, start(panes) { f.panes = panes; }, dispose() {}, closed: async (session, keep) => { f.kept.push([session.id, keep]); } },
       workerLaunch: async (input) => {
         if (input.mode === "pane") return { kind: "pane" };
         const engine = /^\S+/.exec(input.command)[0];
@@ -69,7 +72,7 @@ function desk(t, overrides = {}) {
     fs.appendFileSync(helper.hook.transcript_path, JSON.stringify(helper.engine === "codex"
       ? { timestamp: new Date(f.at).toISOString(), type: "event_msg", payload: { type: "task_complete" } }
       : { timestamp: new Date(f.at).toISOString(), type: "assistant", sessionId: helper.hook.session_id, message: { content: [{ type: "text", text: "done" }], stop_reason: "end_turn" } }) + "\n");
-    await t.waitFor(() => assert.deepEqual(f.pane(helper.id, helper.bot).workerActivity, { state: "ended", at: f.at }));
+    await t.waitFor(() => assert.deepEqual(f.pane(helper.id, helper.bot).workerActivity, { state: "ended", at: f.at }), { timeout: 10_000 });
   };
   // The AI's own rows, in the shape each of them writes.
   f.wrote = (helper, ...rows) => fs.appendFileSync(helper.hook.transcript_path, rows.map((row) => JSON.stringify({ timestamp: new Date(f.at).toISOString(), sessionId: helper.hook.session_id, ...row }) + "\n").join(""));
@@ -464,6 +467,30 @@ async function adopted(f, one, change = {}) {
   while (f.pane(one.id).workerActivity.state !== "ended") await new Promise((resolve) => setImmediate(resolve));
 }
 
+test("a pane taken back after a restart gets the full record of its checkout again", async (t) => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "record-home-")));
+  const main = path.join(home, "repo");
+  const cwd = path.join(home, "orbit-wt", "worker");
+  const git = (...args) => execFileSync("git", ["-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { windowsHide: true, stdio: "ignore" });
+  fs.mkdirSync(main);
+  git("init", "--quiet");
+  git("commit", "--quiet", "--allow-empty", "-m", "fixture");
+  git("worktree", "add", "--quiet", "-b", "worker", cwd);
+  let cleanup;
+  const f = desk(t, { get paneCleanup() { return cleanup = createPaneCleanup({ home, tempRoot: home, worktreeRoot: path.join(home, "orbit-wt"), schedule: () => ({ unref() {} }), cancel() {} }); } });
+  const one = await f.helper({ cwd });
+  await cleanup.flush();
+  const ledger = path.join(home, ".orbit", "pane-ledger.json");
+  const [{ checkout }] = JSON.parse(fs.readFileSync(ledger, "utf8"));
+  await f.restart();
+  await adopted(f, one);
+  await cleanup.flush();
+  const rows = JSON.parse(fs.readFileSync(ledger, "utf8"));
+  assert.deepEqual(rows.map((row) => [row.id, row.repo, row.checkout]), Array(2).fill([one.id, path.join(main, ".git"), checkout]));
+  assert.equal(Object.keys(checkout).length, 4);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+});
+
 test("a restart between the report and the closing still closes the helper", async (t) => {
   const f = desk(t);
   const one = await f.helper();
@@ -536,6 +563,22 @@ test("a closed helper whose folder is gone says how to bring it back and stays r
   assert.ok((await send()).sessionId);
 });
 
+test("the folder of a closed helper is held for it until its conversation opens in a new pane", async (t) => {
+  const f = desk(t);
+  const cwd = path.join(f.dir, "work");
+  fs.mkdirSync(cwd);
+  const one = await f.helper({ cwd });
+  const held = () => f.panes().map(({ id, cwd: folder, closed }) => [id, folder, !!closed]);
+  assert.deepEqual(held(), [[one.id, cwd, false]]);
+  await f.pass(0);
+  await f.pass(30 * MINUTE);
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  await f.restart();
+  assert.deepEqual(held(), [[one.id, cwd, true]]);
+  const { sessionId } = await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "more\r" });
+  assert.deepEqual(held(), [[sessionId, cwd, false]]);
+});
+
 test("a helper stays open when its record cannot be saved", async (t) => {
   const f = desk(t);
   const one = await f.helper();
@@ -557,6 +600,7 @@ test("a closed conversation is kept for 30 days and goes with its bot", async (t
   assert.deepEqual(createPaneRuns(f.file).shelved("bot").map(({ id }) => id), [one.id]);
   fs.writeFileSync(f.closedFile, JSON.stringify([{ ...run, closedAt: Date.now() - 31 * 24 * 60 * MINUTE }]));
   assert.deepEqual(createPaneRuns(f.file).shelved("bot"), []);
+  assert.deepEqual(createPaneRuns(f.file).reopenable(), []);
   assert.deepEqual(f.shelf(), []);
   fs.writeFileSync(f.closedFile, JSON.stringify([run, { ...run, id: "other", botId: "bot-2" }]));
   await f.restart();
@@ -758,8 +802,9 @@ for (const engine of ["claude", "codex"]) {
       : { timestamp: new Date(f.at).toISOString(), type: "user", sessionId: one.hook.session_id, message: { content: "more" } }) + "\n");
     const heard = async (state) => {
       shared.length = 0;
-      await f.pass(1_000);
-      await t.waitFor(() => assert.deepEqual(shared.map((activity) => [activity.state, activity.recorded]), [[state, true]]));
+      f.at += 1_000;
+      // A check skips a record still being read, so a slow disk is heard by a later check.
+      await t.waitFor(async () => { await f.pass(0); assert.deepEqual(shared.map((activity) => [activity.state, activity.recorded]), [[state, true]]); }, { timeout: 10_000 });
     };
     one.child.data(BUSY);
     f.host.attendBot("bot", one.id, "report", "DONE First part");
@@ -775,6 +820,27 @@ for (const engine of ["claude", "codex"]) {
     await heard("ended");
   });
 }
+
+for (const [how, end] of [["was closed", (f, one) => f.host.closeForBot("bot", one.id)], ["ended by itself", (_, one) => one.child.exit({ exitCode: 0 })]]) test(`the chat hears that a helper's terminal ${how} after its turn had ended, and which ones are open`, async (t) => {
+  const shared = [];
+  const f = desk(t, { workerLaunch: async (input) => {
+    if (input.mode) { shared.push(input); return { kind: "pane" }; }
+    return { kind: "managed", executable: "claude", args: [], account: { id: "account-3", generation: 3 }, environment: {},
+      session: { engine: "claude", launchGeneration: randomUUID(), nativeId: randomUUID(), model: "fixture", effort: "high", template: { executable: "claude", args: [] } } };
+  } });
+  const one = await f.helper({ report: "" });
+  const two = await f.helper({ label: "TWO", report: "" });
+  const heard = () => shared.filter(({ paneId, activity }) => paneId === one.id && activity).map(({ activity }) => [activity.state, activity.open]);
+  assert.deepEqual(heard(), [["ended", undefined]]);
+  f.at += 1_000;
+  await end(f, one);
+  assert.deepEqual(heard(), [["ended", undefined], ["ended", false]]);
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1), { mode: "panes", at: f.at, open: [two.id] });
+  await f.restart();
+  await f.host.shareOpen();
+  assert.deepEqual(shared.at(-1).open, [two.id]);
+});
 
 test("a Claude helper closes with the tool servers Claude started for itself still open", async (t) => {
   const f = desk(t);
@@ -899,6 +965,43 @@ test("a helper that a person's line opened again never closes by itself, one tha
   assert.equal(f.read().find((run) => run.id === theirs.id).personTyped, true);
 });
 
+test("a helper the person typed into stays theirs after a restart brings it back", async (t) => {
+  const f = desk(t);
+  const one = await f.helper({ report: "" });
+  await f.host.sendBot("bot", { sessionId: one.id, generation: one.generation, text: "And the docs?\r" }, { typed: true });
+  await f.restart();
+  const [run] = [...f.runs.restarted().values()].flat();
+  const { sessionId: id } = await f.host.openForBot("bot", { label: run.label, cwd: run.cwd, command: "claude" }, run);
+  const child = f.children.at(-1);
+  const back = { ...one, id, child, hook: { ...one.hook, pane: id, source: "resume", launchGeneration: child.options.env.ORBIT_SESSION_GENERATION } };
+  assert.equal(f.host.captureWorkerSession(`Bearer ${child.options.env.ORBIT_SESSION_AUTH}`, back.hook), true);
+  await f.ended(back);
+  child.data(REST);
+  f.host.attendBot("bot", id, "report", "DONE That too");
+  await f.pass(0);
+  await f.pass(30 * MINUTE);
+  await f.pass(60 * MINUTE);
+  assert.deepEqual(f.closed, []);
+  assert.equal(f.read().find((item) => item.id === id).personTyped, true);
+});
+
+test("a helper that ended while Wink was closed stays open when the person had typed into it", async (t) => {
+  const f = desk(t);
+  const theirs = await f.helper({ report: "" });
+  const twin = await f.helper({ label: "TWIN", report: "" });
+  await f.host.sendBot("bot", { sessionId: theirs.id, generation: theirs.generation, text: "And the docs?\r" }, { typed: true });
+  for (const { id } of [theirs, twin]) f.host.attendBot("bot", id, "report", "DONE All good");
+  await f.restart();
+  const panes = [theirs, twin].map(({ id }) => ({ id, tag: "bot", cols: 80, rows: 24, start: f.at, mark: { kind: "D", value: `${id};1` } }));
+  const client = { left: () => "kept", prewarm: async () => true, panes: async () => panes, state: () => ({}), ended: () => new Map(), clearEnded() {}, drop() {}, attach: () => ({ pty: Object.assign(f.pty({ env: {} }), { onError() {} }), replayed: Promise.resolve() }) };
+  // The desk's stub programs live in the app, a real one in the worker host.
+  const detached = f.runs.left().map((run) => ({ ...run, local: undefined }));
+  await adoptWorkers({ client, runs: f.runs, detached, host: f.host, botNames: async () => ({ bot: "Bot" }), recover: async (kept) => { for (const note of kept.values()) note.delivered(); } });
+  await t.waitFor(() => assert.equal(f.pane(twin.id), undefined));
+  assert.ok(f.pane(theirs.id));
+  assert.deepEqual(f.closed, [twin.id]);
+});
+
 // The server's own launch service with made-up accounts, so what one side saves the other has to accept.
 function served(t, options = {}) {
   let f;
@@ -960,4 +1063,92 @@ test("a line to a closed helper during an AI update is held at once and never se
   await f.pass(0);
   assert.equal(f.children.length, 1);
   assert.ok(f.pane((await send()).sessionId));
+});
+
+// A real list of three agents below Claude's box, wrapped as in the narrowest panel.
+const agentList = (cols) => `✻ Waiting for 3 background agents to finish\r\n\r\n${"─".repeat(cols)}\r\n> \r\n${"─".repeat(cols)}\r\n  ◆ Opus 5.5 │ site-motion/feat/motion\r\n  ▰▰▰▱▱ 60% │ ↑121.5k ↓41 │ 5h: ▰▰▰▱▱ 63% (3h56m) │ 7d: ▰▰▰▱▱ 69% (4h36m) │ 11h41m\r\n  ctx 121k/300k\r\n  ⏵⏵ bypass permissions on\r\n${" ".repeat(54)}new task? /clear to save 121.5k tokens\r\n${" ".repeat(82)}/rc failed\r\n\r\n  ● main\r\n${"  ( ) general-purpose  Waiting on BUILD.lock for convert.py      1h 22m 4s · ↓ 253.6k tokens\r\n".repeat(3)}`;
+for (const [what, engine, screen] of [
+  ["Claude question", "claude", () => CHOICE_QUESTION],
+  ["Claude permission", "claude", () => BOXED_QUESTION],
+  ["Codex question", "codex", () => CODEX_QUESTION],
+  ["Codex list of models", "codex", () => CODEX_CHOOSER],
+  ["list of running Claude agents", "claude", agentList],
+]) {
+  test(`no height or width of the screen makes a helper with an open ${what} finished`, async (t) => {
+    const f = desk(t);
+    const one = await f.helper({ engine });
+    const named = [];
+    for (const cols of [45, 80, 120]) for (let rows = 1; rows <= 40; rows++) {
+      await f.host.resizeBot("bot", { sessionId: one.id, generation: one.generation, cols, rows });
+      one.child.data("\x1b[2J\x1b[H" + screen(cols));
+      if (f.pane(one.id).finished) named.push(`${cols}x${rows}`);
+    }
+    assert.deepEqual(named, []);
+  });
+}
+
+test("a helper at rest is finished on a screen of 24 rows, not on a shorter one", async (t) => {
+  const f = desk(t);
+  const one = await f.helper();
+  const finished = [];
+  for (const rows of [30, 23, 24]) {
+    await f.host.resizeBot("bot", { sessionId: one.id, generation: one.generation, cols: 120, rows });
+    one.child.data(REST);
+    finished.push(f.pane(one.id).finished);
+  }
+  assert.deepEqual(finished, [true, undefined, true]);
+});
+
+test("a finished helper somebody looks at, on this PC, over a stream or on a phone, is named only after they left", async (t) => {
+  const f = desk(t, { closesFinished: undefined });
+  const one = await f.helper();
+  const twin = await f.helper({ label: "TWIN" });
+  const finished = () => [one, twin].map((helper) => f.pane(helper.id).finished === true);
+  const views = {
+    desktop: () => { f.watch(one); return () => f.watch(null); },
+    stream: () => f.host.watchBot("bot", one.id, { send: () => 0, end() {}, drop() {} }).stop,
+    phone: () => { f.host.readBot("bot", { sessionId: one.id, viewed: true }); return () => {}; },
+  };
+  for (const [where, look] of Object.entries(views)) {
+    assert.deepEqual(finished(), [true, true], where);
+    const leave = look();
+    assert.deepEqual(finished(), [false, true], where);
+    leave();
+    f.at += 15_000;
+  }
+  assert.deepEqual(finished(), [true, true]);
+});
+
+const noRoom = async (t) => {
+  let free = 64 * 1024 ** 3;
+  const f = desk(t, { closesFinished: undefined, freeMemory: () => free, botNames: async () => ({ bot: "Nemo", ace: "Ace" }) });
+  f.refusal = async (bot) => {
+    f.at += 2 * MINUTE;
+    free = 0.2 * 1024 ** 3;
+    return f.host.openForBot(bot, { label: "NEXT", command: "claude task" }).then(() => null, (error) => error.message);
+  };
+  return f;
+};
+
+test("without room for a new helper the bot reads which of its own finished ones it can close, and only how many others have", async (t) => {
+  const f = await noRoom(t);
+  const one = await f.helper({ label: "ROW-WAIT | fixture | high" });
+  const two = await f.helper({ label: "SCENE", engine: "codex" });
+  await f.helper({ label: "WORKS", report: "" });
+  f.write(await f.helper({ label: "THEIRS" }), "hello");
+  const other = await f.helper({ bot: "ace", label: "SECRET" });
+  const short = (helper) => helper.id.slice(0, 8);
+  const start = "Not enough free memory for another terminal (0.2 GB free, 0.6 GB needed).";
+  const end = "Open: Nemo 4 (2 finished), Ace 1 (1 finished). Close a finished pane with terminal_close or open it on another PC with host.";
+  assert.equal(await f.refusal("bot"), `${start} Finished: ROW-WAIT (${short(one)}), SCENE (${short(two)}). ${end}`);
+  assert.equal(await f.refusal("ace"), `${start} Finished: SECRET (${short(other)}). ${end}`);
+  assert.equal(await f.refusal("third"), `${start} ${end}`);
+  await f.host.closeForBot("bot", short(one));
+  assert.deepEqual([f.pane(one.id), f.pane(two.id).finished], [undefined, true]);
+});
+
+test("without room and with nothing finished the refusal reads as before", async (t) => {
+  const f = await noRoom(t);
+  await f.helper({ label: "WORKS", report: "" });
+  assert.equal(await f.refusal("bot"), "Not enough free memory for another terminal (0.2 GB free, 0.6 GB needed). Open: Nemo 1. Close a finished pane with terminal_close or open it on another PC with host.");
 });

@@ -20,7 +20,10 @@
 //   undefined and our own freshly-bound child would fail the identity match
 //   and be reaped as a "foreign owner" on its very first health answer.
 
+import { createServer } from "node:net";
+
 export const BOOT_PROBE_INTERVAL_MS = 50;
+const PORT_RELEASE_MS = 10_000;
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -85,4 +88,68 @@ export async function pollServerIdentity({
     if (now() >= deadline) return { outcome: "timeout" };
     return { outcome: "ready", latencyMs: now() - startedAt };
   }
+}
+
+/** Null when `port` can be bound, else why not. */
+function bindError(port) {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", (error) => resolve(error.code));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(null)));
+  });
+}
+
+// Signal 0 only looks; another user's process answers EPERM.
+function sameUser(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "ESRCH";
+  }
+}
+
+/** True once `port` is free. Waits while this user's last Wink, or something that answers nothing, holds it; any other owner is final. */
+export async function waitForPort({
+  port,
+  now = Date.now,
+  sleep = defaultSleep,
+  fetchImpl = globalThis.fetch,
+  bind = bindError,
+  isOwn = sameUser,
+}) {
+  const deadline = now() + PORT_RELEASE_MS;
+  for (;;) {
+    const error = await bind(port);
+    if (!error) return true;
+    const remainingMs = deadline - now();
+    if (error !== "EADDRINUSE" || remainingMs <= 0) return false;
+    const res = await fetchImpl(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(Math.min(1_000, remainingMs)),
+    }).catch(() => null);
+    if (res) {
+      const body = await res.json().catch(() => null);
+      if (body?.app !== "openmausbot" || !body.static || !isOwn(body.pid)) return false;
+    }
+    await sleep(BOOT_PROBE_INTERVAL_MS);
+  }
+}
+
+/** Starts the server on the first port that works. The window's saved drafts belong to the first one, so that gets a second try once it is free. */
+export async function startOnPorts({ ports, start, portFree = waitForPort, sleep = defaultSleep }) {
+  let everyPortForeignOwned = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const port of ports) {
+      for (let again = attempt === 0 && port === ports[0]; ; again = false) {
+        const started = await start(port);
+        if (started.proc) return { ...started, port };
+        // A child that exited or timed out is not evidence of a port conflict —
+        // only "another process answered health checks" is.
+        if (started.reason !== "foreign-owner") everyPortForeignOwned = false;
+        if (!again || !(await portFree({ port }))) break;
+      }
+    }
+    await sleep(2500);
+  }
+  return { proc: null, everyPortForeignOwned };
 }
