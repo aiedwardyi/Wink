@@ -1,5 +1,5 @@
 // The nightly cleaner's rules on copies: which notes never move, a note's id, the moves history block and the counts-only night summary.
-// scripts/dream-check.ts runs it on copies; nothing live imports it yet.
+// Nothing live imports it yet.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
@@ -45,7 +45,7 @@ export function quizBlocks<T extends { lines: string[] }>(blocks: readonly T[]):
 export const BOT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SHA8 = /^[0-9a-f]{8}$/;
 const CLEAN_FILE = /^(?:MEMORY\.md|memory\/[^\s/\\]+\.md)$/;
-export const HISTORY_DIR = "memory/cleaner-history";
+const HISTORY_DIR = "memory/cleaner-history";
 const HISTORY_OPS = ["move", "merge", "replace", "retire", "putback"] as const;
 const count = z.number().int().nonnegative();
 const cleanFile = z.string().regex(CLEAN_FILE);
@@ -152,4 +152,3 @@ export const nightSummarySchema = z.object({
     filingTokens: count,
   }).strict()),
 }).strict();
-export const tidyResult = (result: string) => TIDY_RESULTS.find((each) => each === result) ?? "no-log";

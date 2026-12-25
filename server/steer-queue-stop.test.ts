@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cancelQueuedRoomParticipations,
   cancelQueuedSends,
+  cancelSteeredMessage,
   drainSteeredMessages,
   isSendCancelled,
   queueRoomParticipation,
@@ -70,6 +71,35 @@ describe("user stop on queued sends", () => {
     expect(run).not.toHaveBeenCalled();
     expect(store.messages).toEqual([]);
     expect(cancelQueuedSends(bot.id)).toEqual([]);
+  });
+
+  it.each(["Stop", "remove"])("keeps a requeued line only in chat on %s", action => {
+    const store = fakeStore([]);
+    const queued = queueSteeredMessage("one", "main", "written");
+    const row = store.appendMessage("main", { role: "user", kind: "text", text: "written", queueId: queued.id, queued: true });
+    store.patchMessage = (_, id, patch) => id === row.id ? Object.assign(row, patch) : null;
+    if (action === "Stop") expect(cancelQueuedSends("one", "main", store)).toEqual([]);
+    else expect(cancelSteeredMessage("one", queued.id, store)).toEqual({ cancelled: true });
+    expect(row).toMatchObject({ text: "written", stopped: true });
+    expect(row.queued).toBeUndefined();
+    expect(_queuedCount("main")).toBe(0);
+  });
+
+  it("keeps a quick ask handed to the queue in chat once", () => {
+    const store = fakeStore([]);
+    const queued = queueSteeredMessage("one", "main", "check this");
+    const row = store.appendMessage("main", { role: "user", kind: "text", text: "check this", queueId: queued.id, quick: { state: "handoff" } });
+    store.patchMessage = (_, id, patch) => id === row.id ? Object.assign(row, patch) : null;
+    expect(cancelQueuedSends("one", "main", store)).toEqual([]);
+    expect(row.stopped).toBe(true);
+    expect(row.quick).toBeUndefined();
+  });
+
+  it("leaves the same bot's other chat waiting", () => {
+    queueSteeredMessage("one", "side", "keep");
+    queueSteeredMessage("one", "main", "return");
+    expect(cancelQueuedSends("one", "main").map(row => row.text)).toEqual(["return"]);
+    expect(_queuedCount("side")).toBe(1);
   });
 
   it("preserves each distinct posted handoff and its attendance while the target is busy", () => {
@@ -152,7 +182,7 @@ describe("user stop on queued sends", () => {
       [routine!, "await routines!.cancelRun(routineRun.id)"],
       [turn!, "releaseInterruptedBot("],
     ] as const) {
-      const cancel = branch.indexOf("const returned = cancelQueuedSends(bot.id);");
+      const cancel = branch.indexOf("const returned = cancelQueuedSends(bot.id, stoppedThreadId, store);");
       expect(cancel).toBeGreaterThan(-1);
       expect(branch.indexOf(release)).toBeGreaterThan(cancel);
       expect(branch).toContain("return json(res, 200, { ok: true, returned });");

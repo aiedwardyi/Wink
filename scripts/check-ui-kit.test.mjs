@@ -20,6 +20,11 @@ describe("ui kit gate", () => {
     ["menu", 'export const A = () => <div className="animate-pop-in fixed z-40 rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60" />;', tsx],
     ["menu", 'export const A = () => <button role="menuitem" className="flex w-full px-3 py-2 hover:bg-raised">Copy</button>;', tsx],
     ["button", 'export const A = () => <button className="rounded-lg bg-accent px-3 py-2 text-accent-ink hover:brightness-110">Save</button>;', tsx],
+    ["pill", 'export const A = () => <button className="rounded-full border px-3 py-1 text-[13px]">Allow</button>;', tsx],
+    ["pill", 'const CHIP = "rounded-full border"; export const A = () => <button className={cn(CHIP, "px-2.5 py-0.5")}>Yes</button>;', tsx],
+    ["pill", 'export const A = ({ url }) => <a href={url} target="_blank" rel="noreferrer" className="flex rounded-full pl-2.5 pr-3">Open</a>;', tsx],
+    ["pill", 'export const NOTICE_BUTTON = "flex rounded-full border px-2.5 py-1";', tsx],
+    ["pill", 'export const CARD_BUTTON = "rounded-full";', "src/lib/button-style.ts"],
     ["switch", 'export const A = ({ on }) => <button role="switch" aria-checked={on} className="h-6 w-11 rounded-full bg-control" />;', tsx],
     ["segmented", 'export const A = () => <div role="radiogroup" className="flex rounded-lg bg-inset p-[3px]"><button role="radio">One</button></div>;', tsx],
     ["button", "export const A = ({ extra }) => <button className={`bg-accent text-accent-ink ${extra}`}>Save</button>;", tsx],
@@ -74,6 +79,11 @@ describe("ui kit gate", () => {
     ['import { ChevronLeft, ChevronRight } from "lucide-react"; export const A = ({ go }) => <div><button aria-label="Previous" onClick={() => go(-1)}><ChevronLeft /></button><button aria-label="Next" onClick={() => go(1)}><ChevronRight /></button></div>;', tsx],
     ['import { MENU_ITEM_HOVER } from "@/lib/menu-style"; import { MENU_CLASS } from "./MessageMenu"; const ROW = cn("flex w-full px-3 py-2", MENU_ITEM_HOVER); export const A = () => <div role="menu" className={MENU_CLASS}><button role="menuitem" className={ROW}>Copy</button></div>;', tsx],
     ['import { PRIMARY_BUTTON } from "@/lib/button-style"; export const A = () => <button className={cn("rounded-lg px-3 py-2", PRIMARY_BUTTON)}>Save</button>;', tsx],
+    ['import { CARD_BUTTON } from "@/lib/button-style"; export const A = () => <button className={`${CARD_BUTTON} border px-3 py-1`}>Allow</button>;', tsx],
+    ['export const A = ({ count }) => <button className="flex min-w-4 rounded-full px-1 text-[10px]">{count}</button>;', tsx],
+    ['import { X } from "lucide-react"; export const A = () => <button aria-label="Close" className="size-6 rounded-full p-1"><X /></button>;', tsx],
+    ['export const A = () => <span className="rounded-full px-2 py-0.5">Connected</span>;', tsx],
+    ['export const A = () => <button className="rounded-full px-3 py-1">All</button>;', "src/components/BoardView.tsx"],
     ['import { SwitchRow } from "./BotDetailsRows"; export const A = ({ on, flip }) => <SwitchRow label="Alerts" on={on} onToggle={flip} />;', tsx],
     ['import { SegmentedRow } from "./Segmented"; export const A = ({ value, pick }) => <SegmentedRow label="Style" value={value} options={[{ id: "a", label: "A" }, { id: "b", label: "B" }]} onChange={pick} />;', tsx],
     ['export const A = ({ url }) => <a href={url} target="_blank" rel="noreferrer">Docs</a>;', tsx],
@@ -103,6 +113,7 @@ describe("ui kit gate", () => {
   it("fails the gate for a new file and for one more in a listed file, naming the fix", () => {
     expect(checkUiKit([tsx], () => back, {})).toEqual([`${tsx}:1: hand-rolled back button; use <BackButton> from src/components/BackButton.tsx (docs/ui-kit.md#back)`]);
     expect(checkUiKit([tsx], () => back, { back: { [tsx]: 1 } })).toEqual([]);
+    expect(checkUiKit([tsx], () => 'export const A = () => <button className="rounded-full px-3">Allow</button>;', {})).toEqual([`${tsx}:1: full-round text button; take the corner from CARD_BUTTON in src/lib/button-style.ts, the theme's own up to 8px (docs/ui-kit.md#buttons)`]);
     const errors = checkUiKit([tsx], () => `${back}\n${back}`, { back: { [tsx]: 1 } });
     expect(errors).toHaveLength(2);
     expect(errors[1]).toContain(`${tsx}:2: hand-rolled back button (one of 2; ui-kit.json allows 1)`);

@@ -22,7 +22,7 @@ export function createBotTrashActions(deps: {
   const trashed = () => deps.host().store.trash.entries.filter((entry) => entry.step === "trashed");
   return {
     list(): TrashedBot[] {
-      const now = deps.host().now();
+      const now = deps.host().trash.time();
       return trashed()
         .sort((left, right) => right.arrivedAt - left.arrivedAt)
         .map(({ record, arrivedAt }) => ({
@@ -48,7 +48,8 @@ export function createBotTrashActions(deps: {
     emptyExpired(): number {
       if (deps.awaitingSync()) return 0;
       const host = deps.host();
-      const now = host.now();
+      const now = host.trash.time();
+      host.store.trash.saveClock();
       const ids = trashed().filter((entry) => now - entry.arrivedAt >= TRASH_KEEP_MS).map((entry) => entry.record.id);
       if (ids.length) host.trash.empty(ids, { tellOthers: false });
       return ids.length;

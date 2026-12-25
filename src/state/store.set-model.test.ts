@@ -119,17 +119,17 @@ describe("setModel", () => {
   });
 
   it("asks Stop for a settled switch acknowledgement and returns its result", async () => {
-    await mount(botOf(true));
+    await mount({ ...botOf(true), dispatchKey: "shown" });
     const fetchBefore = fetch;
     const stopped = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true, stopped: true, returned: [] }));
     vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url.endsWith("/interrupt") ? stopped(url, init) : fetchBefore(url, init)));
     const onStopped = vi.fn();
     await act(async () => store.dispatch({ type: "interrupt", botId: "b1", switchThreadId: "t-b1", onStopped }));
-    expect(JSON.parse(String(stopped.mock.calls[0][1]?.body))).toEqual({ threadId: "t-b1", requireSettled: true });
+    expect(JSON.parse(String(stopped.mock.calls[0][1]?.body))).toEqual({ threadId: "t-b1", dispatchKey: "shown", requireSettled: true });
     expect(onStopped).toHaveBeenCalledExactlyOnceWith({ stopped: true, returned: [] });
   });
 
-  it("releases the stop hold on an unconfirmed switch stop and keeps it on plain Stop", async () => {
+  it("releases the hold on both switch and plain Stop when the turn kept running", async () => {
     await mount(botOf(true));
     const fetchBefore = fetch;
     vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url.endsWith("/interrupt") ? Promise.resolve(Response.json({ ok: true, stopped: false, returned: [] })) : fetchBefore(url, init)));
@@ -137,8 +137,8 @@ describe("setModel", () => {
     expect(store.state.stoppingBots.b1).toBeUndefined();
     expect(store.state.bots[0].busy).toBe(true);
     await act(async () => store.dispatch({ type: "interrupt", botId: "b1" }));
-    expect(store.state.stoppingBots.b1).toBeDefined();
-    expect(store.state.bots[0].busy).toBe(false);
+    expect(store.state.stoppingBots.b1).toBeUndefined();
+    expect(store.state.bots[0].busy).toBe(true);
   });
 
   it("forwards the rerun pick guard and shows a rejected fork's error row", async () => {

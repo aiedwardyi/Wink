@@ -77,7 +77,9 @@ export function takeDrop(transfer: DataTransfer): (() => Promise<Dropped | null>
 type SortKey = "name" | "modified" | "size";
 export interface Sort { key: SortKey; dir: 1 | -1 }
 
-export const byName = (a: string, b: string) => a.localeCompare(b, "ko", { numeric: true });
+// Built once: a collator or date format per call costs more than the row it is for.
+export const byName = new Intl.Collator("ko", { numeric: true }).compare;
+const dates = new Map<string, Intl.DateTimeFormat>();
 
 /** Folders first, as Explorer lists them, then by the picked column. */
 export function sorted<T extends FolderEntry>(entries: readonly T[], sort: Sort): T[] {
@@ -93,7 +95,10 @@ export function sizeText(bytes: number | undefined) {
 
 export function dateText(ms: number, locale: string) {
   const year = new Date(ms).getFullYear() !== new Date().getFullYear();
-  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) }).format(ms);
+  const key = `${locale}:${year}`;
+  let format = dates.get(key);
+  if (!format) dates.set(key, format = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) }));
+  return format.format(ms);
 }
 
 const TYPES: Record<string, [label: string, tone?: string]> = {

@@ -91,7 +91,7 @@ describe("the screen during a call", () => {
   it("stays on with one lock when the other voice takes over the same call", async () => {
     const first = placeCall(bot, callAudio(), undefined, undefined, undefined, true);
     await settle();
-    expect(fallBack(first, false)).toBe(true);
+    expect(fallBack(first, false, "key")).toBe(true);
     dropCall(first);
     await settle();
     expect(on()).toBe(1);

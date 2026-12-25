@@ -76,14 +76,16 @@ function useReducedMotion(): boolean {
 export function OrbitRingFrame({
   style,
   hole = false,
+  still = false,
   children,
 }: {
   style?: CSSProperties;
   hole?: boolean;
+  still?: boolean;
   children: ReactNode;
 }) {
   const reduced = useReducedMotion();
-  if (reduced) return children;
+  if (reduced && !still) return children;
   const sharp = hole ? "orbit-ring orbit-ring--hole" : "orbit-ring";
   return (
     <span className="orbit-ring-host">

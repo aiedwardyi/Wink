@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { AlertTriangle, Info } from "lucide-react";
+import { CARD_BUTTON } from "@/lib/button-style";
 
-export const GUIDE_BUTTON = "flex items-center gap-1.5 rounded-full border border-danger/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-danger/10 disabled:pointer-events-none disabled:opacity-50";
+export const GUIDE_BUTTON = `${CARD_BUTTON} flex items-center gap-1.5 border border-danger/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-danger/10 disabled:pointer-events-none disabled:opacity-50`;
 
 /** notice: a calm note, not a failed reply: info mark instead of the warning sign. */
 export function ChatGuide({ text, notice, children }: { text: ReactNode; notice?: boolean; children?: ReactNode }) {

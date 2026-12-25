@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rowKind } from "./path-rows.ts";
 
 export const CONTEXT_COMPACTION_VERSION = 1 as const;
 
@@ -37,3 +38,16 @@ export function readContextCompaction(input: ContextCompactionInput): ContextCom
   const parsed = contextCompactionV1Schema.safeParse(input.value);
   return parsed.success ? { status: "valid", value: parsed.data } : { status: "invalid" };
 }
+
+const readRows = new WeakMap<object, ContextCompactionRead>();
+
+/** A saved row's summary, read once: a changed row is a new one. */
+export function rowCompaction(row: { compaction?: unknown }): ContextCompactionRead {
+  const known = readRows.get(row);
+  if (known) return known;
+  const read = readContextCompaction({ value: row.compaction });
+  readRows.set(row, read);
+  return read;
+}
+
+export const isCompactionRow = rowKind((row: { kind?: string; compaction?: unknown }) => row.kind === "compaction", rowCompaction);

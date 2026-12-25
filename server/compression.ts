@@ -2,14 +2,17 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
-import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompressSync, constants, gzip, gzipSync } from "node:zlib";
+import { scenePicture } from "./scene-pictures.ts";
 
 export type Encoding = "br" | "gzip";
 
 const STATIC_TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg"]);
 export const JSON_COMPRESS_MIN_BYTES = 8 * 1024;
 export const IMMUTABLE_CACHE = "private, max-age=31536000, immutable";
-// Level 4 gzips a 1.3 MB /api/bots body in about 11 ms; brotli q5 runs once per static file.
+const gzipped = promisify(gzip);
+// Level 4 gzips a 1.3 MB /api/bots body in about 11 ms, off the server thread; brotli q5 runs once per static file.
 const JSON_GZIP_LEVEL = 4;
 const STATIC_GZIP_LEVEL = 6;
 const STATIC_BROTLI_QUALITY = 5;
@@ -46,8 +49,8 @@ function etagMatches(header: string | undefined, etag: string): boolean {
   return header.split(",").some((tag) => tag.trim() === "*" || bare(tag) === bare(etag));
 }
 
-function compress(body: Buffer | string, encoding: Encoding, gzipLevel = STATIC_GZIP_LEVEL): Buffer {
-  if (encoding === "gzip") return gzipSync(body, { level: gzipLevel });
+function compress(body: Buffer | string, encoding: Encoding): Buffer {
+  if (encoding === "gzip") return gzipSync(body, { level: STATIC_GZIP_LEVEL });
   return brotliCompressSync(body, {
     params: { [constants.BROTLI_PARAM_QUALITY]: STATIC_BROTLI_QUALITY, [constants.BROTLI_PARAM_SIZE_HINT]: Buffer.byteLength(body) },
   });
@@ -59,7 +62,7 @@ function sendEncoded(
   headers: OutgoingHttpHeaders,
   body: Buffer | string,
   offered: readonly Encoding[],
-  encode: (encoding: Encoding) => Buffer,
+  encode: (encoding: Encoding) => Buffer | Promise<Buffer>,
 ): void {
   const req: IncomingMessage | undefined = res.req;
   const stream = String(headers["content-type"] ?? "").startsWith("text/event-stream");
@@ -76,7 +79,9 @@ function sendEncoded(
     return;
   }
   res.writeHead(status, { ...headers, vary, "content-encoding": encoding });
-  res.end(encode(encoding));
+  const packed = encode(encoding);
+  if (Buffer.isBuffer(packed)) res.end(packed);
+  else packed.then((bytes) => res.end(bytes), (error: Error) => res.destroy(error));
 }
 
 export function sendJson(res: ServerResponse, status: number, data: string): void {
@@ -86,7 +91,7 @@ export function sendJson(res: ServerResponse, status: number, data: string): voi
     res.end(data);
     return;
   }
-  sendEncoded(res, status, headers, data, ["gzip"], (encoding) => compress(data, encoding, JSON_GZIP_LEVEL));
+  sendEncoded(res, status, headers, data, ["gzip"], () => gzipped(data, { level: JSON_GZIP_LEVEL }));
 }
 
 /** Small generated text, compressed per request. */
@@ -106,6 +111,14 @@ function byteRange(header: string | undefined, size: number): [number, number] |
 
 /** A built UI file. Throws like readFileSync when it is missing. */
 export function sendStaticFile(res: ServerResponse, file: string, pathname: string, contentType: string): void {
+  const picture = scenePicture(pathname, file);
+  if (picture) {
+    // Asked for again at every open, also the built one: the PC's own can come and go under the same name.
+    const same = etagMatches(res.req?.headers["if-none-match"], picture.etag);
+    res.writeHead(same ? 304 : 200, { "content-type": contentType, "cache-control": "no-cache", etag: picture.etag });
+    res.end(same ? undefined : picture.data);
+    return;
+  }
   const stat = statSync(file);
   if (!stat.isFile()) throw new Error(`not a file: ${file}`);
   const data = readFileSync(file);

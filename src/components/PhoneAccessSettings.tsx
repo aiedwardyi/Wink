@@ -47,6 +47,8 @@ interface Phone {
   name: string;
   createdAt: number;
   lastSeenAt: number;
+  /** Signed in over Tailscale, which works with this switch off. */
+  tailnet?: true;
 }
 
 function signIns(phones: Phone[], now: number) {
@@ -158,7 +160,7 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
   const [find, setFind] = useState(false);
   return (
     <DeviceRow name={t("settings.devices.addGoogle")} sub={t("settings.devices.addGoogleHelp", { name, site })}>
-      <div className="mt-[11px] flex flex-wrap gap-[9px]">
+      <div className="mt-[9px] flex flex-wrap gap-[7px]">
         <button type="button" className={cn(ROW_BUTTON, "device-action flex-auto")} aria-expanded={showQr} aria-controls="device-qr" onClick={() => setShowQr(!showQr)}>
           {t(showQr ? "settings.devices.hideQr" : "settings.devices.showQr")}
         </button>
@@ -168,13 +170,14 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
       </div>
       <Fold open={showQr} id="device-qr"><div className="mt-3 flex justify-center">{qr}</div></Fold>
       {code && <>
-        <button type="button" className="device-disclosure" aria-expanded={find} aria-controls="device-find" onClick={() => setFind(!find)}>
+        <button type="button" className="device-disclosure text-[12px]" aria-expanded={find} aria-controls="device-find" onClick={() => setFind(!find)}>
           <span>{t("settings.devices.findByCode", { name })}</span>
-          <ChevronDown size={16} aria-hidden="true" className="shrink-0" />
+          <ChevronDown size={13} aria-hidden="true" className="shrink-0" />
         </button>
         <Fold open={find} id="device-find">
           <div data-open-code="">
-            <RoomCode code={code} short={code} label="" hint={t("settings.devices.findByCodeHelp", { name, site })} />
+            <span className="usage-email" style={{ whiteSpace: "normal" }}>{t("settings.devices.findByCodeHelp", { name, site })}</span>
+            <RoomCode code={code} short={code} label="" hint="" />
           </div>
         </Fold>
       </>}
@@ -286,16 +289,16 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   }, []);
 
   const enabled = status?.enabled === true;
+  const answered = status !== null;
   const pairable = enabled && status?.state === "connected" && Boolean(status.host);
   useEffect(() => onPairable?.(pairable), [pairable, onPairable]);
   useEffect(() => {
-    if (!enabled) {
-      if (mobile) {
-        setPhones(null);
-        setRemoving(null);
-      }
+    if (!enabled && mobile) {
+      setPhones(null);
+      setRemoving(null);
       return;
     }
+    if (!answered) return;
     let live = true;
     const load = () => void loadPhones().then((list) => {
       if (live) setPhones(list);
@@ -307,7 +310,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       live = false;
       window.clearInterval(timer);
     };
-  }, [enabled, refresh, loadPhones, mobile]);
+  }, [answered, enabled, refresh, loadPhones, mobile]);
 
   // While a retry is scheduled: tick its countdown.
   const retrying = status?.state === "reconnecting" && status.nextRetryAt !== null;
@@ -586,20 +589,22 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       : signingIn ? t("settings.sync.waitingGoogle")
         : busy && !enabled ? t("settings.phoneAccess.state.connecting")
           : signedOut && !enabled ? t("settings.devices.reachSignIn") : google?.email);
-  const settled = enabled && Boolean(phones?.length);
+  const settled = enabled && Boolean(phones?.some((phone) => !phone.tailnet));
+  const listed = enabled ? phones : phones?.filter((phone) => phone.tailnet);
   // The code is up or on its way.
   const ready = connected || (status !== null && live(status));
   const line = settled || (enabled ? !ready : blocked || onPc !== null) ? null : t(enabled || !known ? "settings.devices.addHelp" : "settings.devices.turnOnHelp");
-  const { recent, older } = signIns(!mobile && enabled && phones ? phones : [], now);
+  const { recent, older } = signIns(!mobile && listed ? listed : [], now);
   const phoneRow = (phone: Phone) => {
-    const twin = phones?.some((other) => other.id !== phone.id && other.name === phone.name);
+    const twin = listed?.some((other) => other.id !== phone.id && other.name === phone.name);
     const Icon = phoneIcon[phoneKind(phone.name)];
+    const dates = twin ? t("settings.phoneAccess.phoneMeta", { paired: moment(phone.createdAt), seen: moment(phone.lastSeenAt) }) : lastUsed(phone.lastSeenAt);
     return (
       <DeviceRow
         key={phone.id}
         icon={mobile ? undefined : <Icon className={ROW_ICON} />}
         name={phone.name}
-        sub={twin ? t("settings.phoneAccess.phoneMeta", { paired: moment(phone.createdAt), seen: moment(phone.lastSeenAt) }) : lastUsed(phone.lastSeenAt)}
+        sub={mobile ? dates.split(" · ").map((date) => <span key={date} className="block">{date}</span>) : dates}
         control={
           <button type="button" disabled={busy} onClick={() => mobile ? setRemoving(phone) : void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
             {t("settings.phoneAccess.remove")}
@@ -622,17 +627,17 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       </> : <>
         <YourDevices alone={!enabled} header={(here, others) => (
           <ReachCard line={line} name={reach} sub={sub} control={control}
-            picture={<DevicePicture here={here} others={enabled ? others : []} phones={recent.map(({ id, name }) => ({ id, name, kind: phoneKind(name) }))} />}>
+            picture={<DevicePicture here={here} others={enabled ? others : []} phones={(enabled ? recent : []).map(({ id, name }) => ({ id, name, kind: phoneKind(name) }))} />}>
             <Fold open={noted} keep>{notes}</Fold>
           </ReachCard>
         )} />
-        <Fold open={enabled} keep onOpened={() => flipped.current && !settled && revealOnOpen(addRow.current)}>
-          <DevicesSection data-signed-in="" title={t("settings.devices.signedInHere", { pc: t(mac ? "settings.devices.currentMac" : "settings.devices.currentPc") })} hideTitle={!settled}>
+        <Fold open={enabled || Boolean(listed?.length)} keep onOpened={() => flipped.current && !settled && revealOnOpen(addRow.current)}>
+          <DevicesSection data-signed-in="" title={t("settings.devices.signedInHere", { pc: t(mac ? "settings.devices.currentMac" : "settings.devices.currentPc") })} hideTitle={!listed?.length}>
             <Fold open={phones?.length !== 0} keep>
               {!phones ? <PendingRow sub /> : recent.map(phoneRow)}
               {older.length > 0 && <OlderSignIns phones={older} row={phoneRow} />}
             </Fold>
-            <AddDevice
+            {(enabled || !listed?.length) && <AddDevice
               row={addRow}
               // Which shape the row takes hangs on the phones: wait for them, so the code never flashes by.
               qr={connected && phones ? qr : null}
@@ -642,7 +647,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
               site={shown}
               copy={() => void copy()}
               copied={copied}
-            />
+            />}
           </DevicesSection>
         </Fold>
       </>}

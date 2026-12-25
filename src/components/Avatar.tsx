@@ -2,7 +2,7 @@
 // API so call sites keep compiling. Motion is blink + soft idle eyes only;
 // expression / pointer props are still accepted and ignored.
 import { User } from "lucide-react";
-import { isRoomPortrait } from "../../shared/room-portrait";
+import { isRoomBotPicture } from "../../shared/room-portrait";
 import {
   forwardRef,
   memo,
@@ -17,13 +17,13 @@ import {
   type ReactNode,
 } from "react";
 import { avatarRound, subscribeAvatarRound } from "@/lib/avatar-keep";
+import { useI18n } from "@/lib/i18n";
 import { DEFAULT_MAUS_COLOR, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { mascotLayerMarkup, mascotSvgMarkup, scopeMascotSvgIds } from "@/lib/mascot-art";
 import {
   botAvatarAssetPath,
   botAvatarProfile,
   isBotAvatarId,
-  mascotStyleSchema,
   resolveMascotStyle,
   type BotAvatarChoice,
   type BotAvatarId,
@@ -144,11 +144,11 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
     mascotStyle?: BotAvatarChoice | string | null;
     avatarUrl?: string | null;
     avatarCrop?: BotAvatarCrop;
-    /** a teammate's bot's picture, sent from its own PC */
+    /** a room bot's picture from another PC: a teammate's bot's small copy, or this PC's address for a host bot's */
     portrait?: string;
   };
-  /** Working-row only. Other call sites leave this off. */
-  orbitRing?: boolean;
+  /** Working-row only. Other call sites leave this off. "still" keeps the ring, unturned, under less motion. */
+  orbitRing?: boolean | "still";
 };
 
 const useAvatarRound = () => useSyncExternalStore(subscribeAvatarRound, avatarRound, avatarRound);
@@ -177,11 +177,14 @@ function winkFallback(color: string | null | undefined): BotAvatarId {
   }
 }
 
+/** Only a stored legacy pick still draws the old mascot; a missing or junk pick took its style from the color. */
+const drawsMascot = (bot: BotAvatarProps["bot"], style: BotAvatarChoice) => bot.mascotStyle === style && !isBotAvatarId(style);
+
 /** The picture BotAvatar shows while nothing fails: the photo, else the stock icon; none for an old mascot. */
 export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
   const profile = botAvatarProfile(bot);
   if (profile.avatarCrop !== "mascot" && profile.avatarUrl) return profile.avatarUrl;
-  if (mascotStyleSchema.safeParse(bot.mascotStyle).success) return undefined;
+  if (drawsMascot(bot, profile.mascotStyle)) return undefined;
   return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
 }
 
@@ -191,7 +194,7 @@ export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
  * so an old/corrupt profile can never leave a broken-image icon in the app.
  */
 export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotProps }: BotAvatarProps) {
-  const profile = isRoomPortrait(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
+  const profile = isRoomBotPicture(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
   // the logo itself failed: the next round mounts it afresh, since the same src never loads again
@@ -207,8 +210,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   }, [profile.avatarUrl, profile.mascotStyle, round]);
 
   const image = profile.avatarCrop !== "mascot" && Boolean(profile.avatarUrl) && !imageFailed;
-  // only a stored legacy pick still draws the old mascot
-  const legacy = !image && !imageFailed && mascotStyleSchema.safeParse(bot.mascotStyle).success;
+  const legacy = !image && !imageFailed && drawsMascot(bot, profile.mascotStyle);
   const fallback = winkFallback(bot.color);
   const icon = isBotAvatarId(profile.mascotStyle) && !presetFailed ? profile.mascotStyle : fallback;
   let face: ReactNode;
@@ -260,6 +262,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   if (!orbitRing) return face;
   return (
     <OrbitRingFrame
+      still={orbitRing === "still"}
       style={workingRingStyle({
         size,
         crop: profile.avatarCrop,
@@ -276,7 +279,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
 export type RoomBotLook = { name: string; color?: string | null; mascotStyle?: string | null; portrait?: string };
 
 export function roomBotFace(bot: RoomBotLook) {
-  if (isRoomPortrait(bot.portrait)) return bot.portrait;
+  if (isRoomBotPicture(bot.portrait)) return bot.portrait;
   const profile = botAvatarProfile({ ...bot, color: DEFAULT_MAUS_COLOR });
   return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
 }
@@ -286,7 +289,7 @@ export function RoomBotAvatar({ bot, ...props }: Omit<BotAvatarProps, "bot"> & {
   return <BotAvatar {...props} bot={{ ...bot, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor }} />;
 }
 
-/** "Milind Soni" → "MS", "milind" → "M", "you@x.dev" → "Y", unset → "" (InitialsAvatar draws a person icon) */
+/** "first last" → "FL", "first" → "F", email starting with "y" → "Y", unset → "" (InitialsAvatar draws a person icon) */
 export function profileInitials(profile?: { name?: string; email?: string }): string {
   const name = profile?.name?.trim();
   if (name) {
@@ -340,5 +343,19 @@ export function InitialsAvatar({
     >
       {initials || <User size={size * 0.6} aria-hidden="true" />}
     </div>
+  );
+}
+
+/** A person in a member list. The green dot is cut out of the face, so its edge is whatever lies behind the row. */
+export function PersonFace({ name, imageUrl, online = false }: { name: string; imageUrl?: string; online?: boolean }) {
+  const { t } = useI18n();
+  const hint = online ? t("team.online") : undefined;
+  return (
+    <span role={hint && "img"} aria-label={hint} title={hint} className="relative flex shrink-0 *:pointer-events-none">
+      <span className={online ? "flex mask-[radial-gradient(circle_at_21px_21px,transparent_5.5px,#000_6px)]" : "flex"}>
+        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
+      </span>
+      {online && <span data-online className="absolute -bottom-px -right-px size-2 rounded-full bg-success" />}
+    </span>
   );
 }

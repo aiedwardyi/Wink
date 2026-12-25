@@ -27,7 +27,6 @@ vi.mock("@/scenes/neon-grid", () => ({ default: fake }));
 vi.mock("@/scenes/samurai-ink", () => ({ default: fake }));
 vi.mock("@/scenes/night-rain", () => ({ default: fake }));
 vi.mock("@/scenes/warp", () => ({ default: fake }));
-vi.mock("@/scenes/circuit", () => ({ default: fake }));
 vi.mock("@/scenes/glass-waves", () => ({ default: fake }));
 
 const { ChatScene, sceneOf } = await import("./ChatScene");
@@ -96,7 +95,7 @@ describe("chat scene on a theme pick", () => {
     expect(names()).toEqual(["reply", "busy", "reply"]);
   });
 
-  it.each(["samurai-ink", "night-rain", "warp", "circuit", "glass-waves"] as const)("plays %s's reply burst once; a turn rolls it as busy", async (skin) => {
+  it.each(["samurai-ink", "night-rain", "warp", "glass-waves"] as const)("plays %s's reply burst once; a turn rolls it as busy", async (skin) => {
     expect(sceneOf(skin)).toBe(skin);
     await pick(skin);
     expect(names()).toEqual(["reply"]);

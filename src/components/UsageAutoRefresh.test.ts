@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { InstanceInfo } from "@/state/store";
+import { usageInstances } from "@/state/usage-instances";
 
 const { mockState, mockApi, settle, pendingPaths } = vi.hoisted(() => {
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
@@ -231,6 +232,23 @@ describe("Usage auto refresh", () => {
     await open(createElement(SettingsModal));
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(refreshed()).toHaveLength(3);
+  });
+
+  it("reads the usage again after the PC slept, though the kept report says the same", async () => {
+    const slept = 3_600_000;
+    const kept = freshReading();
+    const claude = () => [engine("claude", "claudeAgent", "Claude", { rateLimits: { ...kept, ageMs: Date.now() - Date.parse(kept.observedAt) } })];
+    mockState.instances = usageInstances([], claude());
+    await open();
+    expect(refreshed()).toEqual([]);
+    const awake = performance.now();
+    vi.mocked(performance.now).mockImplementation(() => awake);
+    vi.setSystemTime(Date.now() + slept);
+    const before = mockState.instances;
+    await act(async () => { mockState.instances = usageInstances(before, claude(), true); });
+    expect(mockState.instances).toBe(before);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(refreshed()).toEqual(["/api/usage/refresh/claude"]);
   });
 
   it("waits out a failed attempt and the server's retryAt before trying again", async () => {

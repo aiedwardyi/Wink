@@ -11,6 +11,7 @@ import {
   peelNextBusyRoomSend,
   rearmRoomFlushHold,
   roomLineSteers,
+  roomLineTaker,
 } from "./composer-busy";
 import { imageSupportForTargets } from "./composer-attachments";
 import { translate } from "./i18n";
@@ -112,7 +113,7 @@ describe("Composer wiring", () => {
     expect(composer).toContain("peelNextBusyRoomSend");
     expect(composer).toContain("takeRestoredSendId");
     expect(composer).toContain("rearmRoomFlushHold");
-    expect(composer).toContain("setRoomHolds");
+    expect(composer).toContain("changeRoomHolds");
     expect(composer).toContain("getRoomHolds");
     expect(composer).not.toMatch(/for \(const entry of unsent/);
     expect(composer).not.toMatch(/restoreDraft\(last\.draft\)/);
@@ -230,6 +231,15 @@ describe("roomLineSteers", () => {
     expect(roomLineSteers("@Scout @Pixel both of you", members, "scout")).toBe(false);
     expect(roomLineSteers("@everyone stop", members, "scout")).toBe(false);
     expect(roomLineSteers("hi", members, null)).toBe(false);
+  });
+
+  it("joins the turn of a member working beside the main one, and only that one's", () => {
+    const beside = [{ id: "pixel" }];
+    const line = (text: string) => roomLineTaker(text, members, "scout", null, undefined, undefined, undefined, undefined, beside)?.id;
+    expect(line("@Pixel make it round")).toBe("pixel");
+    expect(line("@Scout also the tests")).toBe("scout");
+    expect(line("also check the tests")).toBe("scout");
+    expect(line("@Scout @Pixel both of you")).toBeUndefined();
   });
 });
 

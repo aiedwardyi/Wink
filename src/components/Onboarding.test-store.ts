@@ -3,7 +3,7 @@ import { vi } from "vitest";
 import { StoreProvider } from "@/state/store";
 
 type Answer = (url: string, init?: RequestInit) => Promise<Response>;
-const BOOT = /^\/api\/(?:bots\?messages=[1-9]|config$|routines$)/;
+const BOOT = /^\/api\/(?:bots\?messages=[1-9]|config$|routines$|engine-installs$)/;
 
 /** Setup in the app's real store. The store's own start-up reads never answer, so `answer` sees only what the screens ask for. */
 export function stubSetupFetch(answer: Answer) {

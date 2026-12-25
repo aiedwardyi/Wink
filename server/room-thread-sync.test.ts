@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,8 +11,10 @@ import { createRoomThreads } from "./room-thread-sync.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
+import { ThreadSyncV2 } from "./thread-sync-v2.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 import { testBootReads } from "./testing/boot-rows.ts";
+import { testHome } from "./testing/test-home.ts";
 
 const OWN = "own-writer";
 
@@ -50,7 +52,7 @@ describe("room sends and chat sync", () => {
     syncHold.release(group.threadId);
     await vi.advanceTimersByTimeAsync(200);
     await sent;
-    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "hi", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "hi", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
   });
 
@@ -156,6 +158,16 @@ describe("room chats from another PC", () => {
     expect(rooms.incoming(rooms.outgoing(message)).card?.routineRequest?.botId).toBe(atlas.id);
   });
 
+  it("maps the bots of a question's card, and leaves one this PC does not know", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const atlas = store.createBot({ name: "Atlas" }, { seedMessages: false });
+    const rooms = createRoomThreads({ store, botMap: () => ({ [atlas.id]: "sync-atlas" }), syncId: () => "sync-atlas" });
+    const card = (own: string) => ({ seats: [{ botId: own, name: "Atlas" }, { botId: "far", name: "Juno" }], ends: { [own]: "failed" as const }, verdict: { decision: "Go", reason: "Now", agree: ["far", own] } });
+    const message = { id: "m1", at: 1, role: "user" as const, kind: "text" as const, text: "Go or wait?", council: card(atlas.id), askedIds: [atlas.id, "far"] };
+    expect(rooms.outgoing(message)).toMatchObject({ council: card("sync-atlas"), askedIds: ["sync-atlas", "far"] });
+    expect(rooms.incoming(rooms.outgoing(message))).toEqual(message);
+  });
+
   it("keeps what was typed into a room thread after a peer's delete through a restart", async () => {
     const boot = () => {
       const store = new Store(() => ({ instanceId: "fake", model: "m" }));
@@ -178,5 +190,48 @@ describe("room chats from another PC", () => {
     expect(pc.store.messagesFor(group.threadId).map((message) => message.text)).toEqual(["after"]);
     pc.sync.stop();
     await pc.sync.close();
+  });
+
+  it("never hands on another PC's updates of a group, also when its newest file overtakes an older one", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (botId) => botId });
+    const group = store.createGroup("Plans", []);
+    const { threadId } = group;
+    const scope = { botSyncId: `room-${group.id}`, threadId };
+    const temp = () => mkdtempSync(join(testHome(), "room-hand-on-"));
+    const [folder, remote] = [temp(), temp()];
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true, target: (id) => rooms.target(id),
+      bots: () => [], running: () => false, project: (message) => message, imported: () => {}, maintenance: () => {}, rooms,
+    })!;
+    const peer = new ThreadSyncV2({ dataDir: temp(), folder: remote, deviceId: "peer" });
+    try {
+      const { writerId } = await peer.state(scope);
+      const dir = (root: string, writer: string) => join(root, "threads-v2", scope.botSyncId, threadId, writer);
+      mkdirSync(dir(folder, writerId), { recursive: true });
+      let parentId: string | null = null;
+      for (const [id, text] of [["one", "first"], ["two", "x".repeat(500_000)]]) {
+        await peer.commit(scope, [
+          { kind: "row", value: { id, role: "user", kind: "text", text, parentId, at: 2 } },
+          { kind: "head", value: id },
+        ]);
+        parentId = id;
+        await peer.flush(scope);
+        copyFileSync(join(dir(remote, writerId), "head.json"), join(dir(folder, writerId), "head.json"));
+        await sync.pull(threadId);
+      }
+      expect(readdirSync(dir(remote, writerId)).some((name) => name.startsWith("seg-"))).toBe(true);
+      // The file with "one" is still on its way here, which looks like a hole the other PC left.
+      expect(store.messagesFor(threadId).map((message) => message.id)).toEqual(["one"]);
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "on top" });
+      await sync.flush(threadId);
+      await sync.pull(threadId);
+      expect(existsSync(dir(folder, sync.writerId))).toBe(true);
+      expect(readdirSync(dir(folder, sync.writerId)).filter((name) => name.startsWith("from-"))).toEqual([]);
+    } finally {
+      await peer.close();
+      await sync.close();
+      closeMessageDb();
+    }
   });
 });

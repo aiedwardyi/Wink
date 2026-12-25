@@ -58,8 +58,8 @@ const ALWAYS_APPROVAL = /^auto-approved (.+?) \(always allowed\): ([\s\S]*)$/;
 const AUTO_APPROVAL = /^auto-approved ([^:]+): ([\s\S]*)$/;
 const REVIEW_APPROVAL = /^review approved ([^:]+): ([\s\S]*)$/;
 const BUSY_RETRY = /^Gemini is busy\. Retrying in (\d+) (sec|min)\.$/;
-// A bot's search of its owner's 1:1: shown with work steps, never folded into a work run.
-const OWNER_SEARCH = /^Searched your 1:1: ([\s\S]+)$/;
+// A bot's search of its owner's chats: shown with work steps, never folded into a work run. Older rows say "1:1".
+const OWNER_SEARCH = /^Searched your (?:chats|1:1): ([\s\S]+)$/;
 const RETRY_LINE = /^retrying \u2014 attempt \d+\/\d+ in \d+s \u2014 /;
 
 function toolFromAllowKey(key: string): string {
@@ -92,7 +92,7 @@ interface ServerLine {
   re: RegExp;
   pick: (m: RegExpExecArray) => [MessageKey, Record<string, string | number>];
   /** fixed English the server must keep writing, in `file`; the drift guard scans for it */
-  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
+  file: "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts" | "ask-bot.ts";
   needles: string[];
   /** the words take {bot}, {name} and {engine} from the row */
   names?: true;
@@ -111,7 +111,7 @@ export interface LineNames {
 export const SERVER_LINES: ServerLine[] = [
   { re: /^Message to @(.+)$/, pick: (m) => ["chat.messageToBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message to @"] },
   { re: /^Message from @(.+)$/, pick: (m) => ["chat.messageFromBot", { name: m[1] }], file: "comms-visibility.ts", needles: ["Message from @"] },
-  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your 1:1: "] },
+  { re: OWNER_SEARCH, pick: (m) => ["chat.searchedOwnerChat", { query: m[1] }], file: "one-mind.ts", needles: ["Searched your chats: "] },
   { re: /^Reply from @(.+)$/, pick: (m) => ["chat.replyFromBot", { name: m[1] }], file: "peer-reply-publication.ts", needles: ["Reply from @"] },
   {
     re: /^Queued for @(.+?), sends when this reply ends(?:: ([\s\S]*))?$/,
@@ -186,6 +186,12 @@ export const SERVER_LINES: ServerLine[] = [
     needles: ["Agentic Mode paused: two tries made no progress"],
   },
   {
+    re: /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/,
+    pick: (m) => ["chat.keepGoingWaiting", { need: m[1] }],
+    file: "index.ts",
+    needles: ["Agentic Mode needs your help before it can keep going: "],
+  },
+  {
     re: BUSY_RETRY,
     pick: (m) => [m[2] === "sec" ? "chat.busyRetrySeconds" : "chat.busyRetryMinutes", { count: m[1] }],
     file: "drivers/retry.ts",
@@ -204,18 +210,9 @@ export const SERVER_LINES: ServerLine[] = [
     file: "index.ts",
     needles: ["Delegated turn could not start \u2014 "],
   },
-  {
-    re: /^Bot messaging limit reached\. Send a message to reset it\.$/,
-    pick: () => ["chat.comms.paused", {}],
-    file: "comms-notice.ts",
-    needles: ["Bot messaging limit reached. Send a message to reset it."],
-  },
-  {
-    re: /^Bot messaging paused\. Send a message to reset it\.$/,
-    pick: () => ["chat.comms.unavailable", {}],
-    file: "comms-notice.ts",
-    needles: ["Bot messaging paused. Send a message to reset it."],
-  },
+  // stored rows only: the server no longer counts the turns bots start for each other
+  { re: /^Bot messaging limit reached\. Send a message to reset it\.$/, pick: () => ["chat.comms.paused", {}], file: "index.ts", needles: [] },
+  { re: /^Bot messaging paused\. Send a message to reset it\.$/, pick: () => ["chat.comms.unavailable", {}], file: "index.ts", needles: [] },
   {
     re: /^(\S.*?) was replaced by (\S.*)$/,
     pick: (m) => ["chat.modelReplaced", { from: m[1], to: m[2] }],
@@ -258,7 +255,7 @@ export const SERVER_LINES: ServerLine[] = [
 
 /** The bots-paused lines: finished server notices, never a running step. */
 export function isCommsNotice(name: string): boolean {
-  return SERVER_LINES.some((line) => line.file === "comms-notice.ts" && line.re.test(name));
+  return /^Bot messaging (?:limit reached|paused)\. Send a message to reset it\.$/.test(name);
 }
 
 /** Translate stored notices; raw failures belong in Details. */

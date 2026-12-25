@@ -8,6 +8,11 @@ import path from "node:path";
 export const LOCALE_PREFERENCES = ["system", "en", "ko"];
 export const DEFAULT_PREFERENCE = "system";
 
+/** An app opened from Finder or the Dock inherits no locale, and shells then show Korean and accents as codes. LANG would also translate git's messages, which are read in English. */
+export function utf8Locale(env, platform = process.platform) {
+  return platform !== "darwin" || env.LANG || env.LC_ALL || env.LC_CTYPE ? {} : { LC_CTYPE: "en_US.UTF-8" };
+}
+
 const en = {
   "settings.startFresh.error": "Could not start fresh. Your data is unchanged.",
   "settings.startFresh.recoveryError": "Could not finish reset recovery. Your backup is safe.",

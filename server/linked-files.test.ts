@@ -1,5 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { linkedFileGrant, ownChat, PC_HOLDER, serveLinkedFile, serveLinkedFolder, type LinkedMessage, type ServeLinkedFileOptions } from "./linked-files.ts";
+import { linkedFileGrant, ownChat, PC_HOLDER, serveLinkedFile, serveLinkedFolder, serveSharedPage, type LinkAsker, type LinkedMessage, type ServeLinkedFileOptions } from "./linked-files.ts";
+import { siteTail } from "./page-site.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { closeJoinedDb, setMyRoomBotTurn } from "./rooms/joined.ts";
 import {
@@ -24,9 +25,12 @@ import {
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
-  return { ...actual, realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }) };
+  return { ...actual, openSync: vi.fn(actual.openSync), realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }) };
 });
 
+const APP: LinkAsker = { from: "app" };
+const PHONE: LinkAsker = { from: "phone", id: "phone-1" };
+const OLD_PHONE: LinkAsker = { from: "old-phone" };
 const roots: string[] = [];
 
 afterEach(() => {
@@ -67,7 +71,7 @@ async function linkedSite(files: Record<string, string>) {
   }
   const links = Object.keys(files).filter((name) => name.endsWith(".html")).map((name) => `[page](${join(root, name)})`);
   const server = await listen((req, res) => serveLinkedFile(req, res, {
-    bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+    bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
     messages: () => [{ id: "m1", text: links.join(" ") }],
     writerDeviceId: () => null, rootsFor: () => [root],
   }));
@@ -102,7 +106,105 @@ function syncedPc(folder: string, deviceId: string) {
   return { host, dataDir, threads };
 }
 
+describe("a file from another PC", () => {
+  async function tapped(options: Partial<ServeLinkedFileOptions>, sends: string | undefined = undefined) {
+    const root = temp("linked-elsewhere-");
+    writeFileSync(join(root, "page.html"), "this PC's own page");
+    const asked: string[] = [];
+    const server = await listen((req, res) => serveLinkedFile(req, res, {
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "desk",
+      messages: () => [{ id: "m1", text: "[page](page.html)" }],
+      writerDeviceId: () => "studio", rootsFor: () => [root],
+      elsewhere: async (deviceId, ask, redirect) => {
+        asked.push(`${deviceId} ${ask.row} ${ask.link}`);
+        const to = sends?.replace("PAGE", page).replace("GRANT", ask.grant);
+        if (to !== undefined && !redirect(to)) return false;
+        res.writeHead(to === undefined ? 200 : 302, to === undefined ? {} : { location: to });
+        res.end("theirs");
+        return true;
+      },
+      ...options,
+    }));
+    const page = `/api/threads/t1/linked-file/${encodeURIComponent(join(root, "page.html"))}`;
+    const open = async (query = "&elsewhere=studio") => {
+      const res = await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "page.html"))}${query}`, { redirect: "manual" });
+      return { status: res.status, location: res.headers.get("location"), body: await res.text() };
+    };
+    return { asked, open, server };
+  }
+
+  it("stays with the PC the tap named, though this one has a file of that path", async () => {
+    const { asked, open, server } = await tapped({});
+    expect(await open()).toMatchObject({ status: 200, body: "theirs" });
+    expect((await open("")).status).toBe(302);
+    expect(asked).toEqual(["studio m1 page.html"]);
+    await server.close();
+  });
+
+  it("names the PC of the tapped line when two PCs' bots linked the same path", async () => {
+    const lines = ["m1", "m2"].map((id) => ({ id, role: "bot", text: "[report](report.txt)" }));
+    const report = join(temp("linked-row-"), "report.txt");
+    const at = await listen((req, res) => serveLinkedFile(req, res, {
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "desk", messages: () => lines,
+      writerDeviceId: (id) => (id === "m1" ? "studio" : "laptop"), rootsFor: () => [dirname(report)],
+    }));
+    const named = async (row: string) => JSON.parse(await (await fetch(`${at.url}/api/threads/t1/linked-file?path=${encodeURIComponent(report)}${row}`)).text()).deviceId;
+    expect([await named("&row=m2"), await named("&row=m1"), await named(""), await named("&row=gone")]).toEqual(["laptop", "studio", "studio", "studio"]);
+    await at.close();
+  });
+
+  it("asks for no phone, no PC the link does not name, and follows only the page's own address", async () => {
+    const phone = await tapped({ who: PHONE });
+    expect((await phone.open()).status).toBe(302);
+    const other = await tapped({});
+    expect((await other.open("&elsewhere=robin")).status).toBe(404);
+    expect([...phone.asked, ...other.asked]).toEqual([]);
+    await phone.server.close();
+    await other.server.close();
+    for (const to of ["https://evil.invalid/", "/api/bots", "PAGE/GRANT/../../../bots", "PAGE/GRANT/?wink-end=1"]) {
+      const sent = await tapped({}, to);
+      expect([to, (await sent.open()).status]).toEqual([to, 404]);
+      await sent.server.close();
+    }
+    const own = await tapped({}, "PAGE/GRANT/");
+    expect((await own.open()).status).toBe(302);
+    await own.server.close();
+  });
+});
+
 describe("linked files", () => {
+  it("leaves no file open for a viewer who is gone, nor for a request it cannot answer", async () => {
+    const root = temp("linked-gone-");
+    for (const name of ["picture.png", "page.html"]) writeFileSync(join(root, name), "bytes");
+    const failed: string[] = [];
+    const server = await listen((req, res) => {
+      if (req.headers["x-gone"]) res.destroy();
+      try {
+        serveLinkedFile(req, res, {
+          bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
+          messages: () => [{ id: "m1", text: `[picture](${join(root, "picture.png")}) [page](${join(root, "page.html")})` }],
+          writerDeviceId: () => null, rootsFor: () => [root],
+        });
+      } catch (error) {
+        failed.push(String(error));
+        res.destroy();
+      }
+    });
+    // The system hands out the lowest free number, so files left open push it up.
+    const next = () => { const fd = openSync(join(root, "picture.png"), "r"); closeSync(fd); return fd; };
+    const address = (name: string) => `${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, name))}`;
+    try {
+      const page = (await fetch(address("page.html"))).url;
+      const before = next();
+      for (let i = 0; i < 20; i++) await expect(fetch(address("picture.png"), { headers: { "x-gone": "1" } })).rejects.toThrow();
+      expect(failed).toEqual([]);
+      for (let i = 0; i < 20; i++) await new Promise((done) => get(page, { headers: { host: "no host" } }).on("error", done).on("response", (res) => res.resume().on("end", done)));
+      expect(next() - before).toBeLessThan(10);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("rejects canonical hidden assets while serving normal and pnpm targets", async () => {
     const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
     const site = await linkedSite({ "index.html": "page", ".secrets.json": "private", "normal.json": "public", ".hidden/data.json": "private", "node_modules/.pnpm/pkg/index.js": "package" });
@@ -128,7 +230,7 @@ describe("linked files", () => {
     mkdirSync(folder);
     const alias = join(root, "alias.mp4");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", role: "bot", text: `[video](<${alias}>)` }],
       writerDeviceId: () => null, rootsFor: () => [folder],
     }));
@@ -160,7 +262,7 @@ describe("linked files", () => {
     for (const [ext] of types) writeFileSync(join(desktop, `demo.${ext}`), "0123456789");
     const options = {
       bearerOk: false, remoteKey: client === "other-PC" ? "k" : undefined,
-      phoneSession: client === "phone", threadId: "t1", deviceId: "home",
+      phoneSession: client === "phone", who: client === "phone" ? PHONE : OLD_PHONE, threadId: "t1", deviceId: "home",
       messages: () => messages, writerDeviceId: () => null, rootsFor: () => [folder],
     };
     const server = await listen((req, res) => serveLinkedFile(req, res, options));
@@ -194,7 +296,7 @@ describe("linked files", () => {
     const file = join(desktop, "UN-Certificate_Vertia.docx");
     writeFileSync(file, "docx-bytes");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", role: "bot", text: `([UN-Certificate_Vertia.docx](<${file}>))` }],
       writerDeviceId: () => null, rootsFor: () => [join(desktop, "..", "bot")],
     }));
@@ -237,7 +339,7 @@ describe("linked files", () => {
     symlinkSync(dirname(refused[4]!), hiddenAlias, "junction");
     const hiddenMedia = join(hiddenAlias, "linked.png");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [...refused, disguised, secretMedia, hiddenMedia].map((path) => ({ id: path, role: "bot", text: `[file](<${path}>)` })),
       writerDeviceId: () => null, rootsFor: () => [folder],
     }));
@@ -265,7 +367,7 @@ describe("linked files", () => {
     const privateShort = join(folder, "PRIVAT~1");
     if (![...short, folderShort, privateShort].every((path) => existsSync(path))) return context.skip();
     const server = await listen((req, res) => (req.url?.includes("/linked-folder") ? serveLinkedFolder : serveLinkedFile)(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [...short, join(folder, "shared"), privateShort].map((path) => ({ id: path, role: "bot", text: `[file](<${path}>)` })),
       writerDeviceId: () => null, rootsFor: () => [folder],
     }));
@@ -292,7 +394,7 @@ describe("linked files", () => {
     mkdirSync(join(desktop, "directory.mp4"));
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: false, remoteKey: client === "other-PC" ? "k" : undefined,
-      phoneSession: client === "phone", threadId: "t1", deviceId: "home",
+      phoneSession: client === "phone", who: client === "phone" ? PHONE : OLD_PHONE, threadId: "t1", deviceId: "home",
       messages: () => [file, join(desktop, "missing.mp4"), join(desktop, "directory.mp4")].map((path) => ({ id: path, role: "bot", text: `[video](<${path}>)` })),
       writerDeviceId: () => null, rootsFor: () => [folder],
     }));
@@ -318,7 +420,7 @@ describe("linked files", () => {
     const names = ["file.zip", "notes.md", "notes.txt", "report.docx", "LICENSE", "empty.zip"];
     for (const name of names) writeFileSync(join(root, name), name === "empty.zip" ? "" : name);
     const options = {
-      bearerOk: false, remoteKey: "k", threadId: "t1", deviceId: "home",
+      bearerOk: false, remoteKey: "k", who: OLD_PHONE, threadId: "t1", deviceId: "home",
       messages: () => names.map((name) => ({ id: name, text: `[file](${join(root, name)})` })),
       writerDeviceId: () => null, rootsFor: () => [root],
     };
@@ -342,7 +444,7 @@ describe("linked files", () => {
     const file = join(root, "notes.png");
     writeFileSync(file, "private");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", role: "user", text: `[notes](${file})` }],
       writerDeviceId: () => null, rootsFor: () => [root],
     }));
@@ -360,7 +462,7 @@ describe("linked files", () => {
     const unlinked = join(root, "unlinked.mp4");
     for (const file of [clip, code, unlinked]) writeFileSync(file, "0123456789abcdef");
     const options: ServeLinkedFileOptions = {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [
         { id: "m1", role: "user", text: `<attached-file path="${clip}" name="clip.mp4" size="16" />` },
         { id: "m2", role: "bot", text: `Run [main.py](<${code}>).` },
@@ -379,6 +481,23 @@ describe("linked files", () => {
       expect((await open(room, clip)).status).toBe(404);
     } finally {
       await Promise.all([own.close(), room.close()]);
+    }
+  });
+
+  it("opens what the person attached, never a file outside text names as attached", async () => {
+    const root = temp("linked-webhook-", process.cwd());
+    const picture = join(root, "one.png");
+    writeFileSync(picture, "pixels");
+    const row = { id: "m1", role: "user", text: `<attached-file path="${picture}" name="one.png" size="6" />` };
+    for (const [message, status] of [[row, 200], [{ ...row, webhook: true }, 404]] as const) {
+      for (const own of [true, false]) {
+        const server = await listen((req, res) => serveLinkedFile(req, res, {
+          bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home", own,
+          messages: () => [message], writerDeviceId: () => null, rootsFor: () => [],
+        }));
+        expect((await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(picture)}`)).status).toBe(status);
+        await server.close();
+      }
     }
   });
 
@@ -403,7 +522,7 @@ describe("linked files", () => {
     for (const file of [picture, notes, other]) writeFileSync(file, "pixels");
     const tag = (path: string) => `<attached-file path="${path.replaceAll("&", "&amp;")}" name="${basename(path)}" size="6" />`;
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", role: "user", text: `look\n\n${tag(picture)}\n${tag(notes)}\n[other](${other})` }],
       writerDeviceId: () => null, rootsFor: () => [],
     }));
@@ -434,7 +553,7 @@ describe("linked files", () => {
     writeFileSync(join(outside, "secret.txt"), "secret");
     symlinkSync(outside, join(site, "escape"), "junction");
     const options = {
-      bearerOk: false, remoteKey: "k", threadId: "t1", deviceId: "home",
+      bearerOk: false, remoteKey: "k", who: OLD_PHONE, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", text: `[site](${join(site, "index.html")})` }],
       writerDeviceId: () => null, rootsFor: () => [root],
     };
@@ -504,7 +623,7 @@ describe("linked files", () => {
     vi.stubEnv("ProgramData", join(site, "ProgramData"));
     const page = join(site, "index.html");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [page, hidden, appdata].map((path) => ({ id: path, role: "bot", text: `Open the [live draft](<${path}>) in your browser.` })),
       writerDeviceId: () => null, rootsFor: () => [folder],
     }));
@@ -620,6 +739,21 @@ describe("linked files", () => {
     }
   });
 
+  it("says which state of a linked file it serves, so an open page knows when its bot changed it", async () => {
+    const { root, server, open } = await linkedSite({ "week.html": "<p>red</p>" });
+    try {
+      const mark = async () => (await open("week.html")).headers.get("x-file-mark");
+      const first = await mark();
+      expect(first).toMatch(/^\d+-10$/);
+      expect(await mark()).toBe(first);
+      writeFileSync(join(root, "week.html"), "<p>tan</p>");
+      utimesSync(join(root, "week.html"), new Date(), new Date(Date.now() + 5000));
+      expect(await mark()).not.toBe(first);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("keeps skin values that are not plain colors, fonts or sizes out of the page kit", async () => {
     const { server, open } = await linkedSite({ "week.html": "<body class='wink'><p>hi</p></body>" });
     try {
@@ -698,6 +832,73 @@ describe("linked files", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("opens no hidden part of a file or folder, which Windows names after a colon", async () => {
+    const root = temp("linked-colon-", process.cwd());
+    const at = (name: string) => join(root, "drawings", name);
+    mkdirSync(join(root, "drawings"));
+    for (const name of ["ok.png", "ok.png:hidden", "page.html", "page.html:hidden.html"]) writeFileSync(at(name), "bytes");
+    const links = [join(root, "drawings"), `${join(root, "drawings")}::$INDEX_ALLOCATION`, at("ok.png:hidden"), at("page.html:hidden.html")];
+    const server = await listen((req, res) => (req.url!.includes("/linked-folder") ? serveLinkedFolder : serveLinkedFile)(req, res, {
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home", own: true,
+      messages: () => [{ id: "m1", role: "bot", text: links.map((path) => `[x](<${path}>)`).join(" ") }, { id: "m2", role: "user", text: `<attached-file path="${at("ok.png:hidden")}" />` }],
+      writerDeviceId: () => null, rootsFor: () => [root],
+    }));
+    const open = async (path: string, kind = "file") => [path, (await fetch(`${server.url}/api/threads/t1/linked-${kind}?path=${encodeURIComponent(path)}`)).status];
+    try {
+      expect(await open(at("ok.png"))).toEqual([at("ok.png"), 200]);
+      for (const path of [at("ok.png:hidden"), at("ok.png::$DATA"), at("page.html:hidden.html")]) expect(await open(path)).toEqual([path, 404]);
+      expect(await open(links[0]!, "folder")).toEqual([links[0], 200]);
+      expect(await open(links[1]!, "folder")).toEqual([links[1], 404]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps a colon a Mac has in a name: it opens there, and names that PC elsewhere", async () => {
+    const mac = "/Users/a/plan: final.png";
+    const root = temp("linked-mac-", process.cwd());
+    const own = join(root, "plan: final.png");
+    if (process.platform !== "win32") writeFileSync(own, "bytes");
+    const server = await listen((req, res) => serveLinkedFile(req, res, {
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home", own: true,
+      messages: () => [{ id: "m1", role: "bot", text: `[x](<${mac}>) [y](<${own}>)` }],
+      writerDeviceId: () => "studio", rootsFor: () => [root],
+    }));
+    const open = (path: string) => fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+    try {
+      expect(await (await open(mac)).json()).toEqual({ error: "not found", deviceId: "studio" });
+      if (process.platform !== "win32") expect((await open(own)).status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("takes an empty key for none, an empty host for this PC, and gives a locked file no mark", async () => {
+    const root = temp("linked-doors-");
+    for (const name of ["page.html", "style.css", "notes.txt"]) writeFileSync(join(root, name), "bytes");
+    const serve = (who: LinkAsker) => listen((req, res) => {
+      if (who === APP) req.headers.host = "";
+      serveLinkedFile(req, res, {
+        bearerOk: true, remoteKey: undefined, who, threadId: "t1", deviceId: "home",
+        messages: () => [{ id: "m1", role: "bot", text: `[p](${join(root, "page.html")}) [n](${join(root, "notes.txt")})` }],
+        writerDeviceId: () => null, rootsFor: () => [root],
+      });
+    });
+    const keyless = await serve({ from: "pc", ask: { grant: "", row: "m1", link: "" } });
+    const hostless = await serve(APP);
+    try {
+      expect((await fetch(`${keyless.url}/api/threads/t1/linked-file/${encodeURIComponent(join(root, "page.html"))}//style.css`)).status).toBe(404);
+      const page = await fetch(`${hostless.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "page.html"))}`);
+      expect([page.status, page.headers.get("content-security-policy")]).toEqual([200, expect.stringContaining("http://127.0.0.1/api/threads/")]);
+      vi.mocked(openSync).mockImplementationOnce(() => { throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); });
+      const locked = await fetch(`${hostless.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "notes.txt"))}`);
+      expect([locked.status, locked.headers.get("x-file-mark")]).toEqual([404, null]);
+    } finally {
+      await keyless.close();
+      await hostless.close();
+    }
+  });
+
   it("binds a page's grant to the PC or phone that opened it", async () => {
     const { root, server, open } = await linkedSite({ "index.html": "<p>page</p>", "style.css": "body {}" });
     const scope = `/api/threads/t1/linked-file/${encodeURIComponent(join(root, "index.html"))}/`;
@@ -713,10 +914,202 @@ describe("linked files", () => {
     }
   });
 
+  it("ends a page's address when its pane closes", async () => {
+    const { server, open } = await linkedSite({ "index.html": "<p>page</p>", "style.css": "body {}" });
+    try {
+      // the second address is made a moment later, so it is not the same one
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const closed = (await open("index.html")).url;
+      vi.setSystemTime(Date.now() + 1);
+      const other = (await open("index.html")).url;
+      expect(other).not.toBe(closed);
+      expect((await fetch(`${closed}?wink-end=1`)).status).toBe(204);
+      expect([(await fetch(closed)).status, (await fetch(`${closed}style.css`)).status]).toEqual([404, 404]);
+      expect(linkedFileGrant("GET", new URL(closed).pathname, () => true)).toBe(false);
+      expect((await fetch(`${other}style.css`)).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it("opens a tapped link outside, and first ends the page's address when the file does not hold that link", async () => {
+    const { server, open } = await linkedSite({ "index.html": '<a href="https://example.com/a?b=1&amp;c=2">out</a><a href=https://example.com>home</a>' });
+    try {
+      const page = (await open("index.html")).url;
+      const tap = (to: string) => fetch(`${page}?wink-to=${encodeURIComponent(to)}`, { redirect: "manual" });
+      for (const to of ["https://example.com/a?b=1&c=2", "https://example.com/"]) {
+        const res = await tap(to);
+        expect([res.status, res.headers.get("location"), res.headers.get("referrer-policy")]).toEqual([302, to, "no-referrer"]);
+      }
+      expect(await (await tap("javascript:alert(1)")).text()).toContain("out</a>");
+      expect((await fetch(page)).status).toBe(200);
+      expect((await tap(`https://example.com/?${encodeURIComponent(page)}`)).status).toBe(302);
+      expect((await fetch(page)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hands a page's tapped links to Wink only inside a frame, and leaves the file's own bytes elsewhere", async () => {
+    const body = "<!doctype html><p>page</p>";
+    const { server, open } = await linkedSite({ "index.html": body, "next.html": body });
+    const ask = (url: string, dest: string) => new Promise<string>((resolve, reject) => {
+      get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve(text)); }).on("error", reject);
+    });
+    try {
+      const page = (await open("index.html")).url;
+      for (const url of [page, `${page}next.html`]) {
+        expect(await ask(url, "iframe")).toMatch(/^<!doctype html><script>.*winkLink.*<\/script><p>page<\/p>$/);
+        for (const dest of ["empty", "document"]) expect(await ask(url, dest), dest).toBe(body);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("holds a group's shared page the same way: links outside, a frame of Wink's on a phone, and an address that ends", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-page-")));
+    roots.push(dir);
+    const file = { id: "A".repeat(24), name: "plan.html", bytes: 0 };
+    const body = '<!doctype html><a href="https://example.com/">out</a>';
+    writeFileSync(join(dir, "copy"), body);
+    file.bytes = body.length;
+    let holder = "phone-1";
+    const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy"), holder));
+    try {
+      const open = async () => (await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`)).url;
+      const ask = (url: string, dest: string) => new Promise<string>((resolve, reject) => {
+        get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve(text)); }).on("error", reject);
+      });
+      const page = await open();
+      expect(await ask(page, "iframe")).toContain("winkLink");
+      const tab = await ask(page, "document");
+      expect(tab).toContain('<iframe sandbox="allow-scripts" src="/api/rooms/r1/files/');
+      const word = (await fetch(page)).headers.get("x-page-word")!;
+      expect([tab.includes(`<script data-word="${word}">`), (await ask(page, "iframe")).includes(`word="${word}"`)]).toEqual([true, true]);
+      expect((await fetch(`${page}?wink-to=https%3A%2F%2Fexample.com%2F`, { redirect: "manual" })).headers.get("location")).toBe("https://example.com/");
+      expect((await fetch(page)).status).toBe(200);
+      await fetch(`${page}?wink-end=1`);
+      expect((await fetch(page)).status).toBe(404);
+      holder = PC_HOLDER;
+      expect(await ask(await open(), "document")).toBe(body);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("tells only the window around a page the word its links go with, before any script of the page runs", async () => {
+    const plain = "<!doctype html><p>page</p>";
+    const hidden = "<!--><script>first()</script>--><!doctype html><p>page</p>";
+    const { server, open } = await linkedSite({ "index.html": plain, "hidden.html": hidden });
+    const ask = (url: string, dest: string) => new Promise<{ word?: string | string[]; text: string }>((resolve, reject) => {
+      get(url, { headers: { "sec-fetch-dest": dest } }, (res) => { let text = ""; res.on("data", (part) => { text += part; }).on("end", () => resolve({ word: res.headers["x-page-word"], text })); }).on("error", reject);
+    });
+    try {
+      const [page, again] = [(await open("index.html")).url, (await open("hidden.html")).url];
+      const told = await ask(page, "empty");
+      expect(told.word).toMatch(/^[\w-]{43}$/);
+      expect(told.text).toBe(plain);
+      const inside = await ask(page, "iframe");
+      expect([inside.word, inside.text.split(String(told.word)).length]).toEqual([undefined, 2]);
+      expect((await ask(again, "empty")).word).not.toBe(told.word);
+      expect((await ask(again, "iframe")).text).toMatch(/^<script>"use strict";document\.currentScript\.remove\(\)/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("opens the pages a shared page brought at their own places, and says in words that a link was not shared", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-site-")));
+    roots.push(dir);
+    const main = '<!doctype html><a href="../second page.html">next</a><a href="https://example.com/">out</a>';
+    const body = Buffer.concat([Buffer.from(main), siteTail("docs/index.html", new Map([["second page.html", "<!doctype html><p>second</p>"], ["docs/deep/last.html", "last"]]))]);
+    writeFileSync(join(dir, "copy"), body);
+    const file = { id: "A".repeat(24), name: "index.html", bytes: body.length };
+    const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy")));
+    const ask = (url: string, headers: Record<string, string> = {}) => new Promise<{ status: number; type: string; policy: string; text: string }>((resolve, reject) => {
+      get(url, { headers }, (res) => {
+        let text = "";
+        res.on("data", (part) => { text += part; }).on("end", () => resolve({ status: res.statusCode!, type: res.headers["content-type"]!, policy: String(res.headers["content-security-policy"]), text }));
+      }).on("error", reject);
+    });
+    try {
+      const page = (await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`)).url;
+      expect(page).toMatch(/\/page\/[^/]+\/docs\/index\.html$/);
+      expect((await ask(page)).text).toBe(main);
+      const second = await ask(new URL("../second page.html", page).href, { "sec-fetch-dest": "iframe" });
+      expect([second.status, second.text.endsWith("<p>second</p>"), second.text.includes("winkLink"), second.text.includes("winkEscape")]).toEqual([200, true, true, true]);
+      expect(second.policy).toBe((await ask(page)).policy);
+      expect((await ask(new URL("deep/last.html", page).href)).text).toBe("last");
+      const lost = new URL("gone.html", page).href;
+      for (const [language, words] of [["en-US", "wasn't shared"], ["ko-KR,ko;q=0.9", "공유되지 않았거나"]]) {
+        const gone = await ask(lost, { "sec-fetch-dest": "iframe", "accept-language": language! });
+        expect([gone.status, gone.type, gone.text.includes(words!), gone.text.includes('{"error"')]).toEqual([404, "text/html; charset=utf-8", true, false]);
+      }
+      expect((await ask(lost)).text).toBe('{"error":"not found"}');
+      await fetch(`${page}?wink-end=1`);
+      expect((await ask(new URL("deep/last.html", page).href)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reads no place outside the page out of a file a person made by hand", async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shared-site-")));
+    roots.push(dir);
+    for (const at of ["../../../../bots", "", "a//b.html", "./a.html"]) {
+      const body = Buffer.concat([Buffer.from("<p>hi</p>"), siteTail(at, new Map([["b.html", "b"]]))]);
+      writeFileSync(join(dir, "copy"), body);
+      const file = { id: "A".repeat(24), name: "index.html", bytes: body.length };
+      const server = await listen((req, res) => void serveSharedPage(req, res, "r1", file, join(dir, "copy")));
+      const page = await fetch(`${server.url}/api/rooms/r1/files/${file.id}/page`);
+      expect([at, page.status, new URL(page.url).pathname.split("/page/")[1]!.split("/")[1]]).toEqual([at, 200, "index.html"]);
+      await server.close();
+    }
+  });
+
+  it("opens a file whose link has plain spaces in its path", async () => {
+    const root = temp("linked-spaces-");
+    const file = join(root, "Trip plan (draft) 1.pdf");
+    writeFileSync(file, "plan");
+    for (const target of [file, file.replaceAll("\\", "/"), "Trip plan (draft) 1.pdf"]) {
+      const server = await listen((req, res) => serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home", messages: () => [{ id: "m1", text: `See [the plan](${target}) now` }], writerDeviceId: () => null, rootsFor: () => [root] }));
+      const res = await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(file)}`);
+      expect([target, res.status, await res.text()]).toEqual([target, 200, "plan"]);
+      await server.close();
+    }
+  });
+
+  it("sends the owner's linked drawing as a picture that runs nothing", async () => {
+    const { root, server } = await linkedSite({ "a.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>', "index.html": "" });
+    const own = await listen((req, res) => serveLinkedFile(req, res, { bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home", messages: () => [{ id: "m1", text: `[a](${join(root, "a.svg")})` }], writerDeviceId: () => null, rootsFor: () => [root] }));
+    try {
+      const res = await fetch(`${own.url}/api/threads/t1/linked-file?path=${encodeURIComponent(join(root, "a.svg"))}`);
+      expect([res.status, res.headers.get("content-type"), res.headers.get("access-control-allow-origin")]).toEqual([200, "image/svg+xml", null]);
+      expect(res.headers.get("content-security-policy")).toMatch(/^sandbox; default-src 'none'/);
+    } finally {
+      await own.close();
+      await server.close();
+    }
+  });
+
+  it("keeps sign-in files closed to a page's address", async () => {
+    const { server, open } = await linkedSite({ "index.html": "<p>page</p>", "data.json": "{}", "credentials.json": "{}", "service-account.json": "{}" });
+    try {
+      const page = (await open("index.html")).url;
+      const status = async (name: string) => (await fetch(page + name)).status;
+      expect([await status("data.json"), await status("credentials.json"), await status("service-account.json")]).toEqual([200, 404, 404]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("admits a page's grant at the server's Origin and sign-in gates", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(source.includes('!originAllowedByRemote(origin, REMOTE_HOST) && !(origin === "null" && linkedFileGrant(method, path, (holder) => holder === PC_HOLDER))'), "Origin gate").toBe(true);
-    expect(source.includes("!apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)"), "sign-in gate").toBe(true);
+    expect(source.includes('!originAllowedByRemote(origin, REMOTE_HOST) && !(origin === "null" && linkedFileGrant(method, path, localHolder))'), "Origin gate").toBe(true);
+    expect(source.includes("!apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, relay ? (holder) => holder !== PC_HOLDER : localHolder)"), "sign-in gate").toBe(true);
+    expect(source).toContain("const localHolder = (holder: string) => holder === PC_HOLDER || phoneAccess.paired(holder, true);");
   });
 
   it("refuses an unlinked path, escapes, a file outside the roots, and an unauthenticated request", async () => {
@@ -740,6 +1133,7 @@ describe("linked files", () => {
     const options = {
       bearerOk: true,
       remoteKey: "k",
+      who: APP,
       threadId: "t1",
       messages: () => messages,
       deviceId: "this-pc",
@@ -782,6 +1176,7 @@ describe("linked files", () => {
     const clip = Buffer.from("relay-clip");
     writeFileSync(join(root, `clip.${ext}`), clip);
     const base = {
+      who: PHONE,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](${join(root, `clip.${ext}`)})` }],
       deviceId: "this-pc",
@@ -816,7 +1211,7 @@ describe("linked files", () => {
     writeFileSync(filePath, clip);
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](${filePath})` }],
       deviceId: "this-pc",
@@ -841,7 +1236,7 @@ describe("linked files", () => {
     const filePath = join(root, "clip.mp4");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](${filePath})` }],
       deviceId: "this-pc",
@@ -865,7 +1260,7 @@ describe("linked files", () => {
     writeFileSync(filePath, clip);
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](<${filePath}>)` }],
       deviceId: "this-pc",
@@ -898,7 +1293,7 @@ describe("linked files", () => {
     const server = await listen((req, res) => {
       serveLinkedFile(req, res, {
         bearerOk: true,
-        remoteKey: undefined,
+        remoteKey: undefined, who: APP,
         threadId: "t1",
         messages: () => [{ id: "m1", text: `[clip](${filePath})` }],
         deviceId: "this-pc",
@@ -957,7 +1352,7 @@ describe("linked files", () => {
     ];
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => messages,
       deviceId: "this-pc",
@@ -1004,7 +1399,7 @@ describe("linked files", () => {
     writeFileSync(picPath, clip);
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](${plainPath}) [look](<${anglePath}>) ![pic](${picPath})` }],
       deviceId: "this-pc",
@@ -1032,7 +1427,7 @@ describe("linked files", () => {
     writeFileSync(otherPath, other);
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[clip](${clipPath}), and ${otherPath} is next` }],
       deviceId: "this-pc",
@@ -1078,7 +1473,7 @@ describe("linked files", () => {
     expect(uploadThread(home.host, bot, "t1")).toBe("written");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => home.threads.get("t1")!.messages.map((message) => ({ id: message.id, text: message.text })),
       deviceId: "home",
@@ -1119,7 +1514,7 @@ describe("linked files", () => {
     expect(pullThread(work.host, "bot", "sync-bot-1", "t1")).toBe("imported");
     const serve = (pc: ReturnType<typeof syncedPc>) => listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => pc.threads.get("t1")!.messages.map((message) => ({ id: message.id, role: message.role, text: message.text })),
       deviceId: pc.host.deviceId,
@@ -1157,7 +1552,7 @@ describe("linked files", () => {
     writeFileSync(filePath, "notes");
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
-      remoteKey: undefined,
+      remoteKey: undefined, who: APP,
       threadId: "t1",
       messages: () => [{ id: "m1", text: `[notes](${filePath.replaceAll("\\", "/")}#L10)` }],
       deviceId: "home",
@@ -1183,7 +1578,7 @@ describe("linked files", () => {
       try {
         serveLinkedFile(req, res, {
           bearerOk: true,
-          remoteKey: undefined,
+          remoteKey: undefined, who: APP,
           threadId: "t1",
           messages: () => [{ id: "m1", text: `[주간 보고서](${filePath.replaceAll(" ", "%20")})` }],
           deviceId: "this-pc",
@@ -1216,7 +1611,7 @@ describe("linked folders", () => {
       at += 60;
     }
     const options: ServeLinkedFileOptions = {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", text: `[showcase-1111](${link(folder)})` }],
       writerDeviceId: () => null, rootsFor: () => [root], ...overrides,
     };
@@ -1279,7 +1674,7 @@ describe("linked folders", () => {
     const phone = client === "phone";
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       ...(phone ? requestCredentials(true, true, false, "k") : { bearerOk: false, remoteKey: "k" }),
-      holder: phone ? "phone-1" : undefined, threadId: "t1", deviceId: "home",
+      who: phone ? PHONE : OLD_PHONE, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", text: `[forum-look-mock-2](${folder})` }],
       writerDeviceId: () => null, rootsFor: () => [root],
     }));
@@ -1320,7 +1715,7 @@ describe("linked folders", () => {
     writeFileSync(join(root, "unlinked", "a.txt"), "a");
     writeFileSync(join(root, ".private", "a.txt"), "a");
     const options: ServeLinkedFileOptions = {
-      bearerOk: true, remoteKey: undefined, threadId: "t1", deviceId: "home",
+      bearerOk: true, remoteKey: undefined, who: APP, threadId: "t1", deviceId: "home",
       messages: () => [{ id: "m1", text: `[alias](${alias}) [private](${join(root, ".private")}) [root](${root})` }, { id: "m2", role: "user", text: `[mine](${join(root, "unlinked")})` }],
       writerDeviceId: () => null, rootsFor: () => [root],
     };

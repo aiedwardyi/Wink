@@ -1,6 +1,6 @@
 // The Timeline's Tries lane: each problem a bot worked on, as one card of what it expected and what it got, try by try.
 import { memo } from "react";
-import { ArrowUpRight, GitPullRequest, MonitorCheck, Terminal } from "lucide-react";
+import { ArrowUpRight, GitPullRequest, ListChecks, MonitorCheck, Terminal } from "lucide-react";
 import { z } from "zod";
 
 import { request } from "@/lib/api-request";
@@ -10,10 +10,10 @@ import "./TimelineTries.css";
 
 const RESULTS = ["HIT", "MISS", "NO-READING"] as const;
 const step = z.object({
-  ts: z.string(), runId: z.string(), try: z.number(), expected: z.union([z.literal(0), z.literal("pass")]), got: z.union([z.number(), z.enum(["pass", "fail"]), z.null()]),
+  ts: z.string(), runId: z.string(), try: z.number(), expected: z.union([z.literal(0), z.string()]), got: z.union([z.number(), z.string(), z.null()]),
   status: z.string(), files: z.array(z.string()), sha: z.string().optional(), result: z.enum(RESULTS), evidence: z.string().optional(),
 });
-const problem = z.object({ key: z.string(), kind: z.enum(["live-verify", "test", "pr"]), check: z.string(), chat: z.string(), project: z.string().optional(), episode: z.string(), tries: z.array(step).min(1) });
+const problem = z.object({ key: z.string(), kind: z.enum(["live-verify", "test", "pr", "step"]), check: z.string(), chat: z.string(), project: z.string().optional(), episode: z.string(), tries: z.array(step).min(1) });
 const body = z.object({ project: z.string(), problems: z.array(z.unknown()) });
 
 type Step = z.infer<typeof step> & { time: number };
@@ -33,7 +33,7 @@ function problemOf(raw: z.infer<typeof problem>): Problem | undefined {
   const latest = steps.at(-1);
   if (!latest) return undefined;
   let pr: string | undefined;
-  try { pr = raw.kind === "pr" ? /#(\d+)$/.exec(String((JSON.parse(raw.episode) as unknown[])[0]))?.[1] : undefined; } catch { pr = undefined; }
+  try { pr = raw.kind === "pr" ? /#(\d+)$/.exec(String((JSON.parse(raw.episode) as unknown[])[0]))?.[1] : raw.kind === "step" ? /^https:\S+\/pull\/(\d+)$/.exec(latest.evidence ?? "")?.[1] : undefined; } catch { pr = undefined; }
   const hay = [raw.check, raw.project ? baseName(raw.project) : "", ...steps.flatMap((each) => [...each.files.map(baseName), each.evidence ?? ""])].join("\n").toLowerCase();
   return { id: raw.key, kind: raw.kind, check: raw.check, project: raw.project, pr, day: pickStamp(latest.time).slice(0, 10), at: latest.time, steps, hay };
 }
@@ -59,7 +59,7 @@ export async function readTries(botId: string, threadId: string): Promise<Tried>
 const CHIP: Record<Result, MessageKey> = { HIT: "timeline.hit", MISS: "timeline.miss", "NO-READING": "timeline.noReading" };
 
 function CheckIcon({ kind }: { kind: Problem["kind"] }) {
-  const Icon = kind === "live-verify" ? MonitorCheck : kind === "pr" ? GitPullRequest : Terminal;
+  const Icon = kind === "live-verify" ? MonitorCheck : kind === "pr" ? GitPullRequest : kind === "step" ? ListChecks : Terminal;
   return <Icon size={12} aria-hidden="true" className="timeline-try-kind" />;
 }
 
@@ -83,7 +83,7 @@ function Chip({ result }: { result: Result }) {
 /** What the check was, and a link out when it has one (a PR check's page). */
 function Evidence({ problem: each, latest }: { problem: Problem; latest: Step }) {
   const { t } = useI18n();
-  const label = each.kind === "pr" ? (each.pr ? t("timeline.pr", { number: each.pr }) : "PR") : t(each.kind === "live-verify" ? "timeline.liveVerify" : "timeline.test");
+  const label = each.pr ? t("timeline.pr", { number: each.pr }) : each.kind === "pr" ? "PR" : t(each.kind === "live-verify" ? "timeline.liveVerify" : each.kind === "step" ? "groupJobs.plan" : "timeline.test");
   const url = [latest.evidence, latest.runId].find((each) => each && /^https?:\/\/\S+$/i.test(each));
   return url
     ? <a className="try-card-link" href={url} target="_blank" rel="noreferrer">{label}<ArrowUpRight size={11} aria-hidden="true" /></a>
@@ -101,10 +101,13 @@ export const TryCard = memo(function TryCard({ problem: each, tag }: { problem: 
   const words = useWords();
   const latest = each.steps.at(-1)!;
   const project = tag && <span className="try-proj-tag">{tag}</span>;
+  // a plan step's title is what was expected, so only what it got is drawn under it
+  const plan = each.kind === "step";
+  const showed = (one: Step) => (one.got === null ? words.t("timeline.noProof") : String(one.got));
   if (each.steps.length > 1) {
     const most = Math.max(1, ...each.steps.map((one) => (typeof one.got === "number" ? one.got : 0)));
     return (
-      <article className="try-card" data-try-card={each.id}>
+      <article className="try-card" data-kind={each.kind} data-try-card={each.id}>
         <div className="try-card-head">
           <Title problem={each} />
           <span className="try-card-side">{project}<Evidence problem={each} latest={latest} /></span>
@@ -113,11 +116,11 @@ export const TryCard = memo(function TryCard({ problem: each, tag }: { problem: 
           {each.steps.map((one, i) => (
             <div key={`${one.runId}:${one.try}:${i}`} className="try-step" data-latest={i === each.steps.length - 1 || undefined}>
               <span className="try-step-num">#{one.try}</span>
-              <span className="try-step-file" title={one.files.join("\n")}>{files(one)}</span>
+              <span className="try-step-file" title={plan ? showed(one) : one.files.join("\n")}>{plan ? showed(one) : files(one)}</span>
               {typeof one.got === "number"
                 ? <span className="try-step-bar" aria-hidden="true"><i data-verdict={one.result} style={{ width: one.result === "HIT" ? "100%" : `${Math.max(12, Math.round((one.got / most) * 100))}%` }} /></span>
                 : <span aria-hidden="true" />}
-              <span className="try-step-got" data-verdict={one.result}>{words.got(one)}</span>
+              <span className="try-step-got" data-verdict={one.result}>{plan ? null : words.got(one)}</span>
               <Chip result={one.result} />
             </div>
           ))}
@@ -125,20 +128,20 @@ export const TryCard = memo(function TryCard({ problem: each, tag }: { problem: 
       </article>
     );
   }
-  const changed = latest.files.length > 0 ? <code title={latest.files.join("\n")}>{files(latest)}</code>
+  const changed = plan ? null : latest.files.length > 0 ? <code title={latest.files.join("\n")}>{files(latest)}</code>
     : each.kind === "test" ? <span>{words.t("timeline.noEdit")}</span>
       : latest.sha ? <code>{latest.sha.slice(0, 7)}</code> : null;
   return (
-    <article className="try-card" data-try-card={each.id}>
+    <article className="try-card" data-kind={each.kind} data-try-card={each.id}>
       <div className="try-card-head">
         <Title problem={each} />
         <Chip result={latest.result} />
       </div>
       <div className="try-card-result">
         <span className="try-card-exp-got">
-          <span>{words.expected(latest)}</span>
+          {!plan && <span>{words.expected(latest)}</span>}
           <span aria-hidden="true">→</span>
-          <strong data-verdict={latest.result}>{words.got(latest)}</strong>
+          <strong data-verdict={latest.result} title={plan ? showed(latest) : undefined}>{plan ? showed(latest) : words.got(latest)}</strong>
         </span>
       </div>
       <div className="try-card-foot">

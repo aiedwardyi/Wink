@@ -15,6 +15,7 @@ import { requestCredentials } from "./phone-auth.ts";
 import { Store, type Message } from "./store.ts";
 import { clientUsageNote } from "./usage-pc.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
+import { bootRowsNow } from "./testing/boot-rows.ts";
 import { workerPermissions } from "./worker-permissions.ts";
 
 const sessionId = "abc00001-1111-4222-8333-444455556666";
@@ -40,17 +41,17 @@ function settled(room = false) {
   const attention = vi.fn(async () => {});
   const reported = vi.fn();
   const secret = "fixture";
-  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const f = { receipts: createMailboxReceipts(Promise.resolve([])) };
   const post = async (body: MailboxIdentity & { kind?: "report"; text: string }, authorized = true) => {
     // SAFETY: the mailbox reads only the headers and byte stream.
     const req = Readable.from([Buffer.from(JSON.stringify({ messageId: crypto.randomUUID(), ...body }))]) as IncomingMessage;
     req.headers = { "x-orbit-pane": sessionId, "x-orbit-bot": id, "x-orbit-teacher": id,
       authorization: authorized ? "Bearer " + mailboxGrant(secret, sessionId, id, id) : "" };
-    return receiveMailboxPost(req, { store, secret, receipts, origin: "local", label: async () => label,
+    return receiveMailboxPost(req, { store, secret, receipts: f.receipts, origin: "local", label: async () => label,
       thread: () => room ? threadId : undefined, usageAccount: () => "person@example.com",
       auto: async () => false, attention, reported, refresh() {}, notify() {}, arrived() {} });
   };
-  return { store, rows, post, threadId, attention, reported, sentAt: stamp + 12_000, context, id, afterMessageId: old.id };
+  return Object.assign(f, { store, rows, post, threadId, attention, reported, sentAt: stamp + 12_000, context, id, afterMessageId: old.id });
 }
 
 it.each([
@@ -96,7 +97,7 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
         expect.soft(result.body).toMatchObject({ resumed: !fresh });
       } else {
         const result = await commitLaunchNote({
-          access: f.context.access, botId: f.id, threadId: f.threadId, activePath: f.rows, submittedAgo,
+          access: f.context.access, botId: f.id, threadId: f.threadId, activeLeaf: (id) => f.store.activeLeaf(id), submittedAgo,
           appendMessage: (thread, text) => f.store.appendMessage(thread, { role: "bot", kind: "launch", text }),
         }, sessionId.slice(0, 8), true, read);
         expect.soft("messageId" in result).toBe(!fresh);
@@ -115,7 +116,7 @@ it.each(["queued-prior", "queued-progress", "renamed"])("keeps the accepted foll
   const text = mode === "renamed" ? report.replace("DONE Review", "DONE Previous") : report;
   const pending = { kind: "report", queued: true, sentAt: f.sentAt, messageId: crypto.randomUUID(), text } as const;
   const receipt = await f.post(pending);
-  expect(receipt.status).toBe(200);
+  expect(receipt).toMatchObject({ status: 200, body: { ok: true, historical: true } });
   const row = f.rows().at(-1)!;
   expect(row.at).toBeGreaterThan(f.sentAt);
   expect.soft(row).toMatchObject({ queuedReport: { sentAt: f.sentAt, historical: true } });
@@ -130,9 +131,43 @@ it.each(["queued-prior", "queued-progress", "renamed"])("keeps the accepted foll
   closeMessageDb();
   const restored = new Store(select).activePath(f.threadId);
   expect.soft(state(restored)).toBe("working");
-  expect((await f.post({ kind: "report", text: report })).status).toBe(200);
+  f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+  expect.soft(await f.post(pending)).toEqual(receipt);
+  expect((await f.post({ kind: "report", text: report })).body).toEqual({ ok: true, id: f.rows().at(-1)!.id });
   expect(state(f.rows())).toBe("done");
   expect(f.attention.mock.calls.flat()).toContain("report");
+});
+
+it.each([["the live send", undefined], ["the queue", true]] as const)("tells a repeated report from an old one when the first reply to %s was lost", async (_, queued) => {
+  const f = settled();
+  const told = { kind: "report", messageId: crypto.randomUUID(), sentAt: f.sentAt, text: report } as const;
+  const first = await f.post({ ...told, queued });
+  const { id, at } = f.rows().at(-1)!;
+  expect(first).toEqual({ status: 200, body: { ok: true, id } });
+  expect(await f.post({ ...told, queued: true })).toEqual(first);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(at));
+  expect((await terminalResumeResponse(f.context, f.id, { sessionId, submittedAgo: 0, afterMessageId: id }, async () => snapshot())).status).toBe(201);
+  const old = { status: 200, body: { ok: true, id, historical: true } };
+  expect.soft(await f.post({ ...told, queued: true })).toEqual(old);
+  f.store.flushSaves();
+  closeMessageDb();
+  f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+  expect.soft(await f.post({ ...told, queued: true })).toEqual(old);
+  expect(state(f.rows())).toBe("working");
+});
+
+it("still calls a repeated report old in a chat branch without the later task", async () => {
+  const f = await resumed();
+  const told = { kind: "report", queued: true, sentAt: f.sentAt, messageId: crypto.randomUUID(), text: report } as const;
+  const receipt = await f.post(told);
+  expect(receipt.body).toMatchObject({ historical: true });
+  f.store.branchMessage(f.threadId, f.rows()[2]!.id, "Any news?");
+  expect(f.rows().map(({ kind }) => kind)).toEqual(["launch", "note", "text"]);
+  expect.soft(await f.post(told)).toEqual(receipt);
+  f.store.flushSaves();
+  closeMessageDb();
+  f.receipts = createMailboxReceipts(Promise.resolve(bootRowsNow().receipts));
+  expect.soft(await f.post(told)).toEqual(receipt);
 });
 
 it("accepts a new queued completion but never reorders a live report using its body or sentAt", async () => {
@@ -158,7 +193,7 @@ it("keeps a newer host request actionable in the prompt and roster across a dela
   expect.soft(plan.waitIds).toEqual(new Set([request.id]));
   expect.soft(plan.notes.join(" ")).toContain("PERMISSION: Review");
   expect(state(f.rows())).toBe("waiting");
-  expect(workerPermissions(f.threadId, f.rows().at(-1)!.id).map(row => row.id)).toEqual([request.id]);
+  expect(workerPermissions(f.threadId, f.rows().at(-1)!.id).filter(row => row.kind !== "launch").map(row => row.id)).toEqual([request.id]);
 });
 
 it.each([0, 1, 5, 199])("matches an off-page close at offset %i without hiding a live open", async offset => {
@@ -298,7 +333,7 @@ it("uses indexed lookups across ordinary and progress rows", () => {
     const queries = new Set(prepared.mock.calls.map(([sql]) => sql));
     for (const sql of queries) {
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
-      expect(plan.map(step => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|m|s)\b|TEMP B-TREE/);
+      expect(plan.map(step => step.detail).join(" ")).not.toMatch(/SCAN (?:messages|worker_steps|worker_step_rows|m|s)\b|TEMP B-TREE/);
     }
     expect(db.prepare("SELECT count(*) AS n FROM worker_steps WHERE thread_id = ?").get(threadId)?.n).toBeLessThanOrEqual(3);
   } finally { prepared.mockRestore(); }

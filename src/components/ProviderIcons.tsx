@@ -169,6 +169,16 @@ export function QwenMark({ size = 16, className }: IconProps) {
   );
 }
 
+/** The Jennova Labs V, path for path. Filled shapes only, so the dial can repaint it in one color. */
+function GlimmerMark({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 107 129.8" className={cn("shrink-0 fill-current text-ink", className)} aria-hidden>
+      <path d="M0 0L37.57 32.7L53.5 94.4L69.43 32.7L107 0L53.5 102.8Z" />
+      <circle cx="53.5" cy="121.3" r="8.5" />
+    </svg>
+  );
+}
+
 type ProviderProps = IconProps & { driverKind: string; fallback?: boolean };
 
 export function ProviderMark({ driverKind, size, className, fallback = true }: ProviderProps) {
@@ -179,6 +189,7 @@ export function ProviderMark({ driverKind, size, className, fallback = true }: P
     case "claudeAgent":
       return <ClaudeMark size={size} className={className} />;
     case "codex":
+    case "openaiVoice":
       return <CodexMark size={size} className={className} />;
     case "geminiAgent":
       return <GeminiMark size={size} className={className} />;
@@ -189,6 +200,8 @@ export function ProviderMark({ driverKind, size, className, fallback = true }: P
       return <GeminiMark size={size} className={className} />;
     case "museAgent":
       return <MuseMark size={size} className={className} />;
+    case "glimmerAgent":
+      return <GlimmerMark size={size} className={className} />;
     case "qwenAgent":
       return <QwenMark size={size} className={className} />;
     case "boxAgent":
@@ -204,7 +217,7 @@ export function ProviderMark({ driverKind, size, className, fallback = true }: P
 }
 
 /** Logos wear their real colors: Codex stays theme ink (black or white) and Muse is Meta blue. The dial ring and chart lines keep the family accents. */
-const BRAND_INK = new Map([["grok", modelFamilyAccent("grok")], ["grokAgent", modelFamilyAccent("grokAgent")], ["museAgent", "#0081fb"]]);
+const BRAND_INK = new Map([["grok", modelFamilyAccent("grok")], ["grokAgent", modelFamilyAccent("grokAgent")], ["museAgent", "#0081fb"], ["glimmerAgent", modelFamilyAccent("glimmerAgent")]]);
 
 export const brandColor = (driverKind: string) => BRAND_INK.get(driverKind);
 

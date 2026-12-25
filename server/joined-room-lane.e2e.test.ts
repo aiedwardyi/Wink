@@ -134,7 +134,7 @@ beforeAll(async () => {
 }, 90_000);
 
 afterAll(async () => {
-  for (const name of ["one1", "lane1", "one2", "own2", "own3", "one3", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
+  for (const name of ["typed1", "one1", "lane1", "one2", "own2", "own3", "one3", "one4", "l4a", "l4b", "one9", "privateAuto"]) if (holds) open(name);
   child?.kill();
   await new Promise<void>((resolve) => (!child || child.exitCode !== null ? resolve() : child.once("close", () => resolve())));
   removeTestData(home);
@@ -164,6 +164,16 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     expect(await selection()).toEqual(before);
     expect(await activity(bot.id)).toEqual([true, "working"]);
     open("privateAuto");
+  }, 60_000);
+
+  it("marks the room, not the bot's own chat, for an answer that went to the room", async () => {
+    const bot = await newBot("Ivy");
+    const room = await joinRoom(bot, "IvyBot");
+    const ask = await hear(room, TEAMMATE, "@IvyBot is the deck ready?");
+    await poll(() => answers(room)).toEqual([ask]);
+    await poll(() => turnOf(room)).toEqual({});
+    expect((await api("GET", "/api/joined/rooms")).body.rooms.find((each: any) => each.roomId === room.roomId).unread).toBe(2);
+    expect(Boolean((await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id).unread)).toBe(false);
   }, 60_000);
 
   it("answers a teammate's read-only ask on the room lane, once", async () => {
@@ -249,3 +259,32 @@ describe("a joined room's mention while the bot's own turn runs", () => {
     expect({ runs: signedOut().length, turn: await turnOf(room) }).toEqual({ runs: 1, turn: { error: "failed" } });
   }, 60_000);
 });
+
+it("a question typed in the chat a joined group made for the bot marks the bot once answered", async () => {
+  const bot = await newBot("Ivy");
+  const room = await joinRoom(bot, "IvyBot");
+  const roomName = `Team ${rooms}`;
+  const ask = await hear(room, TEAMMATE, "@IvyBot is the deck ready?");
+  await poll(() => answers(room)).toEqual([ask]);
+  await poll(() => turnOf(room)).toEqual({});
+  const listed = async () => (await api("GET", "/api/bots")).body.bots.find((each: any) => each.id === bot.id);
+  // the room's chat is one of the bot's own chats in the list the app gets
+  const chat = (await listed()).tasks.find((task: any) => task.title === roomName);
+  expect(chat?.threadId).toBeTruthy();
+  expect(chat.threadId).not.toBe((await listed()).threadId);
+  // the person opens that chat and asks the bot something there
+  expect((await api("POST", `/api/bots/${bot.id}/tasks/${chat.threadId}?messages=0`)).status).toBe(200);
+  const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text: "hold:typed1 why did you answer that?", threadId: chat.threadId });
+  expect([sent.status, sent.body?.error]).toEqual([202, undefined]);
+  await poll(() => ran("typed1").length).toBe(1);
+  // a typed message clears the mark; the person now looks at another chat
+  expect(Boolean((await listed()).unread)).toBe(false);
+  const before = (await listed()).tasks.find((task: any) => task.threadId === chat.threadId).lastMessageAt;
+  open("typed1");
+  await poll(() => activity(bot.id)).toEqual([false, "idle"]);
+  const after = await listed();
+  // the answer is in that chat, and nothing went to the room
+  expect(after.tasks.find((task: any) => task.threadId === chat.threadId).lastMessageAt).toBeGreaterThan(before);
+  expect(answers(room)).toEqual([ask]);
+  expect(Boolean(after.unread)).toBe(true);
+}, 60_000);

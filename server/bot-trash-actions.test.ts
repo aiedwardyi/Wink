@@ -15,8 +15,9 @@ import { removeTestData } from "./testing/test-home.ts";
 
 const DAY = 86_400_000;
 
-function open(opts: { syncing?: boolean } = {}) {
-  let clock = 1_000 * DAY;
+function open(opts: { syncing?: boolean; at?: number } = {}) {
+  let clock = opts.at ?? 1_000 * DAY;
+  let uptime = 0;
   const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
   const routines = new RoutineManager({
     file: join(DATA_DIR, "routines.json"),
@@ -26,7 +27,8 @@ function open(opts: { syncing?: boolean } = {}) {
     startChatTurn: async () => {},
   });
   const now = () => clock;
-  const trash = new BotTrash(store, routines, now);
+  const trash = new BotTrash(store, routines, now, () => uptime);
+  trash.start();
   // SAFETY: the actions read only botMap; the rest of the settings are never touched here.
   const settings = { botMap: {}, pendingBotDeletes: [] } as unknown as ProfileSyncSettings;
   const host: TrashSyncHost = { dataDir: DATA_DIR, store, trash, settings: () => settings, now };
@@ -35,7 +37,8 @@ function open(opts: { syncing?: boolean } = {}) {
   const actions = createBotTrashActions({ host: () => host, queueDeletes: (ids) => queued.push(...ids), awaitingSync: () => awaiting });
   return {
     store, settings, actions, queued,
-    tick: (ms: number) => { clock += ms; },
+    tick: (ms: number) => { clock += ms; uptime += ms; },
+    setClock: (at: number) => { clock = at; },
     syncPassed: () => { awaiting = false; },
   };
 }
@@ -110,6 +113,83 @@ describe("bot trash actions", () => {
     expect(rows(bot)).toBe(0);
     expect(queued).toEqual([]);
     expect(store.trash.emptied.map((note) => note.botId)).toEqual([bot.id]);
+  });
+
+  it("keeps a bot's 30 days through a start with a clock that is behind", () => {
+    const T = 1_000 * DAY;
+    const first = open({ at: T });
+    const bot = stocked(first.store);
+    first.actions.trash(bot.id);
+
+    const behind = open({ at: T - 900 * DAY });
+    expect(behind.actions.emptyExpired()).toBe(0);
+    expect(behind.actions.list()).toMatchObject([{ daysLeft: 30 }]);
+    behind.setClock(T + DAY);
+    expect(behind.actions.emptyExpired()).toBe(0);
+
+    const right = open({ at: T + 3 * DAY });
+    expect(right.actions.emptyExpired()).toBe(0);
+    expect(right.actions.list()).toMatchObject([{ daysLeft: 28 }]);
+    right.tick(28 * DAY);
+    expect(right.actions.emptyExpired()).toBe(1);
+  });
+
+  it("keeps a bot whose clock was put right while Wink was off", () => {
+    const T = 1_000 * DAY;
+    const first = open({ at: T });
+    const bot = stocked(first.store);
+    first.actions.trash(bot.id);
+    // a list from before the trash had its own clock
+    const file = join(DATA_DIR, "bot-trash.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), clock: undefined }));
+
+    open({ at: T - 900 * DAY });
+    const right = open({ at: T + DAY });
+    expect(right.actions.emptyExpired()).toBe(0);
+    expect(right.actions.list()).toMatchObject([{ daysLeft: 30 }]);
+  });
+
+  it.each([
+    { when: "in the same run", off: false },
+    { when: "while Wink was off", off: true },
+  ])("gives 30 days to a bot deleted while the clock was behind and put right $when", ({ off }) => {
+    const T = 1_000 * DAY;
+    open({ at: T });
+    // off for 60 days, then the clock starts from its factory date
+    let pc = open({ at: T - 900 * DAY });
+    const bot = stocked(pc.store);
+    pc.actions.trash(bot.id);
+    if (off) pc = open({ at: T + 60 * DAY });
+    else pc.setClock(T + 60 * DAY);
+
+    expect(pc.actions.emptyExpired()).toBe(0);
+    expect(pc.actions.list()).toMatchObject([{ daysLeft: 30 }]);
+    pc = open({ at: T + 61 * DAY });
+    expect(pc.actions.emptyExpired()).toBe(0);
+    expect(pc.actions.list()).toMatchObject([{ daysLeft: 29 }]);
+  });
+
+  it("empties nothing early when the clock jumps ahead and back while Wink runs", () => {
+    const T = 1_000 * DAY;
+    const { store, actions, tick, setClock } = open({ at: T });
+    actions.trash(stocked(store).id);
+    setClock(T + 40 * DAY);
+    expect(actions.emptyExpired()).toBe(0);
+    tick(DAY);
+    expect(actions.emptyExpired()).toBe(0);
+    setClock(T + DAY);
+    expect(actions.emptyExpired()).toBe(0);
+    expect(actions.list()).toMatchObject([{ daysLeft: 29 }]);
+    tick(29 * DAY);
+    expect(actions.emptyExpired()).toBe(1);
+  });
+
+  it("counts the days Wink was off when the clock is right", () => {
+    const T = 1_000 * DAY;
+    const { store, actions } = open({ at: T });
+    actions.trash(stocked(store).id);
+    expect(open({ at: T + 29 * DAY }).actions.emptyExpired()).toBe(0);
+    expect(open({ at: T + 30 * DAY }).actions.emptyExpired()).toBe(1);
   });
 
   it("holds the timer until one sync pass ran, so a Restore made elsewhere wins", () => {

@@ -18,7 +18,7 @@ import { coldQuickAsks } from "./cold-thread.ts";
 import { createStartupTiming } from "./startup-timing.ts";
 import type { QuickResult } from "./side-chat.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import { drainSteeredMessages, foldQueuedSends, initializeSteerQueue, queueMark, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
+import { drainSteeredMessages, foldQueuedSends, initializeSteerQueue, queueMark, waitingSends, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { turnLeftovers } from "./turn-leftovers.ts";
@@ -87,7 +87,7 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
     sendSequencer: new SendSequencer(), startTurn, noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: () => undefined,
     ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
-    routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
+    routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, closeOpenApprovals: noop,
     turnStartClaims: new Map(), dispatchedAt: () => undefined,
     bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
     ...(opts.quick === false ? {} : { quick: { ask, accountReady: () => true, usage } }),
@@ -97,9 +97,13 @@ function harness(opts: { busy?: boolean; consumed?: boolean; queueing?: boolean;
     const res = { writeHead: (code: number) => { out.status = code; }, end: (raw: string) => { out.data = JSON.parse(raw); } } as unknown as ServerResponse;
     return { out, res };
   };
-  async function send(body: object) {
+  async function send(body: object, onTheWay?: () => Promise<unknown>) {
     const { out, res } = respond();
-    await routes.send(Readable.from([JSON.stringify(body)]) as IncomingMessage, res, ["", bot.id] as RegExpMatchArray);
+    const arriving = async function* () {
+      await onTheWay?.();
+      yield JSON.stringify(body);
+    };
+    await routes.send(Readable.from(arriving()) as IncomingMessage, res, ["", bot.id] as RegExpMatchArray);
     return out;
   }
   async function stop() {
@@ -135,7 +139,7 @@ describe("quick route", () => {
     const b = await without.send({ text: QUESTION });
     expect({ ...a.data, threadId: undefined }).toEqual({ ...b.data, threadId: undefined });
     expect(a.status).toBe(b.status);
-    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined }]]);
+    expect(withRouter.startTurn.mock.calls).toEqual([[withRouter.bot.id, QUESTION, { threadId: withRouter.bot.threadId, replyTo: undefined, sendId: undefined, onStored: expect.any(Function) }]]);
     expect(withRouter.ask).not.toHaveBeenCalled();
     expect(withRouter.rows().some((row) => row.quick)).toBe(false);
   });
@@ -407,7 +411,8 @@ describe("quick route", () => {
     await h.send({ text });
     const claim = queueMark();
     drops.forEach((drop) => drop(false));
-    expect(foldQueuedSends(h.store, h.bot.id, h.bot.threadId, claim + 1, undefined, true)).toEqual([text]);
+    expect(foldQueuedSends(h.store, h.bot.id, h.bot.threadId, claim + 1, undefined, true, { id: "blue", generation: 0 })).toEqual([]);
+    expect(foldQueuedSends(h.store, h.bot.id, h.bot.threadId, claim + 1, undefined, true, { id: "claude", generation: 0 })).toEqual([text]);
     const rows = h.rows().filter((row) => row.text === text);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ steered: true });
@@ -558,7 +563,7 @@ describe("quick route", () => {
     expect(h.rows().at(-1)?.steered).toBeUndefined();
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
-    expect(run).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, QUESTION, expect.objectContaining({ id: ask.id }), [ask.id]);
+    expect(run).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, QUESTION, expect.objectContaining({ id: ask.id }), [ask.id], undefined, { id: "claude", generation: 0 });
   });
 
   it("drops a handoff rewound while its steer was out", async () => {
@@ -886,6 +891,16 @@ describe("one fast reply covers every unanswered line of the busy turn", () => {
     expect(helperInput(h, 0).earlier).toBeUndefined();
     const statement = h.rows().find((row) => row.role === "user" && row.text === STATEMENT)!;
     expect(replied(h)).not.toContain(statement.id);
+  });
+
+  it("covers no approval steered straight to the bot", async () => {
+    const h = harness({ consumed: true });
+    await h.send({ text: "yes go ahead and update the docs" });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    await vi.waitFor(() => expect(botLines(h)).toHaveLength(1));
+    expect(helperInput(h, 0).earlier).toBeUndefined();
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
   });
 
   it("keeps who took a line on the server, out of a replayed receipt", async () => {
@@ -1242,6 +1257,7 @@ describe("Gate 0", () => {
     expect(routesQuick({ ...base, messages: [choices] })).toBe(true);
     expect(routesQuick({ ...base, messages: [closed({ staysOpen: true, options: [QUESTION, "Hold for QA"] })] })).toBe(false);
     expect(routesQuick({ ...base, messages: [closed({ staysOpen: true })] })).toBe(false);
+    expect(routesQuick({ ...base, messages: [closed({ staysOpen: true, options: undefined })] })).toBe(false);
   });
 
   it("skips the helper for a tapped choice, even when an older card is the one still open", () => {
@@ -1363,7 +1379,7 @@ describe("predicates skip quick rows", () => {
   it("verify human and the sync join's user turns", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const sync = readFileSync(new URL("./thread-sync-v2-split.ts", import.meta.url), "utf8");
-    expect(index).toMatch(/const human = [^\n]*!message\.steered && !message\.quick/);
+    expect(index).toMatch(/const human = [^\n]*wasTyped\(message\) && !message\.steered && !message\.quick/);
     expect(sync).toMatch(/const turns = rows\.filter\(\(row\) => [^\n]*&& !row\.quick\)/);
   });
 });
@@ -1516,6 +1532,37 @@ describe("one voice per mid-turn send", () => {
     const run = vi.fn();
     drainSteeredMessages(h.store, run);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("queues a handed-off question for the AI it was sent to, not to one picked since", async () => {
+    const h = harness({ consumed: true });
+    h.ask.mockImplementationOnce(async (): Promise<QuickResult> => {
+      h.store.patchBot(h.bot.id, { modelSelection: { instanceId: "codex", model: "gpt" } });
+      return { route: "handoff", ms: 1 };
+    });
+    await h.send({ text: QUESTION });
+    await vi.waitFor(() => expect(waitingSends()[h.bot.threadId]).toHaveLength(1));
+    expect(waitingSends()[h.bot.threadId]![0]!.turnModel).toMatchObject({ instanceId: "claude" });
+    expect(h.steer).not.toHaveBeenCalled();
+  });
+
+  it("shows a dropped line that could not be saved as one that could not start", async () => {
+    const h = harness({ consumed: true });
+    let drop!: (taken: boolean) => void;
+    h.steer.mockImplementation(async (_threadId, _text, consumed) => { drop = consumed!; return true; });
+    await h.send({ text: "the header should be blue" });
+    queueFails.on = true;
+    drop(false);
+    expect(h.rows().find((row) => row.text === "the header should be blue")?.steered).toBeUndefined();
+    expect(h.rows().at(-1)?.tool).toEqual({ name: "error: queued message could not start - disk full", ok: false });
+  });
+
+  it("starts no line whose text arrives after a Stop", async () => {
+    const h = harness({ consumed: true });
+    const { data } = await h.send({ text: "the header should be blue" }, () => h.stop());
+    expect(data.cancelled).toBe(true);
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(h.steer).not.toHaveBeenCalled();
   });
 
   it("never requeues a dropped steer a fast reply already answered", async () => {

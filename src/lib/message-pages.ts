@@ -1,7 +1,9 @@
 // Hydrate holds only the newest page of each conversation. Older pages come
 // from the scrollback endpoint one at a time, when the reader reaches the top.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, MESSAGE_PAGE, type Action, type AppState, type Message } from "@/state/store";
+import { flushSync } from "react-dom";
+import { api, MESSAGE_PAGE, visibleMessages, type Action, type AppState, type Bot, type Message } from "@/state/store";
+import { missingRow, withOlderRows } from "@/state/row-places";
 import { captureTranscriptAnchor, distanceFromTranscriptEdge, restoreTranscriptAnchor, restoreTranscriptScroll, type TranscriptAnchor } from "./bottom-follow";
 import { TRANSCRIPT_WINDOW_SIZE, advanceWindow, shouldAdvanceWindow } from "./transcript-window";
 import { groupActivityRuns } from "./activity-runs";
@@ -12,6 +14,41 @@ import { useChatPreview } from "./chat-preview";
 const EARLIER_CAP = TRANSCRIPT_WINDOW_SIZE * 2;
 // rows one earlier load mounts at least, so long bubbles still bring a real page
 const EARLIER_ROWS = 40;
+
+const ROWS = "[data-mid], [data-run]";
+const rowId = (row: Element) => row.getAttribute("data-mid") ?? row.getAttribute("data-run") ?? "";
+/** Heights of the rows unmounted below the reader, per transcript. */
+const heights = new WeakMap<HTMLElement, Map<string, number[]>>();
+
+/** The browser adds padding and border to the height it is given for an undrawn box. */
+function contentHeight(box: Element) {
+  const style = getComputedStyle(box);
+  return [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth].reduce((left, edge) => left - (parseFloat(edge) || 0), box.getBoundingClientRect().height);
+}
+
+/** The mounted row that begins at this message. */
+const rowAt = (viewport: HTMLElement, id: string | undefined) =>
+  [...viewport.querySelectorAll(ROWS)].find((el) => el.getAttribute("data-mid") === id || el.getAttribute("data-run")?.endsWith(`:${id}`));
+
+function keepHeights(viewport: HTMLElement) {
+  const kept = heights.get(viewport) ?? new Map<string, number[]>();
+  for (const row of viewport.querySelectorAll(ROWS)) kept.set(rowId(row), [...row.children].map(contentHeight));
+  heights.set(viewport, kept);
+}
+
+/** A row mounted again counts as 80px until it is drawn; a swipe that runs into such rows is thrown back as they grow. */
+function giveHeights(viewport: HTMLElement) {
+  const kept = heights.get(viewport);
+  if (!kept) return;
+  for (const row of viewport.querySelectorAll(ROWS)) {
+    const id = rowId(row);
+    kept.get(id)?.forEach((height, i) => {
+      const box = row.children[i];
+      if (box instanceof HTMLElement && height > 0) box.style.containIntrinsicBlockSize = `auto ${height}px`;
+    });
+    kept.delete(id);
+  }
+}
 
 export function createEarlierWindow(messages: Message[], {
   terminal, renders, workers,
@@ -52,10 +89,9 @@ export function createEarlierWindow(messages: Message[], {
     const cut = at < 0 ? undefined : all[at + EARLIER_CAP];
     if (!cut || !viewport) return null;
     // never unmount a row the reader is about to scroll onto
-    const id = messages[cut.first]?.id;
-    const row = [...viewport.querySelectorAll("[data-mid], [data-run]")].find((el) => el.getAttribute("data-mid") === id || el.getAttribute("data-run")?.endsWith(`:${id}`));
-    const box = row?.lastElementChild?.getBoundingClientRect();
+    const box = rowAt(viewport, messages[cut.first]?.id)?.lastElementChild?.getBoundingClientRect();
     if (box && box.height > 0 && box.top < viewport.getBoundingClientRect().bottom + viewport.clientHeight) return null;
+    keepHeights(viewport);
     return cut.first;
   };
   /** Whether a row on screen begins at this message. */
@@ -72,9 +108,30 @@ export function createEarlierWindow(messages: Message[], {
   return { start, end, renders: starts };
 }
 
-export async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
-  const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}`);
-  return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
+/** The saved page before `before`; with `from`, the first shown line not loaded, also the lines from there up that this page lacks. */
+export async function fetchOlderPage(threadId: string, before: string, pages = 1, from?: string): Promise<{ messages: Message[]; lines?: Message[]; hasMore: boolean }> {
+  const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}${from ? `&from=${encodeURIComponent(from)}` : ""}`);
+  return { messages: Array.isArray(page?.messages) ? page.messages : [], ...(Array.isArray(page?.lines) && { lines: page.lines }), hasMore: page?.hasMore === true };
+}
+
+/** An older page, with those before it until a shown line comes in or the chat is at its start. `current` is the chat while the page still fits on it. */
+async function fetchShownPage(threadId: string, before: string, pages: number, from: string | undefined, current: () => Bot | undefined) {
+  let page = await fetchOlderPage(threadId, before, pages, from);
+  for (let bot = current(); bot && page.hasMore && page.messages.length; bot = current()) {
+    const shown = new Set(visibleMessages(bot).map((message) => message.id));
+    // the window itself pages to a last line not loaded yet, and stops for a jump
+    if (!shown.size) break;
+    const landed = { ...bot, messages: withOlderRows(bot, page) };
+    if (visibleMessages(landed).some((message) => !shown.has(message.id))) break;
+    const next = await fetchOlderPage(threadId, page.messages[0]!.id, pages, missingRow(landed.messages, bot.activeLeafId)).catch(() => null);
+    if (!next) break;
+    const messages = [...next.messages, ...page.messages];
+    const saved = new Set(messages.map((message) => message.id));
+    const lines = new Map([...next.lines ?? [], ...page.lines ?? []].filter((line) => !saved.has(line.id)).map((line) => [line.id, line]));
+    page = { messages, lines: [...lines.values()], hasMore: next.hasMore };
+    if (!next.messages.length) break;
+  }
+  return page;
 }
 
 /** Pixels a paged screen message left out. */
@@ -264,7 +321,15 @@ export function useJumpWindow(
   const newer = useCallback(
     (beforeCommit: (rows: Message[]) => void) => {
       const generation = latest.current;
-      if (!current || !cursor || !forwardKey || forwardInflight.current.get(key) === generation) return;
+      if (!current || !messages || !cursor || !forwardKey || forwardInflight.current.get(key) === generation) return;
+      // A prepend can pass the whole search window. Keep its indices until the view shifts for the prefix.
+      const live = visibleMessages({ messages: loaded, activeLeafId: leafId, hasMore: true });
+      const start = live.findIndex((row) => row.id === messages[0]!.id);
+      if (start >= 0 && messages.every((row, i) => row.id === live[start + i]?.id)) {
+        beforeCommit(live.slice(start));
+        setHeld(null);
+        return;
+      }
       forwardInflight.current.set(key, generation);
       setForwardFailed(null);
       const valid = () => {
@@ -293,7 +358,7 @@ export function useJumpWindow(
         .catch(() => { if (valid()) setForwardFailed(forwardKey); })
         .finally(() => { if (forwardInflight.current.get(key) === generation) forwardInflight.current.delete(key); });
     },
-    [current, cursor, dispatch, forwardKey, head, key, snapshot, threadId],
+    [current, cursor, dispatch, forwardKey, head, key, leafId, loaded, messages, snapshot, threadId],
   );
   const close = useCallback(() => {
     latest.current++;
@@ -329,6 +394,7 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
     changing.current = false;
     const el = scrollRef.current;
     if (el && anchor.current?.key === key) {
+      giveHeights(el);
       if (anchor.current.row) restoreTranscriptAnchor(el, anchor.current.row);
       previousScrollTop.current = el.scrollTop;
     }
@@ -337,7 +403,7 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
   return (movingDown: boolean, retry = false) => {
     const el = scrollRef.current;
     if (!el || (!jump?.messages && endIndex >= shown.length) || changing.current) return;
-    if (!retry && (jump?.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight))) return;
+    if (!retry && (jump?.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight, el.scrollHeight))) return;
     const commit = (rows: Message[]) => {
       const now = committed.current;
       if (now.window !== window) {
@@ -345,13 +411,17 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
         if (now.window.key === key && now.window.end === null) setWindow((current) => current === now.window ? { ...current, end: now.endIndex } : current);
         return;
       }
+      const next = advanceWindow(startIndex, endIndex, rows.length, size, renders?.(rows));
+      // short newest rows: wait at the last screen rather than unmount the row being read
+      if (!retry && distanceFromTranscriptEdge(el) > el.clientHeight
+        && (rowAt(el, rows[next.start]?.id)?.lastElementChild?.getBoundingClientRect().top ?? -Infinity) > el.getBoundingClientRect().top) return;
       changing.current = true;
       pauseFollow();
       anchor.current = { key, row: captureTranscriptAnchor(el) };
-      const next = advanceWindow(startIndex, endIndex, rows.length, size, renders?.(rows));
-      setWindow((current) => current === window ? { ...current, ...next, expanded: false } : current);
+      setWindow((current) => current === window ? { ...current, ...next } : current);
     };
-    if (endIndex < shown.length) commit(shown);
+    // drawn before the swipe moves on, or the place put back is one it already left
+    if (endIndex < shown.length) flushSync(() => commit(shown));
     else jump?.newer(commit);
   };
 }
@@ -420,13 +490,19 @@ export function useOlderMessages(
   threadId: string,
   oldestId: string | undefined,
   hasMore: boolean | undefined,
+  /** The first shown line not loaded; a group shows its rows as they come. */
+  missing?: () => string | undefined,
+  /** The chat, to go on past a page that brings none of its shown lines. */
+  bot?: Bot,
 ) {
   // A pending page must not block a new thread or cursor.
   const inflight = useRef(new Map<string, { measures: (() => void)[]; fails: (() => void)[] }>());
-  const current = useRef({ threadId, oldestId });
+  const current = useRef({ threadId, oldestId, missing, bot });
   useLayoutEffect(() => {
-    current.current = { threadId, oldestId };
-  }, [threadId, oldestId]);
+    current.current = { threadId, oldestId, missing, bot };
+    // a view that is gone still gets the page on its way, but asks for none after it
+    return () => { current.current.bot = undefined; };
+  }, [threadId, oldestId, missing, bot]);
   return useCallback(
     (beforeCommit?: () => void, onFail?: () => void, pages = 1) => {
       if (!hasMore || !oldestId) return;
@@ -437,7 +513,8 @@ export function useOlderMessages(
       if (onFail) waiting.fails.push(onFail);
       if (joined) return;
       inflight.current.set(key, waiting);
-      fetchOlderPage(threadId, oldestId, pages)
+      const fits = () => current.current.threadId === threadId && current.current.oldestId === oldestId ? current.current.bot : undefined;
+      fetchShownPage(threadId, oldestId, pages, current.current.threadId === threadId ? current.current.missing?.() : undefined, fits)
         .then((page) => {
           inflight.current.delete(key);
           const visible = current.current.threadId === threadId;

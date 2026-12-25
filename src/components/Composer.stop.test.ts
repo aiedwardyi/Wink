@@ -10,6 +10,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: vi.fn(async () => ({})),
+    useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
     useStore: () => ({
       state: {
         acceptedSends: {},
@@ -158,6 +159,12 @@ describe("composer stop on a bot handoff", () => {
     const strip = host!.querySelector<HTMLElement>("[data-bot-chain]")!;
     expect(strip.textContent).toBe(text);
     expect(strip.className).toContain("text-[12px]");
+    await act(async () => host!.querySelector<HTMLElement>("[data-orbit-composer-stop]")!.click());
+    expect(dispatch.mock.calls.map(([action]) => action)).toContainEqual({ type: "interruptGroup", groupId: "g1" });
+  });
+
+  it("keeps a room Stop, and Send, while a turn only waits for its bot", async () => {
+    await mountRoom({ ...room, stoppable: true });
     await act(async () => host!.querySelector<HTMLElement>("[data-orbit-composer-stop]")!.click());
     expect(dispatch.mock.calls.map(([action]) => action)).toContainEqual({ type: "interruptGroup", groupId: "g1" });
   });

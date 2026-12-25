@@ -6,7 +6,6 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { release, type Reservation } from "./comms-root.ts";
 import { findDelegationReceipt, loadDelegationReceipts, recordDelegationReceipt, receiptSnapshot, resetDelegationReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailDestination, type MailState } from "./mail-types.ts";
 import { publishPeerReply, replyDestinations, wakeForPeerReply } from "./peer-reply-publication.ts";
@@ -24,7 +23,7 @@ import {
 } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
 import { newId } from "./contracts.ts";
-import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
+import { cancelPeerApprovalsForThread, requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { ForumPeerScope } from "./rooms/guards.ts";
@@ -110,20 +109,7 @@ let readySeq = 0;
 const DELEGATIONS_FILE = join(DATA_DIR, "delegations.json");
 const persistedFromBotId = z.string().min(1).optional().catch(undefined);
 /** Dispatched handoffs by id, so a taken-over turn can queue the same one again. */
-// In memory only: a handle never reaches delegations.json. Dispatch hands it to the turn start.
-const reservations = new WeakMap<PendingDelegationItem, Reservation>();
 const afterSend = new WeakMap<PendingDelegationItem, string>();
-
-function takeReservation(item: PendingDelegationItem): Reservation | undefined {
-  const reservation = reservations.get(item);
-  reservations.delete(item);
-  return reservation;
-}
-
-function dropReservation(item: PendingDelegationItem): void {
-  const reservation = takeReservation(item);
-  if (reservation) release(reservation);
-}
 
 const ID_PREFIX_MIN = 8;
 
@@ -219,9 +205,14 @@ export function drainWaitingOn(bus: CommsBus, approvalBus: ApprovalBus, runTarge
   pumpReady(bus, approvalBus, runTarget);
 }
 
+let savedPending: string | undefined;
+
 function savePending(): void {
+  const text = JSON.stringify(Object.fromEntries(pendingDelegations), null, 2);
+  if (text === savedPending) return;
   try {
-    writeFileAtomic(DELEGATIONS_FILE, JSON.stringify(Object.fromEntries(pendingDelegations), null, 2), { mode: 0o600 });
+    writeFileAtomic(DELEGATIONS_FILE, text, { mode: 0o600 });
+    savedPending = text;
   } catch (error) {
     console.error("delegations: could not persist queue", error);
   }
@@ -232,8 +223,11 @@ export function _loadPending(): void {
   pendingDelegations.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
+  savedPending = undefined;
   try {
-    const raw = JSON.parse(readFileSync(DELEGATIONS_FILE, "utf8")) as Record<string, unknown>;
+    const text = readFileSync(DELEGATIONS_FILE, "utf8");
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    savedPending = text;
     for (const [threadId, list] of Object.entries(raw)) {
       if (!Array.isArray(list)) continue;
       const items = list.flatMap((value): PendingDelegationItem[] => {
@@ -319,7 +313,7 @@ export function queueDelegation(
   item: DelegationItem,
   maxDepth: number,
   sourceThreadId = from.threadId,
-  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; turnLineId?: string; id?: string; reservation?: Reservation; webhook?: boolean } = {},
+  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; turnLineId?: string; id?: string; webhook?: boolean } = {},
 ): QueuedDelegation {
   if (item.toBotId === from.id) return { result: "self" };
   if (item.depth >= maxDepth) return { result: "too_deep" };
@@ -344,7 +338,6 @@ export function queueDelegation(
     attempts: 0,
   };
   if (queued.reason !== undefined) queued.reason = redactSecretsInText(queued.reason);
-  if (options.reservation) reservations.set(queued, options.reservation);
   acceptPeerTask(from, target, sourceThreadId, queued.kind!, "held", id, queued.root, { turnId: queued.turnId, turnLineId: options.turnLineId, webhook: queued.webhook });
   if (options.ready) readyItem(queued);
   list.push(queued);
@@ -363,13 +356,6 @@ export function holdDelegationsForSend(botId: string, threadId: string, sendId: 
   if (!turn) return;
   for (const item of pendingDelegations.get(threadId) ?? []) {
     if (item.turnId === turn.turnId) afterSend.set(item, sendId);
-  }
-}
-
-/** Stop can land before the promoted turn starts, and that start then ends without a turn.completed. */
-export function discardSendHolds(bus: CommsBus, botId: string): void {
-  for (const [threadId, items] of [...pendingDelegations]) {
-    for (const item of items) if (item.fromBotId === botId && afterSend.has(item)) discardDelegations(bus, threadId, botId, item.turnId);
   }
 }
 
@@ -392,7 +378,6 @@ export function drainDelegations(
     sourceBotId: string,
     transcriptText?: string,
     root?: string,
-    reservation?: Reservation,
     ownerChats?: boolean,
     attended?: boolean,
     forumScope?: ForumPeerScope,
@@ -439,7 +424,7 @@ function pumpReady(bus: CommsBus, approvalBus: ApprovalBus, runTarget: Parameter
     if (from.approvePeerComms && !item.approved) {
       approvingItems.add(item.id);
       updateReceipt(item.id, { state: "approval" });
-      void requestPeerApproval(approvalBus, from, target, item.message, item.kind === "ask" ? "ask_bot" : "delegate_bot", threadId).then((verdict) => {
+      void requestPeerApproval(approvalBus, from, target, item.message, item.kind === "ask" ? "ask_bot" : "delegate_bot", threadId, item.root).then((verdict) => {
         if (findDelegationReceipt(item.id)?.state !== "approval") return;
         if (verdict !== "allow") return failQueued(bus, threadId, item, "the user denied this handoff", "denied");
         item.approved = true;
@@ -490,7 +475,6 @@ export function bindPeerTurn(threadId: string, turnId: string): void {
 const failedLine = (error: unknown) => `error: delegation failed — ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`;
 
 function failQueued(bus: CommsBus, threadId: string, item: PendingDelegationItem, result: string, status: DelegationOutcome = "failed"): void {
-  dropReservation(item);
   acknowledgeDelegation(threadId, item.id);
   finishDelegatedTurn(bus, { taskId: item.id, toBotId: item.toBotId, sourceThreadId: threadId, sourceBotId: item.fromBotId }, false, "", result);
   if (status === "denied") {
@@ -507,6 +491,31 @@ function acknowledgeDelegation(threadId: string, itemId: string): void {
   if (remaining.length) pendingDelegations.set(threadId, remaining);
   else pendingDelegations.delete(threadId);
   savePending();
+}
+
+const stillQueued = (task: DelegationReceipt) => task.state === "held" || task.state === "ready" || task.state === "approval";
+const droppedLine = (name: string) => `Delegation to @${name} dropped - the turn did not finish`;
+
+export function stopPeerTasks(bus: CommsBus, threadId: string, interrupt: (botId: string, threadId: string, turnId?: string) => void): void {
+  const receipts = receiptSnapshot();
+  const open = receipts.filter(task => task.state && !terminalMailState(task.state));
+  const roots = new Set(receipts.flatMap(task => task.sourceThreadId === threadId && task.root ? [task.root] : []));
+  const tasks = open.filter(task => task.sourceThreadId === threadId || (task.root && roots.has(task.root)));
+  cancelPeerApprovalsForThread(threadId);
+  for (const task of tasks) {
+    updateReceipt(task.id, { state: "dropped", status: "dropped", result: "Cancelled.", finishedAt: Date.now() });
+    acknowledgeDelegation(task.sourceThreadId, task.id);
+    if (task.state === "approval" && task.root) cancelPeerApprovalsForThread(task.sourceThreadId, task.source?.botId, task.root);
+    patchDelegationChip(bus, task.id, { name: stillQueued(task) ? droppedLine(task.toBotName) : "Cancelled.", ok: false });
+  }
+  for (const { target, root, state } of tasks) {
+    if (!target?.threadId || (state !== "dispatching" && state !== "running")) continue;
+    const turn = turnRegistry.current(target.threadId, target.botId);
+    const owner = turn ?? turnRegistry.pending(target.threadId, target.botId);
+    if (owner?.owner !== "peer" || owner.rootId !== (root ?? null) || (target.turnId && target.turnId !== turn?.turnId)) continue;
+    if (root) cancelPeerApprovalsForThread(target.threadId, target.botId, root);
+    interrupt(target.botId, target.threadId, turn?.turnId);
+  }
 }
 
 /** Drop a thread's queued handoffs without running them, telling the user
@@ -527,7 +536,6 @@ export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?
   else pendingDelegations.delete(threadId);
   savePending();
   for (const item of dropped) {
-    dropReservation(item);
     recordDelegationReceipt({
       id: item.id,
       sourceThreadId: threadId,
@@ -543,7 +551,7 @@ export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?
   for (const item of dropped) {
     const toName = bus.store.bot(item.toBotId)?.name ?? item.toBotId;
     // a handoff with its own chip says so there; only the rest get the tally
-    if (patchDelegationChip(bus, item.id, { name: `Delegation to @${toName} dropped - the turn did not finish`, ok: false })) continue;
+    if (patchDelegationChip(bus, item.id, { name: droppedLine(toName), ok: false })) continue;
     const fromId = item.fromBotId ?? privateSourceId;
     counts.set(fromId, (counts.get(fromId) ?? 0) + 1);
   }
@@ -558,24 +566,37 @@ export function discardDelegations(bus: CommsBus, threadId: string, sourceBotId?
   }
 }
 
+function settleOrphan(bus: CommsBus, receipt: DelegationReceipt): void {
+  if (receipt.state === "finishing") {
+    publishPeerReply(bus, receipt, true);
+    recordDelegationReceipt({ ...receipt, state: receipt.status === "done" ? "done" : "failed" });
+  } else if (receipt.state && !terminalMailState(receipt.state)) {
+    const queued = stillQueued(receipt);
+    finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", queued ? droppedLine(receipt.toBotName) : "interrupted by a restart");
+    if (queued) {
+      updateReceipt(receipt.id, { status: "dropped", state: "dropped" });
+      patchDelegationChip(bus, receipt.id, { name: droppedLine(receipt.toBotName), ok: false });
+    }
+  }
+}
+
 export function discardOrphanedDelegations(bus: CommsBus): number {
+  // with a list unread nobody can be told: the receipts keep it all for the next start
+  if (bus.store.botsFile === "unreadable" || bus.store.groupsFile === "unreadable") {
+    pendingDelegations.clear();
+    return 0;
+  }
   const threads = pendingThreads();
   for (const receipt of receiptSnapshot()) {
-    if (receipt.state === "finishing") {
-      publishPeerReply(bus, receipt, true);
-      recordDelegationReceipt({ ...receipt, state: receipt.status === "done" ? "done" : "failed" });
-    } else if (receipt.state && !terminalMailState(receipt.state)) {
-      const queued = receipt.state === "held" || receipt.state === "ready" || receipt.state === "approval";
-      finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: receipt.toBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", queued ? `Delegation to @${receipt.toBotName} dropped - the turn did not finish` : "interrupted by a restart");
-      if (queued) {
-        updateReceipt(receipt.id, { status: "dropped", state: "dropped" });
-        patchDelegationChip(bus, receipt.id, { name: `Delegation to @${receipt.toBotName} dropped - the turn did not finish`, ok: false });
-      }
+    try {
+      settleOrphan(bus, receipt);
+    } catch (error) {
+      // its receipt still says "finishing", so the next start tells it; one that fails never stops the rest
+      console.error("delegations: could not tell a handoff's end, it waits for the next start", error);
     }
   }
   for (const threadId of threads) {
     for (const item of pendingDelegations.get(threadId) ?? []) {
-      dropReservation(item);
       if (!findDelegationReceipt(item.id)) recordDelegationReceipt({ id: item.id, sourceThreadId: threadId, toBotId: item.toBotId, toBotName: bus.store.bot(item.toBotId)?.name ?? item.toBotId, status: "dropped", result: "the delegating turn did not finish" });
     }
   }
@@ -596,16 +617,13 @@ export function discardDelegationsFrom(bus: CommsBus, sourceBotId: string): void
   for (const threadId of threads) {
     const held = (pendingDelegations.get(threadId) ?? []).filter((item) => item.fromBotId === sourceBotId && ["held", "ready", "approval"].includes(findDelegationReceipt(item.id)?.state ?? "held"));
     for (const item of held) {
-      dropReservation(item);
       acknowledgeDelegation(threadId, item.id);
       updateReceipt(item.id, { status: "dropped", state: "dropped", result: "source bot deleted" });
-      patchDelegationChip(bus, item.id, { name: `Delegation to @${bus.store.bot(item.toBotId)?.name ?? item.toBotId} dropped - the turn did not finish`, ok: false });
+      patchDelegationChip(bus, item.id, { name: droppedLine(bus.store.bot(item.toBotId)?.name ?? item.toBotId), ok: false });
     }
   }
   for (const receipt of receiptSnapshot()) {
     if (receipt.toBotId !== sourceBotId || !receipt.state || terminalMailState(receipt.state)) continue;
-    const item = pendingDelegations.get(receipt.sourceThreadId)?.find((item) => item.id === receipt.id);
-    if (item) dropReservation(item);
     finishDelegatedTurn(bus, { taskId: receipt.id, toBotId: sourceBotId, sourceThreadId: receipt.sourceThreadId, sourceBotId: receipt.source?.botId }, false, "", `error: delegation to ${receipt.toBotId} failed — no such bot`);
     acknowledgeDelegation(receipt.sourceThreadId, receipt.id);
   }
@@ -628,7 +646,6 @@ async function processOne(
   const line = item.kind === "ask" && findDelegationReceipt(item.id)?.source?.turnLineId;
   const answer = line && bus.store.groupAnswer(sourceThreadId, line, target.id);
   if (answer) {
-    dropReservation(item);
     finishDelegatedTurn(bus, { taskId: item.id, toBotId: target.id, sourceThreadId, sourceBotId: sender.id, channelId: channel.id, ask: true }, true, answer.text);
     return;
   }
@@ -643,7 +660,6 @@ async function processOne(
     sender.id,
     `${item.message}${reasonLine(item)}`,
     item.root,
-    takeReservation(item),
     item.ownerChats,
     item.attended,
     ...tail,
@@ -727,6 +743,7 @@ export function _resetPending(): void {
   pendingDelegations.clear();
   dispatchingTargets.clear();
   approvingItems.clear();
+  savedPending = undefined;
   readySeq = 0;
   resetDelegationReceipts();
 }

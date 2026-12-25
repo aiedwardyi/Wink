@@ -1203,6 +1203,26 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps the devices of the Tailscale link listed while off, each with Remove", async () => {
+    const off = status({ enabled: false, state: "off", host: null });
+    const pixel = { ...phone("p2", "Android phone"), tailnet: true };
+    let phones = [phone("p1", "iPhone"), pixel];
+    serve({
+      "GET /api/phone-relay/status": () => off,
+      "GET /api/phone/devices": () => ({ phones }),
+      "DELETE /api/phone/devices/p2": () => { phones = phones.filter((one) => one.id !== "p2"); return { ok: true }; },
+    });
+    const { host, root } = await renderView();
+    const group = host.querySelector("[data-signed-in]")!;
+    expect(names(group)).toEqual(["Android phone"]);
+    expect(group.textContent).toContain("Last used today");
+    expect(group.querySelector("[data-add-device]")).toBeNull();
+    await act(async () => click(button(host, "Remove Android phone")));
+    expect(request).toHaveBeenCalledWith("/api/phone/devices/p2", { method: "DELETE" });
+    expect(group.closest("[inert]")).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("opens the code by itself in the list's last row until the first device signs in, then folds it behind the row", async () => {
     vi.useFakeTimers();
     let phones: object[] = [];

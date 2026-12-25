@@ -13,6 +13,7 @@ const ENGINE_NAMES = new Map([
   ["geminiAgent", "Gemini"],
   ["grokAgent", "Grok"],
   ["museAgent", "Muse"],
+  ["glimmerAgent", "Jennova"],
 ]);
 
 function noReplyLabel(driverKind: string | undefined, minutes: number): string {

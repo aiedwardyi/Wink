@@ -11,6 +11,7 @@ const http = require("node:http");
 const { finished } = require("node:stream/promises");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { handOffPage, tabMain, tabLayout, tabHeadingFont, tabBodyFont } = require("./tab-page.cjs");
+const { revealWindow, showWhenDrawn } = require("./window-state.cjs");
 
 const DEVICE_WINDOW_PARTITION = "persist:orbit-devices";
 // Tailscale Serve names only: a synced record must never point a PC window at the public web.
@@ -238,8 +239,10 @@ function deviceWindowTitle(rawName, host) {
 function openOrFocus(windows, key, create, refresh) {
   const existing = windows.get(key);
   if (existing && !existing.isDestroyed()) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
+    if (revealWindow(existing)) {
+      if (existing.isMinimized()) existing.restore();
+      existing.focus();
+    }
     refresh?.(existing);
     return existing;
   }
@@ -260,6 +263,7 @@ function deviceLinkPage({ host, title, heading, help, placeholder, submit, inval
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
   const script = `const host=${JSON.stringify(host)};const re=/^[a-f0-9]{64}$/;
+if(location.hash)document.querySelector("p[role=alert]").hidden=false;
 document.querySelector("form").addEventListener("submit",(event)=>{event.preventDefault();
 const value=document.querySelector("input").value.trim();let key=value;
 try{const url=new URL(value);key=url.host===host&&url.pathname==="/remote"?url.searchParams.get("key"):"";}catch{}
@@ -319,7 +323,9 @@ function deviceConnectingPage(page) {
   return deviceStatusPage(page, { mark, style });
 }
 
-async function startDeviceWindow(win, loadingPage, url) {
+async function startDeviceWindow(win, loadingPage, url, platform = process.platform) {
+  // Nothing is drawn at dom-ready, so on Windows the window waits for its first frame. The PC is asked right away.
+  const held = platform === "win32";
   let shown = false;
   const reveal = () => {
     if (shown || win.isDestroyed()) return;
@@ -328,11 +334,16 @@ async function startDeviceWindow(win, loadingPage, url) {
   };
   // The connecting document is ready to show while Chromium finishes its font load.
   const contents = win.webContents;
-  contents.once("dom-ready", reveal);
-  await win.loadURL(loadingPage).catch(() => {});
+  if (held) showWhenDrawn(win, reveal);
+  else contents.once("dom-ready", reveal);
+  const loaded = await win.loadURL(loadingPage).then(() => true, () => false);
   if (win.isDestroyed()) return;
-  contents.removeListener("dom-ready", reveal);
-  reveal();
+  if (held) {
+    if (!loaded) revealWindow(win);
+  } else {
+    contents.removeListener("dom-ready", reveal);
+    reveal();
+  }
   if (url) await win.loadURL(url).catch(() => {});
 }
 

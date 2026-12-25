@@ -67,6 +67,8 @@ export function createUpdaterCoordinator(updater, report, {
       clearTimeout(installOperation.timer);
       installOperation = null;
     }
+    // macOS refused this download after its ZIP had landed.
+    if (downloadOperation?.downloadedInfo) downloadedVersion = null;
     if (!surface) {
       // A release Wink could not fetch by itself is offered with Download, as before.
       const fallback = downloadOperation?.quiet && offered && !transient ? { status: "available", version: offered } : { status: "idle" };
@@ -120,7 +122,7 @@ export function createUpdaterCoordinator(updater, report, {
     withdrawn = false;
     // On macOS electron-updater emits this before Squirrel.Mac has finished
     // staging the ZIP. Keep the UI in downloading until downloadUpdate's
-    // promise resolves, which is the point the native updater is ready.
+    // promise resolves, which updater.mjs holds until the native updater is ready.
     if (downloadOperation) {
       downloadOperation.downloadedInfo = info;
       return;

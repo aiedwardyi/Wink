@@ -29,6 +29,17 @@ pnpm package:win      # installer in release/
 
 ## Tests
 
+[CI](.github/workflows/ci.yml) runs these checks after `pnpm install --frozen-lockfile` on Windows.
+
+- **Types and source checks** run `pnpm typecheck`, `pnpm check:glyphs`, `pnpm check:ko-keys`, `pnpm check:fixture-dates`, `pnpm check:test-sleeps`, `pnpm check:gemini-links`, `node scripts/check-test-profile-paths.mjs`, `pnpm check:ui-kit` and `pnpm check:dead-code`.
+- **Build and desktop checks** run `pnpm build`, `pnpm check:electron`, `node scripts/check-skin-contrast.mjs`, `node scripts/check-skin-clipping.mjs` and `pnpm broker:test`.
+- **Pull requests** also run `node scripts/check-real-fixtures.mjs "$env:PR_BASE_SHA"`.
+- **Node tests** run `pnpm test:updater`, `pnpm test:desktop-viewer`, `pnpm test:package-link`, `pnpm test:open-file`, `pnpm test:server-boot-probe`, `pnpm test:packaged-server`, `pnpm test:terminal` and `pnpm test:model-watch`.
+
+CI splits Vitest across 28 Windows jobs and runs selected Linux and POSIX tests on Ubuntu. The relay checks below also run on Ubuntu.
+
+Full Oxlint (`pnpm lint`) has an existing backlog of findings and isn't part of CI yet.
+
 Three layers:
 
 - **vitest**: `*.test.ts` and `*.test.mjs` under `server/`, `src/`, `shared/`, `electron/`, `companion/`, `scripts/` and `site/`. Files run one at a time; each test has a 20 s ceiling. `server/testing/setup.ts` points `HOME` at a throwaway directory, so tests never touch your real `~/.orbit`.

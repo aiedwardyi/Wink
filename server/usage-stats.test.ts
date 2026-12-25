@@ -233,7 +233,13 @@ describe("desktop exits", () => {
       time.mockReturnValue(Date.now() + 5000);
       on.desktopExit({ source: "user", what: "window-close", reason: "clean" });
       on.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+      vi.mocked(appendFileSync).mockClear();
       on.stop();
+      // Nothing else was pending, so the marker carries both to the next start.
+      expect(vi.mocked(appendFileSync)).not.toHaveBeenCalled();
+      const next = stats({ desktop: true });
+      next.start();
+      await next.flush();
       expect(queued().slice(-2)).toMatchObject([
         { e: "exit", c: "desktop", what: "window-close", reason: "clean", t: 35, seq: 3 },
         { e: "exit", c: "desktop", what: "app-close", reason: "quit", t: 35, seq: 4 },

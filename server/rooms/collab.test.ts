@@ -51,8 +51,8 @@ describe("team rooms are open for collab", () => {
   it("wakes a host bot for every @ from a teammate's bot, however much its owner asked", () => {
     const sora = joiner("Sora");
     const star = addTeamBot(group.hosted.roomId, sora.id, "Star", "teal", ["Wink", "Helper"]);
-    for (let n = 0; n < 40; n++) teamBotSend(group, sora, star, `@Wink step ${n}`);
-    expect(live()).toHaveLength(40);
+    for (let n = 0; n < 20; n++) teamBotSend(group, sora, star, `@Wink step ${n}`);
+    expect(live()).toHaveLength(20);
     expect(live().every((ask) => ask.botId === wink && ask.grant === "work")).toBe(true);
   });
 

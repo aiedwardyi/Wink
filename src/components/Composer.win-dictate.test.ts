@@ -10,6 +10,7 @@ vi.mock("@/state/store", async (importOriginal) => {
   return {
     ...actual,
     api: vi.fn(async () => ({})),
+    useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
     useStore: () => ({
       state: { acceptedSends: {}, bots: [], composerFocusBotId: "", instances: [], pendingQueued: {} },
       dispatch: vi.fn(),
@@ -55,6 +56,29 @@ describe("composer dictate button", () => {
     Object.assign(host_, { platform: "darwin", dictation: true });
     await mount();
     expect(mic()).not.toBeNull();
+  });
+
+  it.each([
+    ["speech-not-authorized", true],
+    ["mic-not-authorized", true],
+    ["recognizer-unavailable", false],
+    ["mic-failed", false],
+    ["recognition-error", false],
+    ["helper-exited", false],
+    [undefined, false],
+  ])("blames permission only when permission is the reason (%s)", async (reason, permission) => {
+    Object.assign(host_, { platform: "darwin", dictation: true });
+    let end: (info: { code: number; reason?: string }) => void = () => {};
+    Object.assign(window, { ogb: { onSpeechTranscript: () => () => {}, onSpeechEnd: (cb: typeof end) => { end = cb; return () => {}; }, speechStart: async () => {}, speechStop: async () => {} } });
+    try {
+      await mount();
+      await act(async () => { mic()!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await act(async () => end({ code: 1, reason }));
+      expect(host!.textContent!.includes("Dictation needs Microphone + Speech Recognition access")).toBe(permission);
+      expect(host!.textContent!.includes("Wink couldn't finish that. Try again.")).toBe(!permission);
+    } finally {
+      Reflect.deleteProperty(window, "ogb");
+    }
   });
 
   it("counts voice.dictate when dictation starts, not when it stops", async () => {

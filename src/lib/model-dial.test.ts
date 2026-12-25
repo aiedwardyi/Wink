@@ -6,12 +6,13 @@ import { STATIC_GROK_MODELS } from "../../server/drivers/acp/grok.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_CODEX_MODELS } from "../../server/drivers/codex-catalog.ts";
+import { GLIMMER_MODELS } from "../../server/drivers/glimmer.ts";
 import { MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS } from "../../server/drivers/msp/muse.ts";
 import { CODEX_ASTRA_EFFORTS } from "../../shared/model-effort.ts";
 import { MODEL_INDEX_ENTRIES } from "../../shared/model-index-data.ts";
 import { pickerEfforts, pickerModels, pickerRows, PICKER_MODEL_IDS } from "./cross-model-picker";
 import { translate } from "./i18n";
-import { dialRunCost, dialScore, dialScoreNote, dialWheel, measuredScore } from "./model-dial";
+import { dialRated, dialRunCost, dialScore, dialScoreNote, dialWheel, measuredScore } from "./model-dial";
 
 describe("picker scores stay in sync with the Model Index", () => {
   const engine = (driverKind: string, models: InstanceInfo["models"], effortLevels: readonly EffortLevel[] = []): InstanceInfo => ({
@@ -24,6 +25,7 @@ describe("picker scores stay in sync with the Model Index", () => {
     engine("grokAgent", STATIC_GROK_MODELS, ["low", "medium", "high", "xhigh"]),
     engine("antigravityAgent", STATIC_ANTIGRAVITY_MODELS),
     engine("museAgent", MSP_MUSE_MODELS, MSP_MUSE_EFFORT_LEVELS),
+    engine("glimmerAgent", GLIMMER_MODELS, ["low", "medium", "high", "xhigh"]),
   ], { instanceId: "", model: "" });
   const picks = pickerModels(rows).flatMap((row) => {
     const options = pickerEfforts(row, row.cell);
@@ -39,6 +41,11 @@ describe("picker scores stay in sync with the Model Index", () => {
     expect(ids).toEqual(new Set(PICKER_MODEL_IDS));
     expect(picks.some(({ model }) => model === "gemini-helium-xhigh")).toBe(true);
     for (const model of noIndex) expect(MODEL_INDEX_ENTRIES.some((entry) => entry.model === model)).toBe(false);
+  });
+
+  it("rates every engine of the picker and none that nobody has measured", () => {
+    expect(rows.filter((row) => !dialRated(row)).map((row) => row.instance.driverKind)).toEqual([]);
+    expect(dialRated({ ...rows[0]!, cells: [{ label: "New", options: [{ id: "new-model", label: "New" }] }] })).toBe(false);
   });
 
   it.each(picks)("$model at $level has every published score", ({ model, effort, level }) => {
@@ -62,6 +69,8 @@ describe("picker scores stay in sync with the Model Index", () => {
   it.each([
     ["muse-ember-1.1", "low", "high", "at High", "높음 기준"],
     ["grok-4.7", "medium", "low", "at Low", "낮음 기준"],
+    ["glimmer-1.5", "low", "xhigh", "at Extra High", "매우 높음 기준"],
+    ["glimmer-1.5", "high", "xhigh", "at Extra High", "매우 높음 기준"],
   ])("cites the measured effort for %s at %s in both languages", (model, effort, at, en, ko) => {
     for (const stat of ["intelligence", "coding"] as const) {
       const reading = dialScore(model, effort, stat);
@@ -74,7 +83,7 @@ describe("picker scores stay in sync with the Model Index", () => {
 });
 
 describe("dialRunCost", () => {
-  it.each([["low", 1.44], ["medium", 1.62], ["high", 2.20], ["xhigh", 3.48], ["max", 11.56]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
+  it.each([["low", 1.44], ["medium", 1.62], ["high", 2.20], ["xhigh", 3.48], ["max", 11.54]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
     expect(dialRunCost("claude-opus-5-6", effort)).toBeCloseTo(cost, 2);
   });
 
@@ -88,7 +97,7 @@ describe("dialRunCost", () => {
   });
 
   it("takes a Gemini tier from the model id, not the effort", () => {
-    expect(dialRunCost("gemini-helium-high", "low")).toBeCloseTo(2.28, 2);
+    expect(dialRunCost("gemini-helium-high", "low")).toBeCloseTo(2.25, 2);
     expect(dialRunCost("gemini-helium-medium", undefined)).toBeCloseTo(0.91, 2);
   });
 });

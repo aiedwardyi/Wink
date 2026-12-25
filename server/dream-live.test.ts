@@ -1,22 +1,14 @@
-import { dreamedPath } from "./dream-archive.ts";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AccountService } from "./accounts.ts";
 import { createAskPrs } from "./ask-prs.ts";
-import { BotAccounts } from "./bot-accounts.ts";
 import { createDreamLive, landings, type DreamPlan } from "./dream-live.ts";
-import type { DreamJudges } from "./dream-judge.ts";
-import type { NoteGenerator } from "./memory-pass.ts";
-import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
-import type { ProviderRegistry } from "./harness/registry.ts";
-import type { RateLimitsMap } from "./rate-limits-store.ts";
-import type { Store } from "./store.ts";
+import { createMemorySleep, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
 import { fileLeftovers, isOpenAsk, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { TASK_STATE_MAX_BYTES, type TaskResumePacket } from "./task-state.ts";
-import { loadedMemory, MEMORY_MAX_LINES, memoryFileRaw, writeMemoryFile } from "./workspace.ts";
+import { memoryFileRaw, writeMemoryFile } from "./workspace.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
 type GhView = { state: "MERGED" | "OPEN"; mergedAt?: string | null };
@@ -25,7 +17,6 @@ afterAll(() => temps.remove());
 const NOW = new Date(2026, 10, 25, 12).getTime();
 const DAY = 24 * 60 * 60_000;
 const memory = (...lines: string[]) => `# Memory\n\n${lines.join("\n")}\n`;
-const reply = (value: Record<string, unknown>): NoteGenerator => async () => JSON.stringify(value);
 const ask = (id: number, overrides: Partial<TaskAsk> = {}): TaskAsk => ({ id: `A${id}`, ask: `ask ${id}`, status: "building", at: NOW - 5 * DAY, changedAt: NOW - 5 * DAY, ...overrides });
 const packet = (threadId: string, asks: TaskAsk[], extra: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1, threadId, botId: "bot", goal: "Ship it", plan: [], completed: [], evidence: [], artifacts: [], blockers: [], nextAction: "",
@@ -42,54 +33,6 @@ function nearlyFull(record: TaskResumePacket, room: number): TaskResumePacket {
   while (size < 500 && fits({ ...full, evidence: [...full.evidence, item(99, size + 1)] })) size += 1;
   return { ...full, evidence: [...full.evidence, item(99, size)] };
 }
-
-describe("planTidy loads the newest lines too", () => {
-  it("never moves a loaded tail note out for a copy in the cut middle", () => {
-    const filler = Array.from({ length: MEMORY_MAX_LINES + 200 }, (_, n) => `- Filler kettle${n} harbor${n} lantern${n}`);
-    filler[MEMORY_MAX_LINES] = "- Uses pnpm (noted 2026-11-10)";
-    const raw = memory(...filler, "- Uses pnpm (noted 2026-11-01)");
-    const view = loadedMemory(raw);
-    expect(view.newest).toContain("- Uses pnpm (noted 2026-11-01)");
-    expect(view.text).not.toContain("- Uses pnpm (noted 2026-11-10)");
-    expect(planTidy(raw).map(({ text, by }) => [text, by])).toEqual([["- Uses pnpm (noted 2026-11-10)", "- Uses pnpm (noted 2026-11-01)"]]);
-  });
-
-  // the newest lines roll out of the prompt as notes are added; the head stays
-  it("keeps the head copy of a note that also sits in the newest lines", () => {
-    const head = (top: string, bottom: string) => {
-      const filler = Array.from({ length: MEMORY_MAX_LINES + 220 }, (_, n) => `- Filler kettle${n} harbor${n} lantern${n}`);
-      filler[2] = top;
-      const raw = memory(...filler, bottom);
-      const view = loadedMemory(raw);
-      expect(view.text).toContain(top);
-      expect(view.newest).toContain(bottom);
-      return raw;
-    };
-    const twin = head("- Deploys with pnpm from the home PC (noted 2026-10-01)", "- Deploys with pnpm from the home PC (noted 2026-11-20)");
-    expect(planTidy(twin).map(({ text, by }) => [text, by])).toEqual([["- Deploys with pnpm from the home PC (noted 2026-11-20)", "- Deploys with pnpm from the home PC (noted 2026-10-01)"]]);
-    const model = head("- Deploys with pnpm (noted 2026-10-01)", "- Deploys with pnpm and turbo from the home PC (noted 2026-11-20)");
-    expect(planTidy(model, JSON.stringify({ duplicates: [{ keep: `L${MEMORY_MAX_LINES + 223}`, drop: ["L5"] }] }))).toEqual([]);
-    const replaced = head("- Prefers tabs (noted 2026-10-01)", "- Prefers spaces, not tabs (noted 2026-11-20)");
-    expect(planTidy(replaced, JSON.stringify({ disagree: [["L5", `L${MEMORY_MAX_LINES + 223}`]] })).map(({ text }) => text)).toEqual(["- Prefers tabs (noted 2026-10-01)"]);
-  });
-});
-
-describe("replaces keeps a fact a hedged or scoped newer note only narrows", () => {
-  it.each([
-    ["- Lives in Seoul (noted 2026-10-01)", "- Lives in Busan, maybe not Seoul (noted 2026-11-12)"],
-    ["- Prefers tabs (noted 2026-10-01)", "- Prefers spaces over tabs (noted 2026-11-12)"],
-    ["- Replies in English (noted 2026-10-01)", "- Replies in English except when I write Korean (noted 2026-11-12)"],
-    ["- Ships on Fridays (noted 2026-10-01)", "- Ships on Fridays unless the build is red (noted 2026-11-12)"],
-    ["- Ships on Fridays (noted 2026-10-01)", "- Ships on Fridays except when not ready (noted 2026-11-12)"],
-    ["- Uses pnpm (noted 2026-10-01)", "- Uses pnpm, but perhaps bun later (noted 2026-11-12)"],
-  ])("%s stays beside %s", (older, newer) => {
-    expect(planTidy(memory(older, newer), JSON.stringify({ disagree: [["L3", "L4"]] }))).toEqual([]);
-  });
-
-  it("still retires a note a newer one plainly turns", () => {
-    expect(planTidy(memory("- Lives in Seoul (noted 2026-10-01)", "- Lives in Busan, not Seoul (noted 2026-11-12)"), JSON.stringify({ disagree: [["L3", "L4"]] }))).toHaveLength(1);
-  });
-});
 
 describe("askPrs.merged", () => {
   it("reads when each PR merged, for any status, and holds back an open or unchecked one", async () => {
@@ -133,11 +76,7 @@ describe("dreaming, dry", () => {
   let reverts: Set<number>;
   let enabled: boolean;
   let busy: Set<string>;
-  let generator: NoteGenerator;
-  let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let hold: Promise<void> | undefined;
-  let claude: DreamJudges["claude"] | undefined;
-  let gemini: DreamJudges["gemini"] | undefined;
   let changed: ReturnType<typeof vi.fn<(botId: string) => void>>;
   let bot: string;
   let seq = 0;
@@ -164,7 +103,7 @@ describe("dreaming, dry", () => {
       },
       reverted: async () => (pr) => reverts.has(pr),
     });
-    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: claude !== undefined ? claude : generate, gemini: gemini !== undefined ? gemini : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
+    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), enabled: () => enabled, busy: () => false, changed, dream }) };
   };
   const quiet = async (wait = SLEEP_IDLE_MS) => {
     await vi.advanceTimersByTimeAsync(wait);
@@ -179,14 +118,6 @@ describe("dreaming, dry", () => {
       return [];
     }
   };
-  const history = () => {
-    try {
-      return readFileSync(dreamedPath(bot), "utf8");
-    } catch {
-      return "";
-    }
-  };
-
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
@@ -199,11 +130,7 @@ describe("dreaming, dry", () => {
     reverts = new Set();
     enabled = true;
     busy = new Set();
-    generator = reply({});
-    generate = vi.fn<NoteGenerator>((...args) => generator(...args));
     hold = undefined;
-    claude = undefined;
-    gemini = undefined;
     changed = vi.fn();
     setMode({ [bot]: "dry" });
     sleep = start().sleep;
@@ -294,78 +221,20 @@ describe("dreaming, dry", () => {
     expect(start().dream.owed(bot, "t1")).toEqual([]);
   });
 
-  it("lists the notes Sleep would move with their history file, writing neither MEMORY.md nor the history", async () => {
-    const raw = memory("- Prefers light mode (noted 2026-10-01)", "- Uses pnpm", "- Uses  pnpm.", "- Prefers dark mode, not light mode (noted 2026-11-12)");
-    writeMemoryFile(bot, raw);
-    generator = reply({ disagree: [["L3", "L6"]], repeat: [{ drop: "L4", by: ["L5"], lost: "" }] });
+  it("keeps a plan 14 days and its line 90, and passes again only after the gap", async () => {
     await quiet();
-    expect(memoryFileRaw(bot)).toBe(raw);
-    expect(history()).toBe("");
-    expect(generate).toHaveBeenCalledTimes(1);
     const plan = plans()[0]!;
-    expect(plan.notes.state).toBe("checked");
-    expect(plan.notes.items.map(({ text, why, history: file }) => [text, why, file])).toEqual([
-      ["- Prefers light mode (noted 2026-10-01)", "replaced", "memory/dreamed.md"],
-      ["- Uses pnpm", "duplicate", "memory/dreamed.md"],
-    ]);
-    expect(plan.runUntil - plan.at).toBe(14 * DAY);
-    expect(plan.dropUntil - plan.at).toBe(90 * DAY);
+    expect([plan.runUntil - plan.at, plan.dropUntil - plan.at]).toEqual([14 * DAY, 90 * DAY]);
     sleep.onSettled(bot);
     await quiet(SLEEP_GAP_MS);
-    expect(generate).toHaveBeenCalledTimes(1);
     expect(plans()).toHaveLength(2);
-    expect(plans()[0]!.notes).toEqual({ state: "unchanged", items: plan.notes.items });
   });
 
-  it("keeps the last checked moves through a pass that skipped notes", async () => {
-    // all three passes on one day: a new day judges again, since a one-off can expire overnight
-    vi.setSystemTime(new Date(2026, 10, 25, 0, 5));
-    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
-    generator = reply({ repeat: [{ drop: "L3", by: ["L4"], lost: "" }] });
+  it("opens a plan an older version saved with the notes it would have moved", async () => {
     await quiet();
-    expect(plans()[0]!.notes.items).toHaveLength(1);
-    enabled = false;
-    sleep.onSettled(bot);
-    await quiet(SLEEP_GAP_MS);
-    expect(plans()[0]!.notes).toEqual({ state: "off-here", items: [] });
-    enabled = true;
-    sleep.onSettled(bot);
-    await quiet(SLEEP_GAP_MS);
-    expect(plans()[0]!.notes.state).toBe("unchanged");
-    expect(plans()[0]!.notes.items.map(({ text, history: file }) => [text, file])).toEqual([["- Uses pnpm", "memory/dreamed.md"]]);
-  });
-
-  it("saves why notes were not checked while the Gemini judge is out of usage, calling neither judge", async () => {
-    gemini = { why: "usage", until: NOW + 8 * DAY };
-    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
-    await quiet();
-    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "gemini", why: "usage", until: NOW + 8 * DAY } });
-    expect(generate).not.toHaveBeenCalled();
-  });
-
-  it.each(["direct", "main"] as const)("saves when Claude's usage resets while it is out, calling neither judge (%s)", async (route) => {
-    const call = vi.fn(async () => "[]");
-    const instances = [{ instanceId: "claude", driverKind: "claudeAgent", enabled: true, generateText: call },
-      ...(route === "main" ? [{ instanceId: "main", driverKind: "claudeAgent", enabled: true, generateText: call, account: { of: "claude" } }] : [])];
-    const accounts = { defaultFor: (of: string) => route === "main" && of === "claude" ? "main" : undefined,
-      get: (id: string) => id === "main" ? { of: "claude", state: "ready" } : undefined, drains: {} } as unknown as AccountService;
-    const registry = { instances: () => instances, get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true } as unknown as ProviderRegistry;
-    const limits: RateLimitsMap = new Map([[route === "main" ? "main" : "claude", { windows: [{ id: "five_hour", usedPercent: 100, resetsAt: NOW + DAY / 8 }], observedAt: new Date(NOW).toISOString() }]]);
-    claude = new BotAccounts(accounts, registry, {} as Store, { captured: () => null }).dreamJudges({ limits, save: vi.fn() }).claude;
-    const judge = vi.fn<NoteGenerator>(async () => "[]");
-    gemini = judge;
-    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
-    await quiet();
-    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "claude", why: "usage", until: NOW + DAY / 8 } });
-    expect(call).not.toHaveBeenCalled();
-    expect(judge).not.toHaveBeenCalled();
-  });
-
-  it("reads a bot with no notes as checked, at no tokens, while a judge is out", async () => {
-    gemini = null;
-    await quiet();
-    expect(plans()[0]!.notes).toEqual({ state: "checked", items: [] });
-    expect(generate).not.toHaveBeenCalled();
+    const path = join(dataDir, "dream-live", "runs", bot, plans()[0]!.runId, "plan.json");
+    writeFileSync(path, JSON.stringify({ ...plans()[0]!, notes: { state: "checked", items: [{ text: "- Uses pnpm", by: "- Uses  pnpm.", why: "duplicate", history: "memory/dreamed.md" }] } }));
+    expect(start().dream.latest(bot)).toMatchObject({ undoable: false, dream: { mode: "dry" } });
   });
 
   it("tells an open Memory page each time a dry plan is saved", async () => {
@@ -374,27 +243,13 @@ describe("dreaming, dry", () => {
     expect(changed).toHaveBeenCalledWith(bot);
   });
 
-  it("copies no note that may hold a login, and redacts the rest", async () => {
-    writeMemoryFile(bot, memory("- Wifi at home is SunnyHarbor!42", "- Wifi at home is SunnyHarbor!42"));
-    generator = reply({ repeat: [{ drop: "L3", by: ["L4"], lost: "" }] });
-    await quiet();
-    const plan = plans()[0]!;
-    expect(plan.notes.items).toHaveLength(1);
-    expect(plan.notes.items[0]).toMatchObject({ text: null, by: null });
-    expect(readFileSync(join(dataDir, "dream-live", "runs", bot, plan.runId, "plan.json"), "utf8")).not.toContain("SunnyHarbor");
-  });
-
-  it("runs the asks part with Auto Notes off on this PC and says notes were not checked here", async () => {
+  it("runs the asks part with Auto Notes off on this PC", async () => {
     enabled = false;
     gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
     packets.set("t1", packet("t1", [ask(1, { ref: "PR 10" })]));
-    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
     await quiet();
     expect(plans()).toHaveLength(1);
-    expect(plans()[0]!.notes).toEqual({ state: "off-here", items: [] });
     expect(plans()[0]!.asks.items).toHaveLength(1);
-    expect(generate).not.toHaveBeenCalled();
-    expect(memoryFileRaw(bot)).toBe(memory("- Uses pnpm", "- Uses  pnpm."));
   });
 
   it("writes nothing when a turn starts during the gh wait, and waits out the gap", async () => {
@@ -424,43 +279,16 @@ describe("dreaming, dry", () => {
     expect(plans()[0]!.asks).toMatchObject({ threads: 1, skipped: 1, items: [] });
   });
 
-  it("moves notes for a bot set to live and writes no plan", async () => {
+  it("writes no plan for a bot set to live", async () => {
     setMode({ [bot]: "live" });
-    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
-    generator = reply({ repeat: [{ drop: "L3", by: ["L4"], lost: "" }] });
     await quiet();
-    expect(memoryFileRaw(bot)).toBe(memory("- Uses  pnpm."));
     expect(plans()).toEqual([]);
   });
 
-  it.each([
-    ["no mode file", () => rmSync(join(dataDir, "dream-live.json"), { force: true })],
-    ["a mode file that is not JSON", () => writeFileSync(join(dataDir, "dream-live.json"), "{ bots: ")],
-    ["a bot the list leaves out", () => setMode({ "another-bot": "live" })],
-  ])("dreams dry with %s", async (_, set) => {
-    set();
-    const raw = memory("- Keeps tea in the blue tin", "- Dentist on 11-02 at 3pm");
-    writeMemoryFile(bot, raw);
-    generator = reply({ stale: ["L4"] });
+  it("dreams dry with a mode file that is not JSON", async () => {
+    writeFileSync(join(dataDir, "dream-live.json"), "{ bots: ");
     await quiet();
-    expect(memoryFileRaw(bot)).toBe(raw);
-    expect(history()).toBe("");
-    expect(plans()[0]!.notes.items).toMatchObject([{ why: "expired" }]);
-  });
-
-  it("moves nothing when the bot is set to dry while its judges think", async () => {
-    setMode({ [bot]: "live" });
-    const raw = memory("- Keeps tea in the blue tin", "- Dentist on 11-02 at 3pm");
-    writeMemoryFile(bot, raw);
-    let answer: (text: string) => void = () => {};
-    generator = () => new Promise((resolve) => (answer = resolve));
-    await vi.advanceTimersByTimeAsync(SLEEP_IDLE_MS);
-    expect(generate).toHaveBeenCalledTimes(1);
-    setMode({ [bot]: "dry" });
-    answer(JSON.stringify({ stale: ["L4"] }));
-    await sleep.idle();
-    expect(memoryFileRaw(bot)).toBe(raw);
-    expect(history()).toBe("");
+    expect(plans()).toHaveLength(1);
   });
 
   it("keeps a SIM follow-up to-do and a SIM note through a pass, and touches no SIM file", async () => {
@@ -474,10 +302,8 @@ describe("dreaming, dry", () => {
     const before = JSON.stringify(packets.get("t1"));
     const raw = memory("- SIM try 2 passed the ledger check (noted 2026-11-20)", "- SIM try 2 passed the ledger check, but maybe not on Work (noted 2026-11-22)");
     writeMemoryFile(bot, raw);
-    generator = reply({ disagree: [["L3", "L4"]] });
     await quiet();
     const plan = plans()[0]!;
-    expect(plan.notes.items).toEqual([]);
     expect(plan.asks.items.map(({ op }) => op)).toEqual(["ask"]);
     expect(memoryFileRaw(bot)).toBe(raw);
     expect(JSON.stringify(packets.get("t1"))).toBe(before);
@@ -488,11 +314,11 @@ describe("dreaming, dry", () => {
   it("sweeps plans past 14 days but never the newest", async () => {
     const dream = start().dream;
     const empty = { threads: 0, skipped: 0, unchecked: 0, items: [] };
-    dream.plan(bot, NOW - 20 * DAY, { state: "off-here", moves: [] }, empty);
+    dream.plan(bot, NOW - 20 * DAY, empty);
     expect(plans()).toHaveLength(1);
-    dream.plan(bot, NOW - 15 * DAY, { state: "off-here", moves: [] }, empty);
+    dream.plan(bot, NOW - 15 * DAY, empty);
     expect(plans().map(({ at }) => at)).toEqual([NOW - 15 * DAY]);
-    dream.plan(bot, NOW, { state: "off-here", moves: [] }, empty);
+    dream.plan(bot, NOW, empty);
     expect(plans().map(({ at }) => at)).toEqual([NOW]);
     expect(dream.latest(bot)).toMatchObject({ undoable: false, moved: 0, dream: { mode: "dry" } });
     setMode({ [bot]: "live" });
@@ -512,6 +338,12 @@ describe("dreaming's wiring", () => {
   it("refreshes recall whenever Sleep changes a bot's memory, so the next question finds a moved line", () => {
     const sleepCall = index.slice(index.indexOf("const memorySleep = createMemorySleep({"), index.indexOf("const projectNotesCheck = "));
     expect(sleepCall).toMatch(/changed: \(botId\) => \{\s*broadcast\(\{ kind: "memory\.changed", botId \}\);\s*void memoryLookup\.refresh\(botId, true\);/);
+  });
+
+  it("shows what rests by the prompt's switch and writes only where the nights run", () => {
+    const sleepCall = index.slice(index.indexOf("const memorySleep = createMemorySleep({"), index.indexOf("const projectNotesCheck = "));
+    expect(sleepCall).toContain(" enabled: (botId) => memoryJobEnabled(botId) && memoryJobsHere(botId),");
+    expect(sleepCall).toContain(" notesOn: (botId) => memoryNotesEnabled(cfg, store.bot(botId)),");
   });
 
   it("writes no packet in dry mode", () => {

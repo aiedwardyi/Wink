@@ -602,10 +602,11 @@ describe("summary build after settle", () => {
     if (change === "sibling") rows[rows.length - 1] = message("other", "sibling");
     if (change === "prefix") rows[2]!.text = "changed plan";
     if (change === "tail") rows.find((row) => row.id === "large")!.text = "edited reply";
-    if (change === "prior value") prior.summary = "new decisions";
+    const patchPrior = (summary: string) => { rows[1] = { ...rows[1]!, compaction: { ...prior, summary } }; };
+    if (change === "prior value") patchPrior("new decisions");
     if (change === "repair") rows.push({ ...rows[1]!, id: "repair" });
     if (change === "missing task") store.taskByThread = () => undefined;
-    if (change === "typed refresh") prior.summary += `\n\n${valuesBlock(["refreshed 123"])}`;
+    if (change === "typed refresh") patchPrior(`${prior.summary}\n\n${valuesBlock(["refreshed 123"])}`);
     await quiet();
     await build.idle();
     expect(build.inflight("t")).toBe(false);

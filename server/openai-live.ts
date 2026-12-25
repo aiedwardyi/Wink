@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VoiceRefusal } from "../shared/live-call.ts";
 import type { JsonValue } from "./schema.ts";
 
 // The offer exchange carries no chat data.
@@ -13,6 +14,8 @@ export function voiceTrialSettings(env: NodeJS.ProcessEnv, savedKey?: string): S
   const key = env.OPENAI_API_KEY?.trim() || saved;
   return key ? { mode, key } : undefined;
 }
+
+export const OPENAI_LIVE_MODEL = "gpt-live-1.2";
 
 function instructions(name: string) {
   const display = Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Pi}\p{Pf}"'`\\]/gu, " ").trim()).slice(0, 80).join("");
@@ -46,8 +49,19 @@ const offerSchema = z.object({ threadId: z.string().min(1), sdp: audioDescriptio
 const sessionSchema = z.object({ session: z.object({ id: z.string().min(1) }) });
 const answerSchema = z.object({ transport: z.object({ type: z.literal("webrtc"), sdp: audioDescription }) });
 
-type Result = { status: number; body: { sdp: string } | { error: string } };
+const errorSchema = z.object({ error: z.object({ code: z.string().nullish(), type: z.string().nullish() }) });
+
+type Result = { status: number; body: { sdp: string } | { error: string; why?: VoiceRefusal } };
 type Send = (url: string, init: RequestInit) => Promise<Response>;
+
+async function refusal(response: Response): Promise<VoiceRefusal> {
+  if (response.status === 401) return "key";
+  if (response.status === 403 || response.status === 404) return "access";
+  if (response.status !== 429) return "other";
+  // too many requests at once also answers 429, with credit left
+  const said = errorSchema.safeParse(await response.json().catch(() => null)).data?.error;
+  return [said?.code, said?.type].some((id) => /quota|billing/.test(id ?? "")) ? "credit" : "other";
+}
 
 /** The calls this server opened at OpenAI, by the page's own call id. OpenAI's session id is never handed out or logged. */
 export class VoiceSessions {
@@ -87,7 +101,7 @@ export async function exchangeVoiceOffer(
   const stale = { status: 409, body: { error: "Conversation changed" } };
   if (threadId !== thread) return stale;
 
-  const unavailable = { status: 502, body: { error: "Voice session unavailable" } };
+  const unavailable = (why: VoiceRefusal) => ({ status: 502, body: { error: "Voice session unavailable", why } });
   try {
     const response = await send("https://api.openai.com/v1/live/sessions", {
       method: "POST",
@@ -96,7 +110,7 @@ export async function exchangeVoiceOffer(
       headers: { Authorization: "Bearer " + settings.key, "Content-Type": "application/json" },
       body: JSON.stringify({
         session: {
-          model: "gpt-live-1.2",
+          model: OPENAI_LIVE_MODEL,
           speech_eagerness: settings.mode === "low" ? "low" : undefined,
           delegation: { type: "client", acknowledgement_delay_ms: 800 },
           instructions: instructions(name),
@@ -104,7 +118,7 @@ export async function exchangeVoiceOffer(
         transport: { type: "webrtc", sdp },
       }),
     });
-    if (!response.ok) return unavailable;
+    if (!response.ok) return unavailable(await refusal(response));
     const created: unknown = await response.json();
     const result = answerSchema.safeParse(created);
     const session = sessionSchema.safeParse(created).data?.session.id;
@@ -117,11 +131,11 @@ export async function exchangeVoiceOffer(
     const current = allowedThread() === thread;
     if (!current || !result.success) {
       hangUp();
-      return current ? unavailable : stale;
+      return current ? unavailable("other") : stale;
     }
     opened?.(hangUp);
     return { status: 200, body: { sdp: result.data.transport.sdp } };
   } catch {
-    return unavailable;
+    return unavailable("other");
   }
 }

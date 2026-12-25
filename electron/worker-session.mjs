@@ -144,8 +144,10 @@ export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
 export function captureWorkerSession(sessions, runs, authorization, input) {
   const session = sessions.get(input?.pane);
   if (!session) {
-    const prior = [...(runs?.restarted().values() ?? [])].flat().find(run => run.id === input?.pane);
-    return workerSessionAuthorized((prior?.session ?? prior?.helperSession)?.authHash, authorization) && runs.capture(input, authorization);
+    const pane = input?.pane;
+    const saved = runs?.detached([pane])[0] ?? [...(runs?.restarted().values() ?? [])].flat().find(run => run.id === pane);
+    if (!saved || saved.closing || saved.recovery) return false;
+    return workerSessionAuthorized((saved.session ?? saved.helperSession)?.authHash, authorization) && runs.capture(input, authorization);
   }
   const capture = session?.workerSession;
   if (!capture || session.retired || session.workerFinished || session.exitCode !== null || !runs) return false;

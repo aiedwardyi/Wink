@@ -1,12 +1,14 @@
 import type { InstanceInfo } from "@/state/store";
 import { MODEL_INDEX_ENTRIES, type ModelIndexEntry, type ModelIndexKey, type ModelPrice, type ModelRates } from "../../shared/model-index-data.ts";
+import { GLIMMER_NAME } from "../../shared/local-models.ts";
+import { isHandPickedEngineKind } from "../../shared/model-selection.ts";
 import { PICKER_MODEL_IDS, pickerModels, pickerRows } from "./cross-model-picker";
 
 export const MODEL_INDEXES: readonly ModelIndexKey[] = ["intelligence", "coding", "agentic", "design", "security", "general", "legal", "cost"];
 
-// Five hues pass the all-pairs colorblind and normal-vision checks on both
-// themes; every other lab folds into the gray "other" slot and leans on its label.
-export const CHART_PROVIDERS = ["anthropic", "openai", "google", "xai", "meta", "other"] as const;
+// One hue per lab. Google and OpenAI, and on light Anthropic and Glimmer, sit below the all-pairs
+// colorblind floor; every other lab folds into the gray "other" slot and leans on its label.
+export const CHART_PROVIDERS = ["anthropic", "openai", "google", "xai", "meta", "glimmer", "other"] as const;
 export type ChartProvider = (typeof CHART_PROVIDERS)[number];
 
 const DRIVER_PROVIDER: Record<string, string> = {
@@ -15,6 +17,7 @@ const DRIVER_PROVIDER: Record<string, string> = {
   antigravityAgent: "google",
   grokAgent: "xai",
   museAgent: "meta",
+  glimmerAgent: "glimmer",
 };
 
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "default"];
@@ -32,6 +35,9 @@ export interface ModelIndexPoint extends ModelIndexEntry {
 }
 
 const PICKER = new Set(PICKER_MODEL_IDS);
+
+/** It runs on the person's own PC: no bill comes, whatever renting it costs. */
+export const runsFree = (model: string) => MODEL_INDEX_ENTRIES.some((entry) => entry.model === model && entry.cost === 0);
 
 export const formatUsd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 
@@ -83,7 +89,8 @@ export function effortRank(effort: string): number {
 /** The models Wink's picker offers, so a newly added model shows up with no data edits. */
 export function winkCatalog(instances: InstanceInfo[]): CatalogModel[] {
   const seen = new Set<string>();
-  return pickerModels(pickerRows(instances, { instanceId: "", model: "" })).flatMap(({ instance, cell }) => {
+  const offered = instances.filter((instance) => !isHandPickedEngineKind(instance.driverKind) || instance.snapshot.state === "available");
+  return pickerModels(pickerRows(offered, { instanceId: "", model: "" })).flatMap(({ instance, cell }) => {
     const option = cell.options[0];
     // Contributor shares its base model's scores; only its price differs.
     if (!option || option.id.endsWith("-contributor")) return [];
@@ -96,7 +103,7 @@ export function winkCatalog(instances: InstanceInfo[]): CatalogModel[] {
 
 /** Benchmarks with at least one published score; an empty one gets no tab. */
 export function scoredIndexes(entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES): ModelIndexKey[] {
-  const visible = ours(entries);
+  const visible = ours(entries, []);
   return MODEL_INDEXES.filter((index) => visible.some((entry) => entry.index === index));
 }
 
@@ -132,8 +139,10 @@ export function modelShapes(slots: number, entries: readonly ModelIndexEntry[] =
   return out;
 }
 
-/** Picker models only: anything else in the data never reaches the chart. */
-const ours = (entries: readonly ModelIndexEntry[]) => entries.filter((entry) => PICKER.has(entry.model));
+/** Picker models only, and Jennova only where this PC offers it: anything else in the data never reaches the chart. */
+const ours = (entries: readonly ModelIndexEntry[], catalog: readonly CatalogModel[]) => entries
+  .filter((entry) => PICKER.has(entry.model) && (entry.provider !== "glimmer" || catalog.some(({ model }) => model === entry.model)))
+  .map((entry) => (entry.provider === "glimmer" ? { ...entry, label: GLIMMER_NAME } : entry));
 
 function priceByModel(entries: readonly ModelIndexEntry[], today: string): Map<string, ModelPrice | undefined> {
   return new Map(entries.filter((entry) => entry.index === "cost").map((entry) => [entry.model, entryOn(entry, today).price]));
@@ -145,22 +154,27 @@ export function indexView(
   entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES,
   today = modelIndexToday(),
 ): { points: ModelIndexPoint[]; missing: CatalogModel[] } {
-  const prices = priceByModel(ours(entries), today);
-  const points = ours(entries)
+  const own = ours(entries, catalog);
+  const prices = priceByModel(own, today);
+  const points = own
     .filter((entry) => entry.index === index)
     .map((entry) => (index === "cost" ? entryOn(entry, today) : entry))
     .map((entry) => ({ ...entry, key: `${entry.model}:${entry.effort}`, price: prices.get(entry.model) }));
+  // A model on the reader's own PC has no list price and no price list to credit.
+  const free = index === "cost" && own.find(({ cost }) => cost === 0);
+  if (free) points.push({ ...free, index, effort: "all", key: `${free.model}:all`, score: 0, cost: undefined, source: "", sourceLabel: "", price: undefined });
   const scored = new Set(points.map((point) => point.model));
-  return { points, missing: catalog.filter((model) => !scored.has(model.model)) };
+  return { points, missing: catalog.filter(({ model }) => !scored.has(model)) };
 }
 
 type Mark = Pick<ModelIndexPoint, "key" | "provider" | "model" | "label" | "effort" | "price">;
 
 /** Every model + effort in the data, so marks stay mounted and glide between indexes. */
-export function markUniverse(entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES, today = modelIndexToday()): Mark[] {
-  const prices = priceByModel(ours(entries), today);
+export function markUniverse(catalog: readonly CatalogModel[], entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES, today = modelIndexToday()): Mark[] {
+  const own = ours(entries, catalog);
+  const prices = priceByModel(own, today);
   const marks = new Map<string, Mark>();
-  for (const { provider, model, label, effort } of ours(entries)) {
+  for (const { provider, model, label, effort } of own) {
     const key = `${model}:${effort}`;
     if (!marks.has(key)) marks.set(key, { key, provider, model, label, effort, price: prices.get(model) });
   }

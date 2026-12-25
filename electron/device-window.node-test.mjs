@@ -16,6 +16,7 @@ import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
 const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowName, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { revealWindow } = require("./window-state.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 const { nativePageLook } = require("./skin-overlay.cjs");
 const LOOK = nativePageLook("precision", "sans-serif", "");
@@ -178,7 +179,7 @@ test("paints the named connecting page before showing or contacting the PC", asy
       if (url === loading) await loadingDone;
     },
   };
-  const start = startDeviceWindow(win, loading, URL_);
+  const start = startDeviceWindow(win, loading, URL_, "linux");
   assert.deepEqual(steps, [loading]);
   webContents.emit("dom-ready");
   assert.deepEqual(steps, [loading, "show"]);
@@ -201,9 +202,33 @@ test("shows the window and loads the PC after the connecting load rejects", asyn
       if (url === "data:connecting") throw Object.assign(new Error("ERR_ABORTED"), { errno: -3 });
     },
   };
-  await startDeviceWindow(win, "data:connecting", URL_);
+  await startDeviceWindow(win, "data:connecting", URL_, "linux");
   assert.deepEqual(steps, ["data:connecting", "show", URL_]);
 });
+
+for (const fails of [false, true]) {
+  test(`on Windows, asks the PC right away and shows its window ${fails ? "when the connecting page fails" : "once a page is drawn"}`, async () => {
+    const { startDeviceWindow } = require("./device-window.cjs");
+    const steps = [];
+    const win = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), { capturePage: async () => void steps.push("drawn") }),
+      isDestroyed: () => false,
+      show: () => steps.push("show"),
+      loadURL: async (url) => {
+        steps.push(url);
+        if (fails && url === "data:connecting") throw new Error("ERR_ABORTED");
+      },
+    });
+    void startDeviceWindow(win, "data:connecting", URL_, "win32");
+    win.webContents.emit("dom-ready");
+    await new Promise(setImmediate);
+    if (fails) return assert.deepEqual(steps, ["data:connecting", "show", URL_]);
+    assert.deepEqual(steps, ["data:connecting", URL_], "an undrawn page shows the browser's own canvas");
+    win.emit("ready-to-show");
+    await new Promise(setImmediate);
+    assert.deepEqual(steps, ["data:connecting", URL_, "drawn", "show"]);
+  });
+}
 
 test("help and Retry meet 4.5:1 contrast in every skin", () => {
   const { SKIN_CHROME } = require("./skin-overlay.cjs");
@@ -524,6 +549,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     PHONE_COOKIE, os: { hostname: () => "Laptop" }, URL, AbortController,
     relayDeviceUrl,
     deviceWindowUrl,
+    revealWindow,
     openOrFocus: (byOrigin, key, create, refresh) => openOrFocus(byOrigin, key, () => {
       windows.push(key);
       return create();
@@ -538,7 +564,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     serveNativeFonts: () => {}, FONTS_DIR: "",
     BrowserWindow: function (options) { title = options.title; return win; }, desktopViewerWindowOptions: () => ({}),
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key, vars) => vars ? translate("en", key, vars) : key,
-    setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
+    setDevicePermissions: () => {}, keepFrames: () => {}, deviceOrigin: null, micAllowed: null,
     watchDeviceLoad: () => ({ reloadIfStuck() {} }), slog: (line) => void logs.push(line), deviceConnectingPage,
     startDeviceWindow: async (window, loading, url) => {
       await window.loadURL(url ?? loading);
@@ -1139,6 +1165,12 @@ test("link page only navigates to the PC's own handshake", () => {
   assert.ok(page.includes('const host="home.ts.net"'));
   assert.ok(page.includes('"https://"+host+"/remote?key="+key'));
   assert.ok(page.includes("&lt;b&gt;"));
+  const [, script] = page.match(/<script>([\s\S]*)<\/script>/);
+  for (const hash of ["", "#refused"]) {
+    const alert = { hidden: true };
+    vm.runInNewContext(script, { location: { hash }, URL, document: { querySelector: (selector) => selector === "form" ? { addEventListener() {} } : alert } });
+    assert.equal(alert.hidden, hash === "");
+  }
 });
 
 test("unreachable help is escaped and preserves the retry destination", () => {

@@ -140,6 +140,8 @@ describe("the composer routes a room line as the server does", () => {
     const bot = { ...members[0]!, threadId: "atlas-thread" };
     expect(turnElsewhere(bot, [other])).toBeNull();
     expect(turnElsewhere({ ...bot, busy: false }, [other])).toEqual({ kind: "room", name: "Other" });
+    const beside = { ...other, busyBotId: "birch", replying: [{ id: "atlas", since: 1, slot: "room-reply-r1" }] };
+    expect(turnElsewhere({ ...bot, busy: false }, [beside])).toEqual({ kind: "room", name: "Other" });
     expect(groupPresenceResponder({ sendId: "s1", text: "@Atlas check the dates" }, group, members)).toEqual(members[0]);
     const inRoom = [{ ...members[0]!, workingThreadId: "crew-thread" }, members[1]!];
     expect(groupPresenceResponder({ sendId: "s1", text: "check the dates" }, group, inRoom)).toEqual(inRoom[0]);
