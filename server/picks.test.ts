@@ -531,6 +531,384 @@ describe("currentOnly", () => {
   });
 });
 
+describe("one-time yeses", () => {
+  const YES = "Push it (my pick)";
+  const ASK = "The menu fix passed its checks. Push it?";
+  const OLD = at(2, 10);
+  // SAFETY: applyPicks reads only these binding fields; a verified one is minted by validatePickBinding.
+  const bound = (asked: string, when: number, thread = "t1", questionId = `q ${asked}`) => ({ at: when, messageId: `m ${asked} ${when}`, questionId, thread, files: [], overPictures: [], named: true }) as never;
+  const tap = (asked: string, picked: string, when: number, extra: Partial<Extract<PickChange, { kind: "pick" }>> = {}) =>
+    pick(asked, picked, picked, when, { tapped: true, asked, over: ["Not yet"], binding: bound(asked, when), ...extra });
+  // what an older version wrote for the same answer
+  const older = (asked: string, picked: string, when: number) => applyPicks("", [tap(asked, "Keep it", when)])!.text.replaceAll("Keep it", picked);
+  const rows = (text: string) => picksBlock(text).split("\n").slice(1);
+
+  it.each([
+    [ASK, YES],
+    ["Merge the search fix now its checks are green?", "Merge"],
+    ["The site update is tested. Deploy it?", "Deploy now"],
+    ["Everything is checked. Put out the update tonight?", "Release it"],
+    ["Both fixes passed. Push and merge?", "Push + merge"],
+    ["Both fixes passed. Merge them?", "yes, merge both"],
+    ["The help page is checked. Put it live?", "Put it live"],
+    ["Allow the helper to edit two test files?", "Allow this edit"],
+    ["Restart the app? Replies in progress stop.", "Restart now"],
+    ["The sign-in page is open. Tap when you are in.", "Done"],
+    ["Close the two finished windows?", "Close both"],
+    ["The speed check is ready. Hands off for a minute?", "Go"],
+    ["Push the two fixes as a PR?", "Push both (Recommended)"],
+    ["Restart Home now? Bots mid-reply get cut off.", "Restart now"],
+    ["Close the 4 frozen helpers?", "Close them"],
+    ["Put the new Korean live on getwink.dev?", "Yes, put it live (Recommended)"],
+    ["Push the menu fix as a PR, then merge once CI is green?", "Push, then merge"],
+    ["Put the fix live once its checks are green?", "Put it live"],
+    ["Push + deploy to both, with its 1 database update each?", "Push + deploy"],
+    ["4 old helpers froze before doing any work. Close the 4 frozen ones?", "Close them"],
+    ["Restart Wink on your Home PC now? Bots mid-reply get cut off.", "Restart now"],
+    ["This should fix the menu, and it may help the search. Should I push it?", "Push it"],
+    ["PR #101 passed its checks. Push to main?", "Push it"],
+    ["The menu fix passed its checks. Push?", "Push"],
+    ["The two helpers are done. Close them?", "Close them"],
+    ["Restart Home?", "Restart"],
+    ["Release 1.0.352?", "Release"],
+    ["이번 수정 푸시할까요?", "Push it"],
+    ["멈춘 헬퍼 4개를 닫을까요?", "Close them"],
+    ["지금 재시작할까요?", "Restart now"],
+    ["Tell me when you are signed in to the demo page.", "Done"],
+    ["Harbor News logo fixes checked (same as the other site). Deploy?", "Deploy"],
+    ["Credit box and writer fixes are checked (local). Push + deploy to Harbor News, with the box's 3 database updates?", "Push + deploy both"],
+    ["Harbor News got today's fixes, and I checked them (local). Push + deploy to his site, with 1 database update?", "Push + deploy"],
+    ["Put the new local news section live on Harbor News?", "Yes, put it live"],
+    ["Put Nova's new share card live on example.com?", "Yes, put it live"],
+    ["Put the new vase clip (two people at the window) live? The other one follows when it's done.", "Push + merge now"],
+    ["Push and merge just the new cover and video on example.dev?", "Push + merge"],
+    ["8 setup fixes passed review (sign-in, sync, storage). Push them as PRs?", "Push all 8"],
+    ["For the audit: put the 1.0.346 and 1.0.347 code on GitHub as one review branch so the reviewer can read it?", "Yes, push it"],
+    ["Allow one edit to the test that checks whether a silent wake shows an unread badge?", "Allow this test edit"],
+    ["Allow the helper to save one temporary script for checking the badge on desktop and phone?", "Allow this file"],
+    ["Allow the four-file fix so Confirm recognizes the same chat when you schedule a routine from your second PC?", "Allow this edit"],
+    ["Let the helper read the changed code and test settings once for the two reviews?", "Allow both code reads"],
+    ["Pull request #12 is out of date. Close it?", "Close it"],
+    ["Close issue #40 now?", "Close it"],
+    ["Close this terminal?", "Close it"],
+    ["Merge PR #12 once the checks are green?", "Merge it"],
+    ["Restart Wink on your Home PC today?", "Restart it"],
+    ["The menu fix is ready. Push it to turn on the new menu today?", "Push it"],
+    ["이 헬퍼를 닫을까요?", "Close it"],
+    ["그러면 지금 푸시할까요?", "Push it"],
+    ["오류 없이 통과했어요. 이번 수정 푸시할까요?", "Push it"],
+    ["자동 검사를 통과했어요. 이번 수정 푸시할까요?", "Push it"],
+    ["Push it right now?", "Push it"],
+    ["Push the card fix now?", "Push it"],
+    ["이 화면 수정 지금 배포할까요?", "Deploy it"],
+    ["Merge these two PRs into one?", "Merge them"],
+  ])("never saves the yes to %j, and loads none an older version saved", (asked, picked) => {
+    for (const typed of [undefined, true] as const) {
+      const change = tap(asked, picked, OLD, { typed });
+      const unsaved = new Set<PickChange>();
+      expect(applyPicks("", [change], unsaved)).toBeNull();
+      expect([...unsaved]).toEqual([change]);
+    }
+    const text = older(asked, picked, OLD);
+    expect(currentPicks(text)).toHaveLength(1);
+    expect(picksBlock(text)).toBe("");
+    expect(picksBlock(text, PICKS_PROMPT_TOKENS)).toBe("");
+    expect(currentOnly(text)).not.toContain(picked);
+    expect(currentOnly(text).split("\n")).toHaveLength(text.split("\n").length);
+  });
+
+  it.each<[string, PickChange[]]>([
+    ["a no", [tap(ASK, "Not yet", OLD, { over: [YES] })]],
+    ["a choice between two ways", [tap("Both fixes passed. What next?", "Merge (my pick)", OLD, { over: ["Keep both branches"] })]],
+    ["a yes over the bot's own advice", [tap("The menu fix is ready. Push it?", "Push it", OLD, { over: ["Wait for the review (my pick)"] })]],
+    ["a yes with a tweak", [tap(ASK, YES, OLD), tweak(ASK, "only after the demo", at(2, 11))]],
+    ["the person's own words", [pick("menu fix", "Push it", "push it, and keep the old menu", OLD, { tapped: true })]],
+    ["a pick the note-taker wrote down", [pick("menu fix", "Push it", "Push it", OLD)]],
+    ["a look", [tap("Round corners on every button (picture above): push it?", "Build it (my pick)", OLD)]],
+    ["a yes that settles how a thing looks", [tap("New blue theme is ready. Push it?", YES, OLD)]],
+    ["a look that only the whole question names", [tap("Menu polish deploy", "Deploy (my pick)", OLD, { asked: "Menu polish from the pictures above: deploy it?" })]],
+    ["a yes to one of two ways", [tap("Push it as one change or two?", "Push it", OLD)]],
+    ["a standing rule", [tap("Restart after every update from now on?", "Restart", OLD)]],
+    ["a standing permission", [tap("Allow helpers on your computers?", "Allow my computers", OLD)]],
+    ["a go that starts no ready thing", [tap("Begin each morning with a short plan?", "Go", OLD)]],
+    ["a yes that is not clear", [tap("Shall I take care of the backups?", "Yes", OLD)]],
+  ])("saves and loads %s", (_, changes) => {
+    const text = applyPicks("", changes)!.text;
+    expect(rows(text)).toHaveLength(1);
+    expect(currentOnly(text)).toBe(text);
+  });
+
+  it.each([
+    ["Should finished helpers close by themselves?", "Yes, close them"],
+    ["Close finished terminals by themselves once their work is checked?", "Yes, close them (Recommended)"],
+    ["When a helper finishes, should Wink close its tab automatically?", "Yes, close it"],
+    ["Restart Wink automatically after each update?", "Yes, restart it"],
+    ["Every time tests pass, should I push without asking?", "Yes, push it"],
+    ["Each time a fix passes review, merge it for you?", "Merge it"],
+    ["Merge these columns in all future exports?", "Merge them"],
+    ["Restart this service for all future updates?", "Restart it"],
+    ["From now on, restart this service?", "Restart it"],
+    ["Always merge these columns?", "Merge them"],
+    ["앞으로 이 서비스를 재시작할까요?", "Restart it"],
+    ["이 서비스를 항상 재시작할까요?", "Restart it"],
+    ["Going forward, deploy the site once checks are green?", "Yes, deploy it"],
+    ["In the future, push checked fixes without asking?", "Push them"],
+    ["For every release, restart Home too?", "Restart"],
+    ["Any time a PR is old, close it?", "Close it"],
+    ["Once a helper is done, close it?", "Close it"],
+    ["If a helper sits idle for an hour, close it?", "Close it"],
+    ["Close old helpers each night?", "Close them"],
+    ["Push fixes daily?", "Push"],
+    ["After a deploy, restart the bots?", "Restart them"],
+    ["Should the side pane close on a click outside?", "Yes, close it"],
+    ["Should the popup close when you click away?", "Close it"],
+    ["Auto-close the install terminal on success?", "Yes, close it"],
+    ["Should bots push their own branches?", "Yes, push them"],
+    ["May bots deploy without your word?", "Deploy"],
+    ["Release on Fridays?", "Release"],
+    ["Publish the eval page weekly?", "Publish"],
+    ["Sign users in with Google by default?", "Sign in"],
+    ["끝난 도우미는 자동으로 닫을까요?", "Yes, close them"],
+    ["끝난 도우미는 알아서 닫을까요?", "Close them"],
+    ["매번 푸시할까요?", "Push"],
+    ["매일 배포할까요?", "Deploy"],
+    ["업데이트마다 재시작할까요?", "Restart"],
+    ["항상 병합할까요?", "Merge"],
+    ["앞으로 바로 푸시할까요?", "Push"],
+    ["끝난 헬퍼는 기본으로 닫을까요?", "Yes, close them"],
+    ["묻지 않고 바로 푸시할까요?", "Push it"],
+    ["헬퍼 자동 닫기 켤까요?", "Close them"],
+    ["이제부터 바로 머지할까요?", "Yes, merge"],
+    ["지금부터 바로 머지할까요?", "Yes, merge"],
+    ["Can bots push to main?", "Yes, push"],
+    ["Can bots push to main now?", "Yes, push"],
+    ["Let helpers close themselves when done?", "Yes, close them"],
+    ["Allow bots to merge PRs?", "Yes, merge"],
+    ["Merge PRs once CI passes?", "Yes, merge"],
+    ["Is it OK if bots push to main?", "Push it"],
+    ["Merge PRs with 2 approvals?", "Merge them"],
+    ["Close helpers after 10 minutes?", "Close them"],
+    ["Restart the app after updates?", "Restart it"],
+    ["Restart Wink if it hangs?", "Restart it"],
+    ["Close the side panel with Escape?", "Close it"],
+    ["Helpers stay open now. Close them when done?", "Close them"],
+    ["Both PCs run helpers. Close finished helpers there?", "Close them"],
+    ["Start helpers when ready?", "Start them"],
+    ["If CI fails, close it?", "Close it"],
+    ["끝나면 그 창을 닫을까요?", "Close it"],
+    ["Allow file edits for helpers?", "Allow this"],
+    ["Allow edits like this one without asking?", "Allow these edits"],
+    ["Allow helpers to edit test files?", "Allow this kind of edit"],
+    ["Should helpers push all their fixes as PRs?", "Push all"],
+    ["Checks are green. Push fixes like these from now on?", "Push them"],
+    ["Put new pages live on Fridays?", "Yes, put them live"],
+    ["Put the site live on every merge?", "Yes, put it live"],
+    ["Deploy to Harbor News with every update?", "Deploy"],
+    ["Close the side panel on a click outside?", "Close it"],
+    ["Restart the app on sleep?", "Restart it"],
+    ["Close the panel at 80%?", "Close it"],
+    ["Close the panel on Escape?", "Close it"],
+    ["Put the site live on merge?", "Yes, put it live"],
+    ["Restart the app (after updates)?", "Restart it"],
+    ["Merge one PR at a time?", "Merge"],
+    ["Allow both kinds of edit for helpers?", "Allow both edits"],
+    ["Close this panel on Escape?", "Close it"],
+    ["이 창은 Esc 키로 닫을까요?", "Close it"],
+    ["Deploy this site on successful builds?", "Deploy it"],
+    ["이 저장소는 묻지 않고 바로 푸시할까요?", "Push it"],
+    ["Restart this app when it uses too much memory?", "Restart it"],
+    ["Merge PR #12 and others like it after two approvals?", "Merge them"],
+    ["Push this branch now and again if checks fail?", "Push it"],
+    ["Restart this app (even when a chat is open)?", "Restart it"],
+    ["Push this now? Also on later fixes?", "Push it"],
+    ["Start the helper on sign-in?", "Start it"],
+    ["Close this menu?", "Close it"],
+    ["Close the 2 side panels?", "Close them"],
+    ["This card stays open. Close it?", "Close it"],
+    ["Close this helper card?", "Close it"],
+    ["Merge these two menus into one?", "Merge them"],
+    ["Push this panel to the left?", "Push it"],
+    ["Restart this animation?", "Restart it"],
+    ["Allow this bot to push to main?", "Allow this"],
+    ["이 앱은 업데이트가 끝나면 재시작할까요?", "Restart it"],
+    ["이 사이트는 빌드 성공 시 배포할까요?", "Deploy it"],
+    ["이 메뉴는 바깥을 누를 때 닫을까요?", "Close it"],
+    ["이 봇은 허락 없이 머지할까요?", "Merge it"],
+    ["이 저장소 자동 배포 켤까요?", "Deploy it"],
+    ["이 카드 2개를 닫을까요?", "Close them"],
+    ["이 두 메뉴를 합칠까요?", "Merge them"],
+    ["Restart this server at midnight?", "Restart it"],
+    ["Merge this repo's fixes while I sleep?", "Merge them"],
+    ["Put this page live upon approval?", "Put it live"],
+    ["Close the chat list by swiping?", "Close it"],
+    ["Deploy this branch as soon as someone approves?", "Deploy it"],
+    ["Sign this device out on app exit?", "Sign out"],
+    ["Push these notes to GitHub without my okay?", "Push them"],
+    ["Should this window close with one click?", "Close it"],
+    ["이 창을 바깥 클릭으로 닫을까요?", "Close it"],
+    ["이 서버는 멈추면 바로 재시작할까요?", "Restart it"],
+    ["이 서버가 멈추면?", "Restart it"],
+    ["이 앱에 오류가 나면？", "Restart it"],
+    ["그 저장소는 검사 통과 후 배포할까요?", "Deploy it"],
+    ["이 헬퍼는 일이 끝나자마자 닫을까요?", "Close it"],
+    ["이 수정들은 물어보지 않고 머지할까요?", "Merge them"],
+    ["지금 이 봇이 스스로 푸시할까요?", "Push it"],
+    ["오늘 고친 것처럼 이 사이트도 저장할 때 배포할까요?", "Deploy it"],
+    ["이 알림 카드는 닫을까요?", "Close it"],
+    ["The helpers list is long. Close it?", "Close it"],
+    ["헬퍼가 끝났어요. 이 창을 닫을까요?", "Close it"],
+    ["The timer stops at zero. Restart it?", "Restart it"],
+    ["Restart this server unless a chat is open?", "Restart it"],
+    ["Restart this server in case it stops?", "Restart it"],
+    ["Allow this helper to read my mail?", "Allow this"],
+    ["Close this pull request list on Escape?", "Close it"],
+    ["이 서버는 밤에 재시작할까요?", "Restart it"],
+    ["이 사이트는 실패할 경우 재배포할까요?", "Redeploy"],
+    ["헬퍼 3개는 끝나면 닫을까요?", "Close them"],
+  ])("saves and loads the yes to %j: a habit is a rule", (asked, picked) => {
+    expect(rows(older(asked, picked, OLD))).toHaveLength(1);
+    for (const typed of [undefined, true] as const) {
+      const text = applyPicks("", [tap(asked, picked, OLD, { typed })])!.text;
+      expect(rows(text)).toHaveLength(1);
+      expect(currentOnly(text)).toBe(text);
+    }
+  });
+
+  it("keeps a habit when a later one-time yes only shares its key", () => {
+    const text = applyPicks("", [tap("bot pushes", "Yes, push them", OLD, { asked: "Should bots push their own branches?" })])!.text;
+    expect(applyPicks(text, [pick("bot pushes", "push it", "push it", at(3, 9), { typed: true, asked: ASK })])).toBeNull();
+  });
+
+  const NEXT = "The invoice fix passed its checks. Push to main now?";
+  it.each<[string, PickChange]>([
+    ["a rule from a card", tap("Push to main", "No, ask me before pushing", OLD, { asked: "Should bots push to main automatically?", binding: bound("rule", OLD) })],
+    ["a typed rule", pick("Push to main", "Ask me before pushing", "ask me before pushing", OLD)],
+    ["a typed rule on how to push", pick("Push to main", "Only from the release branch", "only from the release branch", OLD)],
+    ["a typed no to all pushes", pick("Push to main", "Don't push to main", "don't push to main", OLD)],
+    ["another card's Hold", tap("Push to main", "Hold", OLD, { asked: "PR #101 passed its checks. Push to main?", binding: bound("101", OLD) })],
+    ["a Hold tapped before cards were linked", tap("Push to main", "Hold", OLD, { asked: undefined, binding: undefined })],
+  ])("never ends %s that only shares the key", (_, before) => {
+    const held = applyPicks("", [before])!.text;
+    const yes = tap("Push to main", YES, at(3, 9), { asked: NEXT, binding: bound("202", at(3, 9)), noted: "Push to main" });
+    for (const change of [yes, pick("Push to main", "push it", "push it", at(3, 9), { typed: true, asked: NEXT })]) {
+      expect(applyPicks(held, [change])).toBeNull();
+      const there = applyPicks("", [change.kind === "pick" ? { ...change, revises: true } : change])!.text;
+      expect(rows(mergeTimelines(held, there)!)).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ["tapped", undefined],
+    ["typed", true],
+  ] as const)("keeps another chat's Hold when a card there asks the same words and gets a %s yes", (_, typed) => {
+    const asked = "Push it now?";
+    const hold = tap(asked, "Hold", OLD, { binding: bound(asked, OLD, "invoice", "q invoice") });
+    const yes = (thread: string, revises?: boolean) => tap(asked, "Push it", at(3, 9), { typed, revises, noted: asked, binding: bound(asked, at(3, 9), thread, `q again ${thread}`) });
+    const held = applyPicks("", [hold])!.text;
+    expect(applyPicks(held, [yes("payroll")])).toBeNull();
+    expect(applyPicks("", [hold, yes("payroll")])!.text).toBe(held);
+    expect(rows(mergeTimelines(held, applyPicks("", [yes("payroll", true)])!.text)!)).toHaveLength(1);
+    // asked again in its own chat, the yes ends it and the history keeps it
+    const over = applyPicks(held, [yes("invoice")])!.text;
+    expect(picksBlock(over)).toBe("");
+    expect(parseTimeline(over).entries).toHaveLength(2);
+  });
+
+  it("keeps a Hold typed in another chat when a yes only shares its key", () => {
+    const note = (thread: string, when: number) => bound(thread, when, thread, `m ${thread} ${when}`);
+    const held = applyPicks("", [pick("menu fix push", "Hold", "hold it", OLD, { binding: note("invoice", OLD) })])!.text;
+    const yes = (thread: string) => pick("menu fix push", "push it", "push it", at(3, 9), { typed: true, binding: note(thread, at(3, 9)) });
+    expect(applyPicks(held, [yes("payroll")])).toBeNull();
+    expect(picksBlock(applyPicks(held, [yes("invoice")])!.text)).toBe("");
+  });
+
+  it("keeps a rule the person typed on a card when the same card gets a yes", () => {
+    const text = applyPicks("", [tap(ASK, "Always ask me before pushing", OLD, { typed: true })])!.text;
+    expect(applyPicks(text, [tap(ASK, YES, at(3, 9))])).toBeNull();
+  });
+
+  it.each<[string, PickChange, PickChange]>([
+    ["tapped Hold, tapped yes", tap(ASK, "Hold", OLD), tap(ASK, YES, at(3, 9))],
+    ["typed rule, tapped yes", tap(ASK, "Only after I test it", OLD, { typed: true }), tap(ASK, YES, at(3, 9))],
+    ["tapped Not yet, typed yes", tap(ASK, "Not yet", OLD), tap(ASK, "push it", at(3, 9), { typed: true })],
+    ["a new card with the same words", tap(ASK, "Hold", OLD), tap(ASK, YES, at(3, 9), { binding: bound("a second card", at(3, 9)) })],
+    ["a note under the same key", pick("menu fix push", "Hold", "hold the menu fix", OLD), tap("menu fix push", YES, at(3, 9), { asked: ASK })],
+    ["a typed yes with no card", pick("menu fix push", "Hold", "hold it", OLD), pick("menu fix push", "push it", "push it", at(3, 9), { typed: true })],
+    ["a note-taker key for the tapped card", pick("menu fix", "Hold until Friday", "hold until friday", OLD), tap(ASK, YES, at(3, 9), { noted: "menu fix" })],
+  ])("ends the old answer and loads neither: %s", (_, before, yes) => {
+    const held = applyPicks("", [before])!.text;
+    expect(rows(held)).toHaveLength(1);
+    for (const text of [applyPicks(held, [yes])!.text, applyPicks("", [before, yes])!.text]) {
+      expect(picksBlock(text)).toBe("");
+      expect(currentOnly(text)).not.toMatch(/Hold|Not yet|Only after/);
+      expect(parseTimeline(text).entries).toHaveLength(2);
+      expect(applyPicks(text, [yes])).toBeNull();
+    }
+    // saying Hold again after the yes loads it again
+    const again = { ...before, at: at(4, 9) };
+    if (again.kind === "pick" && again.binding) again.binding = bound(ASK, at(4, 9));
+    expect(rows(applyPicks(applyPicks(held, [yes])!.text, [again])!.text)).toHaveLength(1);
+  });
+
+  it.each<[string, PickChange, PickChange]>([
+    ["tapped", tap(ASK, "Hold", OLD), tap(ASK, YES, at(3, 9), { revises: true })],
+    ["typed", tap(ASK, "Only after I test it", OLD, { typed: true }), tap(ASK, YES, at(3, 9), { revises: true })],
+  ])("lets a later yes from another PC end a %s answer, whichever file comes first", (_, before, yes) => {
+    const [here, there] = [applyPicks("", [before])!.text, applyPicks("", [yes])!.text];
+    const merged = mergeTimelines(here, there)!;
+    expect(picksBlock(merged)).toBe("");
+    expect(parseTimeline(merged).entries).toHaveLength(2);
+    expect(mergeTimelines(there, here)).toBe(merged);
+    expect(mergeTimelines(merged, here)).toBe(merged);
+    expect(mergeTimelines(merged, there)).toBe(merged);
+    // a Hold said after the yes wins
+    const again = { ...before, at: at(4, 9) };
+    if (again.kind === "pick") again.binding = bound(ASK, at(4, 9));
+    const later = applyPicks("", [again])!.text;
+    expect(rows(mergeTimelines(merged, later)!)).toHaveLength(1);
+  });
+
+  it("keeps a settled hold off an older PC that ranks plain words above taps", () => {
+    const key = "menu fix push";
+    const held = applyPicks("", [pick(key, "Hold", "hold the menu fix", OLD)])!.text;
+    const here = applyPicks(held, [pick(key, "Yes, push it", "Yes, push it", at(3, 9), { tapped: true, asked: ASK })])!.text;
+    const there = applyPicks(held, [pick("icons", "Blue", "use blue", at(3, 10))])!.text;
+    const merged = mergeTimelines(here, there)!;
+    for (const text of [here, merged]) {
+      expect(text).not.toContain("- Tapped: yes");
+      expect(currentPicks(text)[0]).toMatchObject({ picked: "Yes, push it", tapped: true });
+      expect(picksBlock(text)).not.toMatch(/Hold|push it/);
+    }
+    expect(picksBlock(merged)).toContain("Blue");
+    expect(mergeTimelines(there, merged)).toBe(merged);
+  });
+
+  it("keeps a retired note retired when the PC that never saw the yes sends its copy", () => {
+    const here = applyPicks("", [pick("menu fix", "Hold until Friday", "hold until friday", OLD)])!.text;
+    const there = applyPicks(here, [tap(ASK, YES, at(3, 9), { noted: "menu fix" })])!.text;
+    const other = applyPicks(here, [pick("button corners", "Round", "round ones", at(3, 10))])!.text;
+    const merged = mergeTimelines(other, there)!;
+    expect(rows(merged)).toEqual(["- button corners (11-03): Round"]);
+    expect(mergeTimelines(there, other)).toBe(merged);
+  });
+
+  it("never ends a look or another choice that only shares the key", () => {
+    for (const [key, look] of [["menu design", "Rounded cards"], ["header", "Blue bar"]] as const) {
+      const text = applyPicks("", [pick(key, look, look.toLowerCase(), OLD)])!.text;
+      expect(applyPicks(text, [tap(key, YES, at(3, 9), { asked: ASK, noted: key })])).toBeNull();
+    }
+  });
+
+  it("adds nothing to the file or the message in a year of 20 yeses and 2 lasting answers a day", () => {
+    const when = (day: number, minute: number) => new Date(2026, 0, 1 + day, 9, minute).getTime();
+    const lasting = Array.from({ length: 730 }, (_, n) => pick(`panel ${n} corners`, "Round", "round ones", when(Math.floor(n / 2), 30 + (n % 2))));
+    const yeses = Array.from({ length: 7300 }, (_, n) => tap(`Fix ${n} passed its checks. Push it?`, YES, when(Math.floor(n / 20), n % 20)));
+    const alone = applyPicks("", lasting)!.text;
+    expect(applyPicks("", [...lasting, ...yeses].sort((a, b) => a.at - b.at))!.text).toBe(alone);
+    expect(rows(alone)).toHaveLength(730);
+  });
+});
+
 describe("picks index", () => {
   const keys = (count: number) => Array.from({ length: count }, (_, i) => `area ${i + 1} look`);
 

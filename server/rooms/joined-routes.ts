@@ -6,6 +6,8 @@ import type { GuestClient, GuestResult } from "./guest-client.ts";
 const ROOM = /^\/api\/joined\/rooms\/([\w-]{1,64})(?:\/(send|leave|rejoin|read|notice|older|stop))?$/;
 const REACT = /^\/api\/joined\/rooms\/([\w-]{1,64})\/entries\/([\w-]{1,64})\/reactions$/;
 const BOTS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots(?:\/([\w-]{1,64}))?$/;
+const SHARE = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/share$/;
+const OWNER_ASK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/owner-asks\/([\w-]{1,64})$/;
 const WORKS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})\/works$/;
 const PERSON = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})$/;
 const LOOK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/look$/;
@@ -26,10 +28,10 @@ const field = (body: unknown, name: string): unknown =>
   body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>)[name] : undefined;
 
 export async function joinedRoute(
-  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel">, body: () => Promise<unknown>,
+  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "shareBot" | "answerOwnerAsk" | "settleOnHost" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel"> & Partial<Pick<GuestClient, "stopOnHost">>, body: () => Promise<unknown>,
   query = new URLSearchParams(),
   localBot: (botId: string) => { id: string; name: string; color: string; mascotStyle?: string | null } | null = () => null,
-  stopMine: (roomId: string) => Promise<void> = async () => {},
+  stopMine: (roomId: string, seq?: number) => Promise<void> = async () => {},
 ): Promise<Reply | null> {
   if (!path.startsWith("/api/joined/")) return null;
   client.start();
@@ -48,6 +50,16 @@ export async function joinedRoute(
     const botId = field(await body(), "botId");
     const bot = typeof botId === "string" ? localBot(botId) : null;
     return bot ? reply(await client.addBot(bots[1]!, bot.id, bot.name, bot.color, bot.mascotStyle), "bot") : { status: 404, body: { error: "no such bot" } };
+  }
+  const share = SHARE.exec(path);
+  if (share) return method === "POST" ? reply(await client.shareBot(share[1]!, share[2]!, field(await body(), "on")), "shared") : notFound;
+  const ownerAsk = OWNER_ASK.exec(path);
+  if (ownerAsk) {
+    if (method !== "POST") return notFound;
+    const sent = await body();
+    const choice = field(sent, "choice");
+    const question = typeof choice === "string" ? { choice } : field(sent, "dismissed") === true ? { dismissed: true as const } : null;
+    return reply(await (question ? client.settleOnHost(ownerAsk[1]!, ownerAsk[2]!, question) : client.answerOwnerAsk(ownerAsk[1]!, ownerAsk[2]!, field(sent, "answer"))), "ok");
   }
   const look = LOOK.exec(path);
   if (look) {
@@ -94,6 +106,12 @@ export async function joinedRoute(
   }
   if (method !== "POST") return notFound;
   if (action === "stop") {
+    const seq = field(await body(), "seq");
+    if (seq !== undefined && client.stopOnHost) {
+      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return { status: 400, body: { error: "bad request" } };
+      const [result] = await Promise.all([client.stopOnHost(roomId, seq), stopMine(roomId, seq)]);
+      return reply(result, "ok");
+    }
     await stopMine(roomId);
     return { status: 200, body: { ok: true } };
   }
@@ -103,5 +121,5 @@ export async function joinedRoute(
   if (action === "read") return reply(client.read(roomId, field(fields, "seq")), "room");
   if (action === "older") return reply(await client.older(roomId, field(fields, "before")), "more");
   if (action === "notice") return reply(await client.notice(roomId, field(fields, "entryId") ?? null), "result");
-  return reply(await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds"), field(fields, "mentionIds")), "entry");
+  return reply(await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds"), field(fields, "mentionIds"), field(fields, "questionId")), "entry");
 }

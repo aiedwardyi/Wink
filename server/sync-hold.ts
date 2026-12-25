@@ -115,7 +115,8 @@ export const syncHold = {
     pending.set(key, heads);
     if (cleared) wake();
   },
-  pulled(folder: string, scope: SyncScope, heads: SyncApplyResult["heads"] = []): void {
+  /** Returns the updates of each writer this PC has applied. */
+  pulled(folder: string, scope: SyncScope, heads: SyncApplyResult["heads"] = []): Map<string, number> {
     const key = folderKey(folder);
     const hashes = applied.get(key) ?? new Map<string, string>();
     const seen = withMessageTransaction((db) => new Map(db.prepare("SELECT writer, seq FROM sync_v2_progress WHERE thread = ?")
@@ -138,6 +139,7 @@ export const syncHold = {
     applied.set(key, hashes);
     delivered.set(scope.threadId, { folder: key, behind: ahead });
     wake();
+    return seen;
   },
   until(threadId: string): number | undefined {
     expire();

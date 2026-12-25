@@ -1,6 +1,14 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
+
+/** Git that Wink put beside one that is somebody else's or does not answer. It comes first on PATH, or the broken one would win. */
+export function ownGitDirs(env = process.env) {
+  const programs = join(env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs");
+  let names = [];
+  try { names = readdirSync(programs).filter((name) => name.startsWith("Git-wink-")); } catch { /* no such folder yet */ }
+  return names.map((name) => join(programs, name, "cmd"));
+}
 
 /** Windows equivalents of knownDirs. A GUI app inherits the user PATH at
  * launch, but only at launch: a CLI installed while the app is running is
@@ -22,6 +30,7 @@ export function windowsKnownDirs(env = process.env) {
     join(appData, "npm"), // npm -g shims: claude, codex
     join(env.ProgramFiles ?? "C:\\Program Files", "nodejs"), // Node installer: runs those shims
     join(env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"), // Git for Windows (winget Git.Git)
+    join(localAppData, "Programs", "Git", "cmd"), // Git for one user, with no administrator question
     join(localAppData, "Programs", "muse"), // Meta Muse native launcher
     join(localAppData, "Programs", "OpenAI", "Codex", "bin"), // Codex standalone installer
     join(home, ".grok", "bin"), // x.ai installer
@@ -35,9 +44,9 @@ export function windowsKnownDirs(env = process.env) {
   ];
 }
 
-/** `path` plus every known install dir that exists right now, appended so the inherited order still wins. */
+/** `path` plus every known install dir that exists right now, appended so the inherited order still wins; only Wink's own Git comes first. */
 export function withKnownWindowsDirs(path, env = process.env) {
-  const parts = path.split(";").filter(Boolean);
+  const parts = [...ownGitDirs(env), ...path.split(";").filter(Boolean)];
   const seen = new Set(parts.map((dir) => dir.toLowerCase()));
   for (const dir of windowsKnownDirs(env)) if (!seen.has(dir.toLowerCase()) && existsSync(dir)) parts.push(dir);
   return parts.join(";");

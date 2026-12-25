@@ -1,4 +1,5 @@
 // What the timeline rail counts as a turn, and the words its card shows for one.
+import { saidWords } from "./github-prompt.ts";
 
 /** What the user typed or another bot sent into the chat; replies, tool rows, notes and cards are not turns. */
 export function isTurn(message: { role: string; kind: string }): boolean {
@@ -21,7 +22,7 @@ const ENTITY = new Map([["quot", "\""], ["lt", "<"], ["gt", ">"], ["amp", "&"]])
 
 /** One line of a turn, cut at a word with an ellipsis once it outgrows a card row. */
 export function turnWords(text: string): string {
-  const line = text
+  const line = saidWords(text)
     .replace(/<\/?pasted-text[^>]*>/g, " ")
     .replace(/<attached-image\s[^>]*>/g, " ")
     .replace(/<attached-file\s+path="([^"]*)"[^>]*>/g, (tag, path: string) =>

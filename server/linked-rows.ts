@@ -1,4 +1,5 @@
 // The rows a linked-file request checks: only a row with link syntax can link a file, and the 237k-row Wink chat has 521 (loading all of it took 952 ms and kept 146 MB).
+import { webhookWork } from "../shared/open-question.ts";
 import type { LinkedMessage } from "./linked-files.ts";
 import { LINK_MARKS, linkRows, storedHead } from "./message-db.ts";
 import type { Message, Store } from "./store.ts";
@@ -12,7 +13,7 @@ export function linkish(text: string): boolean {
   return LINK_MARKS.some((mark) => lower.includes(mark));
 }
 
-const linked = (message: Message): LinkedMessage => ({ id: message.id, role: message.role, text: message.text, fromBotId: message.from?.botId, author: message.author });
+const linked = (message: Message): LinkedMessage => ({ id: message.id, role: message.role, text: message.text, fromBotId: message.from?.botId, author: message.author, webhook: webhookWork(message) || undefined });
 
 function* fromThread(messages: readonly Message[]): Iterable<LinkedMessage> {
   for (const message of messages) yield linked(message);
@@ -59,7 +60,7 @@ export function linkedRows(store: Pick<Store, "loaded" | "messagesFor" | "onChan
     if (hit) return hit.rows;
     // no stored rows: the store imports a legacy file on read
     if (store.loaded(threadId) || storedHead(threadId) === undefined) return fromThread(store.messagesFor(threadId));
-    const rows = linkRows(threadId).map((row) => ({ id: row.id, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author }));
+    const rows = linkRows(threadId).map((row) => ({ id: row.id, role: row.role, text: row.text, fromBotId: row.fromBotId ?? undefined, author: row.author, webhook: row.webhook }));
     const chars = rows.reduce((sum, row) => sum + row.text.length, 0);
     if (chars > MEMO_CHARS) return rows;
     memo.set(threadId, { rows, chars });

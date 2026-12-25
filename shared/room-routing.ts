@@ -1,6 +1,6 @@
 // Who a group line wakes. roomResponders is the one rule for a person's line,
 // the host's or a teammate's, on every PC: the host's PC runs its own bots and
-// each teammate's PC its own. roomResponder is a bot line's single hop.
+// each teammate's PC its own. botLineResponders is the one rule for a bot's line.
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
@@ -10,14 +10,50 @@ export const ROOM_TEXT_MAX = 20_000;
 /** A teammate's PC that was off still answers a line this old once it is back; an older one wakes no bot there. */
 export const ROOM_LINE_WAKES_MS = 24 * 60 * 60 * 1000;
 
+/** Whether a request a restart finds is over, on the host's PC and a teammate's alike: its turn was cut, or it is too old to run. */
+export const diesAtRestart = (running: boolean, at: number) => running || Date.now() - at > ROOM_LINE_WAKES_MS;
+
 /** The line as every side counts and stores it: line ends and control characters normalized, edges trimmed, in UTF-16 units. */
 export const cleanRoomText = (text: string) =>
   text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+
+const LINK = String.raw`!?\[[^\]\n]{0,2000}\]\([^)\n]*\)`;
+// words with the links in or beside them, then a link on its own
+const UNCUT = [new RegExp(`(?:${LINK}|\\S)+`, "g"), new RegExp(LINK, "g")];
+
+/** Where a part from `start` ends: before a word or link that would be cut in half, unless no part can hold it. */
+function partEnd(text: string, start: number): number {
+  const end = start + ROOM_TEXT_MAX;
+  if (end >= text.length) return text.length;
+  const line = Math.max(start, text.lastIndexOf("\n", end - 1) + 1);
+  for (const whole of UNCUT) {
+    for (const { index, 0: { length } } of text.slice(line, end + ROOM_TEXT_MAX).matchAll(whole)) {
+      const at = line + index;
+      if (at > start && at < end && at + length > end && length <= ROOM_TEXT_MAX) return at;
+    }
+  }
+  return /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) ? end - 1 : end;
+}
+
+/** A bot's longer answer as the lines the room takes, in order. Mask secrets first: a cut would hide half of one. */
+export function roomTextParts(text: string): string[] {
+  const parts: string[] = [];
+  for (let start = 0; start < text.length;) {
+    const end = partEnd(text, start);
+    const part = text.slice(start, end).trim();
+    if (part) parts.push(part);
+    start = end;
+  }
+  return parts;
+}
 
 export const roomTextTooLong = (text: string) => cleanRoomText(text).length > ROOM_TEXT_MAX;
 
 /** A host's attachment in a composed message. The room gets the file itself, so its tag is no part of the line. */
 export const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
+
+/** A file the message box took for a line. A tag in the line's text proves nothing: it can be typed or pasted. */
+export type BoxFile = { path: string; name: string };
 
 const PASTED = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
 const XML: Record<string, string> = { lt: "<", gt: ">", amp: "&" };
@@ -61,16 +97,55 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[]): string {
+export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[], keepBold = true): string {
   const line = text.normalize("NFC");
   let words = "", start = 0;
   if (line.includes("@")) tags(line.replace(nonTyped, block => " ".repeat(block.length)), members, [], [], false, (at, length) => {
     // cutting a bold tag would leave its marks behind
-    if (/[*_]/.test(line[at - 1] ?? "")) return;
+    if (keepBold && /[*_]/.test(line[at - 1] ?? "")) return;
     words += line.slice(start, at);
     start = at + length;
   });
   return (words + line.slice(start)).trim().replace(/\s+/g, " ");
+}
+
+/** The id of the bot, the person or everyone whose name a line opens with: it speaks to them. Of two names `picked` settles which it is; where that is not sure, or two share one, the line stays with `own`. */
+export function lineOpensTo(text: string, names: readonly { id: string; name: string; hidden?: boolean }[], own: string, picked: readonly { id: string; sure: boolean }[]): string | undefined {
+  const line = text.normalize("NFC").trimStart();
+  const opening = (among: typeof names) => {
+    let end = 0;
+    tags(line, among, [], [], false, (at, length) => { if (/^[*_]*$/.test(line.slice(0, at))) end = at + length; });
+    const { bots: [first], everyone } = tags(line.slice(0, end), among, [], []);
+    return { id: first?.id ?? (everyone ? EVERYONE_MENTION.id : undefined), rest: line.slice(end) };
+  };
+  const mine = names.filter(({ id }) => id === own);
+  const longest = opening([...mine, ...names]).id;
+  for (const pick of picked) {
+    const one = [...names, EVERYONE_MENTION].filter(({ id }) => id === pick.id);
+    const { id, rest } = opening(one);
+    if (id !== pick.id) continue;
+    if (pick.sure || id === longest || !tags(rest, one, [], []).bots.length) return id;
+    if (mine.length && opening(mine).id === own) return own;
+  }
+  return longest;
+}
+
+const handoffs = new WeakMap<Set<string>, Set<string>>();
+const ACK = /^(?:thanks|thankyou|thx|alldone|done|okay|ok|gotit|감사합니다|완료|확인했습니다)+$/;
+
+export function freshReplyTags<T extends { id: string; name: string }>(chain: Set<string>, author: string, text: string, targets: T[], worked: boolean): T[] {
+  if (!targets.length) return [];
+  const body = roomWords(fold(text), targets, false);
+  const words = body.replace(/[^\p{L}\p{N}]/gu, "");
+  if (!worked && !/[?？؟]/.test(body) && ACK.test(words)) return [];
+  let seen = handoffs.get(chain);
+  if (!seen) handoffs.set(chain, seen = new Set());
+  return targets.filter(({ id }) => {
+    const key = JSON.stringify([author, id, words]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** A tag starts the line or follows a space, with any bold marks between. */
@@ -79,8 +154,15 @@ function opensTag(line: string, at: number): boolean {
   return at === 0 || /\s/.test(line[at - 1]!);
 }
 
+/** The words may tag someone: an email address does not. */
+export const holdsTag = (line: string) => [...line.matchAll(/@/g)].some(({ index }) => opensTag(line, index));
+
 /** Bots copy "@" with the invisible character prompts put after it (inertMentions). */
 const afterAt = (line: string, at: number) => line.slice(at + 1).replace(/^[\u200B\u200D\u2060\uFEFF]+/, "");
+
+/** Fenced code shows words, it speaks to no one. Same length, so positions stay right. */
+const FENCE = /^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?![ \t]*\1[`~]*[ \t]*$)[^\n]*)*(?:\n[^\n]*)?/gm;
+const spoken = (text: string) => fold(text).replace(FENCE, (block) => " ".repeat(block.length));
 
 function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number) => void) {
   const picked = mentionIds ?? [];
@@ -91,7 +173,7 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     ...[...others, EVERYONE_MENTION.name].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
     ...hidden.map(candidate),
   ].sort((a, b) => b.key.length - a.key.length);
-  const lower = fold(text);
+  const lower = spoken(text);
   const bots: T[] = [];
   const archived: T[] = [];
   const broadcastPicked = picked.includes(EVERYONE_MENTION.id);
@@ -206,7 +288,7 @@ export function roomResponder<T extends { id: string; name: string }>(
     ...bots.map((bot) => ({ bot, key: fold(bot.name.trim()) })),
     ...[...people, ...otherBots, "everyone"].map((name) => ({ bot: null, key: fold(name.trim()) })),
   ].filter(({ key }) => key).sort((a, b) => b.key.length - a.key.length);
-  const lower = fold(text);
+  const lower = spoken(text);
   let at = -1;
   let tagged = false;
   while ((at = lower.indexOf("@", at + 1)) !== -1) {
@@ -222,8 +304,8 @@ export function roomResponder<T extends { id: string; name: string }>(
   return bots.find((bot) => bot.id === replyToBotId) ?? (soloWakes && !tagged && bots.length === 1 ? bots[0]! : null);
 }
 
-/** A bot's line wakes only the bot it @'s, never itself: a reply or a solo wake would ping-pong between answers. */
-export function botLineResponder<T extends { id: string; name: string }>(text: string, bots: readonly T[], people: readonly string[], authorId: string): T | null {
+/** A bot's line wakes only the bots it @'s, in order and each once, never itself: a reply or a solo wake would ping-pong between answers. */
+export function botLineResponders<T extends { id: string; name: string; hidden?: boolean }>(text: string, bots: readonly T[], people: readonly string[], authorId: string): T[] {
   const author = bots.find((bot) => bot.id === authorId);
-  return roomResponder(text, bots.filter((bot) => bot !== author), author ? [...people, author.name] : people, undefined, false);
+  return mentionedBots(typedText(text), bots.filter((bot) => bot !== author), [], author ? [...people, author.name] : people);
 }

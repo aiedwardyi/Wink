@@ -10,8 +10,9 @@ import type { InstanceConfigMap, ProviderSnapshot } from "./contracts.ts";
 
 export const ACCOUNT_DRIVERS: readonly string[] = ["claudeAgent", "codex", "grokAgent", "antigravityAgent"];
 const ACCOUNT_ID = /^acct_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export function isInstanceId(value: string): boolean {
-  return /^[\w.-]{1,128}$/.test(value) && !["constructor", "prototype", "__proto__", ".", ".."].includes(value.toLowerCase());
+export function isInstanceId(value: unknown): value is string {
+  // A pattern reads a missing value as the word "undefined".
+  return typeof value === "string" && /^[\w.-]{1,128}$/.test(value) && !["constructor", "prototype", "__proto__", ".", ".."].includes(value.toLowerCase());
 }
 const recordSchema = z.object({
   id: z.string().regex(ACCOUNT_ID), of: z.string().refine(isInstanceId),

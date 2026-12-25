@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { createPaneRuns, notifyRestartedPanes } from "./pane-runs.mjs";
 import { createTerminalHost, trustedTerminalSender } from "./terminal-host.mjs";
+import { adoptWorkers } from "./worker-host-adopt.mjs";
 
 const MAIL = { url: "http://127.0.0.1:9", token: "t" };
 
@@ -43,6 +44,61 @@ async function restart(file) {
   return notes;
 }
 
+test("an unreadable live or closed list never rewrites or stops a kept pane", async (t) => {
+  for (const closed of [false, true]) {
+    const file = runFile(t);
+    strand(file);
+    const damaged = closed ? path.join(path.dirname(file), "closed-pane-runs.json") : file;
+    fs.writeFileSync(damaged, "[");
+    const before = fs.readFileSync(file, "utf8");
+    const dropped = [];
+    const client = { left: () => "kept", prewarm: async () => true, panes: async () => [{ id: "pane-1" }], drop: (id) => dropped.push(id) };
+    const runs = createPaneRuns(file);
+    const waiting = Promise.withResolvers();
+    const retry = Promise.withResolvers();
+    const done = adoptWorkers({ client, runs, host: {}, wait: () => { waiting.resolve(); return retry.promise; } });
+    await waiting.promise;
+    assert.deepEqual(dropped, []);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+    assert.equal(fs.readFileSync(damaged, "utf8"), "[");
+    assert.throws(() => runs.started({ id: "new", botId: "bot" }), /save/);
+    assert.equal(runs.has("new"), false);
+    runs.fence();
+    retry.resolve();
+    await done;
+  }
+});
+
+test("an open can read the lists before the next host check, unless another app took over", t => {
+  const file = runFile(t);
+  const closed = path.join(path.dirname(file), "closed-pane-runs.json");
+  const kept = { id: "kept", botId: "bot", state: "running" };
+  fs.writeFileSync(file, JSON.stringify([kept]));
+  fs.writeFileSync(closed, "[");
+  const older = createPaneRuns(file);
+  const runs = createPaneRuns(file);
+  older.fence();
+  fs.writeFileSync(closed, "[]");
+  assert.equal(older.load(), false);
+  assert.throws(() => older.started({ id: "late", botId: "bot" }), /save/);
+  runs.started({ id: "new", botId: "bot" });
+  assert.deepEqual(runs.left(), [kept]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).map(run => run.id), ["kept", "new"]);
+});
+
+test("a command and a close both require a saved record", async (t) => {
+  const file = runFile(t);
+  const { host, children } = launch(file);
+  t.after(() => host.dispose());
+  const { sessionId } = await host.openForBot("bot-1", { command: "first" });
+  const kill = t.mock.method(children[0], "kill");
+  t.mock.method(fs, "renameSync", () => { throw new Error("locked"); });
+  await assert.rejects(host.openForBot("bot-1", { command: "second" }), /save/);
+  await assert.rejects(async () => host.closeForBot("bot-1", sessionId), /save/);
+  assert.equal(kill.mock.callCount(), 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).map((run) => run.id), [sessionId]);
+});
+
 test("a failed retirement write preserves the prior worker in memory and on disk", (t) => {
   const file = runFile(t);
   const run = { id: "pane", botId: "bot", teacher: "bot", state: "running" };
@@ -57,7 +113,7 @@ test("a failed retirement write preserves the prior worker in memory and on disk
   assert.equal(createPaneRuns(file).restarted().size, 0);
 });
 
-test("a restart sends one note naming only the panes left mid-run", async (t) => {
+test("a restart uses each interrupted pane’s own mailbox", async (t) => {
   const file = runFile(t);
   const app = launch(file);
   await app.host.open(app.event, { botId: "bot-1", cols: 80, rows: 24 });
@@ -67,14 +123,14 @@ test("a restart sends one note naming only the panes left mid-run", async (t) =>
   app.host.attendBot("bot-1", reported.sessionId, "report");
   app.host.dispose();
   const notes = await restart(file);
-  assert.equal(notes.length, 1);
+  assert.equal(notes.length, 2);
   assert.deepEqual(notes[0].scope, { pane: first.sessionId, bot: "bot-1", teacher: "bot-1" });
   const lines = notes[0].text.split("\n");
   assert.equal(lines[0], "RESTARTED: Wink restarted, so these panes you spawned closed mid-run:");
   assert.match(lines[1], new RegExp(`^- FIX-A \\[pane ${first.sessionId.slice(0, 8)}\\] in .+, spawned \\d{4}-\\d\\d-\\d\\dT`));
-  assert.match(lines[2], new RegExp(`^- FIX-B \\[pane ${second.sessionId.slice(0, 8)}\\] in `));
-  assert.equal(lines[3], "Edits in their folders are still there. Spawn a FRESH worker to continue, or tell the user.");
-  assert.equal(lines.length, 4);
+  assert.match(notes[1].text.split("\n")[1], new RegExp(`^- FIX-B \\[pane ${second.sessionId.slice(0, 8)}\\] in `));
+  assert.equal(lines[2], "Edits in their folders are still there. Spawn a FRESH worker to continue, or tell the user.");
+  assert.equal(lines.length, 3);
 });
 
 test("a worker waiting on BLOCKED is still named after a restart", async (t) => {
@@ -156,15 +212,16 @@ test("a second restart does not repeat the note", async (t) => {
   assert.deepEqual(await restart(file), []);
 });
 
-test("two bots with panes get one note each", async (t) => {
+test("each pane reports to the bot that opened it", async (t) => {
   const file = runFile(t);
   const app = launch(file);
   await app.host.openForBot("bot-1", { label: "ONE-A", command: "claude" });
   await app.host.openForBot("bot-1", { label: "ONE-B", command: "claude" });
   await app.host.openForBot("bot-2", { label: "TWO-A", command: "claude" });
   const notes = await restart(file);
-  assert.deepEqual(notes.map((note) => note.scope.bot).sort(), ["bot-1", "bot-2"]);
-  assert.match(notes.find((note) => note.scope.bot === "bot-1").text, /ONE-A[^]*ONE-B/);
+  assert.deepEqual(notes.map((note) => note.scope.bot).sort(), ["bot-1", "bot-1", "bot-2"]);
+  assert.match(notes[0].text, /ONE-A/);
+  assert.match(notes[1].text, /ONE-B/);
   assert.doesNotMatch(notes.find((note) => note.scope.bot === "bot-2").text, /ONE-/);
 });
 

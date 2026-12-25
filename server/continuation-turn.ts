@@ -145,9 +145,19 @@ export async function joinRunningTurn(
   adapter: Pick<ProviderAdapter, "capabilities" | "hasSession" | "steer">,
   turn: Pick<SendTurnInput, "threadId" | "text" | "resumeCursor" | "systemUpdate">,
   runningTurnId: string | undefined,
+  /** The engine dropped a joined line that its model never read. */
+  unread?: () => void,
+  order = "",
 ): Promise<TurnStartResult | null> {
   if (!runningTurnId || adapter.capabilities.queueing !== true || !adapter.steer || !adapter.hasSession(turn.threadId)) return null;
   // a fresh session's text replays the thread, and a steer carries no systemUpdate
   if (turn.resumeCursor === undefined || turn.systemUpdate) return null;
-  return (await adapter.steer(turn.threadId, turn.text).catch(() => false)) ? { turnId: runningTurnId } : null;
+  let joined = false;
+  let dropped = false;
+  const text = order ? turn.text.replace(`${order}\n\n`, "") : turn.text;
+  joined = await adapter.steer(turn.threadId, text, (taken) => {
+    dropped = !taken;
+    if (dropped && joined) unread?.();
+  }).catch(() => false) && !dropped;
+  return joined ? { turnId: runningTurnId } : null;
 }

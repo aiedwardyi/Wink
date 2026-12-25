@@ -1,10 +1,10 @@
-import { attachedFilePreview } from "@/lib/composer-attachments";
+import { attachedFilePreview, linkWords } from "@/lib/composer-attachments";
 import { t } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
 export function replySnippet(text: string, limit = 160): string {
   const withImages = text.replace(/<attached-image\s+path="[^"]*"\s*\/>/g, "[image]");
-  const clean = attachedFilePreview(withImages, (name) => `[file: ${name}]`)
+  const clean = linkWords(attachedFilePreview(withImages, (name) => `[file: ${name}]`))
     .replace(/\s+/g, " ")
     .trim();
   if (clean.length <= limit) return clean;

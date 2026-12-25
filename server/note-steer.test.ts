@@ -53,6 +53,18 @@ function harness(overrides: { live?: string; steer?: (text: string) => Promise<b
   return { store, bot, state, steer, wake, note, delivered, nextPrefix, arrive };
 }
 
+it("steers a report from an own PC into a running turn, never another one's", async () => {
+  const h = harness();
+  h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "note", text: "Team report", quiet: true, reportIds: ["a"] });
+  h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "note", text: "Own report", quiet: true, reportIds: ["b"], knownReport: true });
+  h.note("Helper finished");
+  await h.arrive();
+  expect(h.steer).toHaveBeenCalledOnce();
+  expect(h.steer.mock.calls[0]![0]).toContain("Helper finished");
+  expect(h.steer.mock.calls[0]![0]).toContain("Own report");
+  expect(h.steer.mock.calls[0]![0]).not.toContain("Team report");
+});
+
 describe("steerUntilTaken", () => {
   it("calls onTaken at the read, and only when the model took the text in", async () => {
     const taken: string[] = [];

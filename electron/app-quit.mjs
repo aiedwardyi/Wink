@@ -1,3 +1,5 @@
+import { putWindowAway } from "./window-state.cjs";
+
 /** Finish Electron's deferred quit. `quitAndInstall` must not run until
  * `before-quit` cleanup has completed: NSIS otherwise races the still-running
  * exe, and `preventDefault` would drop the install if we called it first. */
@@ -24,13 +26,15 @@ export function hideWindowsForQuit(windows, main, updatingPage) {
   for (const window of windows) {
     if (window.isDestroyed()) continue;
     if (updatingPage && window === main) window.loadURL(updatingPage).catch(() => {});
-    else window.hide();
+    else putWindowAway(window);
   }
 }
 
 /** Vendored `BaseUpdater.quitAndInstall` reports install() failures by
  * emitting `error` and returning, without throwing. */
 export function callQuitAndInstall(updater) {
+  // The Mac updater would wait for macOS to prepare an update, with no end when it already refused.
+  if (updater.squirrelDownloadedUpdate === false) return false;
   let failed = false;
   const onError = () => {
     failed = true;

@@ -4,9 +4,9 @@ import { currentModel, offeredModel, savedModel } from "../shared/replaced-model
 import { AccountError, type AccountService } from "./accounts.ts";
 import { automaticSiblings, type AutomaticCandidate, type AutomaticCapability, type AutomaticRotation } from "./automatic-selection.ts";
 import type { ModelCatalog, ModelSelection, ProviderInstance, ProviderSnapshot } from "./contracts.ts";
-import { DREAM_GEMINI, type DreamJudges, type JudgeOut } from "./dream-judge.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
-import { noteGenerator, noteOut, type NoteLimits } from "./memory-pass.ts";
+import { noteGenerator, type NoteLimits } from "./memory-pass.ts";
+import type { RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { ENGINE_NAMES } from "./turn-context.ts";
@@ -64,6 +64,14 @@ export class BotAccounts {
       throw new AccountError("This account cannot run this bot's tools. Use Set as Main on the Usage page to choose another account");
     }
     return { ...selection, instanceId: accountId };
+  }
+
+  forRetry(selection: ModelSelection, { id, generation }: RetryAccount): ModelSelection {
+    const instance = this.validate(id, selection);
+    if ((this.accounts.get(id)?.of ?? id) !== selection.instanceId || (instance.account?.generation ?? 0) !== generation) {
+      throw new AccountError(SIGN_IN_UNCONFIRMED);
+    }
+    return { ...selection, instanceId: id };
   }
 
   instance(bot: BotRecord, threadId = bot.activeThreadId ?? bot.threadId): ProviderInstance | null {
@@ -195,7 +203,7 @@ export class BotAccounts {
 
   notes(bot: Pick<BotRecord, "modelSelection">, usage?: NoteLimits) {
     if (this.registry.get(bot.modelSelection.instanceId)?.driverKind === "claudeAgent") {
-      return noteGenerator(this.registry.instances(), this.noteAccount());
+      return noteGenerator(this.registry.instances(), this.noteAccount(), undefined, usage);
     }
     try {
       const selection = this.resolve(bot);
@@ -205,27 +213,6 @@ export class BotAccounts {
     } catch {
       return null;
     }
-  }
-
-  dreamJudges(usage?: NoteLimits): DreamJudges {
-    const out = (id: string, textModel?: string): JudgeOut => noteOut(id, textModel, usage) ?? { why: "unavailable" };
-    const gemini = (): DreamJudges["gemini"] => {
-      const base = this.registry.instances().find((instance) => instance.driverKind === "antigravityAgent" && !instance.account && instance.enabled && instance.generateText);
-      if (!base) return { why: "off" };
-      try {
-        const selection = this.resolve({ modelSelection: { instanceId: base.instanceId, model: DREAM_GEMINI } });
-        const instance = this.registry.accountAvailable(selection.instanceId, true) ? this.registry.get(selection.instanceId) : undefined;
-        const generateText = instance?.generateText;
-        if (!instance || !generateText) return { why: "unavailable" };
-        return noteGenerator([], undefined, { driverKind: instance.driverKind, enabled: instance.enabled, instanceId: instance.instanceId, textModel: DREAM_GEMINI, generateText: (prompt, opts) => generateText(prompt, { ...opts, model: DREAM_GEMINI }) }, usage)
-          ?? out(instance.instanceId, DREAM_GEMINI);
-      } catch {
-        return { why: "unavailable" };
-      }
-    };
-    const account = this.noteAccount();
-    const claude = account?.instanceId ?? this.registry.instances().find((instance) => instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText)?.instanceId;
-    return { claude: noteGenerator(this.registry.instances(), account, undefined, usage) ?? (claude ? out(claude, this.registry.get(claude)?.textModel) : { why: "off" }), gemini: gemini() };
   }
 
   references(bot: BotRecord, id: string): boolean {

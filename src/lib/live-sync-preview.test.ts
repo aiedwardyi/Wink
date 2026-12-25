@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyPeerPreviewDelta,
+  besidePeerPreviews,
   clearPeerPreview,
   clearPeerPreviewsForSource,
   createPeerPreviewState,
+  endPeerPreview,
   peerPreviewKey,
   peerPreviewsForThread,
   reconcilePeerPreviewRow,
@@ -76,7 +78,7 @@ describe("live-sync volatile preview state", () => {
     expect(applyPeerPreviewDelta(state, delta({ offset: 0, text: "Fresh snapshot", replace: true }), "m0")).toBe(state);
   });
 
-  it("isolates distinct sources while replacing an older item from the same source", () => {
+  it("keeps every line of every source, in the order they began", () => {
     let state = createPeerPreviewState();
     state = applyPeerPreviewDelta(state, delta({ source: "pc-a", itemId: "item-1", text: "From A1" }), "m0");
     state = applyPeerPreviewDelta(state, delta({ source: "pc-b", itemId: "item-1", text: "From B1" }), "m0");
@@ -87,9 +89,29 @@ describe("live-sync volatile preview state", () => {
 
     state = applyPeerPreviewDelta(state, delta({ source: "pc-a", itemId: "item-2", text: "From A2" }), "m1");
     expect(peerPreviewsForThread(state, "thread-1").map((item) => [item.source, item.itemId, item.text])).toEqual([
+      ["pc-a", "item-1", "From A1"],
       ["pc-a", "item-2", "From A2"],
       ["pc-b", "item-1", "From B1"],
     ]);
+    state = clearPeerPreview(state, { source: "pc-a", threadId: "thread-1", turnId: "turn-1", itemId: "item-1", reason: "completed" });
+    expect(peerPreviewsForThread(state, "thread-1").map((item) => item.text)).toEqual(["From A2", "From B1"]);
+  });
+
+  it("keeps a line beside a turn here through every landing row, until it is cleared", () => {
+    let state = applyPeerPreviewDelta(createPeerPreviewState(), delta(), "m0");
+    state = besidePeerPreviews(state, "thread-1");
+    expect(besidePeerPreviews(state, "thread-1")).toBe(state);
+    state = endPeerPreview(state, { source: "pc-a", threadId: "thread-1", turnId: "turn-1", itemId: "item-1", row: "a1" });
+    state = applyPeerPreviewDelta(state, delta({ itemId: "item-2", text: "Next" }), "m0");
+    state = reconcilePeerPreviewRow(state, "thread-1", { id: "a1", parentId: "m0", role: "bot", kind: "text", text: "Hello", replyTurnId: "turn-1" }, "m0");
+    expect(peerPreviewsForThread(state, "thread-1")).toMatchObject([{ text: "Hello", ended: true, row: "a1" }, { text: "Next", beside: true }]);
+  });
+
+  it("keeps a line that types on when this PC sends before its turn is known to run", () => {
+    const state = applyPeerPreviewDelta(createPeerPreviewState(), delta(), "m0");
+    const sent: PeerPreviewRow = { id: "u1", parentId: "m0", role: "user", kind: "text", text: "Go" };
+    expect(peerPreviewsForThread(reconcilePeerPreviewRow(state, "thread-1", sent, "m0", false), "thread-1")).toMatchObject([{ text: "Hello", beside: true }]);
+    expect(peerPreviewsForThread(reconcilePeerPreviewRow(state, "thread-1", sent, "m0"), "thread-1")).toEqual([]);
   });
 
   it("retargets across tool rows without losing text and clears only on final matching row", () => {

@@ -200,6 +200,35 @@ describe("stop with queued sends", () => {
     expect(ui.posts.map((post) => post.path)).toEqual([`/api/bots/${bot.id}/messages`]);
   });
 
+  it.each(["posted", "cancelled", "newer turn", "receipt first"])("stops a group send before its new turn key arrives (%s)", async outcome => {
+    const group = { ...room, busyBotId: null, working: false, dispatchKey: "previous" };
+    let finish!: (receipt: Response) => void;
+    const posting = new Promise<Response>(resolve => { finish = resolve; });
+    let sendId = "";
+    let stop: unknown;
+    const ui = await mount({ group }, (path, init) => {
+      if (path.endsWith("/messages") && init?.method === "POST") {
+        sendId = JSON.parse(String(init.body)).sendId;
+        return posting;
+      }
+      if (path.endsWith("/interrupt")) {
+        stop = JSON.parse(String(init?.body));
+        return Response.json({ ok: true, stopped: outcome !== "newer turn" });
+      }
+    });
+    await ui.send("next");
+    expect(sendId).toBeTruthy();
+    const message = { id: "current", role: "user", kind: "text", at: 2, text: "next", sendId };
+    const cancelled = outcome === "cancelled";
+    const receipt = () => act(async () => finish(Response.json({ ok: true, threadId: group.threadId, ...(cancelled ? { cancelled } : { message }) })));
+    if (outcome === "receipt first") await receipt();
+    await ui.stop();
+    if (outcome !== "receipt first") await receipt();
+    expect(ui.box.value).toBe(cancelled ? "next" : "");
+    expect(ui.store().state.groups[0]?.messages.filter(row => row.sendId === sendId)).toEqual(cancelled ? [] : [message]);
+    expect(stop).toMatchObject({ threadId: group.threadId, sendId });
+  });
+
   it("hands held room lines back instead of flushing them when the room settles", async () => {
     const ui = await mount({ group: room });
     await ui.send("held one", true);

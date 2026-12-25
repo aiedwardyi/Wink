@@ -7,9 +7,9 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { EVENTS_DIR } from "../config.ts";
-import { appendRotatingLog } from "../rotating-log.ts";
-import { flushEndedMaskers, redactSecrets, StreamSecretMasker } from "../redact.ts";
+import { EVENTS_DIR, NATIVE_DIR } from "../config.ts";
+import { appendRotatingLog, holdLog, releaseLog } from "../rotating-log.ts";
+import { endsContentStream, flushEndedMaskers, redactSecrets, StreamSecretMasker } from "../redact.ts";
 import { newId, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
 
 // Reasoning and assistant text interleave on one thread, so a shared masker
@@ -86,12 +86,16 @@ export class EventBus {
     // redacted at that sink; do not undo PR72 there.
     const safe = persistCopies(event);
     const persistedEvents = pendingWarning ? [pendingWarning, ...safe] : safe;
+    const file = join(EVENTS_DIR, `${event.threadId}.ndjson`);
+    // both logs of a streaming reply stay open until its turn ends
+    const logs = [file, join(NATIVE_DIR, `${event.threadId}.ndjson`)];
+    if (event.type === "content.delta") logs.forEach(holdLog);
     try {
       // the canonical log is a file people paste into bug reports; scrub
       // credential-shaped content (tool titles, request summaries, reply
       // text) the same way the native tee does
       this.appendLog(
-        join(EVENTS_DIR, `${event.threadId}.ndjson`),
+        file,
         persistedEvents.map((entry) => JSON.stringify(entry)).join("\n") + "\n",
         { mode: 0o600 },
       );
@@ -116,6 +120,7 @@ export class EventBus {
         this.deliver(warning);
       }
     }
+    if (endsContentStream(event.type)) logs.forEach(releaseLog);
     this.deliver(event);
   }
 

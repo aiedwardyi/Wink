@@ -58,6 +58,10 @@ describe("harness playbook", () => {
     expect(body.indexOf(guidance)).toBeGreaterThan(body.indexOf("## Panes"));
   });
 
+  it("does not cap bots to a few live panes", () => {
+    expect(harnessPlaybookBody()).not.toMatch(/at most a few live panes/i);
+  });
+
   it("sends a playbook with no on-demand line whole", async () => {
     const whole = "\n<harness_playbook>\nrules\n</harness_playbook>";
     expect(harnessPlaybookPrompt(true, whole)).toBe(whole);
@@ -108,7 +112,7 @@ describe("harness playbook", () => {
     for (const command of ["", "pnpm test", "git status", "node claude-notes.js", "type docs\\codex.md"]) expect(await gate.hold("s1", command), command).toBeUndefined();
   });
 
-  it("holds a card launch until its Already built section holds the prior-work search", async () => {
+  it("starts a card launch missing Already built and returns the missing heading as a note", async () => {
     const empty = String.raw`C:\cards\EMPTY.md`;
     const missing = String.raw`C:\cards\MISSING.md`;
     const filled = String.raw`C:\my cards\FILLED.md`;
@@ -123,25 +127,28 @@ describe("harness playbook", () => {
     gate.read("s1");
     const launch = (card: string) => `claude --model claude-opus-5-6 --effort high 'Read ${card} and do it.'`;
     for (const card of [empty, missing]) {
-      expect(await gate.hold("s1", launch(card)), card).toBe(`Held: ${card} has no prior-work search. Fill ## Already built: search built.md, the status board and earlier cards for this feature; write 'none found (searched: <terms>)' if empty. Then send the spawn again.`);
+      expect(await gate.check("s1", launch(card)), card).toEqual({
+        note: `Note: ${card} has no prior-work search. Fill ## Already built: search built.md, the status board and earlier cards for this feature; write 'none found (searched: <terms>)' if empty.`,
+      });
     }
-    expect(await gate.hold("s1", launch(filled))).toBeUndefined();
-    expect(await gate.hold("s1", `codex "Read ${last} and do it."`)).toBeUndefined();
-    expect(await gate.hold("s1", launch(String.raw`C:\cards\GONE.md`))).toBeUndefined();
-    expect(await gate.hold("s1", "claude --model x 'Fix the header.'")).toBeUndefined();
-    expect(await gate.hold("s1", `type ${empty}`)).toBeUndefined();
+    expect(await gate.check("s1", launch(filled))).toEqual({});
+    expect(await gate.check("s1", `codex "Read ${last} and do it."`)).toEqual({});
+    expect(await gate.check("s1", launch(String.raw`C:\cards\GONE.md`))).toEqual({});
+    expect(await gate.check("s1", "claude --model x 'Fix the header.'")).toEqual({});
+    expect(await gate.check("s1", `type ${empty}`)).toEqual({});
   });
 
-  it("lists both missing card sections in one hold", async () => {
+  it("lists both missing card sections in one note without holding", async () => {
     const gate = createPlaybookGate("BODY", () => "# CARD\n## Purpose\nFix the header.\n## Already built\n\n## Undo first\n- revert the header change\n");
     gate.read("s1");
-    const hold = await gate.hold("s1", String.raw`codex "Read C:\cards\FIX.md and do it."`);
-    expect(hold).toContain("Fill ## Already built");
-    expect(hold).toContain("Fill ## Undo first");
-    expect(hold?.match(/Then send the spawn again/g)).toHaveLength(1);
+    const result = await gate.check("s1", String.raw`codex "Read C:\cards\FIX.md and do it."`);
+    expect(result.hold).toBeUndefined();
+    expect(result.note).toContain("Fill ## Already built");
+    expect(result.note).toContain("Fill ## Undo first");
+    expect(result.note).not.toContain("Then send the spawn again");
   });
 
-  it("holds a fix card until its Undo first section names the change it undoes", async () => {
+  it("starts a fix card missing Undo first and returns the missing heading as a note", async () => {
     const card = (purpose: string, undo?: string) => `# CARD | opus | high | FRESH\n## Purpose\n${purpose}\n## Already built\n- none found (searched: header)\n${undo === undefined ? "" : `## Undo first\n${undo}\n`}## Files\n- a.ts\n`;
     const cards = new Map([
       [String.raw`C:\cards\NONE.md`, card('The user said "it looks wrong". Fix the header.')],
@@ -158,9 +165,11 @@ describe("harness playbook", () => {
     gate.read("s1");
     const launch = (name: string) => `claude --model x 'Read C:\\cards\\${name}.md and do it.'`;
     for (const name of ["NONE", "BLANK", "VAGUE", "NOTERMS"]) {
-      expect(await gate.hold("s1", launch(name)), name).toBe(`Held: C:\\cards\\${name}.md is a fix card that names no change to undo. Fill ## Undo first: 'revert <sha or PR>' for the change that caused it, else 'no earlier change caused this (searched: <terms>)', or 'new code: "<user's words>" (<date>)' when the user asked for new code. Then send the spawn again.`);
+      expect(await gate.check("s1", launch(name)), name).toEqual({
+        note: `Note: C:\\cards\\${name}.md is a fix card that names no change to undo. Fill ## Undo first: 'revert <sha or PR>' for the change that caused it, else 'no earlier change caused this (searched: <terms>)', or 'new code: "<user's words>" (<date>)' when the user asked for new code.`,
+      });
     }
-    for (const name of ["SHA", "PR", "SEARCHED", "NEW", "BUILD"]) expect(await gate.hold("s1", launch(name)), name).toBeUndefined();
+    for (const name of ["SHA", "PR", "SEARCHED", "NEW", "BUILD"]) expect(await gate.check("s1", launch(name)), name).toEqual({});
   });
 
   it.each([
@@ -170,13 +179,13 @@ describe("harness playbook", () => {
     ["curly single quotes", "Design the follow-up for ‘it doesn’t look like a bug’."],
     ["backticks", "Design the follow-up for `looks like a bug`."],
     ["multiple backticks", "Design the follow-up for ``show `details` for a bug``."],
-  ])("launches a design card with a fix word inside %s", async (_, purpose) => {
+  ])("launches a design card with a fix word inside %s with no note", async (_, purpose) => {
     const gate = createPlaybookGate("BODY", () => `# DESIGN | FRESH\n## Purpose\n${purpose}\n## Already built\n- none found (searched: perplexity)\n`);
     gate.read("s1");
-    expect(await gate.hold("s1", "codex 'Read C:\\cards\\DESIGN.md and do it.'")).toBeUndefined();
+    expect(await gate.check("s1", "codex 'Read C:\\cards\\DESIGN.md and do it.'")).toEqual({});
   });
 
-  it("spawns a read-only review card whose Purpose names fixes and still holds a fix card", async () => {
+  it("spawns a read-only review card whose Purpose names fixes with no note and notes a fix card", async () => {
     const card = (title: string, purpose: string) => `# ${title}\n## Purpose\n${purpose}\n## Already built\n- open PRs: none related (searched: gate)\n## Files\n- a.ts\n`;
     const cards = new Map([
       [String.raw`C:\cards\GATE.md`, card("GATE-REVIEW-2195A | Neon | high | FRESH", "Read-only merge gate for PR 2195. It fixes the folded row.")],
@@ -187,18 +196,21 @@ describe("harness playbook", () => {
     const gate = createPlaybookGate("BODY", (path) => cards.get(path));
     gate.read("s1");
     const launch = (name: string) => `claude --model x 'Read C:\\cards\\${name}.md and do it.'`;
-    for (const name of ["GATE", "AUDIT", "REVIEW"]) expect(await gate.hold("s1", launch(name)), name).toBeUndefined();
-    expect(await gate.hold("s1", launch("FIX"))).toContain("is a fix card that names no change to undo");
+    for (const name of ["GATE", "AUDIT", "REVIEW"]) expect(await gate.check("s1", launch(name)), name).toEqual({});
+    expect((await gate.check("s1", launch("FIX"))).note).toContain("is a fix card that names no change to undo");
+    expect((await gate.check("s1", launch("FIX"))).hold).toBeUndefined();
   });
 
   it.each([
     ["a read-only title nickname", "FIX-X read-only", "Fix the regression in the header."],
     ["a Purpose opening on a read-only feature", "ROOM-GUESTS | opus | high | FRESH", "Read-only rooms broke after #2239: guests can edit. Fix it."],
     ["a Purpose opening on review-only cards", "SPAWN-HOLD | opus | high | FRESH", "Review-only cards are held by the spawn hook. Fix the hold."],
-  ])("holds a fix card with %s and no Undo first", async (_, title, purpose) => {
+  ])("notes a fix card with %s and no Undo first without holding", async (_, title, purpose) => {
     const gate = createPlaybookGate("BODY", () => `# ${title}\n## Purpose\n${purpose}\n## Already built\n- none found (searched: x)\n## Files\n- a.ts\n`);
     gate.read("s1");
-    expect(await gate.hold("s1", "claude --model x 'Read C:\\cards\\FIX.md and do it.'")).toContain("is a fix card that names no change to undo");
+    const result = await gate.check("s1", "claude --model x 'Read C:\\cards\\FIX.md and do it.'");
+    expect(result.hold).toBeUndefined();
+    expect(result.note).toContain("is a fix card that names no change to undo");
   });
 
   it("finds a relative card in the spawn's cwd and skips it without one", async () => {
@@ -206,11 +218,13 @@ describe("harness playbook", () => {
     const gate = createPlaybookGate("BODY", (path) => (path === join(cwd, "CARD.md") ? "# CARD\n## Already built\n" : undefined));
     gate.read("s1");
     const launch = "claude --model x 'Read CARD.md and do it.'";
-    expect(await gate.hold("s1", launch, cwd)).toContain(`Held: ${join(cwd, "CARD.md")} has no prior-work search.`);
-    expect(await gate.hold("s1", launch)).toBeUndefined();
+    expect(await gate.check("s1", launch, cwd)).toEqual({
+      note: expect.stringContaining(`Note: ${join(cwd, "CARD.md")} has no prior-work search.`),
+    });
+    expect(await gate.check("s1", launch)).toEqual({});
   });
 
-  it("holds a non-code card in a plain folder the same way", async () => {
+  it("notes a non-code card in a plain folder the same way without holding", async () => {
     const folder = String.raw`C:\Users\me\Documents\Q3 research`;
     const cards = new Map([
       [join(folder, "DECK.md"), "# DECK | sonnet | high | FRESH\n## Purpose\nBuild the Q3 board deck.\n## Already built\n\n## Files\n- notes.docx\n"],
@@ -218,8 +232,10 @@ describe("harness playbook", () => {
     ]);
     const gate = createPlaybookGate("BODY", (path) => cards.get(path));
     gate.read("s1");
-    expect(await gate.hold("s1", "claude --model x 'Read DECK.md and do it.'", folder)).toContain(`Held: ${join(folder, "DECK.md")} has no prior-work search.`);
-    expect(await gate.hold("s1", "claude --model x 'Read MEMO.md and do it.'", folder)).toBeUndefined();
+    expect(await gate.check("s1", "claude --model x 'Read DECK.md and do it.'", folder)).toEqual({
+      note: expect.stringContaining(`Note: ${join(folder, "DECK.md")} has no prior-work search.`),
+    });
+    expect(await gate.check("s1", "claude --model x 'Read MEMO.md and do it.'", folder)).toEqual({});
   });
 
   it("says the built list covers docs, decks and pages, written from the files when there is no code", () => {
@@ -231,8 +247,8 @@ describe("harness playbook", () => {
   it("is wired ahead of the usage check on the spawn route", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const route = source.slice(source.indexOf('path === "/api/internal/spawn-usage"'));
-    expect(route.indexOf("playbookGate.hold(")).toBeGreaterThan(0);
-    expect(route.indexOf("playbookGate.hold(")).toBeLessThan(route.indexOf("accounts.snapshot.length"));
+    expect(route.indexOf("playbookGate.check(")).toBeGreaterThan(0);
+    expect(route.indexOf("playbookGate.check(")).toBeLessThan(route.indexOf("accounts.snapshot.length"));
   });
 
   it("hands big jobs to workers and keeps quick asks", () => {
@@ -341,6 +357,11 @@ describe("harness playbook", () => {
 
   it("tells every bot to link work for a room ask to the room", () => {
     expect(harnessPlaybookPrompt(true).replace(/\s+/g, " ")).toContain("For a room ask, worker reports reach your own chat, not the room: call link_room_fix.");
+  });
+
+  it("says the bot in a group and in its owner's 1:1 is one bot that writes both ways", () => {
+    const body = harnessPlaybookBody().replace(/\s+/g, " ");
+    expect(body).toContain("You're one bot in groups and the 1:1. When you have them, search_my_chats reads the other side, post_to_owner writes to the 1:1 and post_to_group to a group.");
   });
 
   it("sends long follow-ups as a file, one line", () => {
@@ -666,13 +687,15 @@ Last command: orbit-msg --report DONE|FAIL|BLOCKED VERIFY-SHARP "PR <n>"
     expect(rows).toHaveLength(1);
   });
 
-  it("keeps the earlier holds ahead of the revert check", async () => {
+  it("returns both a missing-heading note and an enforced revert hold", async () => {
     const { dir, rows } = await setup(true);
     const index = createRevertIndex({ git: async () => BLUR_LOG, now: () => NOW });
     await index.refresh(dir);
     const gate = createPlaybookGate("BODY", () => "# X\n## Purpose\nSharpen electron/verify-cast.mjs.\n## Already built\n\n", { reverts: index, wouldHold: (row) => rows.push(row), enforce: true });
     gate.read("s1");
-    expect(await gate.hold("s1", launch("X"), dir)).toContain("has no prior-work search");
-    expect(rows).toEqual([]);
+    const result = await gate.check("s1", launch("X"), dir);
+    expect(result.note).toContain("has no prior-work search");
+    expect(result.hold).toContain("Held (look first)");
+    expect(rows).toHaveLength(1);
   });
 });

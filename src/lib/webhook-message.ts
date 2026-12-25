@@ -1,12 +1,17 @@
+import { askedPull, type AskedPull } from "../../shared/github-prompt.ts";
+
 export interface WebhookMessageView {
   task: string;
   payload?: string;
+  pull?: AskedPull;
 }
 
 /** Convert the model-safe webhook prompt into the smaller view shown in chat.
  * The stored message stays untouched, preserving the trust boundary for model
  * context and follow-up turns. */
 export function webhookMessageView(text: string): WebhookMessageView | null {
+  const asked = askedPull(text);
+  if (asked) return { task: asked.words, pull: asked.pull };
   const markers = [
     "AUTHENTICATED WEBHOOK TASK",
     "USER-CONFIGURED WEBHOOK INSTRUCTIONS",

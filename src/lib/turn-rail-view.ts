@@ -77,7 +77,7 @@ let warmed = false;
 
 export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: TurnRailHooks): TurnRail {
   const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const hoverless = window.matchMedia("(hover: none)");
+  const hoverless = window.matchMedia("not all and (hover: hover) and (pointer: fine)");
   let RM = reducedQuery.matches;
   const onReduced = () => (RM = reducedQuery.matches);
   reducedQuery.addEventListener?.("change", onReduced);

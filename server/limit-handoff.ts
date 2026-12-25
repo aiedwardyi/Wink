@@ -54,7 +54,7 @@ export function signedOutLogin(id: string, registry: ProviderRegistry, accounts:
   if (engine) return { id, base: added?.of ?? id, engine, generation: added?.generation ?? 0, identity, loginKey: identity };
 }
 
-function recoverySelection(bot: BotRecord, threadId: string, registry: ProviderRegistry): ModelSelection {
+export function recoverySelection(bot: BotRecord, threadId: string, registry: ProviderRegistry): ModelSelection {
   const saved = bot.modelSelection;
   if (saved.mode !== "automatic") return saved;
   const task = bot.tasks?.find(task => task.threadId === threadId);

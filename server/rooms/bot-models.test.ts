@@ -17,6 +17,7 @@ import { removeTestData } from "../testing/test-home.ts";
 const HOST = "abcdefghijklmnop.wink.test";
 const OPUS = { kind: "claudeAgent", label: "Claude Opus 5.5" };
 const SOL = { kind: "codex", label: "GPT-6.2 Sol" };
+const GLIMMER = { kind: "glimmerAgent", label: "Jennova" };
 
 let server: Server;
 let port = 0;
@@ -130,6 +131,8 @@ describe("each bot's model in a group", () => {
     expect(changed).toHaveBeenCalledTimes(2);
     hostNameChanged();
     expect((await state(mina.key)).bots[0].model).toEqual(SOL);
+    await call(room("bot-model"), "POST", peter.key, { id: atlas, model: GLIMMER });
+    expect((await teamBotOf(mina.key, atlas)).model).toEqual(GLIMMER);
     // a bot with no model any more drops it
     await call(room("bot-model"), "POST", peter.key, { id: atlas });
     expect(await teamBotOf(mina.key, atlas)).not.toHaveProperty("model");

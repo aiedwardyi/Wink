@@ -92,6 +92,12 @@ function workerExcerpt(row: Row, budget: number, compact: boolean, source: Messa
   return prefix + bytes.toString("utf8", start);
 }
 
+function clipped(row: Row, budget: number): Row {
+  const text = ends(row.id, row.message.text, budget);
+  const withoutQuote = row.message.withoutQuote && ends(row.id, row.message.withoutQuote, budget);
+  return { ...row, cost: tokens(text) + 10, message: { ...row.message, text, withoutQuote } };
+}
+
 function fitWords(rows: Row[], budget: number) {
   if (rows.reduce((sum, row) => sum + row.cost, 0) <= budget) return rows;
   // Share the remainder among giant rows. Prefer the newest corrections if even
@@ -118,11 +124,10 @@ function fitWords(rows: Row[], budget: number) {
       kept.push(row);
       budget -= row.cost;
     } else {
-      const text = ends(row.id, row.message.text, share);
-      const cost = tokens(text) + 10;
-      if (cost > budget) break;
-      kept.push({ ...row, cost, message: { ...row.message, text } });
-      budget -= cost;
+      const excerpt = clipped(row, share);
+      if (excerpt.cost > budget) break;
+      kept.push(excerpt);
+      budget -= excerpt.cost;
     }
   }
   return kept;
@@ -230,8 +235,13 @@ export function packHandoff(input: PackInput) {
         }
       }
     }
-    if (unit.turn || source) text = source || typedByHost(row) ? historicalFiles(text) : attachmentLabels(text);
-    const message = { role: unit.role, text, engine: unit.engine };
+    let withoutQuote = unit.withoutQuote;
+    if (unit.turn || source) {
+      const files = source || typedByHost(row) ? historicalFiles : attachmentLabels;
+      text = files(text);
+      if (withoutQuote) withoutQuote = files(withoutQuote);
+    }
+    const message = { role: unit.role, text, engine: unit.engine, id: unit.atomic ? undefined : unit.id, replyToId: unit.replyToId, withoutQuote };
     const cost = tokens(text) + 6 + Math.ceil(replayEngineTag(unit.engine, driverKind, model).length / 3);
     (report ? reports : source ? words : history).push({ id: unit.id, index, cost, message });
   };
@@ -259,10 +269,8 @@ export function packHandoff(input: PackInput) {
   const keep = (row: Row, budget: number) => {
     if (row.cost > budget) {
       if (budget < 128) { omitted++; return 0; }
-      const text = ends(row.id, row.message.text, budget);
-      const cost = tokens(text) + 10;
-      if (cost > budget) { omitted++; return 0; }
-      row = { ...row, cost, message: { ...row.message, text } };
+      row = clipped(row, budget);
+      if (row.cost > budget) { omitted++; return 0; }
     }
     kept.push(row);
     left -= row.cost;

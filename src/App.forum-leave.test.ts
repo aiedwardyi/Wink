@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +79,36 @@ afterEach(async () => {
 });
 
 describe("leaving the Forum on desktop", () => {
+  it("shows the same chat again, not a new one", async () => {
+    const box = await until(() => document.querySelector<HTMLElement>("[data-orbit-composer]"));
+    expect(box).toBeTruthy();
+    await openForum();
+    expect(box!.closest<HTMLElement>('[style*="display: none"]')).toBeTruthy();
+    await esc();
+    expect(selected()).toBe("b2");
+    expect(document.querySelector("[data-orbit-composer]")).toBe(box);
+    expect(box!.closest('[style*="display: none"]')).toBeNull();
+  });
+
+  it("comes in beside nothing: the list and the chat keep the same neighbours", async () => {
+    const shell = await until(() => document.querySelector("[data-menu-shell]"));
+    await until(() => document.querySelector("[data-orbit-composer]"));
+    const beside = [...shell!.children];
+    await openForum();
+    expect([...shell!.children]).toEqual(beside);
+    expect(readFileSync("src/motion.css", "utf8")).toMatch(/@property --board-w \{[^}]*inherits: false/);
+  });
+
+  it("keeps the hidden chat's scene off the phone's menu button", async () => {
+    const menu = await until(() => document.querySelector("[data-phone-menu]"));
+    expect(menu!.hasAttribute("data-forum")).toBe(false);
+    await openForum();
+    expect(menu!.hasAttribute("data-forum")).toBe(true);
+    const rules = readFileSync("src/scenes/scenes.css", "utf8").split("\n").filter((line) => line.includes("[data-side=\"right\"]") || line.startsWith("[data-phone-menu]"));
+    expect(rules).toHaveLength(4);
+    for (const rule of rules) expect(rule).toContain(":not([data-forum])");
+  });
+
   it.each([["Esc, Esc", ["esc", "esc"]], ["the button, then Esc", ["button", "esc"]], ["Esc, then the button", ["esc", "button"]]] as const)("%s during the slide-out ends on the same chat with the Forum closed", async (_name, presses) => {
     await openForum();
     for (const press of presses) await (press === "esc" ? esc() : forumButton());

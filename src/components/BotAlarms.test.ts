@@ -80,6 +80,46 @@ describe("Alarms line in Bot details", () => {
     expect(rows[2]).toMatch(/3:00/);
   });
 
+  it("offers clock and pull request starts even before the first alarm", async () => {
+    vi.stubGlobal("FormData", window.FormData);
+    const onCreate = vi.fn();
+    act(() => root!.render(createElement(I18nProvider, null, createElement(BotAlarms, { routines: [], onDelete: vi.fn(), onCreate }))));
+    act(() => toggle()!.click());
+    act(() => host.querySelector<HTMLButtonElement>("button:not([aria-expanded])")!.click());
+    const select = host.querySelector("select")!;
+    expect([...select.options].map((option) => option.value)).toEqual(["daily", "opened", "checks", "comment"]);
+    act(() => {
+      select.value = "checks";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    const form = host.querySelector("form")!;
+    expect(form.textContent).toContain("from this PC's GitHub account don't start it");
+    act(() => {
+      select.value = "opened";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    expect(form.textContent).not.toContain("GitHub account");
+    act(() => {
+      select.value = "checks";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    form.querySelector("input")!.value = "Check";
+    form.querySelector("textarea")!.value = "Explain failures";
+    form.querySelector<HTMLInputElement>('[name="repo"]')!.value = "org/app";
+    await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+    expect(onCreate).toHaveBeenCalledWith({ name: "Check", prompt: "Explain failures", schedule: { type: "github", event: "checks", repo: "org/app" } });
+  });
+
+  it.each([
+    ["missing", "isn't installed"], ["signin", "isn't signed in"], ["slow", "slow down"],
+    ["unread", "Can't read"], ["device", "Delete it and add it again here"], ["elsewhere", "remove that PC under Devices"],
+  ] as const)("says in one sentence why a GitHub start is %s", (githubError, sentence) => {
+    render([routine({ schedule: { type: "github", repo: "org/app", event: "comment" }, githubError })]);
+    act(() => toggle()!.click());
+    expect(host.textContent).toContain("org/app");
+    expect(host.textContent).toContain(sentence);
+  });
+
   it("leaves out a bot's self-set wakes", () => {
     render([routine({}), routine({ id: "w1", name: "Wake", wake: true, schedule: { type: "once", at: Date.now() + 60_000 } })]);
     expect(toggle()!.textContent).toContain("1");

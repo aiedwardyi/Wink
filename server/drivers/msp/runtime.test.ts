@@ -852,6 +852,28 @@ describe("MSP turns (fake host)", () => {
     });
   });
 
+  it("keeps an approval request open past 15 minutes until answered", async () => {
+    const rawSetTimeout = globalThis.setTimeout;
+    const longTimers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= 15 * 60_000) longTimers.push(() => fn(...args));
+      return rawSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await create("approval");
+      await instance.adapter.sendTurn({ threadId: "t-wait-approve", text: "hi" });
+      const opened = await recorder.until((e) => e.type === "request.opened");
+      for (const fire of longTimers) fire();
+      expect(longTimers).toHaveLength(0);
+      expect(recorder.events.filter((e) => e.type === "request.resolved")).toEqual([]);
+      expect(await instance.adapter.respondToRequest("t-wait-approve", opened.requestId!, { behavior: "allow" })).toBe("allowed-once");
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(await recorder.until((e) => e.type === "request.resolved")).toMatchObject({ behavior: "allow", source: "user" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("decides the denied choice on deny", async () => {
     const dump = join(scratch, "muse-deny.json");
     process.env.FAKE_MSP_DUMP = dump;
@@ -1039,13 +1061,14 @@ describe("MSP turns (fake host)", () => {
       threadId: "t-resumefail",
       text: "original",
       resumeCursor: "gone-session",
-      resumeFallback: { text: "fallback hi" },
+      system: "held notes",
+      resumeFallback: { text: "fallback hi", freshSystem: () => "current notes" },
     });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     const methods = JSON.parse(readFileSync(join(scratch, "muse-resumefail-rpc.json"), "utf8")) as string[];
     expect(methods).toContain("session/resume");
     expect(methods).toContain("session/start");
-    expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "fallback hi" }]);
+    expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "current notes\n\nfallback hi" }]);
     expect(recorder.events).toContainEqual(
       expect.objectContaining({ type: "session.started", sessionId: "project:fake-msp-session" }),
     );
@@ -1061,12 +1084,13 @@ describe("MSP turns (fake host)", () => {
         threadId: "t-poison",
         text: "original",
         resumeCursor: "foreign-session",
-        resumeFallback: { text: "fallback hi" },
+        system: "held notes",
+        resumeFallback: { text: "fallback hi", freshSystem: () => "current notes" },
       });
       expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
       expect(recorder.events.filter((e) => e.type === "session.started").map((e) => (e as { sessionId?: string }).sessionId))
         .toEqual(["project:foreign-session", "project:fake-msp-session"]);
-      expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "fallback hi" }]);
+      expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "current notes\n\nfallback hi" }]);
     },
   );
 

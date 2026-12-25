@@ -11,7 +11,7 @@ import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem,
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
-import { ShowPane } from "./ShowPane";
+import { ShowPane, warmPaneTools } from "./ShowPane";
 import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
 import type { Translate } from "@/lib/i18n";
 
@@ -73,6 +73,8 @@ const render = (props: Parameters<typeof ShowPane>[0]) => act(async () => root.r
 const until = async (done: () => boolean | undefined) => {
   for (let i = 0; i < 200 && !done(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
 };
+/** Answers the pane's next ask for a page; the end of the address before it goes by. */
+const answerPage = (response: Response) => vi.mocked(fetch).mockImplementation(async (url) => String(url).includes("wink-end") ? new Response(null, { status: 204 }) : response);
 const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
 
 it("puts the desktop pane toggle after Maximize in the pane header", async () => {
@@ -107,6 +109,13 @@ it("shows a text file as text", async () => {
   expect(host.querySelector(".show-frame-name")?.textContent).toBe("test.txt");
 });
 
+it("shows a text file saved by Korean Excel with the right letters", async () => {
+  vi.mocked(fetch).mockResolvedValue(new Response(new Uint8Array([0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xb1, 0xdd, 0xbe, 0xd7]), { status: 200 }));
+  await render({ item: item("C:\\w\\sales.csv", "text"), hidden: false });
+  await until(() => Boolean(host.querySelector(".show-stage[data-ready] pre")));
+  expect(host.querySelector(".show-stage[data-ready] pre")!.textContent).toBe("이름,금액");
+});
+
 it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a text file on explicit reopen, while tab selection keeps its view (%s)", async (url) => {
   const file = { ...item("plan.txt", "text"), src: url };
   const view = { item: file, source, hidden: false };
@@ -133,6 +142,116 @@ it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a 
   expect(host.querySelector("pre")?.textContent).toBe("second version");
   expect(read).toHaveBeenCalledTimes(2);
   expect(paneTabs("t1")).toHaveLength(2);
+});
+
+it("loads an open page again on a click on its link once its file changed, else keeps its place", async () => {
+  const file = item("C:\\w\\roadmap.html", "page");
+  const view = { item: file, source, hidden: false };
+  let grants = 0;
+  let mark = "1-10";
+  vi.mocked(fetch).mockImplementation(async path => path === src(file.path)
+    ? Object.defineProperty(new Response(null, { status: 206, headers: { "x-file-mark": mark } }), "url", { value: `/page/grant-${++grants}/` })
+    : Response.json([]));
+  await act(async () => showItem(file));
+  await render(view);
+  const frame = host.querySelector("iframe")!;
+  await act(async () => showItem(file));
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(frame);
+  mark = "2-12";
+  await act(async () => showMedia("t1"));
+  await render({ ...view, media: true });
+  await act(async () => tab("roadmap.html").click());
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(frame);
+  await act(async () => showItem(file));
+  await render(view);
+  const fresh = host.querySelector("iframe")!;
+  expect(fresh).not.toBe(frame);
+  expect(fresh.getAttribute("src")).toBe(`/page/grant-${grants}/`);
+  await act(async () => showItem(file));
+  await render(view);
+  expect(host.querySelector("iframe")).toBe(fresh);
+  expect(paneTabs("t1")).toHaveLength(2);
+});
+
+const pageAnswer = (mark: string, url = "/page/grant/") => Object.defineProperty(new Response(null, { status: 206, headers: { "x-file-mark": mark } }), "url", { value: url });
+it.each<[string, Array<() => Response>]>([
+  ["it was gone", [() => new Response(null, { status: 404 }), () => new Response(null, { status: 404 })]],
+  ["it changed and could not be read", [() => pageAnswer("2-12"), () => { throw new TypeError("offline"); }]],
+])("loads a page again on a click on its link once its file is back as it was, after %s", async (_, answers) => {
+  const file = item("C:\\w\\roadmap.html", "page");
+  const next: Array<() => Response> = [];
+  vi.mocked(fetch).mockImplementation(async path => path === src(file.path) ? (next.shift() ?? (() => pageAnswer("1-10")))() : Response.json([]));
+  const click = async () => {
+    await act(async () => showItem(file));
+    await render({ item: file, source, hidden: false });
+    return [Boolean(host.querySelector("iframe")), Boolean(host.querySelector(".show-stage [role=status]"))];
+  };
+  expect(await click()).toEqual([true, false]);
+  next.push(...answers);
+  expect(await click()).toEqual([false, true]);
+  expect(await click()).toEqual([true, false]);
+});
+
+it("asks again for a group's shared page and a PDF that could not be shown, on the next click", async () => {
+  const offline = Promise.reject(new TypeError("offline"));
+  offline.catch(() => {});
+  const failed = () => Boolean(host.querySelector(".show-stage [role=status]"));
+  const click = async (file: ShowItem) => {
+    await act(async () => showItem(file));
+    await render({ item: file, source, hidden: false });
+  };
+  const page = { ...item("roadmap.html", "page"), src: "/api/rooms/r1/files/abcdefghijklmnopqrstuvwx/page" };
+  vi.mocked(fetch).mockImplementation(async path => path === page.src ? offline : Response.json([]));
+  await click(page);
+  expect(failed()).toBe(true);
+  vi.mocked(fetch).mockImplementation(async path => String(path).includes("wink-end") ? Response.json([]) : pageAnswer("1-10"));
+  await click(page);
+  expect([failed(), Boolean(host.querySelector("iframe"))]).toEqual([false, true]);
+
+  const offer = item("C:\\w\\offer.pdf", "pdf");
+  pdf.gate = offline;
+  await click(offer);
+  await until(failed);
+  expect(failed()).toBe(true);
+  pdf.gate = Promise.resolve();
+  await click(offer);
+  await until(() => pdf.pages.length === 1);
+  expect([failed(), pdf.pages]).toEqual([false, [1]]);
+});
+
+it("never asks again for a group's shared page, which never changes", async () => {
+  const file = { ...item("roadmap.html", "page"), src: "/api/rooms/r1/files/abcdefghijklmnopqrstuvwx/page" };
+  const read = vi.fn(() => Object.defineProperty(new Response(null, { status: 206 }), "url", { value: "/page/grant/" }));
+  vi.mocked(fetch).mockImplementation(async path => path === file.src ? read() : Response.json([]));
+  await act(async () => showItem(file));
+  await render({ item: file, source, hidden: false });
+  const frame = host.querySelector("iframe");
+  await act(async () => showItem(file));
+  await render({ item: file, source, hidden: false });
+  expect(host.querySelector("iframe")).toBe(frame);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("loads an open PDF again on a click on its link once its file changed, else keeps its page", async () => {
+  const file = item("C:\\w\\offer.pdf", "pdf");
+  const view = { item: file, source, hidden: false };
+  let mark = "1-10";
+  vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 206, headers: { "x-file-mark": mark } }));
+  await act(async () => showItem(file));
+  await render(view);
+  await until(() => Boolean(host.querySelector(".show-stage[data-ready]")));
+  await act(async () => button("Next page")!.click());
+  await until(() => pdf.pages.length === 2);
+  await act(async () => showItem(file));
+  await render(view);
+  expect(pdf.pages).toEqual([1, 2]);
+  mark = "2-12";
+  await act(async () => showItem(file));
+  await render(view);
+  await until(() => pdf.pages.length === 3);
+  expect(pdf.pages).toEqual([1, 2, 1]);
 });
 
 it("shows a failed text refresh and recovers on the next open", async () => {
@@ -275,6 +394,63 @@ it("loads the page grant resolved by the authenticated app, without giving its f
   expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
 });
 
+it("holds page frames to Wink's own addresses", () => {
+  expect(readFileSync("index.html", "utf8")).toContain(`<meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />`);
+});
+
+it("opens a link only for its own page, a tap and the word of Wink's script in it, and ends the page's address with the pane", async () => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206, headers: { "x-page-word": "made-up" } }), "url", { value: granted }));
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  const say = (source: unknown, isActive: boolean, word: unknown) => {
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive } }));
+    window.dispatchEvent(Object.assign(new Event("message"), { source, data: { winkLink: "https://example.com/?a=1", word } }));
+  };
+  const page = host.querySelector("iframe")!.contentWindow;
+  say(window, true, "made-up");
+  say(page, false, "made-up");
+  for (const word of [undefined, null, "", "guess"]) say(page, true, word);
+  expect(opened).not.toHaveBeenCalled();
+  say(page, true, "made-up");
+  expect(opened.mock.calls).toEqual([[`${granted}?wink-to=https%3A%2F%2Fexample.com%2F%3Fa%3D1`, "_blank", "noopener,noreferrer"]]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  expect(fetch).toHaveBeenLastCalledWith(`${granted}?wink-end=1`, { keepalive: true });
+});
+
+it("takes an Escape only from its own page with the word of Wink's script in it, and typing goes on in the chat", async () => {
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206, headers: { "x-page-word": "made-up" } }), "url", { value: "http://localhost:8799/api/threads/t1/linked-file/page/grant/" }));
+  const composer = document.body.appendChild(Object.assign(document.createElement("textarea"), { value: "draft" }));
+  composer.setAttribute("data-orbit-composer", "");
+  const heard: KeyboardEvent[] = [];
+  const hear = (event: KeyboardEvent) => heard.push(event);
+  window.addEventListener("keydown", hear);
+  onTestFinished(() => { composer.remove(); window.removeEventListener("keydown", hear); });
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  // Escape gives a page no tap, so none is asked for.
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: false } }));
+  const say = (source: unknown, word: unknown) => act(async () => { window.dispatchEvent(Object.assign(new Event("message"), { source, data: { winkEscape: true, word } })); });
+  const page = host.querySelector("iframe")!.contentWindow;
+  await say(window, "made-up");
+  for (const word of [undefined, null, "", "guess"]) await say(page, word);
+  expect(heard).toEqual([]);
+  await act(async () => button("Maximize")!.click());
+  await say(page, "made-up");
+  expect([heard.length, Boolean(button("Maximize")), document.activeElement === composer]).toEqual([1, true, false]);
+  await say(page, "made-up");
+  expect([heard.length, heard[1]!.key, heard[1]!.defaultPrevented, document.activeElement === composer]).toEqual([2, "Escape", true, true]);
+});
+
+it("opens no link for a page that came without a word", async () => {
+  vi.mocked(fetch).mockResolvedValue(Object.defineProperty(new Response(null, { status: 206 }), "url", { value: "http://localhost:8799/api/threads/t1/linked-file/page/grant/" }));
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: true } }));
+  for (const word of [undefined, null, ""]) window.dispatchEvent(Object.assign(new Event("message"), { source: host.querySelector("iframe")!.contentWindow, data: { winkLink: "https://example.com/", word } }));
+  expect(opened).not.toHaveBeenCalled();
+});
+
 it("hands a page the active skin's colors in its frame URL, so the page kit matches the app", async () => {
   const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
   const response = new Response(null, { status: 206 });
@@ -304,7 +480,7 @@ it("renews the page grant on Reload", async () => {
   const response = (url: string) => Object.defineProperty(new Response(null, { status: 200 }), "url", { value: url });
   vi.mocked(fetch).mockResolvedValueOnce(response("/api/threads/t1/linked-file/page/first/"));
   await render({ item: item("C:\\w\\diffmap.html", "page"), hidden: false });
-  vi.mocked(fetch).mockResolvedValueOnce(response("/api/threads/t1/linked-file/page/renewed/"));
+  answerPage(response("/api/threads/t1/linked-file/page/renewed/"));
   await act(async () => button("Reload")!.click());
   expect(host.querySelector("iframe")?.getAttribute("src")).toBe("/api/threads/t1/linked-file/page/renewed/");
 });
@@ -481,6 +657,38 @@ it("has no Check tab without a check", async () => {
   expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
+it("asks for Code's changes in the same step its tab opens", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await warmPaneTools();
+  await act(async () => showMap("t1"));
+  act(() => root.render(createElement(ShowPane, { map: true, source, botId: "b1", hidden: false })));
+  expect(live).toHaveBeenCalledTimes(1);
+});
+
+it("asks for Folders' list in the same step its tab opens", async () => {
+  const asked = vi.fn(() => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", asked);
+  await warmPaneTools();
+  await act(async () => showFolders("t1"));
+  act(() => root.render(createElement(ShowPane, { folders: true, source, botId: "asks", hidden: false })));
+  expect(asked).toHaveBeenCalledWith("/api/bots/asks/folders/list?path=", expect.anything());
+});
+
+it("starts Folders new in another project", async () => {
+  const asked = vi.fn(async () => Response.json({ entries: [{ name: "lake.md", dir: false, size: 1, modified: 1 }], pin: null, bin: 0, more: false }));
+  vi.stubGlobal("fetch", asked);
+  await warmPaneTools();
+  await act(async () => showFolders("t1"));
+  const at = (folder: string) => act(async () => root.render(createElement(ShowPane, { folders: true, source, botId: "moves", folder, hidden: false })));
+  await at("C:/Lake");
+  await until(() => host.querySelector(".folders-name") !== null);
+  asked.mockImplementation(() => new Promise(() => {}));
+  await at("C:/Hills");
+  expect(host.querySelector(".folders-pane")).toBeTruthy();
+  expect(host.querySelector(".folders-name")).toBeNull();
+});
+
 it("opens the Code pane in Map's old slot", async () => {
   const live = vi.fn(function () { return { close() {} }; });
   vi.stubGlobal("EventSource", live);
@@ -489,7 +697,7 @@ it("opens the Code pane in Map's old slot", async () => {
   await until(() => host.querySelector(".code-pane") !== null);
   expect(host.querySelector(".code-pane")?.textContent).toBe("Loading changes");
   expect(selected()).toBe("Code");
-  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live");
+  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live?thread=t1");
 });
 
 it("renders the Code tab in Korean with the surrounding labels", async () => {
@@ -611,9 +819,11 @@ it("every button in the phone's tab row takes a tap 44px high, and the row does 
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   const px = (rule: RegExp) => Number(phone.match(rule)![1]);
   const head = px(/\.show-pane-head \{[^}]*padding: (\d+)px/);
+  // The x is a small box in the tab's middle; its room fills the tab above and below it too.
+  const foot = px(/\.show-pane-tab-close::after \{[^}]*inset: -\d+px -\d+px -(\d+)px/);
   for (const [height, above] of [
     [px(/\.show-pane-tab \{[^}]*height: (\d+)px/), px(/\[role="tab"\]::after \{[^}]*inset: -(\d+)px 0 0/)],
-    [px(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*height: (\d+)px/), px(/\.show-pane-tab-close::after \{[^}]*inset: -(\d+)px 0 0/)],
+    [px(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*height: (\d+)px/) + 2 * foot, px(/\.show-pane-tab-close::after \{[^}]*inset: -(\d+)px/) - foot],
     [px(/\.show-pane-head \.verify-watch-icon \{[^}]*height: (\d+)px/), px(/\.verify-watch-icon::after \{[^}]*inset: -(\d+)px 0 0/)],
   ] as const) {
     expect(height + above).toBeGreaterThanOrEqual(44);
@@ -634,14 +844,15 @@ it("phone tabs show full names on one line at a fixed height", () => {
   expect(phone).toMatch(/\.show-pane-tab\[data-selected\] \{ --tab-close-visible: 1; \}/);
 });
 
-it("the open tab's x takes taps across its whole box: it lies over the name's side room, never under the name", () => {
+it("the open tab's x takes taps from the word's end on: its room lies over the name's side room, never under the name", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   const close = phone.match(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*\}/)![0];
   const name = phone.match(/\[role="tab"\] > span \{[^}]*\}/)![0];
   const layer = (rule: string) => Number(rule.match(/z-index: (\d+)/)![1]);
   expect(close).toMatch(/position: relative/);
   expect(layer(close)).toBeGreaterThanOrEqual(layer(name));
-  expect(close.match(/margin: 0 0 0 -(\d+)px/)![1]).toBe(name.match(/padding-right: (\d+)px/)![1]);
+  const reach = phone.match(/\.show-pane-tab-close::after \{[^}]*inset: -\d+px -(\d+)px/)![1];
+  expect(Number(close.match(/margin: 0 \d+px 0 -(\d+)px/)![1]) + Number(reach)).toBe(Number(name.match(/padding-right: (\d+)px/)![1]));
 });
 
 it("the pane head's buttons point and take focus like the chat header's", () => {
@@ -813,7 +1024,7 @@ it("drops Open from a Code file on the desktop, where the browser can't sign in,
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: code, hidden: false });
+  await render({ item: { ...code }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(code.src, "_blank", "noopener,noreferrer");
 });
@@ -843,7 +1054,7 @@ it("drops Open from a hosted room's file on the desktop and keeps it in a browse
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
-  await render({ item: file, hidden: false });
+  await render({ item: { ...file }, hidden: false });
   await act(async () => button("Open")!.click());
   expect(open).toHaveBeenCalledWith(file.src, "_blank", "noopener,noreferrer");
 });
@@ -1555,7 +1766,7 @@ it("refreshes the open Timeline when its bot receives a synced pick", async () =
   expect(picked()).toHaveLength(5);
 });
 
-it.each([503, 404])("keeps the loaded Timeline rows when a save refresh fails with %i", async (status) => {
+it.each([503, 404])("shows no Timeline rows that a save refresh could not read again, on %i", async (status) => {
   const botId = `b-failed-refresh-${status}`;
   pickList();
   await openTimeline(botId);
@@ -1565,8 +1776,7 @@ it.each([503, 404])("keeps the loaded Timeline rows when a save refresh fails wi
   const message = { id: "fact-save", tool: { name: "memory.save", ok: true } };
   await act(async () => noteMemoryFrame({ kind: "message", threadId: "t1", message }, { hydrated: true, bots: [{ id: botId, threadId: "t1" }] }));
   expect(refresh).toHaveBeenCalledTimes(1);
-  expect(picked()).toHaveLength(5);
-  expect(host.querySelector(".timeline-pane .show-media-empty")).toBeNull();
+  expect(picked()).toHaveLength(0);
 });
 
 it("keeps the demo on yesterday and today when opened just after midnight", async () => {
@@ -1727,7 +1937,7 @@ it("shows the native error under the filename when Open, Save original HTML, or 
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
 
     // Failed preview's fallback Open button also surfaces the native error
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    answerPage(new Response(null, { status: 404 }));
     await act(async () => button("Reload")!.click());
     await until(() => Boolean(host.querySelector("[data-show-fallback]")));
     expect(host.querySelector('[role="alert"]')).toBeNull();
@@ -2225,4 +2435,23 @@ it("reads People only on open and refreshes its roster on reopen", async () => {
   await openPeople();
   expect(readLatest).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-member="bot"]')?.textContent).toContain("Juno");
+});
+
+it("keeps each file opened in a joined group as its own tab, and closing one goes back to the one before", async () => {
+  const threadId = "joined:r1";
+  const file = (path: string, kind: ShowItem["kind"]): ShowItem => ({ threadId, path, kind, src: "/api/joined/rooms/r1/files/" + path });
+  const Joined = () => {
+    const open = useShowItem();
+    return createElement(ShowPane, { item: open ?? undefined, tools: !open, source: { threadId, messages: [], joined: true }, hidden: false });
+  };
+  const tabs = () => [...host.querySelectorAll("[data-pane-tab]")].map((tab) => tab.textContent?.trim());
+  onTestFinished(() => { for (const tab of paneTabs(threadId)) closeTab(threadId, tabKey(tab), null); });
+  act(() => showItem(file("report.html", "page")));
+  await act(async () => root.render(createElement(Joined)));
+  await act(async () => showItem(file("data.csv", "text")));
+  expect(tabs()).toEqual(["report.html", "data.csv"]);
+  const open = [...host.querySelectorAll("[data-pane-tab]")].find((tab) => tab.textContent?.trim() === "data.csv")!;
+  await act(async () => open.querySelector<HTMLButtonElement>('button[aria-label*="Close"]')!.click());
+  expect(tabs()).toEqual(["report.html"]);
+  expect(host.querySelector(".show-frame-name")?.textContent).toBe("report.html");
 });

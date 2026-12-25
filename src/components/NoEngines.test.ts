@@ -127,7 +127,7 @@ describe("empty-engine first launch screen", () => {
     expect(html).toContain("npm install -g @anthropic-ai/claude-code");
     expect(html).toContain("curl -fsSL https://muse.example/install.sh | bash");
     expect(html).toContain("Requires Node.js and npm.");
-    expect(html).toContain("Show Commands");
+    expect(html).toContain("Hide Commands");
     expect(html).not.toContain("Check again");
     expect(html).not.toContain("Install an AI engine to get started");
     expect(html).not.toContain("Install Gemini");

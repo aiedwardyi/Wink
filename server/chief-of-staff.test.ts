@@ -326,7 +326,7 @@ describe("a turn that answers another bot", () => {
   it("names no teammate tools on a room hop that has none", () => {
     const prompt = chiefOfStaffSystemPrompt("chief", bots, false, "", true, true, "room");
     expect(prompt).toContain("You are in a shared room where everyone sees your tool calls.");
-    expect(prompt).toContain("This turn answers another bot in this room, so you can't start another bot from it.");
+    expect(prompt).toContain("This turn answers another bot in this room, so your tools can't start another bot from it.");
     expect(prompt).not.toMatch(/ask_bot|delegate_bot|create_bot|create_channel|list_bots/);
     expect(prompt).not.toContain("goes back as the answer");
     expect(prompt).not.toContain("your own chat");

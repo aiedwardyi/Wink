@@ -24,7 +24,7 @@ export function AskUserRecord({
   activeLeafId?: string | null;
   hasMore?: boolean;
   askerName?: string;
-  /** the composer pins this question, so the record need not repeat it */
+  /** the composer pins this question and no jump landed on it, so the record need not repeat it */
   pinned?: boolean;
   /** absent on a read-only transcript */
   onPick?: (choice: string) => void;
@@ -49,7 +49,7 @@ export function AskUserRecord({
     >
       {askerName && <div className="text-[13px] font-semibold text-ink">{t("ask.asks", { name: askerName })}</div>}
       <div className="mt-1 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">{card.subtitle}</div>
-      {waiting && onPick && (phone ? <ChoiceRows options={card.options} details={card.details} onPick={onPick} /> : <AskChoices options={card.options} onPick={onPick} />)}
+      {waiting && onPick && !!card.options?.length && (phone ? <ChoiceRows options={card.options} details={card.details} onPick={onPick} /> : <AskChoices options={card.options} onPick={onPick} />)}
       <div className="mt-3 flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
         {status.state === "answered" ? (
           <>

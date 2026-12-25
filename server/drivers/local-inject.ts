@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import type { ModelCatalog } from "../contracts.ts";
 
-import { decodeInjectId, INJECT_SEP, LOCAL_HOSTS, LOCAL_MODEL_ID as MODEL_ID, localHost, type LocalHost } from "../../shared/local-models.ts";
+import { decodeInjectId, GLIMMER_HOST, GLIMMER_SERVES, INJECT_SEP, LOCAL_HOSTS, LOCAL_MODEL_ID as MODEL_ID, localHost, type LocalHost } from "../../shared/local-models.ts";
 
 export { decodeInjectId, INJECT_SEP, LOCAL_HOSTS, localHost, type LocalHost };
 
@@ -75,6 +75,10 @@ export function resolveInjectId(
 /** Anthropic-compatible base (Claude Code wants this without a trailing /v1). */
 export function anthropicBaseUrl(host: LocalHost): string {
   return host.baseUrl.replace(/\/v1\/?$/, "");
+}
+
+function hostBaseUrl(host: LocalHost, env: Record<string, string | undefined>): string {
+  return ((host.baseUrlEnv && env[host.baseUrlEnv]) || host.baseUrl).replace(/\/$/, "");
 }
 
 export function hostApiKey(host: LocalHost, env: Record<string, string | undefined> = process.env): string {
@@ -319,15 +323,33 @@ export async function probeLocalInjects(
   return found;
 }
 
+/** What Glimmer holds when its server does not say. */
+export const GLIMMER_WINDOW = 16_384;
+
+/** The tokens one answer on Glimmer's own server may hold; null while it is off. Anything else on that port does not count. */
+export async function glimmerWindow(env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<number | null> {
+  if (!mayProbe(env)) return null;
+  const base = hostBaseUrl(GLIMMER_HOST, env);
+  if (!idsFromModelsPayload(await timedJson(`${base}/models`, env, GLIMMER_HOST, fetchImpl)).includes(GLIMMER_SERVES)) return null;
+  // llama-server's /props: n_ctx here is one slot's share, not the sum over all slots
+  const props = await timedJson(`${base.replace(/\/v1$/, "")}/props`, env, GLIMMER_HOST, fetchImpl) as { default_generation_settings?: { n_ctx?: unknown } } | null;
+  const slot = props?.default_generation_settings?.n_ctx;
+  return typeof slot === "number" && slot > 0 ? slot : GLIMMER_WINDOW;
+}
+
+function mayProbe(env: Record<string, string | undefined>): boolean {
+  const vitest = env.VITEST ?? process.env.VITEST;
+  const probe = env.OPENMAUSBOT_PROBE_LOCAL_INJECT ?? process.env.OPENMAUSBOT_PROBE_LOCAL_INJECT;
+  return probe ? probe === "1" : vitest !== "true";
+}
+
 /** Append live local models as custom rows. Official rows stay first. */
 export async function mergeLocalInject(
   catalog: ModelCatalog,
   env: Record<string, string | undefined> = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ModelCatalog> {
-  const vitest = env.VITEST ?? process.env.VITEST;
-  const probe = env.OPENMAUSBOT_PROBE_LOCAL_INJECT ?? process.env.OPENMAUSBOT_PROBE_LOCAL_INJECT;
-  if (vitest === "true" && probe !== "1") return catalog;
+  if (!mayProbe(env)) return catalog;
   const extras = await probeLocalInjects(env, fetchImpl);
   if (!extras.length) return catalog;
   // A bare slug aliases the live inject only when it has no endpoint of its own.
@@ -380,7 +402,7 @@ export function applyClaudeInject(
   const host = localHost(inject.host);
   if (!host) return { model: modelId ?? null, injected: false };
   const key = hostApiKey(host, env);
-  env.ANTHROPIC_BASE_URL = anthropicBaseUrl(host);
+  env.ANTHROPIC_BASE_URL = anthropicBaseUrl({ ...host, baseUrl: hostBaseUrl(host, env) });
   env.ANTHROPIC_AUTH_TOKEN = key;
   env.ANTHROPIC_API_KEY = key;
   env.ANTHROPIC_MODEL = inject.model;

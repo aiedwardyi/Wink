@@ -81,6 +81,7 @@
   animation-name: panel-out;
 }
 /* the Forum is a view, not a panel, but leaves the same way */
+@property --board-w { syntax: "*"; inherits: false; }
 [data-board-view][data-closing] {
   animation-name: panel-out;
 }

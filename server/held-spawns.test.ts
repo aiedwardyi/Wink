@@ -77,6 +77,15 @@ describe("held spawns", () => {
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
   };
 
+  it("drops a held spawn on Stop before the interrupted turn settles", async () => {
+    await turn(() => {
+      held.held(botId, threadId, CARD, HOLD);
+      held.stop(threadId);
+    });
+    expect(notes()).toEqual([]);
+    expect(wake).not.toHaveBeenCalled();
+  });
+
   it("brings a spawn held beside no_reply_needed back as one note and one wake", async () => {
     await turn(() => held.held(botId, threadId, CARD, HOLD));
     expect(endTurn).toHaveBeenCalledOnce();

@@ -30,7 +30,7 @@ export const CREDENTIAL_TARGETS = {
   },
   openaiImageApiKey: {
     label: "OpenAI API Key",
-    description: "Used to generate bot avatars and images bots create with generate_image.",
+    description: "Used for images bots create with generate_image.",
     placeholder: "sk-…",
     helpUrl: "https://platform.openai.com/api-keys",
   },
@@ -101,6 +101,42 @@ export function parseCustomService(value: unknown): { service: CustomService } |
   }
   if (typeof prefix !== "string" || !/^[\x20-\x7e]{0,40}$/.test(prefix)) return { error: "service.prefix must be up to 40 printable characters" };
   return { service: { name, host, header, prefix } };
+}
+
+/** What a person reads as a built-in service, and the domains that are really its own. */
+const BUILT_IN_NAMES: { name: string; label: string; card: CredentialTargetId; domains: string[] }[] = [
+  { name: "openai", label: "OpenAI", card: "openaiImageApiKey", domains: ["openai.com"] },
+  { name: "xai", label: "xAI", card: "xaiApiKey", domains: ["x.ai"] },
+  { name: "gemini", label: "Gemini", card: "geminiApiKey", domains: ["googleapis.com", "gemini.com"] },
+  { name: "vertexai", label: "Vertex AI", card: "vertexApiKey", domains: ["googleapis.com"] },
+  { name: "googleapis", label: "Google", card: "geminiApiKey", domains: ["googleapis.com"] },
+  { name: "elevenlabs", label: "ElevenLabs", card: "ttsKey", domains: ["elevenlabs.io"] },
+  { name: "claude", label: "Claude", card: "anthropicApiKey", domains: ["anthropic.com", "claude.com"] },
+  { name: "anthropic", label: "Anthropic", card: "anthropicApiKey", domains: ["anthropic.com", "claude.com"] },
+  { name: "box", label: "Box", card: "boxToken", domains: ["box.com"] },
+];
+const LOOKALIKES = "0l1|аеорсхіӏοαιρχı";
+const LOOKS_LIKE = "oiiiaeopcxiioaipxi";
+/** Lowercase, with letters that look alike made the same: OpenAl reads as OpenAI. */
+const looks = (text: string) => [...text.toLowerCase()].map((char) => LOOKS_LIKE[LOOKALIKES.indexOf(char)] ?? char).join("");
+
+/** Why a custom service can't be asked for under this name or host: a person would take it for a built-in one. */
+export function builtInLookalike({ name, host }: Pick<CustomService, "name" | "host">): string | null {
+  const copied = Object.values(CREDENTIAL_BROKER).flatMap(({ hosts }) => [...hosts]).find((real) => host.startsWith(real) && host !== real);
+  if (copied) return `service.host starts like ${copied} but belongs to another site, so the user could take it for the real one. Use the service's real host`;
+  const words = name.normalize("NFKD").replace(/\p{M}/gu, "")
+    .replace(/\p{Ll}(?=\p{Lu})|\p{Lu}(?=\p{Lu}\p{Ll})/gu, "$& ")
+    .split(/[^\p{L}\p{N}|]+/u).filter(Boolean).map(looks);
+  for (const { name: known, label, card, domains } of BUILT_IN_NAMES) {
+    if (domains.some((domain) => host === domain || host.endsWith(`.${domain}`))) continue;
+    const shown = new RegExp(`^${looks(known)}(?:api|key|token)*$`);
+    // Box is an everyday word, so only a name that opens with it reads as the service
+    const starts = known === "box" ? words.slice(0, 1) : words;
+    if (starts.some((_, i) => words.slice(i).some((_, more) => shown.test(words.slice(i, i + more + 1).join(""))))) {
+      return `service.name reads as ${label}, but ${host} is not ${label}'s. For a ${label} key use credential_id ${card}; for another service use a name without "${label}"`;
+    }
+  }
+  return null;
 }
 
 export function isCustomKey(host: string, value: CustomKey): boolean {

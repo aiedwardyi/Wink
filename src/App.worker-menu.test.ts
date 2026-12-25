@@ -264,7 +264,7 @@ describe("phone Back with the workers list", () => {
     for (let count = 0; count < 3; count++) {
       await act(async () => startSelectMode(row, { x: 0, y: 0 }, "Copy"));
       expect(index).toBe(2);
-      await act(async () => document.body.dispatchEvent(new Event("touchstart", { bubbles: true })));
+      await act(async () => document.body.dispatchEvent(Object.assign(new Event("touchstart", { bubbles: true }), { touches: [{}] })));
       await settle();
       expect(row.hasAttribute("data-select-mode")).toBe(false);
       expect(window.getSelection()?.toString()).toBe("");

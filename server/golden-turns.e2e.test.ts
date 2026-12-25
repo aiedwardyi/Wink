@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
+import { ONE_BOT_RULE } from "./owner-post.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -250,6 +251,9 @@ windowsOnly.each(WORLDS)("golden turns with %s", (world) => {
       const prompts = all.filter((line) => line.kind === "sendTurn" && line.input.system);
       expect(prompts).toHaveLength(5);
       for (const line of prompts) expect(line.input.system).toContain(modelPicksPrompt());
+      // Solo's two turns and Tasker's: in no group. Then Member's, in the group and in its 1:1.
+      expect(prompts.map((line) => line.input.system.split(ONE_BOT_RULE).length - 1)).toEqual([0, 0, 0, 1, 1]);
+      expect(prompts[1].input.system).toBe(prompts[0].input.system);
     }
     captured.set(world, actual);
     if (world === "a plain room") return;

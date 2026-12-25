@@ -1,6 +1,7 @@
 // Room threads ride chat sync v2 under the scope `room-<groupId>`, with the
 // room's own thread ids. Bot ids inside rows travel as sync ids. Team rooms
 // stay on their host.
+import type { Council } from "../shared/council.ts";
 import { localIdForSyncId } from "./profile-sync.ts";
 import { UNTITLED_TASK, type GroupRecord, type Message, type Store } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -22,6 +23,15 @@ export type RoomThreads = ReturnType<typeof createRoomThreads>;
 
 const target = (group: GroupRecord) => ({ botId: group.id, botSyncId: `${ROOM_SCOPE}${group.id}` });
 
+export function mapCouncil({ seats, ends, verdict }: Council, map: (botId: string) => string | undefined): Council {
+  const own = (botId: string) => map(botId) ?? botId;
+  return {
+    seats: seats.map((seat) => ({ ...seat, botId: own(seat.botId) })),
+    ...(ends ? { ends: Object.fromEntries(Object.entries(ends).map(([botId, end]) => [own(botId), end])) } : {}),
+    ...(verdict ? { verdict: { ...verdict, agree: verdict.agree.map(own) } } : {}),
+  };
+}
+
 export function mapRow(message: Message, map: (botId: string) => string | undefined): Message {
   const next = { ...message };
   const from = message.from && map(message.from.botId);
@@ -31,6 +41,8 @@ export function mapRow(message: Message, map: (botId: string) => string | undefi
   const request = message.card?.routineRequest;
   const requestBot = request && map(request.botId);
   if (requestBot) next.card = { ...message.card!, routineRequest: { ...request!, botId: requestBot } };
+  if (message.council) next.council = mapCouncil(message.council, map);
+  if (message.askedIds) next.askedIds = message.askedIds.map((botId) => map(botId) ?? botId);
   if (message.reactions) next.reactions = message.reactions.map((reaction) => ({ ...reaction, by: reaction.by === "user" ? "user" : map(reaction.by) ?? reaction.by }));
   return next;
 }

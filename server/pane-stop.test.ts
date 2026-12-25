@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import ts from "typescript";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { contextWindowFor } from "./context-compaction.ts";
@@ -30,8 +30,8 @@ const body = [
   section("function currentTurnEpoch(", "function markThreadInterrupted(", 0),
   "return { bumpTurnEpoch, async send(botId, text, opts, lane = false) {",
   section("  const turnKey = lane ? laneKey(botId) : botId;", "  // Sends queued before this claim"),
-  section("  const bot = store.bot(botId);", "  await startupTiming.waitFor("),
-  section("  let userMessage = opts?.userMessage;", "  let rootId = rootForStart"),
+  section("  const bot = store.bot(botId);", "  await engineReady("),
+  section("  const turnModel = botAccounts.messageModel(", "  let rootId = rootForStart"),
   section("  if (!opts?.cardContinuation) leaf =", "  const priorTaskPacket ="),
   section("  let summaryWait: SummaryWait", "  // a teammate's turn leaves"),
   section("  const pendingAtStart = task.paneNotesPendingIds;", "  const reactions = { delivered:"),
@@ -66,14 +66,16 @@ function openChat(id: string, threadId: string) {
   const entered = deferred<void>();
   const plans: ReturnType<typeof planPaneDelivery>[] = [];
   const turnStartClaims = new Map();
+  let start: Promise<StartedTurn>;
+  const talked = vi.fn();
   const noop = () => {};
   const identity = (row: unknown) => row;
   const turn = create({
-    webhook: false, holdOtherNotes, webhookWork,
+    webhook: false, recovering: false, holdOtherNotes, webhookWork,
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
-    startedTurn, isSendCancelled, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
+    startHeldTurn: noop, startedTurn, isSendCancelled, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
-    botAccounts: { messageModel: identity }, turnStartedByUser,
+    botAccounts: { messageModel: identity }, turnStartedByUser, startupTiming: { starting: () => false },
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
     coldLoad: () => { entered.resolve(); return gate.promise; },
   });
@@ -82,16 +84,16 @@ function openChat(id: string, threadId: string) {
     async startTurn(botId: string, text: string, opts: object) {
       turnStartClaims.set(botId, threadId);
       try {
-        return await turn.send(botId, text, opts);
+        return await (start = turn.send(botId, text, opts));
       } finally {
         turnStartClaims.delete(botId);
       }
     },
     botHasActiveTurn: () => turnStartClaims.has(id), turnStartClaims, bumpTurnEpoch: turn.bumpTurnEpoch, dispatchedAt: () => undefined,
-    instanceForBot: () => ({ adapter: { async interruptTurn() {} } }), clientMessage: identity,
-    noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: noop, ensureChatLatency: noop, markChatLatency: noop,
+    instanceForBot: () => ({ adapter: { capabilities: {}, async interruptTurn() {} } }), clearUnattended: noop, clientMessage: identity,
+    noteTalked: talked, pullSyncedThread: noop, resolveReplyTarget: noop, ensureChatLatency: noop, markChatLatency: noop,
     markThreadInterrupted: noop, flushInterruptedTask: noop, closeOpenApprovals: noop, releaseInterruptedBot: noop,
-    taskResumes: { forgetBot: noop }, cancelPeerUserReplies: noop, broadcast: noop, routines: { activeRunForBot: noop }, drainQueuedSends: noop,
+    taskResumes: { forgetThread: noop }, cancelPeerUserReplies: noop, broadcast: noop, routines: { activeRunForBot: noop }, drainQueuedSends: noop,
   } as never);
   async function post(body: object, op: "send" | "interrupt" | "activeBranch" = "send") {
     let status = 0;
@@ -103,7 +105,7 @@ function openChat(id: string, threadId: string) {
   }
   const wakes = () => bootPaneWakes(paneWakeChats(store).filter(chat => chat.threadId === threadId),
     () => store.activePath(threadId).toReversed(), "local");
-  return { store, task, plans, post, wakes, gate, entered, turn };
+  return { store, task, plans, post, wakes, gate, entered, turn, talked, turnStartClaims, ended: () => start };
 }
 
 async function interrupt(id: string, threadId: string) {
@@ -115,7 +117,8 @@ async function interrupt(id: string, threadId: string) {
   await post({ threadId }, "interrupt");
   async function finish() {
     gate.resolve();
-    const stopped = await first;
+    expect((await first).message).toMatchObject({ text: "Continue" });
+    const stopped = await chat.ended();
     expect(stopped).toMatchObject({ cancelled: true, message: { text: "Continue" } });
     expect(plans).toHaveLength(0);
     expect(store.bot(id)?.paneWakePaused).toBe(true);
@@ -123,6 +126,14 @@ async function interrupt(id: string, threadId: string) {
   }
   return { ...chat, finish };
 }
+
+it("tells a turn that started by itself about a send that was already on its way", async () => {
+  const { id, threadId } = branches();
+  const { post, talked, turnStartClaims } = openChat(id, threadId);
+  talked.mockImplementationOnce(() => turnStartClaims.set(id, threadId));
+  expect(await post({ text: "Continue" })).toMatchObject({ queued: true });
+  expect(talked).toHaveBeenCalledTimes(2);
+});
 
 it.each(["sendId", "queueId"] as const)("retains a pending report when the drained %s is cancelled during loading", async (key) => {
   const { initial, id, threadId } = branches();

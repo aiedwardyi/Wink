@@ -6,18 +6,18 @@
 // --engine cli asks each item as a one-shot claude -p in the arm folder; the tests' stub engine runs through it.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { BOT_ID, cleanerSkip, noteGroups, sha8 } from "../server/memory-clean.ts";
-import { sweepStale } from "./dream-check.ts";
 import { kindsSchema, Ledger, nightDate, type Usage } from "./dream-ledger.ts";
 
 export const KIT_PREFIX = "wink-dream-kit-";
 const SWEEP_MS = 14 * 86_400_000;
+const STALE_MS = 2 * 60 * 60_000;
 const RETRIES = 2;
 const TURN_MODEL = { model: "claude-opus-5-6", effort: "high" };
 const GRADER_MODEL = "claude-sonnet-5-6";
@@ -25,6 +25,15 @@ const TURN_MS = 240_000;
 // the output a grade or item call may take, beside its prompt estimate, before it starts
 const ASK_CAP = 4_000;
 const PRELOAD = fileURLToPath(new URL("./dream-engine-env.cjs", import.meta.url));
+
+/** Removes every older root of a killed run under `dir`, each by its exact path. */
+function sweepStale(dir: string, now = Date.now()) {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const stat = name.startsWith("wink-dream-") ? lstatSync(path, { throwIfNoEntry: false }) : undefined;
+    if (stat?.isDirectory() && now - stat.mtimeMs >= STALE_MS) rmSync(path, { recursive: true, force: true });
+  }
+}
 
 export type ItemKind = "blind" | "cued" | "sentinel";
 export type Item = { sha8: string; kind: ItemKind; question: string; rubric: string };
@@ -264,7 +273,7 @@ export async function night({ practice, root, engine, ledger, build, date }: Nig
           const pair = await runPair({ practice, root, engine, ledger, build, date, arms }, bot, topic, copy, item, pairs, save, checkDir);
           items.push({ bot, topic: topicSha, item: item.sha8, copy, kind: item.kind, result: pair?.result === "running" ? "unfinished" : (pair?.result ?? "waiting"), baseline: pair?.baseline.filter(Boolean).length ?? 0, baselineRuns: pair?.baseline.length ?? 0, after: pair?.after.filter(Boolean).length ?? 0, afterRuns: pair?.after.length ?? 0, errors: pair?.errors ?? 0 });
         }
-        // one open topic a bot a night; dream-check plans the next only once this one is done
+        // one open topic a bot a night; the next is planned only once this one is done
         if (queue.some((item) => !Object.values(pairs).some((pair) => sameRun(pair, item, copy) && FINISHED.has(pair.result)))) break;
         writeFileSync(join(topic, "done"), "");
       }

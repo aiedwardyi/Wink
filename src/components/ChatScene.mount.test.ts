@@ -40,6 +40,8 @@ describe("every chat surface mounts the scene", () => {
 
   it.each(views.map(({ file, code }) => [file, code]))("%s", (file, code) => {
     const missing = [!renders(code, "ChatScene") && "<ChatScene>", !/<main[^>]*\sdata-scene=\{scene\}/.test(code) && "data-scene={scene} on its <main>"].filter(Boolean);
+    const [scene, dots] = ["ChatScene", "(?:PromptBanner|TeamRoomTranscript)"].map((name) => code.match(new RegExp(`<${name}\\s[\\s\\S]*?\\sworking=\\{([^}]*)\\}`))?.[1]);
+    expect(dots, `${file}: the dots behind the chat play while the scene does`).toBe(`${scene} && !hidden`);
     expect(missing, `${file} renders a composer but not ${missing.join(" or ")}. Mount it like ChatView: const scene = sceneOf(useSkin()), <main data-scene={scene}>, {scene && <ChatScene ... />} first inside it, and call its sendRef from the composer's onSend.`).toEqual([]);
   });
 });

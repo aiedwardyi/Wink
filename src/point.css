@@ -128,7 +128,7 @@ html[data-point] #root {
   justify-self: end;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   [data-point] button:enabled:hover {
     filter: brightness(1.08);
   }

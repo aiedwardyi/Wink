@@ -191,8 +191,17 @@ function notificationGroup(state: NotificationRoutingState, target: Notification
   );
 }
 
+/** `next`, or `held` when every row is the one already held, so an answer without news redraws nothing. */
+export function heldRows<T>(held: T[], next: T[]): T[] {
+  return held.length === next.length && next.every((row, i) => row === held[i]) ? held : next;
+}
+
+/** Whether two answers from the PC say the same. */
+export const sameAnswer = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
 function updateBot(state: AppState, botId: string, fn: (b: Bot) => Bot): AppState {
-  return { ...state, bots: state.bots.map((b) => (b.id === botId ? fn(b) : b)) };
+  const bots = heldRows(state.bots, state.bots.map((b) => (b.id === botId ? fn(b) : b)));
+  return bots === state.bots ? state : { ...state, bots };
 }
 
 function withMascotMotion(
@@ -200,6 +209,8 @@ function withMascotMotion(
   botId: string,
   kind: Exclude<MausMotion, "none">,
 ): AppState {
+  // Only the open chat draws it; before a pick, any bot may be the open one.
+  if (state.selectedId && state.selectedId !== botId) return state;
   return {
     ...state,
     mascotMotion: {
@@ -273,7 +284,7 @@ function keepNewestScreenFrames(messages: Message[]): Message[] {
 }
 
 /** Messages per conversation a reload paints before the live snapshot lands. */
-const CACHED_TAIL_MESSAGES = 50;
+export const CACHED_TAIL_MESSAGES = 50;
 
 function cachedTail(messages: Message[]): Message[] {
   return messages.slice(-CACHED_TAIL_MESSAGES).map((m) => (m.png ? { ...m, png: undefined } : m));

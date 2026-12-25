@@ -11,6 +11,7 @@ const store = vi.hoisted((): TestStore => ({ config: {}, placed: [] }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- The store's network and streams are not what these tests check.
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: [], groups: [] }),
   useStore: () => ({ state: { bots: [], config: store.config }, dispatch: () => {} }),
 }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Only watches what the Call button asks for; the real call is placed.

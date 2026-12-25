@@ -1,22 +1,25 @@
 // One live call: the voice talks, the bot works. Lines become chat rows, orders wait for a yes, replies come back as [Wink] lines.
 import { callStatus, clip, OPTION_CHARS } from "../../../shared/call-status";
-import { callPace, isVoiceLine, LIVE_VAD, liveVoiceNames, ORDER_EXPIRY_MS, spokenText, type CallLine, type CallPrefs, type CallRoom, type LiveVoice } from "../../../shared/live-call";
+import { callPace, isVoiceLine, LINES_MAX, LIVE_VAD, liveVoiceNames, ORDER_EXPIRY_MS, spokenText, type CallLine, type CallPrefs, type CallRoom, type LiveVoice, type VoiceRefusal } from "../../../shared/live-call";
 import { answerPrefix, isSentByPerson } from "../../../shared/open-question";
 import { activeLocale } from "@/lib/i18n";
 import { openQuestion } from "@/lib/open-question";
 import type { Message } from "@/state/store-types";
+import { wasTaken } from "./active";
 import { bareYes, claimsDone, consentOf, yesToPost } from "./consent";
 import type { LiveEngine, LiveEvents, LiveSession, LiveToolCall } from "./engine";
 import { asksAboutDone, asksAboutWork, asksToRepeat, backchannel, backs, claimOf, echoOf, looksUp, misheard, offLanguage, ON_IT, asksForLanguage, ordersChange, ordersOther, readsBack, reasks, repeatsAsk, restates } from "./guard";
 import { answersCard, GAP_MS, greets } from "./manners";
 import { EarlyMic, failure, OpenLines, sendPlain, takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
+import { micOpens, tokenArrives } from "./start-ends";
 
 export const MIC_BLOCKED = "Microphone blocked";
 export const MIC_MISSING = "Microphone missing";
 export const MIC_BUSY = "Microphone busy";
+export const MIC_STUCK = "Microphone stuck";
 export const VOICE_OUT = "Voice limit reached";
-export const MIC_ERRORS: Record<string, string> = { NotAllowedError: MIC_BLOCKED, NotFoundError: MIC_MISSING, OverconstrainedError: MIC_MISSING, NotReadableError: MIC_BUSY };
+export const MIC_ERRORS: Record<string, string> = { NotAllowedError: MIC_BLOCKED, NotFoundError: MIC_MISSING, OverconstrainedError: MIC_MISSING, NotReadableError: MIC_BUSY, MicStuck: MIC_STUCK };
 
 export type CallStatus = "starting" | "needsKey" | "listening" | "speaking" | "working" | "paused" | "ended" | "failed";
 export type CallState = {
@@ -97,6 +100,8 @@ type Deps = {
   prefs?: CallPrefs;
   /** The team room the call was placed from: its chat rides along as silent context. */
   room?: CallRoom;
+  /** Why this voice answers a call placed on OpenAI. */
+  tookOver?: VoiceRefusal;
   gate?: SpeechGate;
 };
 
@@ -298,10 +303,11 @@ export class LiveCall {
   private listeners = new Set<() => void>();
   private revoked = false;
   private snapshot: CallState = { status: "starting", muted: false };
-  private callId?: string;
+  callId?: string;
   private tapAt = 0;
   private threadId?: string;
-  private writes = new Set<Promise<unknown>>();
+  private unsaved: CallLine[] = [];
+  private writing?: Promise<void>;
   private sends = new Set<Promise<unknown>>();
   private handle?: string;
   private connected = false;
@@ -500,7 +506,7 @@ export class LiveCall {
   }
 
   private capture() {
-    return this.mic ??= this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
+    return this.mic ??= micOpens(this.deps.audio.capture((pcm) => this.frame(pcm))).then((played) => {
       if (played === false) {
         this.stalled = true;
         this.begin.noSound = true;
@@ -602,7 +608,7 @@ export class LiveCall {
     this.standby = undefined;
     if (!this.engine || !this.connected || this.ended) return this.dropStandby();
     this.since = [];
-    const posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.roomBody(), callId: this.callId, swap: true, call: this.prefs }).catch(() => null);
+    const posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.placed(), callId: this.callId, swap: true, call: this.prefs }).catch(() => null);
     if (run !== this.swaps) return;
     if (this.ended || posted?.status !== 200) return this.dropStandby();
     const engine = this.deps.engine();
@@ -665,7 +671,7 @@ export class LiveCall {
   private async token(resume: boolean): Promise<LiveSession | null> {
     let posted: Posted;
     try {
-      posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.roomBody(), ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }) });
+      posted = await tokenArrives(this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, { locale: activeLocale(), ...this.placed(), ...(this.callId ? { callId: this.callId, resume } : { call: this.prefs }) }));
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error));
       return null;
@@ -687,11 +693,14 @@ export class LiveCall {
     this.aliases = posted.data.voice ? liveVoiceNames(posted.data.voice as LiveVoice) : [];
     if (posted.data.locale === "en" || posted.data.locale === "ko") this.app = posted.data.locale;
     if (posted.data.voice) this.live = { voice: String(posted.data.voice), style: String(posted.data.style ?? "normal"), language: this.app };
+    if (wasTaken(posted.data.callId)) this.takenOver();
     return { url: posted.data.url, token: posted.data.token, model: posted.data.model, voice: posted.data.voice, ...(resume && this.handle ? { handle: this.handle } : {}) };
   }
 
-  private roomBody() {
-    return this.deps.room ? { room: this.deps.room } : {};
+  /** How the call was placed: every session's brief needs it again. */
+  private placed() {
+    const { room, tookOver } = this.deps;
+    return { ...(room && { room }), ...(tookOver && { tookOver }) };
   }
 
   private connect(session: LiveSession) {
@@ -1187,7 +1196,7 @@ export class LiveCall {
   private async deliver(text: string, tag: { order: true } | { ask: true } | "plain", sendId: string): Promise<string> {
     const threadId = this.threadId;
     // The bot reads the call lines before the prompt, so the heard line must land first.
-    await Promise.all([...this.writes]);
+    await this.linesLand();
     if (tag === "plain") return this.revoked ? "not sent: call ended" : sendPlain(this.deps.post, this.deps.botId, threadId, text, sendId);
     const body = { text, sendId, threadId, call: { id: this.callId, ...tag } };
     this.sentRequests.set(sendId, text);
@@ -1198,6 +1207,7 @@ export class LiveCall {
         if (attempt) {
           this.stats["order" in tag ? "orders" : "asks"].retried += 1;
           await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+          await this.linesLand();
         }
         if (this.revoked) return "not sent: call ended";
         const posting = this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/messages`, body);
@@ -1451,11 +1461,32 @@ export class LiveCall {
   private postLines(lines: CallLine[]) {
     if (!this.callId || this.revoked) return;
     this.since?.push(...lines);
-    const write = this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/lines`, { callId: this.callId, lines }).then(({ status }) => {
-      if ([403, 404, 412].includes(status)) this.revoke();
-    }).catch(() => {});
-    this.writes.add(write);
-    void write.finally(() => this.writes.delete(write));
+    this.unsaved.push(...lines.map((line) => ({ ...line, id: crypto.randomUUID() })));
+    void this.saveLines();
+  }
+
+  private saveLines() {
+    const write = this.writing ? this.writing.then(() => this.flushLines()) : this.flushLines();
+    this.writing = write;
+    void write.then(() => { if (this.writing === write) this.writing = undefined; });
+    return write;
+  }
+
+  /** A line that did not land stays in front of the next ones. */
+  private async flushLines() {
+    while (this.unsaved.length && !this.revoked) {
+      const lines = this.unsaved.slice(0, LINES_MAX);
+      const saved = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/lines`, { callId: this.callId, lines }).catch(() => undefined);
+      if (!saved || saved.status >= 500) return;
+      if ([403, 404, 412].includes(saved.status)) this.revoke();
+      this.unsaved = this.unsaved.slice(lines.length);
+    }
+  }
+
+  /** What a lost connection left over goes out ahead of what comes next. */
+  private async linesLand() {
+    await this.writing;
+    if (this.unsaved.length) await this.saveLines();
   }
 
   /** The chat as the store has it: speaks the reply to a voice order, ask or typed message, relays anything waiting on the user. */
@@ -1945,10 +1976,12 @@ export class LiveCall {
     this.set(error ? { status: "failed", error } : { status: "ended" });
   }
 
-  end() {
+  takenOver() { this.end(false); }
+
+  end(boop = true) {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
-      if (this.wasLive && !this.snapshot.muted) this.deps.audio.boop();
+      if (boop && this.wasLive && !this.snapshot.muted) this.deps.audio.boop();
       this.teardown(!this.wasLive || this.connected);
     }
     this.set({ status: "ended" });
@@ -2080,6 +2113,6 @@ export class LiveCall {
       },
     };
     // The server recaps the call on end, so the last lines and sends must land first.
-    void Promise.all([...this.writes, ...this.sends]).then(() => this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, body)).catch(() => {});
+    void Promise.all([...this.sends]).then(() => this.linesLand()).then(() => this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, body)).catch(() => {});
   }
 }
