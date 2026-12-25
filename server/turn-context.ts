@@ -6,6 +6,11 @@ export function turnStartedByUser(opts?: { automationSource?: string; commsDepth
 }
 
 
+/** A start nobody waits for: a helper's note or report, another bot's line, keep-going. An alarm or routine lets lines in while it is queued. */
+export function turnStartsByItself(opts?: { commsDepth?: number; paneNoteWake?: boolean; keepGoingWake?: boolean }): boolean {
+  return Boolean(opts?.paneNoteWake || opts?.keepGoingWake || opts?.commsDepth);
+}
+
 import { redactSecretsInText } from "./redact.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";

@@ -1703,7 +1703,7 @@ describe("open window and jump pill", () => {
     expect(host.querySelector('[data-mid="m300"]')!.textContent).toContain("OLD_REASON_FOR_ASKING;");
   });
 
-  it.each(["chat", "room"] as const)("does nothing on a tap of the %s question asked by a woken turn with no text", async (view) => {
+  it.each(["chat", "room"] as const)("lands a tap on the %s question asked by a woken turn with no text on the question, never on an earlier reply", async (view) => {
     const ada = view === "room" ? { from: { botId: "ada", name: "Ada", color: "blue" as const } } : {};
     const between: Message = view === "room"
       ? { id: "wake", at: 1, role: "bot", kind: "text", text: "MAX_BRINGS_ADA_BACK;", from: { botId: "max", name: "Max", color: "blue" } }
@@ -1720,15 +1720,14 @@ describe("open window and jump pill", () => {
     pagedServer(threadId, thread, { bots: view === "chat" ? [bot(loaded, true)] : [], groups: view === "room" ? [room(loaded, true)] : [] });
     const host = await mount(view);
     await vi.waitFor(() => expect(host.querySelector("[data-question-body]")).not.toBeNull());
-    const body = host.querySelector<HTMLElement>("[data-question-body]")!;
-    expect(body.className).not.toContain("cursor-pointer");
-    await act(async () => body.click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-    expect(store.state.focusMessage).toBeNull();
+    expect(host.querySelector("[data-ask-user-record]")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>("[data-question-body]")!.click());
+    await vi.waitFor(() => expect(flashed(host, "ask")).toBe(true));
+    expect(host.querySelector('[data-mid="ask"] [data-ask-user-record="waiting"]')!.textContent).toContain("Revert the deploy?");
     expect(flashed(host, "prev")).toBe(false);
   });
 
-  it.each(["chat", "room"] as const)("does nothing on a tap of the %s question card that came with no text", async (view) => {
+  it.each(["chat", "room"] as const)("lands a tap on the %s question card that came with no text on the question", async (view) => {
     const thread = toolThread(400, { 0: ["user", "start;"] });
     thread[399] = { ...thread[399]!, role: "bot", kind: "options", text: undefined,
       card: { title: "Question", subtitle: "Ship it?", options: ["Yes", "No"], askUser: true } };
@@ -1736,7 +1735,8 @@ describe("open window and jump pill", () => {
     const host = await mount(view);
     await vi.waitFor(() => expect(host.querySelector("[data-question-body]")).not.toBeNull());
     await act(async () => host.querySelector<HTMLElement>("[data-question-body]")!.click());
-    expect(store.state.focusMessage).toBeNull();
+    await vi.waitFor(() => expect(flashed(host, thread[399]!.id)).toBe(true));
+    expect(host.querySelector(`[data-mid="${thread[399]!.id}"]`)!.textContent).toContain("Ship it?");
   });
 
   it.each([

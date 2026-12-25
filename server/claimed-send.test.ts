@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
@@ -63,7 +64,7 @@ const setup = new Function("scope", `with (scope) {
   ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}
   return { startTurn, flushInterruptedTask, rememberAutomaticAvailability };
 }`) as (scope: object) => {
-  startTurn(id: string, text: string, options: { sendId?: string; userMessage?: Message }): Promise<StartedTurn>;
+  startTurn(id: string, text: string, options: { sendId?: string; userMessage?: Message; threadId?: string; cardContinuation?: boolean; rootStart?: { kind: "inherit-thread" } }): Promise<StartedTurn>;
   flushInterruptedTask(thread: string, bot: string, reason: "stop"): void;
   rememberAutomaticAvailability(entries: Awaited<ReturnType<ProviderRegistry["describeCached"]>>): void;
 };
@@ -83,7 +84,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture(selection: ModelSelection, waits = {}) {
+async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(async (_threadId: string) => {})) {
   const store = new Store(() => original);
   const bot = store.createBot({ modelSelection: { ...selection } });
   const { id, threadId } = bot;
@@ -105,6 +106,8 @@ async function fixture(selection: ModelSelection, waits = {}) {
   const recall = vi.fn<() => Promise<void> | undefined>(() => undefined);
   const summaryBuild = createSummaryBuild({ store, sendInputs: async () => null, busy: () => false, userName: () => "User" });
   let epoch = 0;
+  let queued = false;
+  const queue = () => { queued = true; };
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
     sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
@@ -113,14 +116,14 @@ async function fixture(selection: ModelSelection, waits = {}) {
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
-    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
+    recoverAccount, limitWaits: { deps: {}, held: () => false, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
     roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
-    holdOtherNotes, webhookWork, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
+    holdOtherNotes, webhookWork, randomUUID, profileSyncSettings: { deviceId: "home" }, threadSyncV2: { letIn }, privateChat: { queuedSends: () => queued }, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });
@@ -134,6 +137,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
   engine.snapshot = async () => ({ state: "available", version: "0.0.0-fake", authenticated: true });
   Object.assign(engine.adapter.capabilities, { resumeCursor: true, sessionModelSwitch: "in-session" });
   const send = (sendId = "request") => turn.startTurn(id, "Continue", { sendId });
+  const wake = (options = {}) => turn.startTurn(id, "A pane note arrived.", { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" }, ...options });
   const drain = (userMessage: Message) => turn.startTurn(id, "Continue", { userMessage });
   const stop = () => {
     epoch++;
@@ -144,7 +148,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
     return new Store(() => original);
   };
   return {
-    store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, load, recall, summaryBuild,
+    wake, queue, letIn, store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, load, recall, summaryBuild,
     async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
   };
 }
@@ -163,6 +167,62 @@ it("keeps an Automatic chat on Claude when another chat's Codex signs out", asyn
   } finally {
     await f.dispose();
   }
+});
+
+describe("other PCs' lines that wait for a chat", () => {
+  it.each([{ paneNoteWake: true }, { keepGoingWake: true }, { commsDepth: 1 }])("go in before a turn nobody waits for: %o", async (options) => {
+    const gap = deferred<void>();
+    const f = await fixture(alternate, {}, vi.fn(() => gap.promise));
+    try {
+      f.store.appendMessage(f.threadId, { role: "user", kind: "text", text: "Shown until now" });
+      const started = f.wake(options);
+      await vi.waitFor(() => expect(f.letIn).toHaveBeenCalledExactlyOnceWith(f.threadId));
+      expect([f.preparedTurn.mock.calls.length, f.turnStartClaims.get(f.bot.id)]).toEqual([0, f.threadId]);
+      // the end shown before leaves the screen
+      f.store.applySyncChanges(f.bot.id, f.threadId, [
+        { cursor: 1, kind: "row", rowId: "other", value: { id: "other", parentId: null, at: 1, role: "user", kind: "text", text: "From the other PC" }, conflict: false },
+        { cursor: 2, kind: "head", rowId: "", value: "other", conflict: false },
+      ]);
+      gap.resolve();
+      expect((await started).cancelled).toBeFalsy();
+      expect(JSON.stringify(f.preparedTurn.mock.calls)).toContain("From the other PC");
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("do not start a turn that was stopped meanwhile", async () => {
+    const gap = deferred<void>();
+    const f = await fixture(alternate, {}, vi.fn(() => gap.promise));
+    try {
+      const started = f.wake({ paneNoteWake: true });
+      await vi.waitFor(() => expect(f.letIn).toHaveBeenCalled());
+      f.stop();
+      gap.resolve();
+      expect((await started).cancelled).toBe(true);
+      expect(f.preparedTurn).not.toHaveBeenCalled();
+      expect(f.turnStartClaims.size).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it.each(["send", "Run now", "card", "send behind a note"])("never hold up a person: %s", async (kind) => {
+    const f = await fixture(alternate);
+    try {
+      if (kind === "send") await f.send();
+      else if (kind === "Run now") await f.wake({ automationSource: "manual" });
+      else if (kind === "card") await f.wake();
+      else {
+        f.queue();
+        await f.wake({ paneNoteWake: true });
+      }
+      expect(f.letIn).not.toHaveBeenCalled();
+      expect(f.preparedTurn).toHaveBeenCalledOnce();
+    } finally {
+      await f.dispose();
+    }
+  });
 });
 
 async function checkReplacement(order: string, phase: "folder" | "completion") {

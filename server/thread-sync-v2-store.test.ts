@@ -11,7 +11,7 @@ import { writeDeviceRecord } from "./device-sync.ts";
 import type { LivePacketBatch } from "./thread-sync-v2-store.ts";
 import type { Snapshot } from "./testing/thread-sync-v2-pc.ts";
 import { bootRowsNow, testBootReads } from "./testing/boot-rows.ts";
-import { CONFLICT_NOTICE_V2, isConflictNotice, temp, pc, LOW, MID, HIGH, isolated, share, heads, tip, path, behind, RAN, ranHere, exchange } from "./testing/thread-sync-v2-store-pcs.ts";
+import { CONFLICT_NOTICE_V2, isConflictNotice, temp, pc, LOW, MID, HIGH, isolated, share, heads, tip, path, behind, RAN, ranHere, exchange, shown } from "./testing/thread-sync-v2-store-pcs.ts";
 
 describe("store delta sync", { timeout: 60_000 }, () => {
   it("shows a message a bot left from a group once on the owner's other PC", async () => {
@@ -749,13 +749,14 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       const a = pc(folder, "a", true, false, false, home);
       const b = pc(folder, "b");
       const c = pc(folder, "c", true, false, false, laptop);
-      await a.call("append", { text: "base" });
+      const base = await a.call<Message>("append", { text: "base" });
       await a.call("flush");
       await c.call("pull");
       await a.call("batch", { count: 50 });
       await a.call("flush");
       const main = (await a.snapshot()).leaf;
-      await c.call("batch", { count: 4 });
+      await c.call("branch", { id: base.id, text: "edited" });
+      await c.call("batch", { count: 3 });
       const stale = (await c.snapshot()).rows.slice(1);
       await c.call("pull");
       await c.call("flush");
@@ -792,7 +793,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   for (const scenario of ["duplicate interrupted turn", "duplicate completed turn", "distinct interrupted turn"]) {
-    it(`R11 keeps a ${scenario} split below the home final`, async () => {
+    it(`R11 shows a ${scenario} once above the home final`, async () => {
       const folder = temp();
       const a = pc(folder, "home", true, false, false, LOW);
       const c = pc(folder, "laptop", true, false, false, HIGH);
@@ -806,7 +807,7 @@ describe("store delta sync", { timeout: 60_000 }, () => {
         await c.call("append", { role: "bot", patch: { kind: "activity", tool: { name: "Read", ok } } });
       }
       if (scenario === "duplicate completed turn") await c.call("append", { role: "bot", text: "Laptop final" });
-      const laptopTip = (await c.snapshot()).leaf;
+      const laptop = path(await c.snapshot());
       await a.call("append", { text: request });
       for (let i = 0; i < 6; i++) await a.call("append", { role: "bot", patch: { kind: "activity", tool: { name: "Read", ok: true } } });
       const final = await a.call<Message>("append", { role: "bot", text: "Home final: checked the video, slides and comments." });
@@ -814,12 +815,11 @@ describe("store delta sync", { timeout: 60_000 }, () => {
       await exchange(a, c);
       for (const peer of [a, c]) {
         const snapshot = await peer.snapshot();
-        expect(tip(snapshot)).not.toBe(laptopTip);
         expect(tip(snapshot)).toBe(final.id);
-        expect(path(snapshot)).not.toContain(sent.id);
+        expect(path(snapshot).slice(0, laptop.length)).toEqual(laptop);
+        expect(path(snapshot)).toHaveLength(snapshot.rows.length);
         expect(snapshot.rows.find((row) => row.id === sent.id)?.parentId).toBe(base.id);
-        expect(snapshot.rows.some((row) => row.id === laptopTip)).toBe(true);
-        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(peer === c ? 1 : 0);
+        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(0);
         expect(heads(peer.dataDir).map((head) => head.value)).toEqual([final.id]);
         await peer.call("restart");
         await peer.call("poll");
@@ -832,7 +832,8 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     const { a, c, main } = await behind();
     await a.call("continuity");
     const before = (await a.snapshot()).tasks.find((task) => task.threadId === "thread")!;
-    await c.call("batch", { count: 4 });
+    await c.call("branch", { id: (await c.snapshot()).rows[0].id, text: "edited" });
+    await c.call("batch", { count: 3 });
     const stale = (await c.snapshot()).rows.slice(1);
     await exchange(a, c);
     const after = await a.snapshot();
@@ -910,10 +911,10 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     });
   }
 
-  for (const [setup, reason] of [["4 user turns", "4 user turns"], ["outside wake window", "outside wake window"], ["edit of the stale send", "edit or regenerate"],
-    ["edit of a row both PCs had", "edit or regenerate"], ["switch back to the stale send", "branch switch"], ["another writer", "another writer"],
-    ["edit, switch back, send again", "branch switch"], ["compaction in the stale rows", "compaction"]]) {
-    it(`keeps a stale send split with a notice and a log line (${setup})`, async () => {
+  for (const [setup, lines] of [["4 user turns", ["row 0", "row 1", "row 2", "row 3"]], ["outside wake window", ["typed late"]], ["edit of the stale send", ["edited"]],
+    ["edit of a row both PCs had", undefined], ["switch back to the stale send", ["typed while stale"]], ["another writer", ["from another PC", "typed while stale"]],
+    ["edit, switch back, send again", ["typed while stale", "sent again"]], ["compaction in the stale rows", ["old work", "recent work"]]] as const) {
+    it(lines ? `joins a stale send by time (${setup})` : `keeps a stale send split with a notice and a log line (${setup})`, async () => {
       const folder = temp();
       const a = pc(folder, "a", true, false, false, LOW);
       const c = pc(folder, "c", true, false, false, HIGH);
@@ -951,14 +952,24 @@ describe("store delta sync", { timeout: 60_000 }, () => {
         if (setup === "edit, switch back, send again") await c.call("append", { text: "sent again" });
       }
       const stale = (await c.snapshot()).rows.slice(1);
+      const before = path(await a.snapshot());
       await exchange(a, c);
       for (const peer of [a, c]) {
         const snapshot = await peer.snapshot();
-        expect(tip(snapshot)).toBe(main);
         expect(stale.every((row) => snapshot.rows.some((message) => message.id === row.id))).toBe(true);
-        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(peer === c ? 1 : 0);
+        expect(snapshot.rows.filter(isConflictNotice)).toHaveLength(!lines && peer === c ? 1 : 0);
+        if (!lines) {
+          expect(tip(snapshot)).toBe(main);
+          continue;
+        }
+        const on = path(snapshot);
+        expect(on.filter((id) => before.includes(id))).toEqual(before);
+        expect(shown(snapshot).filter((_text, i) => !before.includes(on[i]!))).toEqual(lines);
+        const summary = snapshot.rows.find((row) => row.kind === "compaction");
+        // the summary was written without them, so the bot still reads them
+        if (summary) expect(summary).toMatchObject({ compaction: { uncoveredIds: before.slice(1) } });
       }
-      expect((await c.snapshot()).logs).toContain(`chat sync v2: kept thread split (${reason})`);
+      if (!lines) expect((await c.snapshot()).logs).toContain("chat sync v2: kept thread split (edit or regenerate)");
     });
   }
 

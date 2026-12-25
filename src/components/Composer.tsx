@@ -386,9 +386,9 @@ export function Composer({
     [room?.people, group, hostName, t],
   );
   const editText = useCallback(
-    (next: string, pick?: { id: string; at: number }) => {
+    (next: string, pick?: { id: string; at: number }, caret?: number) => {
       markDraftEdited(draftId);
-      if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
+      if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people], caret);
       if (pick) noteMentionPick(draftId, pick.id, pick.at, next);
       const before = textRef.current;
       textRef.current = next;
@@ -1039,7 +1039,7 @@ export function Composer({
       const taken = await own(liveText).catch(() => undefined);
       if (taken) return;
       answerFor(answering);
-      settleRoomSend(draftId, liveText, new Set(), true);
+      settleRoomSend(draftId, liveText, new Set(), true, picks);
       showRoomProblem({ key: taken === false ? "serverErrors.questionSettled" : "errors.request" });
       return;
     }
@@ -1759,8 +1759,9 @@ export function Composer({
           value={text}
           onChange={(e) => {
             pasteUndo.current = null;
-            editText(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
+            const at = e.target.selectionStart ?? e.target.value.length;
+            editText(e.target.value, undefined, at);
+            setCaret(at);
             setDismissedAt(null);
           }}
           onPaste={(e) => {

@@ -24,7 +24,7 @@ export function AskUserRecord({
   activeLeafId?: string | null;
   hasMore?: boolean;
   askerName?: string;
-  /** the composer pins this question, so the record need not repeat it */
+  /** the composer pins this question and no jump landed on it, so the record need not repeat it */
   pinned?: boolean;
   /** absent on a read-only transcript */
   onPick?: (choice: string) => void;

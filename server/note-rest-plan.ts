@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { sha8 } from "./memory-clean.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { parseResting, RESTING_FILE, restNoteKey } from "./note-rest.ts";
-import { dayOf, dayText, itemKey, labelVersion, loadedItems, parseUse, usePrompt, type ChatRow, type DayUse, type Label, type UseItem } from "./note-use.ts";
+import { dayOf, dayParts, dayText, itemKey, labelVersion, loadedItems, parseUse, usePrompt, type ChatRow, type DayUse, type Label, type UseItem } from "./note-use.ts";
 
 /** One night's answer: what stops loading and what loads again. */
 export type RestItem = {
@@ -20,8 +20,15 @@ export type RestItem = {
   why: "go-ahead" | "small-unused";
   /** YYYY-MM-DD; missing when no day used it */
   lastUsed?: string;
+  /** the time of a return the person undid: only something said later brings the line back */
+  undone?: number;
 };
-export type RestPlan = { rest: RestItem[]; back: RestItem[] };
+export type RestPlan = {
+  rest: RestItem[];
+  back: RestItem[];
+  /** False once a day it read holds other chat: a sync can bring in a use while the models read. */
+  stands?(): boolean;
+};
 
 export interface RestDeps {
   /** The bot's notes folder, with MEMORY.md and memory/decisions.md. */
@@ -43,11 +50,13 @@ export interface RestDeps {
   now?(): number;
 }
 
-// quiet days since the last use, or since it was written, before a line rests: a one-off yes, a small choice, a small note, a line that would hurt to forget
-const WAIT = { yes: 7, choice: 14, note: 21, serious: Infinity };
-// how far back a look reads; with fewer days of chats, or hardly a day with one, unused says nothing
+// full days of use since the last use, or since it was written, before a line rests: a one-off yes, a small choice, a small note, a line that would hurt to forget
+const WAIT = { yes: 7, choice: 10, note: 15, serious: Infinity };
+// lines the person writes on a full day; fewer count as a part of one
+const FULL_DAY = 20;
+// how far back the model looks at a new day, and again at one that changed
 const LOOK_DAYS = 14;
-const CHATS_MIN = 3;
+const REREAD_DAYS = 21;
 // a note only the list still holds is older than any day looked at
 const LONG_AGO = "2000-01-01";
 // what the looks of all bots may take in one night
@@ -60,8 +69,8 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const knownSchema = z.object({ born: day, used: day.optional(), harm: z.number().int().min(0).max(3).optional(), once: z.boolean().optional(), keep: z.boolean().optional(), label: z.string().optional(), says: z.string().optional(), later: day.optional() });
 const memorySchema = z.object({
   restarted: day.optional(),
-  // every day looked at; empty: no chat that day
-  days: z.record(day, z.object({ empty: z.boolean().optional(), stamp: z.string().optional() })),
+  // every day looked at; empty: no chat that day; wrote: the person's lines, missing in a file from 1.0.354
+  days: z.record(day, z.object({ empty: z.boolean().optional(), stamp: z.string().optional(), wrote: z.number().int().nonnegative().optional() })),
   items: z.record(z.string(), knownSchema),
 });
 type Known = z.infer<typeof knownSchema>;
@@ -78,7 +87,6 @@ const memoryFile = (dataDir: string, botId: string) => join(dataDir, "note-use",
 const noon = (date: string) => new Date(`${date}T12:00`).getTime();
 const midnight = (date: string) => new Date(`${date}T00:00`).getTime();
 const addDays = (date: string, days: number) => dayOf(noon(date) + days * 86_400_000);
-const daysBetween = (from: string, to: string) => Math.round((noon(to) - noon(from)) / 86_400_000);
 
 function textOf(path: string): string {
   try {
@@ -124,17 +132,27 @@ export function nightTokens(dataDir: string, now = Date.now): Required<Pick<Rest
   };
 }
 
-const waitOf = (kind: UseItem["kind"], yes: boolean, harm = 0) => (harm > 1 ? WAIT.serious : kind === "note" ? WAIT.note : yes ? WAIT.yes : WAIT.choice);
+const waitOf = (kind: UseItem["kind"], yes: boolean, harm = 0): keyof typeof WAIT => (harm > 1 ? "serious" : kind === "note" ? "note" : yes ? "yes" : "choice");
 
-/** Why a line may rest today, or null: seen is the first day since when every day was looked at. */
-export function restWhy(item: Pick<UseItem, "kind" | "stays">, known: Known, { today, seen }: { today: string; seen: string }): RestItem["why"] | null {
+/** For each wait the day it began, when the days back from yesterday add up to it: a line last used before that day may rest. */
+export function waitStarts(days: UseMemory["days"], today: string): Partial<Record<keyof typeof WAIT, string>> {
+  const starts: ReturnType<typeof waitStarts> = {};
+  let lines = 0;
+  // a day nobody looked at ends the count: the line may have been used on it
+  for (let date = addDays(today, -1); days[date]; date = addDays(date, -1)) {
+    lines += Math.min(FULL_DAY, days[date].wrote ?? 0);
+    for (const wait of ["yes", "choice", "note"] as const) if (lines >= WAIT[wait] * FULL_DAY) starts[wait] ??= date;
+    if (starts.note) break;
+  }
+  return starts;
+}
+
+/** Why a line may rest today, or null. */
+export function restWhy(item: Pick<UseItem, "kind" | "stays">, known: Known, starts: ReturnType<typeof waitStarts>): RestItem["why"] | null {
   if (item.stays || known.keep || known.harm === undefined) return null;
   const yes = item.kind === "pick" && known.once === true;
-  const wait = waitOf(item.kind, yes, known.harm);
   const last = known.used && known.used > known.born ? known.used : known.born;
-  if (daysBetween(last, today) <= wait) return null;
-  // a line older than the days looked at may have been used before them
-  if (seen > addDays(today, -wait) && seen > known.born) return null;
+  if (last >= (starts[waitOf(item.kind, yes, known.harm)] ?? "")) return null;
   return yes ? "go-ahead" : "small-unused";
 }
 
@@ -157,8 +175,9 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
   }
   const saved = readMemory(path);
   const state: UseMemory = saved ?? { days: {}, items: {} };
-  const resting = new Map(deps.resting(botId).map((item) => [itemKey(item), item]));
-  const loaded = loadedItems(memory, decisions, today);
+  // a last use that is not over yet comes from a clock that ran ahead and says nothing
+  const resting = new Map(deps.resting(botId).map(({ lastUsed, ...item }) => [itemKey(item), { ...item, ...(lastUsed && lastUsed < today ? { lastUsed } : {}) }]));
+  const loaded = loadedItems(memory, decisions);
   // said again while it rested, a note loads as a new line: the old one beside it would be the same note twice
   const stands = new Set(loaded.filter(({ kind }) => kind === "note").map(({ text }) => restNoteKey(text)));
   for (const [key, { kind, text }] of resting) if (kind === "note" && stands.has(restNoteKey(text))) resting.delete(key);
@@ -200,10 +219,12 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
     if (says && item.day && item.day > each.born && item.day <= today) each.born = item.day;
   }
   const known = (item: { kind: string; id: string }) => state.items[itemKey(item)]!;
-  for (const item of loaded) {
-    const used = returns.get(itemKey(item));
-    if (used && used > (known(item).used ?? "")) known(item).used = used > today ? today : used;
-  }
+  // a return holds the next rest off like a use, but nothing of it may stay once it is undone
+  const lastOf = (item: UseItem) => {
+    const { used = "" } = known(item);
+    const back = returns.get(itemKey(item)) ?? "";
+    return back > used ? (back > today ? today : back) : used;
+  };
   const save = () => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileAtomic(path, JSON.stringify(state), { mode: 0o600 });
@@ -214,17 +235,26 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
   if (since === undefined) return null;
   const version = labelVersion();
   const refresh = items.map(known).filter((item) => item.harm !== undefined && item.label !== version);
-  for (let back = 1; back <= WAIT.note; back += 1) {
-    const date = addDays(today, -back);
+  const oldest = addDays(today, -REREAD_DAYS);
+  const recent = Array.from({ length: LOOK_DAYS }, (_, back) => addDays(yesterday, -back)).filter((date) => date >= dayOf(since));
+  for (const date of [...new Set([...recent, ...Object.keys(state.days)])].sort().reverse()) {
     const previous = state.days[date];
-    if (previous ? !previous.stamp : back > LOOK_DAYS || date < dayOf(since)) continue;
     const rows = readRows(botId, date, deps);
     if (!rows) return null;
+    const wrote = rows.filter(({ who }) => who === "user").length;
     await setImmediate();
-    // Editing a message can leave both its position and its time unchanged.
-    const stamp = `${rows.length}:${rows.at(-1)?.at ?? 0}:${sha8(JSON.stringify(rows))}`;
+    const stamp = stampOf(rows);
     await setImmediate();
-    if (previous?.stamp === stamp && (previous.empty || !refresh.some(({ born }) => born <= date))) continue;
+    // a day from before stamps takes tonight's: a call for each would stop a bot's nights for two weeks
+    if (previous && (previous.stamp ?? stamp) === stamp) {
+      const asks = previous.stamp && !previous.empty && date >= oldest && refresh.some(({ born }) => born <= date);
+      Object.assign(previous, { stamp, wrote });
+      if (!asks) continue;
+    } else if (previous && date < oldest) {
+      // it may hold a use nobody looked at, and the gap only makes a line wait longer
+      delete state.days[date];
+      continue;
+    }
     const use = await look(rows, items.filter((item) => known(item).born <= date), date, known, deps);
     if (!use) {
       if (previous || date === yesterday) return null;
@@ -235,38 +265,65 @@ export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan 
     for (const item of needed) if (date > (known(item).used ?? "")) known(item).used = date;
     for (const [item, label] of use.labels) recordLabel(known(item), label);
     if (use.labels.size) refresh.length = 0;
-    state.days[date] = use.empty ? { stamp, empty: true } : { stamp };
+    state.days[date] = use.empty ? { stamp, wrote, empty: true } : { stamp, wrote };
     save();
   }
 
-  const oldest = addDays(today, -WAIT.note);
-  let seen = today;
-  while (seen > oldest && state.days[addDays(seen, -1)]) seen = addDays(seen, -1);
-  for (const date of Object.keys(state.days)) if (date < oldest) delete state.days[date];
+  const starts = waitStarts(state.days, today);
+  // no wait reaches back further than the longest one, counted without the gaps a clock that ran ahead leaves
+  let lines = 0;
+  for (const date of Object.keys(state.days).sort().reverse()) {
+    if (date < oldest && lines >= WAIT.note * FULL_DAY) delete state.days[date];
+    else lines += Math.min(FULL_DAY, state.days[date]!.wrote ?? 0);
+  }
   save();
 
   const plan: RestPlan = { rest: [], back: [] };
-  const chatted = Object.entries(state.days).filter(([date, { empty }]) => !empty && date >= addDays(today, -LOOK_DAYS)).length;
-  const enough = dayOf(since) <= addDays(today, -LOOK_DAYS) && chatted >= CHATS_MIN;
-  for (const item of enough ? loaded : []) {
+  for (const item of loaded) {
     if (resting.has(itemKey(item)) || known(item).label !== version) continue;
-    const { used } = known(item);
-    const why = restWhy(item, known(item), { today, seen });
+    const used = lastOf(item);
+    const why = restWhy(item, { ...known(item), used }, starts);
     if (why) plan.rest.push({ kind: item.kind, id: item.id, text: item.text, why, ...(used ? { lastUsed: used } : {}) });
   }
+  const unsure = new Map<string, RestItem[]>();
   for (const item of resting.values()) {
     const { used, harm } = known(item);
-    if (used && daysBetween(used, today) <= waitOf(item.kind, item.why === "go-ahead", harm)) plan.back.push({ ...item, lastUsed: used });
+    // only for a use its rest did not know of: two PCs seldom count the same days
+    if (!used || used <= (item.lastUsed ?? "") || used < (starts[waitOf(item.kind, item.why === "go-ahead", harm)] ?? "")) continue;
+    const { undone = 0 } = item;
+    const key = `${used} ${undone}`;
+    if (midnight(used) < undone) unsure.set(key, [...(unsure.get(key) ?? []), item]);
+    else plan.back.push({ ...item, lastUsed: used });
+  }
+  // the day began before the return the person undid, and a day does not say which of its lines needed these
+  for (const group of unsure.values()) {
+    const { undone = 0 } = group[0]!;
+    const used = known(group[0]!).used!;
+    const later = readRows(botId, used, deps)?.filter(({ at }) => at > undone) ?? [];
+    const keys = new Set(group.map(itemKey));
+    const use = later.length ? await look(later, items.filter((item) => keys.has(itemKey(item))), used, known, deps) : null;
+    if (!use) continue;
+    const needed = new Set(use.needed.map(itemKey));
+    for (const item of group) {
+      if (needed.has(itemKey(item))) plan.back.push({ ...item, lastUsed: used });
+      else known(item).used = addDays(used, -1);
+    }
+    save();
   }
   if (plan.rest.length) {
     const candidates = new Set(plan.rest.map(itemKey));
-    const now = deps.now?.() ?? Date.now();
-    const rows = dayOf(now) === today && readRows(botId, today, deps, now + 1);
+    // the night may cross midnight, and another PC's clock may run ahead
+    const rows = dayOf(deps.now?.() ?? Date.now()) === today ? readRows(botId, today, deps, Infinity) : null;
     const use = deps.generate && rows && await look(rows, loaded.filter((item) => candidates.has(itemKey(item))), today, known, deps);
-    if (!use) plan.rest = [];
+    if (!rows || !use) plan.rest = [];
     else {
       const needed = new Set(use.needed.map(itemKey));
       plan.rest = plan.rest.filter((item) => !needed.has(itemKey(item)));
+      const read = Object.entries({ ...state.days, [today]: { stamp: stampOf(rows) } });
+      plan.stands = () => read.every(([date, { stamp }]) => {
+        const again = readRows(botId, date, deps, date === today ? Infinity : undefined);
+        return again !== null && stampOf(again) === stamp;
+      });
     }
   }
   return plan;
@@ -285,6 +342,9 @@ function returnDays(list: string) {
   return days;
 }
 
+// Editing a message can leave both its position and its time unchanged.
+const stampOf = (rows: ChatRow[]) => `${rows.length}:${rows.at(-1)?.at ?? 0}:${sha8(JSON.stringify(rows))}`;
+
 function readRows(botId: string, date: string, deps: RestDeps, to = midnight(addDays(date, 1))) {
   try {
     return deps.rows(botId, midnight(date), to);
@@ -297,19 +357,28 @@ function readRows(botId: string, date: string, deps: RestDeps, to = midnight(add
 async function look(rows: ChatRow[], items: UseItem[], date: string, known: (item: UseItem) => Known, deps: RestDeps): Promise<(DayUse & { empty?: true }) | null> {
   try {
     const text = await dayText(rows);
-    if (!text || !items.length) return { needed: [], replaced: [], labels: new Map(), ...(text ? {} : { empty: true }) };
+    const found: DayUse & { empty?: true } = { needed: [], replaced: [], labels: new Map(), ...(text ? {} : { empty: true }) };
+    if (!text || !items.length) return found;
     const version = labelVersion();
-    const fresh = new Set(items.filter((item) => known(item).harm === undefined || known(item).label !== version));
-    const prompt = usePrompt(items, fresh, date, text);
-    if (!deps.generate || deps.fits?.(prompt.length) === false) return null;
-    let tokens = tokensOf(prompt.length);
-    try {
-      return parseUse(await deps.generate(prompt, deps.signal ?? new AbortController().signal, (usage) => {
-        if (usage) tokens = usage.input + usage.output;
-      }, NO_CLOCK_MS), items, fresh);
-    } finally {
-      deps.spent?.(tokens);
+    for (const part of dayParts(text)) {
+      const fresh = new Set(items.filter((item) => !found.labels.has(item) && (known(item).harm === undefined || known(item).label !== version)));
+      const prompt = usePrompt(items, fresh, date, part);
+      if (!deps.generate || deps.fits?.(prompt.length) === false) return null;
+      let tokens = tokensOf(prompt.length);
+      let use: DayUse | null;
+      try {
+        use = parseUse(await deps.generate(prompt, deps.signal ?? new AbortController().signal, (usage) => {
+          if (usage) tokens = usage.input + usage.output;
+        }, NO_CLOCK_MS), items, fresh);
+      } finally {
+        deps.spent?.(tokens);
+      }
+      if (!use) return null;
+      found.needed.push(...use.needed);
+      found.replaced.push(...use.replaced);
+      for (const [item, label] of use.labels) found.labels.set(item, label);
     }
+    return found;
   } catch {
     return null;
   }

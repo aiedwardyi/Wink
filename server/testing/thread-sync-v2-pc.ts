@@ -12,9 +12,11 @@ import { ThreadSyncV2 } from "../thread-sync-v2.ts";
 import { createThreadSyncV2Store, type LiveIngestResult, type LivePacketBatch } from "../thread-sync-v2-store.ts";
 import { createThreadSyncV2Gate } from "../thread-sync-v2-gate.ts";
 import { createSyncEngine } from "../thread-sync-v2-engine.ts";
+import { planPaneDelivery } from "../pane-delivery.ts";
+import { paneNoteWaiting, paneWakeChats } from "../pane-wake.ts";
 import { usagePc } from "../usage-pc.ts";
 import type { ContextCompactionV1 } from "../../shared/context-compaction.ts";
-import { testBootReads } from "./boot-rows.ts";
+import { bootRowsNow, testBootReads } from "./boot-rows.ts";
 
 export interface TestArgs {
   threadId?: string;
@@ -54,6 +56,10 @@ export interface Snapshot {
   lineReads: number;
   /** Requests to the sync worker to hand on another PC's updates. */
   handOns: number;
+  /** Requests to the sync worker to read the whole chat for hidden lines. */
+  looks: number;
+  /** The most ends the sync worker was asked to join at once. */
+  endsAsked: number;
 }
 
 export type TestResult = Snapshot | LivePacketBatch | LiveIngestResult | Message | TaskRecord | BotRecord | string | null | undefined;
@@ -115,6 +121,8 @@ let historyScans = 0;
 let headChecks = 0;
 let conflictScans = 0;
 let handOns = 0;
+let looks = 0;
+let endsAsked = 0;
 let lineReads = 0;
 function traceQueries(): void {
   const prepare = messageDatabase().prepare.bind(messageDatabase());
@@ -150,6 +158,16 @@ ThreadSyncV2.prototype.relay = function (scope, gaps) {
   handOns++;
   return originalRelay.call(this, scope, gaps);
 };
+const originalLook = ThreadSyncV2.prototype.leftLines;
+ThreadSyncV2.prototype.leftLines = function (...args) {
+  looks++;
+  return originalLook.apply(this, args);
+};
+const originalMerge = ThreadSyncV2.prototype.merge;
+ThreadSyncV2.prototype.merge = function (scope, main, others, own) {
+  endsAsked = Math.max(endsAsked, others.length);
+  return originalMerge.call(this, scope, main, others, own);
+};
 const originalNotices = ThreadSyncV2.prototype.notices;
 ThreadSyncV2.prototype.notices = function (scope, after, through) {
   noticeChecks++;
@@ -184,7 +202,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "append": value = store.appendMessage(threadId, { role: args.role ?? "user", kind: "text", text: args.text, at: args.at ?? Date.now(), ...args.patch }); break;
       case "compaction": value = store.appendCompaction(threadId, args.compaction!); break;
       case "batch":
-        for (let i = 0; i < Number(args.count); i++) store.appendMessage(threadId, { role: "user", kind: "text", text: `row ${i}` });
+        for (let i = 0; i < Number(args.count); i++) store.appendMessage(threadId, { role: args.role ?? "user", kind: "text", text: `${args.text ?? "row"} ${i}` });
         break;
       case "patch": value = store.patchMessage(threadId, String(args.id), args.patch ?? {}); break;
       case "head": value = store.setActiveLeaf(threadId, String(args.id)); break;
@@ -195,7 +213,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "notice": value = store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } }); break;
       case "migrationNotice": {
         writeFileSync(join(input.dataDir, "thread-sync-v2-cutover.json"), JSON.stringify({ version: 2, cutoverAt: 1 }));
-        const message: Message = { id: "migration-notice", parentId: store.activeLeaf(threadId), at: args.at ?? Date.now(), role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } };
+        const message: Message = { id: args.id ?? "migration-notice", parentId: store.activeLeaf(threadId), at: args.at ?? Date.now(), role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE}`, ok: false } };
         store.applySyncChanges(bot.id, threadId, [
           { cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false },
           { cursor: 0, kind: "head", rowId: "", value: message.id, conflict: false },
@@ -225,6 +243,15 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "flush": value = await sync?.flush(threadId); break;
       case "settle": value = await sync?.settle(threadId); break;
       case "pull": await sync?.pull(threadId); break;
+      case "letIn": live = true; startAt = Infinity; startOnHead = undefined; await sync?.letIn(threadId); break;
+      case "startNow": sync?.startNow(threadId); break;
+      case "track": store.markPaneNotesDelivered(bot.id, threadId, undefined); store.flushSaves(); break;
+      case "owed": {
+        const boot = bootRowsNow([], input.dataDir, Date.now(), [], { chats: paneWakeChats(store), deviceId: input.deviceId }).paneWakes.length;
+        const planned = planPaneDelivery(store.activePath(threadId), new Set(), store.taskByThread(bot.id, threadId)!, 100_000).ids;
+        value = JSON.stringify({ boot, planned, waiting: paneNoteWaiting(store, bot.id, threadId) });
+        break;
+      }
       case "away": away = Boolean(args.value); break;
       case "hold": held = Boolean(args.value); break;
       case "move": input.folder = args.text!; break;
@@ -252,7 +279,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "note": value = sync?.notes(threadId)[0] ?? null; break;
       case "staleNote": {
         const engine = createSyncEngine({ folder: input.folder, dataDir: input.dataDir, deviceId: input.deviceId, staged: true });
-        const row: Message = { id: "note", kind: "note", text: "Note", role: "bot", at: 4, parentId: store.activeLeaf(threadId) };
+        const row: Message = { id: "note", kind: "note", text: "Note", role: "bot", at: 4, parentId: store.activeLeaf(threadId), ...args.patch };
         // The old writer based its head on the latest packet even when the Store had gone back.
         engine.commit({ botSyncId: "bot", threadId }, [{ kind: "row", value: row }, { kind: "head", value: row.id }]);
         store.applySyncChanges(bot.id, threadId, [
@@ -344,7 +371,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         const pending = hasSync ? Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_packets WHERE applied = 0").get()!.n) : 0;
         const disk = db.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid").all(threadId).map((row) => JSON.parse(String(row.json)));
         value = { rows: store.messagesFor(threadId), disk, leaf: store.activeLeaf(threadId), events: events.splice(0), tasks: store.tasks(bot.id), outbox, pending, files: readdirSync(input.dataDir), hasSync, noticeChecks, historyScans, headChecks, conflictScans,
-          memo: hasSync ? Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(threadId)?.cursor ?? NaN) : null, pulls: pulls.splice(0), logs, handOns, lineReads };
+          memo: hasSync ? Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(threadId)?.cursor ?? NaN) : null, pulls: pulls.splice(0), logs, handOns, looks, endsAsked, lineReads };
         break;
       }
       case "close":

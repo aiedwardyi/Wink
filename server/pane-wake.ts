@@ -125,6 +125,18 @@ export function bootPaneWakes(chats: PaneWakeChat[], back: (threadId: string) =>
   return chats.flatMap(({ botId, threadId, deliveredId, skippedId, pendingIds }) => (localNoteBack(back(threadId), deliveredId ?? undefined, deviceId, skippedId, pendingIds) ? [{ botId, threadId }] : []));
 }
 
+/** A helper's note wakes the bot on the PC it arrived on, so no other PC's wake turn takes it. */
+export const wakesElsewhere = (row: Message, deviceId: string) =>
+  row.kind === "note" && Boolean(row.origin) && row.origin !== deviceId && !row.comm && !row.workerPermission && !isReportNote(row);
+
+/** This PC's notes that no turn took yet, held ones aside: a held note that left the chat would have the whole chat read for it. */
+export function owedNotes(store: Pick<Store, "taskByThread" | "activePathBack">, botId: string, threadId: string, deviceId: string): string[] {
+  const task = store.taskByThread(botId, threadId);
+  if (!task) return [];
+  return [...paneNoteWindow(store.activePathBack(threadId), task.paneNotesDeliveredId ?? undefined, undefined, undefined, task.paneNotesSkippedId)]
+    .flatMap((row) => row.origin === deviceId && isWakeNote(row) && row.text?.trim() ? [row.id] : []);
+}
+
 interface WakeResult { ok: boolean; promptAccepted?: boolean; providerInstanceId?: string }
 
 interface Pending {

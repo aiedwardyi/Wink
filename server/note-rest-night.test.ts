@@ -10,7 +10,7 @@ import type { NoteGenerator } from "./memory-pass.ts";
 import { syncBotMemory, type MemorySyncLedger } from "./memory-sync.ts";
 import { createMemorySleep, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
 import { restartWaits, restPlan, type RestItem, type RestPlan } from "./note-rest-plan.ts";
-import { backNow, mergeResting, parseResting, renderResting, restingItems, retireCorrected, standing } from "./note-rest.ts";
+import { backNow, mergeResting, parseResting, renderResting, RESTING_FILE, restingItems, retireCorrected, standing } from "./note-rest.ts";
 import { loadedItems } from "./note-use.ts";
 import { sha8 } from "./memory-clean.ts";
 import { applyPicks, currentPicks, PICKS_FILE } from "./picks.ts";
@@ -126,7 +126,7 @@ describe("a night with a rest plan", () => {
     writeFileSync(picksPath(), timeline);
     asked.mockImplementation((id) => restPlan(id, {
       folder: workspaceDir, dataDir, resting: restingNow, since: () => NOW - 60 * DAY,
-      rows: (_bot, from) => [{ at: from, who: "user", text: "hello" }],
+      rows: (_bot, from) => Array.from({ length: 20 }, () => ({ at: from, who: "user", text: "hello" })),
       generate: async (prompt) => JSON.stringify({
         used: [], broken: [], replaced: [], once: [], keep: [],
         harm: Object.fromEntries([...prompt.matchAll(/^(\d+)\* [NC] /gm)].map(([, n]) => [n, 1])),
@@ -153,6 +153,28 @@ describe("a night with a rest plan", () => {
     expect(memorySystemPrompt(bot)).toContain("Page colour");
     expect(archived).toHaveBeenCalledTimes(1);
     expect(topic("dreamed.md")!.split(pdf)).toHaveLength(2);
+  });
+
+  it("rests nothing once a sync changed the chat it read, and still brings back what a day needed", async () => {
+    await quiet();
+    expect(memoryFileRaw(bot)).not.toContain("- Likes tea");
+    const before = memoryFileRaw(bot);
+    await nextNight({ rest: [choice("Card corners", "Round")], back: [note("- Likes tea")], stands: () => false });
+    expect(memorySystemPrompt(bot)).toContain("Card corners");
+    expect(memoryFileRaw(bot)).toContain("- Likes tea");
+    expect(memoryFileRaw(bot)).not.toBe(before);
+  });
+
+  it("leaves a note at rest when another PC's undo of its return comes in while the plan is made", async () => {
+    await quiet();
+    const nights = parseResting(topic(RESTING_FILE)!)!;
+    const line = nights[0]!.lines.find(({ text }) => text === "- Likes tea")!;
+    const undone = { runId: "other-pc", at: nights[0]!.at + 3_600_000, undoneAt: nights[0]!.at + 7_200_000, lines: [{ ...line, back: true, lastUsed: "2026-11-18" }] };
+    duringPlan = () => writeFileSync(join(workspaceDir(bot), "memory", RESTING_FILE), renderResting([...nights, undone]));
+    await nextNight({ rest: [], back: [{ ...note("- Likes tea"), lastUsed: "2026-11-18" }] });
+    expect(memoryFileRaw(bot)).not.toContain("- Likes tea");
+    await nextNight({ rest: [], back: [{ ...note("- Likes tea"), lastUsed: "2026-11-20", undone: undone.at }] });
+    expect(memoryFileRaw(bot)).toContain("- Likes tea");
   });
 
   it("keeps standing rules in English and Korean even when every label says small", async () => {
@@ -294,7 +316,16 @@ describe("a night with a rest plan", () => {
     await quiet();
     expect(memorySystemPrompt(bot)).not.toContain("Push the login fix");
     expect(memorySystemPrompt(bot)).toContain("[1 older choice rests");
-    expect(loadedItems(memoryFileRaw(bot), topic(PICKS_FILE)!, "2026-11-19").map(({ text }) => text).join()).not.toContain("Push the login fix");
+    expect(loadedItems(memoryFileRaw(bot), topic(PICKS_FILE)!).map(({ text }) => text).join()).not.toContain("Push the login fix");
+  });
+
+  it("remembers when a note came back once the person undid that night", async () => {
+    await quiet();
+    await nextNight({ rest: [], back: [{ ...note("- Likes tea"), lastUsed: "2026-11-19" }] });
+    expect(memoryFileRaw(bot)).toContain("- Likes tea");
+    const { at } = parseResting(topic("resting.md")!)!.at(-1)!;
+    expect(sleep.undo(bot, sleep.latest(bot)!.runId).ok).toBe(true);
+    expect(restingNow(bot).find(({ text }) => text === "- Likes tea")?.undone).toBe(at);
   });
 
   it("still shows and undoes a night saved before it said what it kept", async () => {

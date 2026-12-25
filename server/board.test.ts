@@ -113,6 +113,54 @@ describe("board posts", () => {
   });
 });
 
+describe("helped votes", () => {
+  const reply = (board: Board, parentId: string, author: string) =>
+    board.post({ author_bot_id: author, kind: "tip", parent_id: parentId, title: STUCK.title, body: "Worked for me too.", source_ref: `tool:${author}:${parentId}` });
+
+  it("a vote with no reply by that bot reads as 0, and its file stays as it is", () => {
+    const { board, dir } = home("pc-a");
+    const post = board.post(STUCK);
+    reply(board, post.id, "astra");
+    board.helped([post.id], "carbon");
+    const path = join(dir, `${post.id}.json`);
+    const before = readFileSync(path, "utf8");
+    for (const side of [board, createBoard({ dir, pcId: () => "pc-a" })]) {
+      expect(side.get(post.id)!.helped_bot_ids).toEqual([]);
+      expect(side.list().flatMap((each) => each.helped_bot_ids)).toEqual([]);
+      expect(side.search({ query: STUCK.title }).flatMap((each) => each.helped_bot_ids)).toEqual([]);
+    }
+    expect(JSON.parse(before).helped_bot_ids).toEqual(["carbon"]);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    // the bot's own vote later still counts
+    reply(board, post.id, "carbon");
+    board.helped([post.id], "carbon");
+    expect(board.get(post.id)!.helped_bot_ids).toEqual(["carbon"]);
+  });
+
+  it("a vote for the bot's own post reads as 0, also with its own reply under it", () => {
+    const { board } = home("pc-a");
+    const post = board.post(STUCK);
+    reply(board, post.id, STUCK.author_bot_id);
+    board.helped([post.id], STUCK.author_bot_id);
+    expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
+  });
+
+  it("another PC's vote counts only when its reply came with it", () => {
+    const folder = temps.make(join(tmpdir(), "orbit-board-drive-"));
+    const a = home("pc-a");
+    const b = home("pc-b");
+    const ids = { out: (id: string) => id, in: (id: string) => id };
+    const post = a.board.post(STUCK);
+    a.board.helped([post.id], "carbon");
+    reply(a.board, post.id, "astra");
+    a.board.helped([post.id], "astra");
+    a.board.sync(folder, ids);
+    b.board.sync(folder, ids);
+    expect(b.board.get(post.id)!.helped_bot_ids).toEqual(["astra"]);
+    expect(createBoard({ dir: b.dir, pcId: () => "pc-b" }).get(post.id)!.helped_bot_ids).toEqual(["astra"]);
+  });
+});
+
 describe("board word sets", () => {
   const fixes = (board: ReturnType<typeof home>["board"], count: number) => {
     for (let i = 0; i < count; i++) board.post({ author_bot_id: "b", kind: "fix", title: `fix ${i} sprocket lathe`, body: `body ${i} inventory bench`, fix: `shelf ${i}`, source_ref: `ref:${i}` });
@@ -169,11 +217,12 @@ describe("board Drive sync", () => {
     const idsA = { out: (id: string) => (id === "scout" ? "g-scout" : id), in: (id: string) => (id === "g-scout" ? "scout" : id) };
     const idsB = { out: (id: string) => (id === "s-b" ? "g-scout" : id), in: (id: string) => (id === "g-scout" ? "s-b" : id) };
 
-    const sameA = a.board.post(STUCK);
+    const sameA = a.board.post({ ...STUCK, author_bot_id: "astra" });
     a.board.post({ ...STUCK, source_ref: "only-a", title: "A only" });
     b.clock.at = 1_500;
-    const sameB = b.board.post({ ...STUCK, author_bot_id: "s-b" });
+    const sameB = b.board.post({ ...STUCK, author_bot_id: "astra" });
     b.board.post({ ...STUCK, author_bot_id: "s-b", source_ref: "only-b", title: "B only" });
+    b.board.post({ author_bot_id: "s-b", kind: "tip", parent_id: sameB.id, title: STUCK.title, body: "Worked for me too.", source_ref: "tool:tb:1" });
     b.board.helped([sameB.id], "s-b");
     expect(sameB.id).toBe(sameA.id);
 
@@ -187,7 +236,7 @@ describe("board Drive sync", () => {
     for (const side of [a.board, b.board]) {
       const ids = side.list().map((post) => post.id);
       expect(new Set(ids).size).toBe(ids.length);
-      expect(ids).toHaveLength(3);
+      expect(ids).toHaveLength(4);
     }
     expect(a.board.get(sameA.id)!.helped_bot_ids).toEqual(["scout"]);
     expect(b.board.get(sameA.id)!.helped_bot_ids).toEqual(["s-b"]);
@@ -678,7 +727,7 @@ describe("every delete case: nothing deleted that should live, nothing live that
       a.board.helped([live.id], "scout");
       w.sync(a, b);
       a.board.remove(dead.id);
-      const good = tip(b, "good", live);
+      const good = tip(b, "good", live, "scout");
       w.sync(a, b, a, b);
       return { live: [{ id: live.id, helped_bot_ids: ["scout"] }, { id: good.id }], dead: [dead.id] };
     }],

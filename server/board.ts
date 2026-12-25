@@ -235,7 +235,7 @@ export interface BoardOptions {
   now?: () => number;
   changed?: () => void;
   author?: (botId: string) => BoardAuthor | undefined;
-  /** Net outcome score (helped - missed) for ranking private searches. */
+  /** Outcome score for ranking private searches: each miss lowers it. */
   outcomeScore?: (post: BoardPost) => number;
 }
 
@@ -360,10 +360,12 @@ export function createBoard(options: BoardOptions) {
     if (view) return view;
     const all = [...posts().values()];
     const copied = new Set(all.filter(copiedChat).map((post) => `${post.parent_id}\n${post.fix || post.body}`));
+    // builds up to 1.0.354 voted by themselves; a bot's own vote always comes with its reply
+    const replied = new Set(all.map((post) => `${post.parent_id}\n${post.author_bot_id}`));
     view = new Map(all.flatMap((post) => (copiedChat(post) ? [] : [[post.id, {
       ...post,
       fix: copied.has(`${post.id}\n${post.fix}`) ? "" : post.fix,
-      helped_bot_ids: post.helped_bot_ids.filter((id) => id !== BOARD_USER),
+      helped_bot_ids: post.helped_bot_ids.filter((id) => id !== BOARD_USER && id !== post.author_bot_id && replied.has(`${post.id}\n${id}`)),
     }]])));
     return view;
   };
@@ -577,6 +579,8 @@ export function createBoard(options: BoardOptions) {
 }
 
 export type Board = ReturnType<typeof createBoard>;
+/** For code that runs by itself: only a bot's reply may vote. */
+export type VotelessBoard = Omit<Board, "helped">;
 
 /** What the asking bot's own project adds: it settles two equal matches and never hides a better one from another project. */
 const OWN_PROJECT = 0.2;

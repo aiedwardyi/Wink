@@ -882,7 +882,7 @@ describe("Must-fix 9: SIM counts only confirmed recurrences and tried fixes, pre
     outcomes.turnEnded("t-praise", true);
     outcomes.turnEnded("t-praise", true);
     await outcomes.flush();
-    expect(board.get(pMain.id)!.helped_bot_ids).toEqual(["ada"]);
+    expect(readForumOutcomeRows(root).at(-1)).toMatchObject({ kind: "expired", postIds: [pMain.id] });
 
     // 5. HTTP 401 and HTTP 503 stay distinct in errorSig and never cross-miss each other.
     const sig401 = errorSig("HTTP 401 calling gateway endpoint");
@@ -909,40 +909,32 @@ describe("Must-fix 9: SIM counts only confirmed recurrences and tried fixes, pre
     expect(cascadeRows.some((r) => r.id === rA && r.kind === "missed" && r.postIds.length === 1 && r.postIds[0] === pA.id)).toBe(true);
     expect(cascadeRows.some((r) => r.id === rB && r.kind === "missed")).toBe(false);
 
-    // 7. Multi-suggestion group credits ONLY the post whose distinctive remedy was tried.
+    // 7. In a multi-suggestion group a recurrence counts against ONLY the post whose distinctive remedy was tried.
     const pVite = addFix(board, { title: "bundler startup crash cache error", fix: "Clear the .vite cache directory before restarting.", source_ref: "tool:mf9:vite" });
     const pCorepack = addFix(board, { title: "bundler startup crash shim error", fix: "Upgrade corepack shim version in PATH.", source_ref: "tool:mf9:cp" });
     outcomes.recordRecall({ botId: "carbon", threadId: "t-multi", postIds: [pVite.id, pCorepack.id], errorSig: errorSig("bundler startup crash error") });
     outcomes.observeToolWork("carbon", "t-multi", "Bash: rm -rf .vite");
-    outcomes.turnEnded("t-multi", true);
-    outcomes.turnEnded("t-multi", true);
-    outcomes.turnEnded("t-multi", true);
+    outcomes.observeError("carbon", "t-multi", errorSig("bundler startup crash error"));
     await outcomes.flush();
-    expect(board.get(pVite.id)!.helped_bot_ids).toEqual(["carbon"]);
-    expect(board.get(pCorepack.id)!.helped_bot_ids).toEqual([]);
+    expect(outcomes.score(board.get(pVite.id)!)).toBe(-1);
+    expect(outcomes.score(board.get(pCorepack.id)!)).toBe(0);
 
-    // 8. Outcome boost only breaks close ties: 3 boosted partials (+3) cannot push a 100%-word match (-3) out of top 3.
+    // 8. Outcome score only breaks close ties: three misses cannot push a 100%-word match below partial ones.
     const full = addFix(board, {
       title: "webpack sass loader resolve alias error",
       fix: "Configure resolve.alias in webpack config for sass loader.",
       source_ref: "tool:mf9:full",
     });
-    const partials = [1, 2, 3].map((n) =>
+    for (const n of [1, 2, 3]) {
       addFix(board, {
         title: `webpack sass loader issue ${n}`,
         fix: `Adjust loader plugin ${n} option.`,
         source_ref: `tool:mf9:part-${n}`,
-      }),
-    );
+      });
+    }
     for (let i = 0; i < 3; i++) {
       outcomes.recordRecall({ botId: `b${i}`, threadId: `t-m-${i}`, postIds: [full.id], errorSig: full.error_sig });
       outcomes.observeError(`b${i}`, `t-m-${i}`, full.error_sig, [full.id]);
-      for (const part of partials) {
-        outcomes.recordRecall({ botId: `b${i}`, threadId: `t-p-${part.id}-${i}`, postIds: [part.id], errorSig: part.error_sig, triedPostIds: [part.id] });
-        outcomes.turnEnded(`t-p-${part.id}-${i}`, true);
-        outcomes.turnEnded(`t-p-${part.id}-${i}`, true);
-        outcomes.turnEnded(`t-p-${part.id}-${i}`, true);
-      }
     }
     const ranked = board.search({ query: "webpack sass loader resolve alias error", solvedOnly: true, withoutRoom: true, limit: 3 });
     expect(ranked[0]?.id).toBe(full.id);
@@ -957,13 +949,11 @@ describe("Should-fix 3: revision-scoped scores survive reload, unfinished window
     const post = addFix(board, { title: TITLE, fix: FIX, source_ref: "tool:sf3:1" });
     const outcomes1 = createForumOutcomes({ dir: root, board, now: () => clock });
 
-    // Credit post (+1), then edit its fix and reload outcomes -> score must stay 0!
-    outcomes1.recordRecall({ botId: "ada", threadId: "t-edit", postIds: [post.id], errorSig: post.error_sig, triedPostIds: [post.id] });
-    outcomes1.turnEnded("t-edit", true);
-    outcomes1.turnEnded("t-edit", true);
-    outcomes1.turnEnded("t-edit", true);
+    // Miss on post (-1), then edit its fix and reload outcomes -> score must stay 0!
+    outcomes1.recordRecall({ botId: "ada", threadId: "t-edit", postIds: [post.id], errorSig: post.error_sig });
+    outcomes1.observeError("ada", "t-edit", post.error_sig);
     await outcomes1.flush();
-    expect(outcomes1.score(board.get(post.id)!)).toBe(1);
+    expect(outcomes1.score(board.get(post.id)!)).toBe(-1);
 
     board.solve(post.id, "Completely rewritten new fix text that must start with neutral score.");
     expect(outcomes1.score(board.get(post.id)!)).toBe(0);
@@ -973,16 +963,18 @@ describe("Should-fix 3: revision-scoped scores survive reload, unfinished window
 
     // Unfinished window persists across restart and resolves after remaining turns.
     const post2 = addFix(board, { title: "TS2307 module not found", fix: "Rebuild workspace dist packages.", source_ref: "tool:sf3:2" });
-    reloadedAfterEdit.recordRecall({ botId: "carbon", threadId: "t-restart", postIds: [post2.id], errorSig: post2.error_sig, triedPostIds: [post2.id] });
+    const restartId = reloadedAfterEdit.recordRecall({ botId: "carbon", threadId: "t-restart", postIds: [post2.id], errorSig: post2.error_sig, triedPostIds: [post2.id] });
     reloadedAfterEdit.turnEnded("t-restart", true); // 1 of 3 turns done before restart
     await reloadedAfterEdit.flush();
 
     const afterRestart = createForumOutcomes({ dir: root, board, now: () => clock });
     await afterRestart.ready();
     afterRestart.turnEnded("t-restart", true);
+    await afterRestart.flush();
+    expect(readForumOutcomeRows(root).filter((r) => r.id === restartId).map((r) => r.kind)).toEqual(["recall"]);
     afterRestart.turnEnded("t-restart", true);
     await afterRestart.flush();
-    expect(board.get(post2.id)!.helped_bot_ids).toEqual(["carbon"]);
+    expect(readForumOutcomeRows(root).filter((r) => r.id === restartId).map((r) => r.kind)).toEqual(["recall", "expired"]);
 
     // 17th open recall on one thread explicitly logs "expired" for the displaced 1st recall.
     const firstId = afterRestart.recordRecall({ botId: "ada", threadId: "t-overflow", postIds: [post2.id], errorSig: errorSig("overflow err 0") });
@@ -1014,7 +1006,7 @@ describe("Should-fix 4: forum-holds.ndjson and forum-outcomes.ndjson never disag
     recall.take("ada", "t-sync", ERROR_QUERY);
     recall.accepted("ada", "t-sync");
     outcomes.observeError("ada", "t-sync", errorSig(ERROR_QUERY), [post.id]);
-    calls.turnEnded("t-sync", true);
+    calls.turnEnded("t-sync");
     await outcomes.flush();
 
     expect(holds).toEqual([]);
@@ -1025,7 +1017,7 @@ describe("Should-fix 4: forum-holds.ndjson and forum-outcomes.ndjson never disag
     recall.accepted("carbon", "t-call");
     const blocker = { kind: "engine" as const, note: TITLE };
     expect(calls.hold("carbon", "t-call", [], [blocker])).toEqual({ blockers: [blocker], notice: "" });
-    calls.turnEnded("t-call", true);
+    calls.turnEnded("t-call");
     await outcomes.flush();
     expect(holds).toEqual([]);
     expect(readForumOutcomeRows(root).filter((r) => r.botId === "carbon").map((r) => r.kind)).toEqual(["recall", "missed"]);
@@ -1097,7 +1089,7 @@ describe("Must-fix 11: recall stays under 20 ms on cold restart and huge pastes,
     // Warm board word-set cache (like the live server).
     board.search({ query: "warm" });
 
-    // Seed 48,000 outcome rows across .1 and current file (24k each), including 2 helped rows for target.
+    // Seed 48,000 outcome rows across .1 and current file (24k each), including 2 missed rows for target.
     const rev = boardPostContentRevision(target);
     const filler = JSON.stringify({
       at: 1_766_000_000_000,
@@ -1111,7 +1103,7 @@ describe("Must-fix 11: recall stays under 20 ms on cold restart and huge pastes,
     const targetRow = (id: string) =>
       JSON.stringify({
         at: 1_766_000_000_001,
-        kind: "helped",
+        kind: "missed",
         id,
         botId: "ada",
         postIds: [target.id],
@@ -1136,7 +1128,7 @@ describe("Must-fix 11: recall stays under 20 ms on cold restart and huge pastes,
 
     // Background hydration finishes cleanly and exposes the exact hydrated score.
     await outcomes.ready();
-    expect(outcomes.score(target)).toBe(2);
+    expect(outcomes.score(target)).toBe(-2);
 
     // 2. Huge 25,889-char paste with 3,000 distinct words stays well under 20 ms and still matches the error!
     const noiseWords = Array.from({ length: 3_000 }, (_, i) => `wordtok${i}`).join(" ");
@@ -1178,7 +1170,7 @@ describe("Must-fix 11: recall stays under 20 ms on cold restart and huge pastes,
     searchSpy.mockRestore();
 
     // 4. Accepted hint and turn-end writes are queued off the hot path (not written synchronously before return),
-    // and server/index.ts releases the bot before running finishBoardCalls / finishForumTurn.
+    // and server/index.ts releases the bot before running finishForumTurn.
     const freshRoot = makeTempRoot("forum-fix-mf11-q-");
     const freshBoard = createBoard({ dir: join(freshRoot, BOARD_DIR), pcId: () => "home" });
     const freshPost = addFix(freshBoard, { title: TITLE, fix: FIX, source_ref: "tool:mf11:q" });
@@ -1194,9 +1186,9 @@ describe("Must-fix 11: recall stays under 20 ms on cold restart and huge pastes,
     expect(readForumOutcomeRows(freshRoot)[0]?.postIds).toEqual([freshPost.id]);
 
     const indexSrc = readFileSync(SERVER_INDEX_PATH, "utf8");
-    const detachIdx = indexSrc.indexOf("const finishBoardCalls = boardCalls.takeTurnEnd");
+    const detachIdx = indexSrc.indexOf("const finishForumTurn = forumTurnWatcher.detachTurnCompleted");
     const clearIdx = indexSrc.indexOf("clearSendRunning(bot.id);", detachIdx);
-    const finishIdx = indexSrc.indexOf("finishBoardCalls();", detachIdx);
+    const finishIdx = indexSrc.indexOf("finishForumTurn();", detachIdx);
     expect(detachIdx).toBeGreaterThan(0);
     expect(clearIdx).toBeGreaterThan(detachIdx);
     expect(finishIdx).toBeGreaterThan(clearIdx);
@@ -1620,13 +1612,17 @@ describe("Review Finding 3: session.started uses cursorKey so new chats never du
   });
 });
 
-describe("Review Finding 4: SIM credits a recalled fix only when a later successful step matches the fix itself", () => {
-  it("leaves unused fixes unscored with no Helped mark when the bot ignores the fix, edits something else, or retries the failing command", async () => {
+describe("Review Finding 4: SIM counts a recalled fix as tried only when a later successful step matches the fix itself", () => {
+  it("leaves unused fixes untried when the bot ignores the fix, edits something else, or retries the failing command", async () => {
     const { root, board } = makeBoard("f4");
     const outcomes = createForumOutcomes({ dir: root, board });
     const calls = createBoardCalls({ board, projectOf: () => "", room: () => false });
     const recall = createBoardRecall({ on: () => true, board, projectOf: () => "", room: () => false, calls, outcomes });
     const watcher = createForumTurnWatcher({ board, recall, outcomes, projectOf: () => "", room: () => false });
+    const tried = () => {
+      const open: Array<{ triedPostIds: string[] }> = JSON.parse(readFileSync(join(root, "forum-outcomes-active.json"), "utf8"));
+      return open.flatMap((item) => item.triedPostIds);
+    };
 
     const pRelink = addFix(board, {
       author_bot_id: "scout",
@@ -1706,7 +1702,7 @@ describe("Review Finding 4: SIM credits a recalled fix only when a later success
     expect(board.get(pEperm.id)!.helped_bot_ids).toEqual([]);
     expect(readForumOutcomeRows(root).filter((r) => r.botId === "nova").map((r) => r.kind)).toEqual(["recall", "expired"]);
 
-    // 3. Positive control: when the bot actually runs the remedy command (`pnpm install`), SIM credits the fix and adds Helped.
+    // 3. Positive control: when the bot actually runs the remedy command (`pnpm install`), SIM counts the fix as tried; three quiet turns prove nothing and never vote.
     expect(recall.take("carbon", "t-used", query, "s3").join("\n")).toContain(pRelink.id);
     recall.accepted("carbon", "t-used");
     watcher.turnStarted("carbon", "t-used", "u-1");
@@ -1715,15 +1711,17 @@ describe("Review Finding 4: SIM credits a recalled fix only when a later success
     watcher.toolStarted("t-used", "u2", "Bash", "pnpm build", "u-1");
     await watcher.toolCompleted("carbon", "t-used", "u2", true, "pnpm build passed", { input: "pnpm build" }, undefined, "s3", { turnId: "u-1" });
     watcher.turnCompleted("carbon", "t-used", true, undefined, undefined, "u-1");
+    await outcomes.flush();
+    expect(tried()).toEqual([pRelink.id]);
     watcher.turnStarted("carbon", "t-used", "u-2");
     watcher.turnCompleted("carbon", "t-used", true, undefined, undefined, "u-2");
     watcher.turnStarted("carbon", "t-used", "u-3");
     watcher.turnCompleted("carbon", "t-used", true, undefined, undefined, "u-3");
     await outcomes.flush();
 
-    expect(board.get(pRelink.id)!.helped_bot_ids).toEqual(["carbon"]);
-    expect(outcomes.score(board.get(pRelink.id)!)).toBe(1);
-    expect(readForumOutcomeRows(root).filter((r) => r.botId === "carbon").map((r) => r.kind)).toEqual(["recall", "helped"]);
+    expect(board.get(pRelink.id)!.helped_bot_ids).toEqual([]);
+    expect(outcomes.score(board.get(pRelink.id)!)).toBe(0);
+    expect(readForumOutcomeRows(root).filter((r) => r.botId === "carbon").map((r) => r.kind)).toEqual(["recall", "expired"]);
 
     // 4. Positive control for non-command distinctive fix token (sqlite busy_timeout pragma vs unrelated Edit).
     const pSqlite = addFix(board, {
@@ -1738,6 +1736,8 @@ describe("Review Finding 4: SIM credits a recalled fix only when a later success
     watcher.toolStarted("t-sqlite-unused", "sq1", "Edit", "src/App.tsx", "sq-1");
     await watcher.toolCompleted("wink", "t-sqlite-unused", "sq1", true, "Edit src/App.tsx", { input: "src/App.tsx" }, undefined, "s4", { turnId: "sq-1" });
     watcher.turnCompleted("wink", "t-sqlite-unused", true, undefined, undefined, "sq-1");
+    await outcomes.flush();
+    expect(tried()).toEqual([]);
     watcher.turnStarted("wink", "t-sqlite-unused", "sq-2");
     watcher.turnCompleted("wink", "t-sqlite-unused", true, undefined, undefined, "sq-2");
     watcher.turnStarted("wink", "t-sqlite-unused", "sq-3");
@@ -1751,11 +1751,13 @@ describe("Review Finding 4: SIM credits a recalled fix only when a later success
     watcher.toolStarted("t-sqlite-used", "sq2-1", "Edit", "server/db.ts", "sq2-1");
     await watcher.toolCompleted("wink2", "t-sqlite-used", "sq2-1", true, "Edit server/db.ts", { input: "PRAGMA busy_timeout = 5000" }, undefined, "s5", { turnId: "sq2-1" });
     watcher.turnCompleted("wink2", "t-sqlite-used", true, undefined, undefined, "sq2-1");
+    await outcomes.flush();
+    expect(tried()).toEqual([pSqlite.id]);
     watcher.turnStarted("wink2", "t-sqlite-used", "sq2-2");
     watcher.turnCompleted("wink2", "t-sqlite-used", true, undefined, undefined, "sq2-2");
     watcher.turnStarted("wink2", "t-sqlite-used", "sq2-3");
     watcher.turnCompleted("wink2", "t-sqlite-used", true, undefined, undefined, "sq2-3");
     await outcomes.flush();
-    expect(board.get(pSqlite.id)!.helped_bot_ids).toEqual(["wink2"]);
+    expect(board.get(pSqlite.id)!.helped_bot_ids).toEqual([]);
   });
 });
