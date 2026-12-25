@@ -4,6 +4,7 @@ import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { retryAtFromText } from "../../shared/usage-limits";
 import { api, useOptionalStoreDispatch } from "@/state/store";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { providerReset, usageLimitReset } from "@/lib/usage";
@@ -14,7 +15,7 @@ import { useNow } from "./PlanUsageBar";
 import { ProviderBrandMark } from "./ProviderIcons";
 import "./ModelDividers.css";
 
-const ENGINE = new Map([["claudeAgent", "Claude"], ["codex", "Codex"], ["antigravityAgent", "Gemini"], ["geminiAgent", "Gemini"], ["grokAgent", "Grok"], ["museAgent", "Muse"]]);
+const ENGINE = new Map([["claudeAgent", "Claude"], ["codex", "Codex"], ["antigravityAgent", "Gemini"], ["geminiAgent", "Gemini"], ["grokAgent", "Grok"], ["museAgent", "Muse"], ["glimmerAgent", "Jennova"]]);
 
 const clockFormat = (locale: LocaleId) => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -137,7 +138,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-[23px] text-[12.5px] text-ink-secondary">
           {!usageWait && onRetry && (
             <button onClick={onRetry} disabled={retryDisabled}
-              className="flex items-center gap-1.5 rounded-full border border-warning/30 px-2.5 py-1 text-ink hover:bg-warning/15 disabled:pointer-events-none disabled:opacity-50">
+              className={`${CARD_BUTTON} flex items-center gap-1.5 border border-warning/30 px-2.5 py-1 text-ink hover:bg-warning/15 disabled:pointer-events-none disabled:opacity-50`}>
               <RefreshCw size={12} /> {t("composer.retry")}
             </button>
           )}

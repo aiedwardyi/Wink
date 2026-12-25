@@ -47,6 +47,12 @@ let nextInput: Of<"send">["input"] | undefined;
 let sending: { event: Tracked; start: number; threadId: string | undefined; reply: () => Reply } | undefined;
 let first: { start?: number; finish?: number; tries: number } | undefined;
 let streamDown = 0;
+// The live stream tells of a switch at once, so what the PC last answered stands (`sure`) for as long as the stream stays open.
+// Undefined on a page with no stream, null until the first one opens: there one answer is good for one send.
+let live: boolean | null | undefined;
+let sure = false;
+let drops = 0;
+let begun = false;
 let updater: string | undefined;
 const once = new Set<string>();
 
@@ -66,7 +72,7 @@ let journey: Journey | undefined;
 export function startStatsJourney(target: Window = window): void {
   journey = createJourney(track);
   if (on === false) return;
-  const launch = buildReload(target, true) ? "update-restart" : target.ogb?.statsSource;
+  const launch = buildReload(target, true) ?? target.ogb?.statsSource;
   journey.begin(launch ?? (target.document.visibilityState === "hidden" ? "background" : "user"));
 }
 
@@ -214,8 +220,19 @@ export function trackUpdater(status: string | undefined, to?: string): void {
   else if (status === "error") trackUpdate("failed", to);
 }
 
-/** The live stream to the PC dropped or came back; 5 s or more down on a visible page is a stall. */
-export function trackStream(open: boolean): void {
+/** The live stream to the PC dropped or came back; 5 s or more down on a visible page is a stall. Undefined: not open yet. */
+export function trackStream(open: boolean | undefined): void {
+  if (open === undefined) {
+    live = null;
+    return;
+  }
+  if (!open || !live) {
+    // A switch made while it was down was not heard.
+    sure = false;
+    drops++;
+    live = open;
+    if (open && begun) void learn();
+  }
   if (!open) {
     if (!streamDown && on !== false && globalThis.document?.visibilityState === "visible") streamDown = performance.now();
     return;
@@ -271,6 +288,7 @@ export function usageStatsSwitched(capture: boolean, id?: unknown, answered = tr
   if (answered) {
     firstRun = false;
     switches++;
+    sure = live !== false;
   }
   period = id;
   if (answered) savedOff = !capture;
@@ -281,19 +299,29 @@ export function usageStatsSwitched(capture: boolean, id?: unknown, answered = tr
   } else if (on && answered) flush();
 }
 
-async function learn(): Promise<void> {
+/** The PC's switch was moved on some screen. */
+export function statsSwitchMoved(capture: boolean): void {
+  if (!capture) usageStatsSwitched(false);
+  else if (on === false && !firstRun) void learn();
+}
+
+/** Asks the PC for its switch. True when its answer was taken. */
+async function learn(): Promise<boolean> {
   const started = switches;
+  const during = drops;
   try {
     const response = await fetch(SWITCH_PATH);
-    if (!response.ok) return;
+    if (!response.ok) return false;
     const body = await response.json() as { enabled?: unknown; chosen?: unknown; capture?: unknown; period?: unknown };
     // A switch made here while the PC was answering wins. An answer without enabled goes by capture alone.
-    if (started !== switches) return;
+    if (started !== switches) return false;
+    sure = live !== false && during === drops;
     chosen = body.chosen !== false;
     savedOff = body.chosen === true && body.enabled === false;
     usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
     askOn();
-  } catch { /* Events wait until the PC answers. */ }
+    return true;
+  } catch { return false; /* Events wait until the PC answers. */ }
 }
 
 /** Setup has closed on this screen (`closed`), or was done before it. `put` asks the PC for On unless a choice is saved; at start it is sent only when the last read found none. */
@@ -332,12 +360,26 @@ function flush(last = false): void {
     activeMinutes = 0;
   }
   screenHour = hour;
-  if (!buffer.length) return;
-  const c = window.ogb ? "desktop" : isPhone() ? "phone" : "browser";
+  const newest = buffer.at(-1);
+  if (!newest) return;
   // Local only. The desktop host can then continue this clock even if the window is gone.
-  const desktopSeconds = c === "desktop" ? journey?.seconds() : undefined;
-  const events = buffer.map((event) => (WITH_CLIENT.has(event.e) ? { ...event, c } : event));
-  buffer = [];
+  const desktopSeconds = window.ogb ? journey?.seconds() : undefined;
+  // Only what was here when the PC was asked: its answer says nothing of a later press.
+  const send = () => post(buffer.indexOf(newest) + 1, desktopSeconds);
+  // A closing page is gone before an answer, but its open stream would have told of an Off.
+  if (sure && (last || live === undefined)) {
+    sure = live === true;
+    return send();
+  }
+  // Off, or off and on again, elsewhere: the answer drops what waited here, so it is never sent.
+  void learn().then((answered) => { if (answered && on) send(); });
+}
+
+function post(count: number, desktopSeconds: number | undefined): void {
+  if (!count) return;
+  const c = window.ogb ? "desktop" : isPhone() ? "phone" : "browser";
+  const events = buffer.slice(0, count).map((event) => (WITH_CLIENT.has(event.e) ? { ...event, c } : event));
+  buffer = buffer.slice(count);
   const ui = uiChanged ? readUi?.() : undefined;
   uiChanged = false;
   // Not api(): its reload hold would make an update wait on a stats post.
@@ -362,6 +404,7 @@ export function startUsageStats(ui: () => Row, phone: () => boolean, target: Win
   idle(() => {
     screenHour = Math.floor(Date.now() / HOUR);
     loadFirst();
+    begun = true;
     void learn();
     target.setInterval(flush, FLUSH_MS);
     target.addEventListener("pagehide", (event) => {

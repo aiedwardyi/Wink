@@ -2,7 +2,7 @@ import "@/components/ProfileFields.test-dom.ts";
 import { act, createElement, Fragment, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forgetJoinedRoom, noteJoinedFrame, useJoinedRoom, useJoinedRooms } from "./joined-rooms";
+import { askJoinedAgain, forgetJoinedRoom, noteJoinedFrame, useJoinedRoom, useJoinedRooms } from "./joined-rooms";
 import { openLiveEvents } from "./live-events";
 import type { JoinedView } from "./team-rooms";
 
@@ -95,6 +95,26 @@ describe("an open joined room", () => {
     });
     await vi.waitFor(() => expect(host.textContent).toBe("7 Team"));
     expect(hung.map((each) => each.signal?.aborted)).toEqual([true, true]);
+  });
+
+  it("asks again for a read that failed when the stream opens, and for a hanging one after a lost link", async () => {
+    const asked: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { asked.push(resolve); })));
+    function Room() {
+      return createElement("p", null, useJoinedRoom("r1")?.entries.at(-1)?.seq);
+    }
+    await act(async () => root.render(createElement(Room)));
+    await act(async () => askJoinedAgain(false));
+    expect(asked).toHaveLength(1);
+    await act(async () => askJoinedAgain(true));
+    expect(asked).toHaveLength(2);
+    await act(async () => asked[1]!(Response.json({}, { status: 503 })));
+    await act(async () => askJoinedAgain(false));
+    expect(asked).toHaveLength(3);
+    await act(async () => asked[2]!(Response.json({ room: { roomId: "r1", entries: [{ seq: 7 }] } })));
+    await vi.waitFor(() => expect(host.textContent).toBe("7"));
+    await act(async () => askJoinedAgain(true));
+    expect(asked).toHaveLength(3);
   });
 
   it("an older page is settled only by a read that asked for it", async () => {

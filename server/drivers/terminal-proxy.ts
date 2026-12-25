@@ -29,7 +29,6 @@ const ACCOUNT_NAMES: Record<string, string> = JSON.parse(process.env.OMB_ACCOUNT
 // agy mounts this proxy machine-wide, so a process without a bot's terminal grant gets no tools.
 const TOOLS_ENABLED = Boolean(HOST && TOKEN && BOT_ID);
 const REQUEST_TIMEOUT_MS = 10_000;
-// Above the host's 15 s Windows ready wait: openForBot cannot be cancelled, so an abort leaves the pane opening and the bot relaunches it.
 const SPAWN_TIMEOUT_MS = 30_000;
 // Over the harness's 3 s cap on a usage refresh.
 const USAGE_TIMEOUT_MS = 5_000;
@@ -308,9 +307,9 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
   const response = post
     ? await fetchImpl(`${url}/${post.path}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(route.spawn && { "x-orbit-launch": roundId(config) }) },
       body: JSON.stringify(process.env.OMB_THREAD_ID && COMMS_TOKEN ? { ...post.body, caller: COMMS_TOKEN } : post.body),
-      signal,
+      signal: route.spawn && config.signal ? AbortSignal.any([signal, config.signal]) : signal,
     })
     : await fetchImpl(queryString ? `${url}?${queryString}` : url, { headers: { authorization: `Bearer ${token}` }, signal });
   const payload: unknown = await response.json().catch(() => ({}));
@@ -477,14 +476,14 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
+async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>, wait = false): Promise<{ hold?: string; line?: string; note?: string; updating?: boolean }> {
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
   return launchCheck(fetchImpl, config, { label, command, cwd }, wait);
 }
 
-async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }, wait = false): Promise<{ hold?: string; line?: string; note?: string; updating?: boolean }> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return {};
@@ -495,10 +494,10 @@ async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, laun
     signal: wait ? AbortSignal.any([AbortSignal.timeout(ENGINE_UPDATE_WAIT_MS), ...(config.signal ? [config.signal] : [])]) : AbortSignal.timeout(USAGE_TIMEOUT_MS),
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented hold/line envelope before reading it.
-  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; updating?: unknown } : undefined;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented hold/line/note envelope before reading it.
+  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; note?: unknown; updating?: unknown } : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Each field is checked as a string before the model sees it.
-  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined, updating: body?.updating === true };
+  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined, note: typeof body?.note === "string" ? body.note : undefined, updating: body?.updating === true };
 }
 
 async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): Promise<string> {
@@ -596,8 +595,8 @@ export async function callTool(
       }
       if (!signIn) void postLaunchNote(fetchImpl, config, pane.sessionId, false, 0, helperId);
       const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}).${run ? ` Shared jobId ${jobId}. Check status for execution evidence.` : ""} Use terminal_read and terminal_send with this sessionId.`;
-      const line = pane.line ?? usage.line;
-      return { content: [{ type: "text", text: line ? `${opened}\n${line}` : opened }] };
+      const notes = [pane.line ?? usage.line, usage.note].filter(Boolean).join("\n");
+      return { content: [{ type: "text", text: notes ? `${opened}\n${notes}` : opened }] };
     }
     if (name === "terminal_playbook") return { content: [{ type: "text", text: await workerPlaybook(fetchImpl, config) }] };
     if (name === "terminal_close") {
@@ -606,16 +605,19 @@ export async function callTool(
       return { content: [{ type: "text", text }] };
     }
     if (name === "terminal_send") {
+      let launchNote: string | undefined;
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
       if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
         const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId).catch(openForLine(args));
-        const { hold } = pane && barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
-        if (hold) return { content: [{ type: "text", text: hold }] };
+        const check = pane && barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
+        if (check.hold) return { content: [{ type: "text", text: check.hold }] };
+        launchNote = check.note;
       }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {
         if (lineSubmitted(args) && before.sessionId && !sentToMain(before)) void postLaunchNote(fetchImpl, config, before.sessionId, true, submittedAgo);
       });
-      return { content: [{ type: "text", text: terminalSnapshotText(snapshot, config.nameOf, true) }] };
+      const text = terminalSnapshotText(snapshot, config.nameOf, true);
+      return { content: [{ type: "text", text: launchNote ? `${text}\n${launchNote}` : text }] };
     }
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
     const sessionId = typeof args.sessionId === "string" && args.sessionId ? args.sessionId : undefined;

@@ -30,12 +30,9 @@ afterEach(() => {
 });
 
 async function ask(extra: Record<string, unknown>) {
-  const askBotAndWait = vi.fn(async (_to: string, _message: string, _depth: number, _from?: string, peer?: { reservation?: roots.Reservation }) => {
-    if (peer?.reservation) roots.commit(peer.reservation);
-    return { replied: true, text: "page text" };
-  });
+  const askBotAndWait = vi.fn(async (_to: string, _message: string, _depth: number, _from?: string, _peer?: unknown) => ({ replied: true, text: "page text" }));
   const route = createInternalRoutes({ store, commsBus: { store, broadcast: () => {} }, approvalBus: { store, broadcast: () => {} }, MAX_COMMS_DEPTH: 1,
-    MAX_WORKSPACE_BOTS: 100, checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
+    checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
     delegationWatch: new Map(), askBotAndWait, readOnlyTurn: () => false,
   } as unknown as Parameters<typeof createInternalRoutes>[0]);

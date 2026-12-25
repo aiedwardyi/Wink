@@ -14,6 +14,7 @@ import {
   applySyncOperations,
   bindSyncId,
   botDeletesToPublish,
+  changesByStamp,
   compatibleSyncChanges,
   createSyncOperation,
   dropSyncedBot,
@@ -1399,4 +1400,13 @@ describe("message pin sync", () => {
     b.importAll();
     expect([a.bot().pinnedMessageId, b.bot().pinnedMessageId]).toEqual(["msg-b", "msg-b"]);
   });
+});
+
+it("sends a model pick, and a picture with its crop, in one change beside a field a fast clock touched", () => {
+  const pick = { instanceId: "claude", model: "opus", modelPickId: "a".repeat(32) };
+  const picture = { avatarAsset: "assets/a.png", avatarCrop: "mascot" };
+  const item = { entity: "bot" as const, entityId: "g-tutor", changes: { ...pick, ...picture, description: "New" } };
+  const stamps = { "bot:g-tutor:model": 9_000, "bot:g-tutor:avatarAsset": 7_000 };
+  expect(changesByStamp(stamps, item, 1_000).map((change) => change.changes)).toEqual([pick, picture, { description: "New" }]);
+  expect(changesByStamp({}, item, 1_000)).toEqual([item]);
 });

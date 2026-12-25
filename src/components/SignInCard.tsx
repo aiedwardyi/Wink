@@ -12,7 +12,7 @@ import { ChatNoticeBar } from "./ChatNoticeBar";
 export function SignInCard({ instance, help, onRetry, title, buttonLabel, onDismiss, rejected }: { instance: InstanceInfo; help: string; onRetry?: () => void; title?: string; buttonLabel?: string; onDismiss?: () => void; rejected?: boolean }) {
   const { t } = useI18n();
   // a second sign-in would race the one Wink's install window already opened
-  const installWindow = useInstallSignIns([instance]).length > 0;
+  const installWindow = useInstallSignIns([instance], true).length > 0;
   const heading = title ?? t("engine.signInTo", { name: instance.displayName });
   const action = installWindow ? (
     <span data-install-sign-in="" className="break-keep text-[12px] text-ink-secondary">{t("engineConnect.finish")}</span>

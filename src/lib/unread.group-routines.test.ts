@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { expect, it } from "vitest";
 
+import { showToolCallsEnabled } from "../../server/config";
 import { routineRunCard, type RoutineRun } from "../../server/routines";
+import { turnAddedMessage } from "../../server/turn-reply";
 import type { Message } from "../state/store-types";
 import { messageVisible } from "./room-transcript";
 import { collapsedUnreadCount, groupUnreadCount, unreadReplyCount } from "./unread";
@@ -22,12 +24,13 @@ it.each(["queued", "completed"] as const)("keeps a visible routine failure unrea
       messages.push(message);
       return message;
     },
+    findLast: (_thread: string, test: (message: Message) => boolean) => messages.findLast(test),
     patchRow: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(messages.find(m => m.id === id)!, patch),
     patchGroup: (_id: string, patch: Partial<typeof group>) => Object.assign(group, patch),
   };
-  const deliver = new Function("store", "routineSourceOwner", "routineRunCard", "profileSyncSettings",
+  const deliver = new Function("store", "routineSourceOwner", "routineRunCard", "profileSyncSettings", "turnAddedMessage", "showToolCallsEnabled", "cfg",
     stripTypeScriptTypes(source.slice(start, end)) + "\nreturn syncRoutineRunToSource;")(
-    store, () => ({ group, bot, threadId: group.threadId }), routineRunCard, { deviceId: "local" },
+    store, () => ({ group, bot, threadId: group.threadId }), routineRunCard, { deviceId: "local" }, turnAddedMessage, showToolCallsEnabled, {},
   ) as (run: RoutineRun) => void;
   const check: RoutineRun = {
     id: "check", routineId: "daily", routineName: "Daily check", botId: bot.id, runOn: "maus",

@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { replyAuthor, replySnippet } from "@/lib/replies";
 import type { Message } from "@/state/store";
 
-export const QUOTE_LABEL = "block truncate text-[10.5px] font-medium text-accent";
+export const QUOTE_LABEL = "block truncate text-[10.5px] font-medium text-accent-text";
 export const QUOTE_TEXT = "block truncate text-[11.5px] text-ink-secondary";
 
 export function ReplyQuote({
@@ -25,6 +25,7 @@ export function ReplyQuote({
   const { t } = useI18n();
   return (
     <QuoteRow
+      data-reply-quote=""
       icon={<MessageSquareReply size={compact ? 12 : 14} className="shrink-0 text-accent" />}
       label={t("chat.replyingTo", { name: replyAuthor(message, fallbackName) })}
       text={replySnippet(message.text ?? "")}

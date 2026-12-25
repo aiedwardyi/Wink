@@ -188,6 +188,7 @@ describe("chat errors", () => {
   it("does not hide unavailable models in the queued-error class", async () => {
     const { classifyChatError } = await import("../../shared/chat-error");
     expect(classifyChatError('queued message could not start - provider instance "gone" is unavailable - pick another model in settings')).toMatchObject({ kind: "known", key: "errors.model" });
+    expect(classifyChatError("error: Jennova is not running on this PC")).toEqual({ kind: "known", key: "errors.model", raw: "Jennova is not running on this PC" });
   });
 
   it("renders a room failure exactly like a 1:1 failure", () => {

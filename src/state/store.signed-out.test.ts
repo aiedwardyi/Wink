@@ -48,9 +48,9 @@ async function openTab(hostname: string) {
 
 const probes = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith("/api/events"));
 
-it("sends an open tab whose session was signed out elsewhere to the page a reload reaches", async () => {
+it.each([RELAY, "home.tail1234.ts.net"])("sends an open tab on %s whose session was signed out elsewhere to the page a reload reaches", async (hostname) => {
   events = async () => new Response('{"error":"unauthorized","code":"SIGNED_OUT"}', { status: 401 });
-  const replace = await openTab(RELAY);
+  const replace = await openTab(hostname);
   await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/pair"));
 });
 
@@ -68,9 +68,9 @@ it.each([
   expect(replace).not.toHaveBeenCalled();
 });
 
-it("asks nothing outside a relay browser", async () => {
+it("asks nothing on this PC", async () => {
   events = async () => new Response('{"error":"unauthorized","code":"SIGNED_OUT"}', { status: 401 });
-  const replace = await openTab("home.tail1234.ts.net");
+  const replace = await openTab("localhost");
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });

@@ -78,7 +78,7 @@ export const useWhatsNewAnchor = () => useSyncExternalStore(subscribe, () => anc
 
 export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolean; last?: string; thread?: string }) {
   const preview = useChatPreview();
-  const { state } = useStore();
+  const { state } = useStore(["hydrated"]);
   const [me] = useState(() => Symbol());
   useEffect(() => {
     if (preview) return;

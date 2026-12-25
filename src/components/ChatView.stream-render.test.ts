@@ -144,7 +144,7 @@ describe("open chat while replies stream", () => {
 
 describe("another PC's answer in an open chat", () => {
   // Frames as the server writes them; LiveFrame keeps only the transport fields.
-  const frame = (fields: PeerPreviewFrame | { kind: "message"; threadId: string; message: Message }): LiveFrame => fields;
+  const frame = (fields: PeerPreviewFrame | { kind: "message" | "message.patch"; threadId: string; message: Message; imported?: true }): LiveFrame => fields;
   const peerDelta = (offset: number, text: string) => frame({
     kind: "peer.preview",
     threadId: "thread-a",
@@ -224,6 +224,181 @@ describe("another PC's answer in an open chat", () => {
     expect([...document.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid"))).toEqual(["u-a", "reply", "u2"]);
   });
 
+  // A turn here holds back the other PC's saved answer for as long as it runs, so its text stays on screen.
+  const heldAnswer = (at: number) => frame({
+    kind: "peer.preview",
+    threadId: "thread-a",
+    delta: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", itemId: "text", offset: 0, text: "The list is ready.", replace: true, at },
+  });
+  const landed = (message: Message) => frame({ kind: "message", threadId: "thread-a", message });
+  const busyChat = async () => {
+    function OpenChat() {
+      const shown = useStore().state.bots[0];
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const host = await mount([bot("a", true)], [], createElement(OpenChat));
+    await emit({ kind: "runtime", event: { type: "turn.started", threadId: "thread-a", turnId: "turn-2" } });
+    return host;
+  };
+  const rowsShown = (host: HTMLElement) => [...host.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid")!.replace(/^stream:.*/, "held"));
+  const lines: Message[] = [
+    { id: "step", role: "bot", kind: "activity", at: 20, parentId: "u-a", tool: { name: "Read", ok: true } },
+    { ...user("line-1"), at: 30, parentId: "step", steered: true },
+    { id: "answer-1", role: "bot", kind: "text", text: "On it", at: 40, parentId: "line-1", replyTurnId: "turn-2" },
+    { ...user("line-2"), at: 50, parentId: "answer-1", steered: true },
+    { id: "note", role: "bot", kind: "note", text: "A helper reported", at: 60, parentId: "line-2" },
+    { ...user("line-3"), at: 70, parentId: "note", steered: true },
+  ];
+
+  it("shows the working line under the newest row while a turn runs here and another PC's answer waits", async () => {
+    const host = await busyChat();
+    const working = () => [...host.querySelectorAll("[data-turn-mascot]")].filter((line) => line.getAttribute("aria-hidden") !== "true");
+    expect(working()).toHaveLength(1);
+    await emit(heldAnswer(10));
+    for (const line of [undefined, ...lines]) {
+      if (line) await emit(landed(line));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect.soft(working(), line?.id).toHaveLength(1);
+      const last = [...host.querySelectorAll("[data-mid]")].at(-1)!;
+      expect.soft(Boolean(working()[0] && last.compareDocumentPosition(working()[0]!) & Node.DOCUMENT_POSITION_FOLLOWING), line?.id).toBe(true);
+      expect.soft(last.contains(working()[0] ?? null), line?.id).toBe(false);
+    }
+  });
+
+  it.each(["open all along", "opened again mid-turn"])("keeps another PC's waiting answer above what landed after it (%s)", async (chat) => {
+    const host = await busyChat();
+    if (chat === "open all along") await emit(heldAnswer(10));
+    for (const line of lines) {
+      if (chat !== "open all along" && line.id === "line-2") await emit(heldAnswer(10));
+      await emit(landed(line));
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(rowsShown(host).filter((id) => id !== "step" && id !== "note")).toEqual(["u-a", "held", "line-1", "answer-1", "line-2", "line-3"]);
+    // The held answer's own row takes its place once the turn here is over.
+    await emit(frame({ kind: "peer.preview", threadId: "thread-a", clear: { source: "pc-a", threadId: "thread-a", reason: "completed" } }));
+    expect(rowsShown(host)).not.toContain("held");
+  });
+
+  // The other PC's turn: each saved line waits here, and the next one types under the same turn id.
+  const line = { source: "pc-a", threadId: "thread-a", turnId: "turn-1" };
+  const typedLine = (itemId: string, text: string, at: number, more = {}) => frame({ kind: "peer.preview", threadId: "thread-a", delta: { ...line, itemId, offset: 0, text, at, ...more } });
+  const ended = (itemId: string, row?: string) => frame({ kind: "peer.preview", threadId: "thread-a", ended: { ...line, itemId, row } });
+  const cleared = (itemId: string) => frame({ kind: "peer.preview", threadId: "thread-a", clear: { ...line, itemId, reason: "completed" } });
+  const saved = (id: string, text: string, at: number, parentId = "u-a") => frame({
+    kind: "message", threadId: "thread-a", imported: true, message: { id, role: "bot", kind: "text", text, at, parentId, replyTurnId: "turn-1" },
+  });
+  const turnOver = () => emit({ kind: "runtime", event: { type: "turn.completed", threadId: "thread-a", turnId: "turn-2", ok: true } });
+  const settled = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  const copies = (host: HTMLElement, text: string) => host.textContent!.split(text).length - 1;
+
+  it("keeps the other PC's answer visible between the imported row and its thread frame", async () => {
+    function OpenChat() {
+      const shown = useStore().state.bots[0];
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const host = await mount([{ ...bot("a", false), activeLeafId: "u-a" }], [], createElement(OpenChat));
+    await emit(typedLine("text", "From the other PC", 10));
+    await settled();
+    expect(copies(host, "From the other PC")).toBe(1);
+    await emit(saved("reply", "From the other PC", 10));
+    await settled();
+    expect(copies(host, "From the other PC")).toBe(1);
+    await emit({ kind: "thread", threadId: "thread-a", activeLeafId: "reply" } as LiveFrame);
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "reply"]);
+    expect(copies(host, "From the other PC")).toBe(1);
+  });
+
+  it("keeps a line another PC finished while its next one types and a turn runs here", async () => {
+    const host = await busyChat();
+    await emit(typedLine("text", "First line", 10));
+    await emit(ended("text"));
+    await emit(typedLine("text:2", "Second line", 20));
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "held", "held"]);
+    expect([copies(host, "First line"), copies(host, "Second line")]).toEqual([1, 1]);
+    await turnOver();
+    await settled();
+    expect([copies(host, "First line"), copies(host, "Second line")]).toEqual([1, 1]);
+  });
+
+  it("types another PC's line beside this PC's own answer, without drawing the list again", async () => {
+    const host = await busyChat();
+    await emit({ kind: "runtime", event: { type: "content.delta", threadId: "thread-a", turnId: "turn-2", streamKind: "assistant_text", delta: "My own answer" } });
+    await emit(typedLine("text:2", "T", 20));
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "held", "held"]);
+    const before = renders.composer;
+    for (let i = 1; i <= 20; i++) await emit(typedLine("text:2", "x", 20, { offset: i }));
+    await settled();
+    expect(renders.composer).toBe(before);
+    expect(host.textContent).toContain(`T${"x".repeat(20)}`);
+    expect(host.textContent).toContain("My own answer");
+  });
+
+  it("keeps another PC's half-typed line when this PC sends", async () => {
+    const host = await busyChat();
+    await emit(typedLine("text", "Half", 10));
+    await emit(landed({ ...user("line-1"), at: 30, parentId: "u-a", steered: true }));
+    await emit(typedLine("text", " a line", 10, { offset: 4 }));
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "held", "line-1"]);
+    expect(host.textContent).toContain("Half a line");
+  });
+
+  it("shows every typed line in a window that opens mid-turn", async () => {
+    const host = await busyChat();
+    await act(async () => {
+      for (const data of [{ kind: "hello", resumed: false, cursor: "s:1" }, typedLine("text", "First line", 10, { replace: true, ended: true }), typedLine("text:2", "Second line", 20, { replace: true })]) {
+        FakeEventSource.last!.onmessage!({ data: JSON.stringify(data), lastEventId: "" });
+      }
+    });
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "held", "held"]);
+    expect(host.textContent!.indexOf("First line")).toBeLessThan(host.textContent!.indexOf("Second line"));
+  });
+
+  it("lands the first of two lines without a gap or a double while the second still types", async () => {
+    const host = await busyChat();
+    await emit(typedLine("text", "First line", 10));
+    await emit(ended("text"));
+    await emit(typedLine("text:2", "Second", 20));
+    await settled();
+    const seen: number[] = [];
+    const watch = new MutationObserver(() => seen.push(copies(host, "First line"), copies(host, "Second")));
+    watch.observe(host, { childList: true, subtree: true, characterData: true });
+    await turnOver();
+    await emit(ended("text", "p1"));
+    expect(rowsShown(host)).toEqual(["u-a", "held", "held"]);
+    await emit(saved("p1", "First line", 10));
+    expect(rowsShown(host)).toEqual(["u-a", "p1", "held"]);
+    await emit(cleared("text"));
+    await emit(typedLine("text:2", " line", 20, { offset: 6 }));
+    await settled();
+    expect(rowsShown(host)).toEqual(["u-a", "p1", "held"]);
+    expect(host.textContent).toContain("Second line");
+    await emit(ended("text:2", "p2"));
+    await emit(saved("p2", "Second line", 20, "p1"));
+    await emit(cleared("text:2"));
+    await settled();
+    watch.disconnect();
+    expect(rowsShown(host)).toEqual(["u-a", "p1", "p2"]);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((count) => count === 1)).toBe(true);
+  });
+
+  it("offers nothing but copy on a finished typed line", async () => {
+    const host = await busyChat();
+    await emit(typedLine("text", "First line", 10));
+    await emit(ended("text"));
+    await emit(typedLine("text:2", "Second line", 20));
+    await settled();
+    const row = host.querySelector('[data-mid="stream:pc-a:turn-1:text"]')!;
+    const labels = [...row.querySelectorAll("button")].map((button) => button.getAttribute("aria-label") ?? "");
+    expect(labels.filter((label) => /react|reply|pin|edit|retry/i.test(label))).toEqual([]);
+    expect(labels.some((label) => /copy/i.test(label))).toBe(true);
+  });
+
   it("matches each pending follow-up to its own reply after a merge", async () => {
     const saved = bot("a", false);
     saved.messages.push(
@@ -239,12 +414,15 @@ describe("another PC's answer in an open chat", () => {
   it.each([
     ["faster reply", "event"],
     ["faster reply", "receipt"],
+    ["peer during a turn here", "event"],
+    ["peer during a turn here", "receipt"],
     ["group send", "event"],
     ["group send", "receipt"],
     ["card tap", "event"],
   ])("keeps the typing reply above a follow-up through save and reload (%s, %s first)", async (scenario, first) => {
     const group = scenario === "group send";
     const card = scenario === "card tap";
+    const beside = scenario === "peer during a turn here";
     const member = bot("a", scenario !== "faster reply");
     const chat = group ? room(member) : member;
     const { threadId, messages } = chat;
@@ -274,6 +452,11 @@ describe("another PC's answer in an open chat", () => {
     }] }));
     const text = "Checking the list";
     if (scenario === "faster reply") await emit(peerDelta(0, text));
+    else if (beside) {
+      await emit({ kind: "runtime", event: { type: "turn.started", threadId, turnId: "turn-2" } });
+      await emit(typedLine("text", text, 10));
+      await settled();
+    }
     else {
       await emit({ kind: "runtime", event: { type: "turn.started", threadId, turnId: "turn-1" } });
       await emit({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "turn-1", streamKind: "assistant_text", delta: text } });
@@ -296,7 +479,7 @@ describe("another PC's answer in an open chat", () => {
       await act(async () => store.dispatch(group ? { type: "sendGroup", groupId: "g", ...send } : { type: "send", botId: "a", ...send }));
       expect.soft(order()).toEqual(["reply", "follow"]);
     }
-    const follow: Message = { ...sent, role: "user", kind: "text", id: "follow", at: Date.now(), parentId: tail, steered: group || card, answersCard: card ? "ask" : undefined };
+    const follow: Message = { ...sent, role: "user", kind: "text", id: "follow", at: Date.now(), parentId: tail, steered: group || card || beside, answersCard: card ? "ask" : undefined };
     const land = async (message: Message) => {
       messages.push(message);
       await emit(frame({ kind: "message", threadId, message }));
@@ -316,7 +499,14 @@ describe("another PC's answer in an open chat", () => {
       expected.push("faster");
       expect.soft(order()).toEqual(expected);
     }
+    if (beside) {
+      await emit(ended("text"));
+      await turnOver();
+      await emit(ended("text", "reply"));
+      expect.soft(order()).toEqual(expected);
+    }
     await land({ id: "reply", role: "bot", kind: "text", text, at: Date.now(), parentId: messages.at(-1)!.id, replyTurnId: "turn-1" });
+    if (beside) await emit(cleared("text"));
     expect.soft(order()).toEqual(expected);
     await unmount!();
     await open();

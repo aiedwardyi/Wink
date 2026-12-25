@@ -1295,6 +1295,37 @@ it("copies on Ctrl+Shift+C and leaves Ctrl+Shift+V to native paste", async () =>
   }
 });
 
+it("keeps a long framed paste intact across terminal input boundaries", async () => {
+  const write = vi.fn(async (_id: string, _text: string) => {});
+  await mountLiveSession("session-paste", "bot-paste", write);
+  const data = "\x1b[200~" + "x".repeat(65529) + "\u{1f600}\x1b[201~";
+  await act(async () => terminal.__emitData(data));
+  const sent = write.mock.calls.map(([, text]) => text);
+  expect(sent.join("")).toBe(data);
+  expect(sent.every(text => text.length <= 65536 && !/[\uD800-\uDBFF]$/.test(text))).toBe(true);
+});
+
+it("keeps Enter behind a pending Shift+Insert", async () => {
+  const write = vi.fn(async (_id: string, _text: string) => {});
+  await mountLiveSession("session-paste", "bot-paste", write);
+  let finish!: (text: string) => void;
+  const pending = new Promise<string>(resolve => { finish = resolve; });
+  const restore = stubClipboard(() => pending, async () => {});
+  terminal.paste.mockImplementationOnce((text: string) => terminal.__emitData(text));
+  try {
+    await act(async () => {
+      terminal.__emitKey(copyKeyEvent("keydown", { key: "Insert", shiftKey: true, keyCode: 45 }));
+      terminal.__emitData("\r");
+    });
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => finish("draft"));
+    expect(write.mock.calls.map(([, text]) => text)).toEqual(["draft", "\r"]);
+  } finally {
+    terminal.paste.mockReset();
+    restore();
+  }
+});
+
 it("leaves Ctrl+V to native paste and pastes once on Shift+Insert", async () => {
   const write = vi.fn(async () => {});
   await mountLiveSession("session-paste", "bot-paste", write);
@@ -2611,8 +2642,8 @@ it("never sends Main a key when the bridge's pane list would land before the wor
       return Response.json({ ok: true });
     }
     if (url.pathname.endsWith("/terminal")) {
-      // The bridge's own pane read carries its abort signal and answers at once; the workspace's waits.
-      if (init?.signal) bridgeRosters++;
+      // The bridge's own pane read asks past the cache and answers at once; the workspace's waits.
+      if (init?.cache === "no-store") bridgeRosters++;
       else {
         asked();
         await listed;

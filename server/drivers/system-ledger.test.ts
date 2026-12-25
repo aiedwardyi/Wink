@@ -33,6 +33,18 @@ describe("system ledger", () => {
     expect(ledger.prompt("accepted", second.replace("BLUE-19", "RED-20"))).toContain("Crate: RED-20.");
   });
 
+  it.each([false, true])("never calls a saved note removed when it only has no room any more (anchored %s)", (anchored) => {
+    const rules = "Approval boundaries stay unchanged. ".repeat(100);
+    const rule = "- Never deploy on a Friday.";
+    const ledger = systemLedger(true, undefined, { anchored });
+    ledger.record("accepted", `${rules}\n${rule}\nCrate: BLUE-19.`);
+    const system = `${rules}\nCrate: BLUE-19.\nBudget: 740 dollars.`;
+    const update = ledger.prompt("accepted", system, `${rule}\nCrate: BLUE-19.\nBudget: 740 dollars.`)!;
+    expect(update).toContain("Budget: 740 dollars.");
+    expect(update).not.toContain(rule);
+    expect(ledger.prompt("accepted", system, "Crate: BLUE-19.\nBudget: 740 dollars.")).toContain(rule);
+  });
+
   it("resends after invalidation and when a full replacement is shorter", () => {
     const ledger = systemLedger(true);
     ledger.record("accepted", "old rule");

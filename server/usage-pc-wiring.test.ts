@@ -7,6 +7,8 @@ import { isVoiceLine } from "../shared/live-call.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import { withoutTaker } from "./line-taker.ts";
+import { localIdForSyncId } from "./profile-sync.ts";
+import { mapCouncil } from "./room-thread-sync.ts";
 import { redactBotAuthored, Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { testHome } from "./testing/test-home.ts";
@@ -35,6 +37,21 @@ it("names the relay-only PC in client messages and keeps it out of the phone pic
   });
   expect(syncedDevices()).toEqual([]);
   expect(message.tool?.otherPc).toEqual({ name: "Desk PC" });
+});
+
+it("shows a card another PC's build from before the cards saved with that PC's bot ids", () => {
+  const js = ts.transpileModule(section("function clientMessage(", "function slimMessage("), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const { clientMessage } = evalSlice<{ clientMessage(row: Message): Message }>({
+    profileSyncSettings: { deviceId: "laptop", botMap: { atlas: "sync-atlas", juno: "sync-juno" } }, localIdForSyncId, mapCouncil,
+    syncedDevices: () => [], store: { bot: () => null }, usagePc: () => undefined, withoutTaker, redactBotAuthored, flagShownImage: (row: Message) => row,
+  }, js + "return { clientMessage };", "card projection");
+  const card = (a: string, b: string) => ({ seats: [{ botId: a, name: "Atlas" }, { botId: b, name: "Juno" }], ends: { [b]: "failed" as const }, verdict: { decision: "Go", reason: "Now", agree: [a] } });
+  const question: Message = { id: "q", at: 1, role: "user", kind: "text", text: "Go or wait?", council: card("sync-atlas", "sync-juno") };
+  expect(clientMessage(question).council).toEqual(card("atlas", "juno"));
+  expect(clientMessage({ ...question, council: card("atlas", "gone") }).council).toEqual(card("atlas", "gone"));
+  const answer: Message = { id: "a", at: 2, role: "bot", kind: "text", text: "**Go**\n\nNow.", from: { botId: "sync-atlas", name: "Atlas", color: "blue" }, turnLineId: "q", vote: { pick: "go", decision: "Go" } };
+  expect(clientMessage(answer).from!.botId).toBe("atlas");
+  expect(clientMessage({ ...answer, from: { ...answer.from!, botId: "gone" } }).from!.botId).toBe("gone");
 });
 
 it("keeps a turn's usage wait through another task's import until a local message cancels it", () => {

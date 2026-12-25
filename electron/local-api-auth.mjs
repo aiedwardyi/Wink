@@ -21,7 +21,8 @@ export function createAppAuthorization() {
       const url = new URL(details.url);
       if (url.origin !== binding.origin || !url.pathname.startsWith("/api/")) return headers;
       if (originOf(webContents.getURL()) !== binding.origin) return headers;
-      if (!details.frame || originOf(details.frame.url) !== binding.origin) return headers;
+      // A page in the side pane shares the origin; its files ride its own grant.
+      if (!details.frame || details.frame.parent || originOf(details.frame.url) !== binding.origin) return headers;
       for (const name of Object.keys(headers)) {
         if (name.toLowerCase() === "authorization") delete headers[name];
       }

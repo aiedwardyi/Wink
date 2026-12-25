@@ -261,7 +261,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         const clean = parsed.pathname.endsWith("/clean");
         if (req.method !== (clean ? "POST" : "GET")) return json(res, 405, { error: "Method not allowed" });
         try {
-          const report = await (clean ? host.cleanStorage?.() : host.storage?.());
+          const report = await (clean ? host.cleanStorage?.(Number(parsed.searchParams.get("at")) || null) : host.storage?.());
           if (report) return json(res, 200, report);
         } catch {}
         return json(res, 503, { error: "Storage is unavailable" });
@@ -339,7 +339,9 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         }
         if (req.method === "POST" && match[2] === "open") {
           notDispatched = true;
-          const pane = await host.openForBot(botId, await readJson(req), null, () => { notDispatched = false; });
+          const operation = req.headers["x-orbit-launch"];
+          if (operation && !/^[a-f0-9-]{32,36}$/.test(operation)) throw new Error("Invalid terminal launch");
+          const pane = await host.openForBot(botId, await readJson(req), null, () => { notDispatched = false; }, () => res.destroyed || req.socket.destroyed, operation);
           return json(res, 200, pane);
         }
         if (req.method === "POST" && match[2] === "main") {

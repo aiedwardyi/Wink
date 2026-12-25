@@ -17,6 +17,8 @@ let beforePut: () => void;
 let held: Promise<void> | undefined;
 let stats: typeof import("@/lib/usage-stats");
 let hide: () => void;
+interface Stream { onmessage: ((event: { data: string; lastEventId: string }) => void) | null; close: () => void }
+let stream: Stream;
 // Every /api/analytics reply the PC owes, so a test can check what follows once they have all landed.
 let replies: Promise<Response>[];
 
@@ -95,7 +97,7 @@ beforeEach(() => {
     return reply;
   });
   vi.stubGlobal("fetch", fetchMock);
-  vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
+  vi.stubGlobal("EventSource", function () { return (stream = { onmessage: null, close: vi.fn() }); });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -269,6 +271,23 @@ it("keeps capture off when an Off is saved between the read and the setup reques
   await settle();
   expect(saved).toBe(false);
   expect(await counted()).toBe(false);
+});
+
+it("stops counting on this screen as soon as the PC says another one switched Off", async () => {
+  localStorage.setItem("omb-onboarding-done", "true");
+  saved = true;
+  instances = [];
+  await mount();
+  await settle();
+  const frame = (data: { kind: string; resumed?: boolean; cursor?: string; capture?: boolean }) => act(async () => stream.onmessage!({ data: JSON.stringify(data), lastEventId: "" }));
+  await frame({ kind: "hello", resumed: false, cursor: "c1" });
+  await settle();
+  expect(await counted()).toBe(true);
+  // Only the frame says so: nothing is asked in between.
+  const asked = replies.length;
+  await frame({ kind: "stats.switch", capture: false });
+  expect(await counted()).toBe(false);
+  expect(replies).toHaveLength(asked);
 });
 
 it("keeps Off from Settings when the setup request's On reply lands later", async () => {

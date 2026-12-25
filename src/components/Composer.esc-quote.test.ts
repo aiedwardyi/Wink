@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({ dictation: false, bots: new Array<Bot>() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   api: vi.fn(async () => ({})),
+  useStoreSelect: (select: (state: unknown) => unknown) => select({ bots: h.bots }),
   useStore: () => ({
     state: { acceptedSends: {}, bots: h.bots, composerFocusBotId: "", instances: [], pendingQueued: {} },
     dispatch: vi.fn(),
@@ -170,4 +171,16 @@ describe("Escape in the box without a quote", () => {
     await escape();
     expect(onWindow).toHaveBeenCalledTimes(1);
   });
+});
+
+it("a click on the reply quote leaves the caret and the selection where they were", async () => {
+  await mount("1:1");
+  await type("draft");
+  box().setSelectionRange(1, 3);
+  const words = [...host!.querySelectorAll("[data-orbit-composer-frame] span")].find((el) => el.textContent === "hi")!;
+  await act(async () => {
+    words.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    words.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  });
+  expect([box().selectionStart, box().selectionEnd]).toEqual([1, 3]);
 });

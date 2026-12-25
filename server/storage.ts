@@ -6,12 +6,13 @@ import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 export async function storageResponse(
   access: TerminalBridgeAccess | null,
   clean: boolean,
+  shown?: number,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ status: number; body: StorageReport | { error: string } }> {
   if (!access) return { status: 503, body: { error: "storage unavailable" } };
   let res: Response;
   try {
-    res = await fetchImpl(`${access.url}/v1/storage${clean ? "/clean" : ""}`, {
+    res = await fetchImpl(`${access.url}/v1/storage${clean ? `/clean?at=${shown ?? ""}` : ""}`, {
       method: clean ? "POST" : "GET",
       headers: { authorization: `Bearer ${storageGrant(access.token)}` },
       signal: AbortSignal.timeout(5_000),

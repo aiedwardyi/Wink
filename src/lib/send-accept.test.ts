@@ -135,6 +135,28 @@ describe("inSendOrder", () => {
     expect(ids(stored)).toEqual(["start", "second", "reply", "first"]);
   });
 
+  it("follows the newest row, not another PC's answer that waits while a turn runs here", () => {
+    const root = row("start", 1);
+    const stream = { streaming: { t: "Theirs" }, reasoning: {}, signal: { t: "started" as const }, turn: { t: "0:start" }, replyTurnId: { t: "theirs" }, reveal: { t: { whole: 0, ended: true, peerAt: 1 } } };
+    expect(sendAnchor([root], stream, "t")).toBe("start");
+    expect(sendAnchor([root], { ...stream, signal: {} }, "t")).toBe("stream:theirs:start");
+  });
+
+  it("keeps the waiting lines and the local reply above a send, with its own answer below", () => {
+    const root = row("start", 1);
+    const peer = { source: "pc", threadId: "t", turnId: "away", itemId: "one", text: "One", at: 2, nextOffset: 3, anchorId: root.id, branchLeafId: root.id };
+    const stream = {
+      streaming: { t: "Here" }, reasoning: {}, signal: { t: "started" as const }, turn: { t: "0:start" }, replyTurnId: { t: "here" },
+      beside: { t: [{ ...peer, ended: true }, { ...peer, itemId: "two", text: "Two", at: 3 }] },
+    };
+    const send = line("follow", 4, 4, { sentAfterId: sendAnchor([root], stream, "t") });
+    const own = row("here", 5, { replyTurnId: "here" });
+    const answer = row("answer", 6, { replyTurnId: "new" });
+    const away = [row("one", 7, { replyTurnId: "away" }), row("two", 8, { replyTurnId: "away" })];
+    expect(chatSendOrder([root, send], undefined, "here").streamBefore).toBe(send);
+    expect(ids(chatSendOrder([root, send, own, answer, ...away]).messages)).toEqual(["start", "one", "two", "here", "follow", "answer"]);
+  });
+
   it("leaves the send in place when typing stops and a different turn replies", () => {
     const root = row("start", 1);
     const stream = { streaming: { t: "Checking" }, reasoning: {}, signal: {}, turn: { t: "0:start" }, replyTurnId: { t: "old" } };

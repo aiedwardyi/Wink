@@ -35,7 +35,6 @@ type BotRouteDeps = {
   cfg: AppConfig;
   registry: ProviderRegistry;
   accountBots?: BotAccounts;
-  MAX_WORKSPACE_BOTS: number;
   defaultSelection: (current?: ModelSelection) => Promise<ModelSelection>;
   botJobSchema: z.ZodString;
   checkedModelSelection: (raw: unknown, existing?: boolean, requireAvailableModel?: boolean) => { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string };
@@ -60,7 +59,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
   const {
     cfg,
     registry,
-    MAX_WORKSPACE_BOTS,
     defaultSelection,
     botJobSchema,
     checkedModelSelection,
@@ -140,11 +138,6 @@ export function createBotRoutes(deps: BotRouteDeps) {
         const checked = checkedModelSelection(body.modelSelection, false, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
         selection = checked.selection.mode === "automatic" ? await defaultSelection(checked.selection) : checked.selection;
-      }
-      // Keep the capacity check immediately beside the synchronous write.
-      // Awaiting provider discovery before this point cannot race the cap.
-      if (store.bots.length >= MAX_WORKSPACE_BOTS) {
-        return json(res, 409, { error: `this workspace is limited to ${MAX_WORKSPACE_BOTS} bots` });
       }
       const palette = [
         "green",
@@ -519,9 +512,11 @@ export function createBotRoutes(deps: BotRouteDeps) {
     },
     putMemory: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
-      const parsed = z.object({ text: z.string(), baseRevision: z.string().optional() }).safeParse(await readBody(req));
+      // Auto Notes can carry the file past the cap: it may still be edited, not grown
+      const size = Buffer.byteLength(readMemoryFile(m[1]).text, "utf8");
+      const parsed = z.object({ text: z.string(), baseRevision: z.string().optional() }).safeParse(await readBody(req, Math.max(1_000_000, 2 * size)));
       if (!parsed.success) return json(res, 400, { error: "text must be a string" });
-      if (Buffer.byteLength(parsed.data.text, "utf8") > MEMORY_FILE_MAX_BYTES) {
+      if (Buffer.byteLength(parsed.data.text, "utf8") > Math.max(MEMORY_FILE_MAX_BYTES, size)) {
         return json(res, 400, {
           error: `memory is capped at ${MEMORY_FILE_MAX_BYTES / 1024}KB - move longer notes into memory/<topic>.md files`,
         });
@@ -530,6 +525,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (saved.conflict) return json(res, 409, { error: "conflict", text: saved.text, revision: saved.revision });
       deps.noteTalked(m[1]);
       memoryHealthCheck.refresh(m[1]);
+      void deps.refreshLookup(m[1]);
       // truncated echoes back so the editor can warn about the load budget
       return json(res, 200, { ok: true, truncated: saved.truncated, revision: saved.revision });
     },

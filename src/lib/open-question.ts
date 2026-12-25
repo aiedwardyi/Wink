@@ -4,6 +4,7 @@
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
+import { isVoiceLine, wasTyped } from "../../shared/live-call";
 import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, selectedAskStates, type AskState } from "../../shared/open-question";
 
 export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
@@ -92,17 +93,16 @@ export function chatMovedOn(messages: readonly Message[], question: Message): bo
   const asker = question.from?.botId;
   return at >= 0 && messages.slice(at + 1).some((message) =>
     message.role === "bot"
-      ? message.kind === "text" && message.from?.botId === asker && isShownMessage(message)
-      : isSentByPerson(message) && !message.queueId);
+      ? message.kind === "text" && message.from?.botId === asker && isShownMessage(message) && !isVoiceLine(message)
+      : wasTyped(message) && isSentByPerson(message) && !message.queueId);
 }
 
-/** Where a tap on the open question lands: its own record once the pin no longer hides it, else the text of the turn that asked it, paged in when older than the loaded tail. */
+/** Where a tap on the open question lands: the text of the turn that asked the pinned one, paged in when older than the loaded tail, else the question's own record. */
 export function questionJumpId(messages: readonly Message[], question: Message, pinned: Message | null, hasMore = false): string | null {
-  if (question.id !== pinned?.id) return messages.some((message) => message.id === question.id) ? question.id : null;
-  const id = question.card?.replyId;
+  const id = question.id === pinned?.id ? question.card?.replyId : undefined;
   const reply = id ? messages.find((message) => message.id === id) : undefined;
-  if (reply) return isShownMessage(reply) ? reply.id : null;
-  return id && hasMore ? id : null;
+  if (id && (reply ? isShownMessage(reply) : hasMore)) return id;
+  return messages.some((message) => message.id === question.id) ? question.id : null;
 }
 
 /** True when a sidebar row for this chat should glow. */

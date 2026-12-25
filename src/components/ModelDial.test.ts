@@ -298,11 +298,11 @@ describe("ModelDial", () => {
     expect(selected()).toBe("grok-4.7");
     expect(effort()).toBe("medium");
     const stats = () => [...document.querySelectorAll(".dial-stats .dial-odo .sr-only")].map((el) => el.textContent);
-    expect(stats().slice(0, 2)).toEqual(["27.8", "21.8"]);
+    expect(stats().slice(0, 2)).toEqual(["27.9", "21.8"]);
     const sources = () => [...document.querySelectorAll(".dial-stats .dial-src")].map((el) => el.textContent);
-    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · at Low", "FrontierCode 2.0 · at Low"]);
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1.1 · at Low", "FrontierCode 2.0 · at Low"]);
     await key("ArrowLeft");
-    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · low", "FrontierCode 2.0 · low"]);
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1.1 · low", "FrontierCode 2.0 · low"]);
   });
 
   it("steps models with up and down and wraps at the ends", async () => {
@@ -455,7 +455,7 @@ describe("ModelDial", () => {
     await key("ArrowLeft");
     expect(shown()).toEqual(["1.44", unit]);
     for (let i = 0; i < 4; i++) await key("ArrowRight");
-    expect(shown()).toEqual(["11.56", unit]);
+    expect(shown()).toEqual(["11.54", unit]);
   });
 
   it("keeps the price per 1M where an effort has no run cost", async () => {
@@ -467,6 +467,53 @@ describe("ModelDial", () => {
     expect(effort()).toBe("medium");
     expect(document.querySelector(".dial-cost .unit")!.textContent).toBe("/1M");
     expect(spoken(document.querySelector(".dial-cost .dial-odo")!)).not.toBe("0.00");
+  });
+
+  const jennova = { ...engine("glimmer", "glimmerAgent", ["glimmer-1.5"]), capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] as const }, models: { default: "glimmer-1.5", options: [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }] } };
+
+  it("shows Jennova's scores at every effort, free, with where it runs and what it is built on", async () => {
+    media();
+    await mount({ engines: [engine("claude", "claudeAgent", ["claude-opus-5-6"]), jennova] });
+    const stats = document.querySelector(".dial-stats")!;
+    const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent);
+    expect(Boolean(stats.querySelector("[data-dial-local]"))).toBe(false);
+    await key("ArrowDown");
+    expect(selected()).toBe("glimmer-1.5");
+    for (let i = 0; i < 4; i++) await key("ArrowLeft");
+    for (const [level, at] of [["low", "at Extra High"], ["medium", "at Extra High"], ["high", "at Extra High"], ["Extra high", "Extra high"]]) {
+      expect(effort()).toBe(level);
+      expect([...stats.querySelectorAll(".dial-odo")].map(spoken)).toEqual(["31.0", "26.2"]);
+      expect(texts(".dial-stats .word")).toEqual(["Free", "Your PC"]);
+      expect(texts(".dial-stats .dial-src")).toEqual([`Intelligence Index v5.1.1 · ${at}`, `FrontierCode 2.0 · ${at}`, "Built on Muse Glimmer 1.5, scored at full size"]);
+      await key("ArrowRight");
+    }
+    expect(texts('.dial-card[aria-pressed="true"] .dial-card-text > span')).toEqual(["Jennova 0.1"]);
+    expect(texts('.dial-card[aria-pressed="true"] .dial-card-badge')).toEqual(["Free"]);
+    expect(document.querySelector(".dial-footer")!.textContent).toContain("JENNOVA · 0.1 · ");
+    expect(document.querySelector(".model-dial")!.textContent).not.toContain("2.77");
+  });
+
+  it("fills the three places of a phone's row and no fourth, for Jennova too", async () => {
+    media({ phone: true });
+    await mount({ engines: [engine("claude", "claudeAgent", ["claude-opus-5-6"]), jennova] });
+    const places = () => [...document.querySelectorAll(".dial-stats > :is(.dial-stat, .dial-stat-text)")].filter((el) => !el.matches("[data-dial-free]")).map((el) => el.querySelector(".dial-label")!.textContent);
+    expect(places()).toEqual(["Intelligence", "Coding", "Cost"]);
+    await key("ArrowDown");
+    expect(places()).toEqual(["Intelligence", "Coding", "Runs on"]);
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    expect(sheet).toContain("grid-template-columns: repeat(3, minmax(0, 1fr))");
+    expect(sheet).toContain("@media (max-width: 839px) { .dial-stats [data-dial-free] { display: none; } }");
+    expect(sheet).not.toContain(".dial-stage[data-phone] [data-dial-local] { grid-column");
+  });
+
+  it("shows no score, price or dash for an engine nobody has measured", async () => {
+    media();
+    await mount({ model: "new-model", engines: [engine("claude", "newAgent", ["new-model"])] });
+    expect(document.querySelector(".dial-stats")!.hasAttribute("data-unrated")).toBe(true);
+    expect(document.querySelector('.dial-card[aria-pressed="true"] .dial-card-badge')!.textContent).toBe("");
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    expect(sheet).toContain(".dial-stats[data-unrated] > :is(.dial-stat, .dial-stat-text):not([data-dial-local]) { display: none; }");
+    expect(sheet).toContain(".dial-card-badge:empty { display: none; }");
   });
 
   it("jumps by typed name and lands with Enter", async () => {

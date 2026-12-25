@@ -10,6 +10,7 @@ import { z } from "zod";
 import { applyCredentialAllowlist, scrubbedEnv } from "./config.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { acpChildEnv } from "./drivers/acp/core.ts";
+import { GEMINI_SIGNED_OUT } from "./drivers/antigravity-auth.ts";
 import { antigravityQuotaPids, antigravityRpcPids, assertSafeAntigravityHome, firstAntigravityDriver } from "./drivers/antigravity-home.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
 import { STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
@@ -499,7 +500,7 @@ export function readAntigravityQuota(
       return await usage(cli, env);
     } catch (error) {
       // agy said there is no plan quota to scrape, or Google holds the account: the language-server leg would only repeat it.
-      if (error instanceof AgyVerifyRequired || (error instanceof Error && error.message === "noplan")) throw error;
+      if (error instanceof AgyVerifyRequired || (error instanceof Error && (error.message === "noplan" || error.message === GEMINI_SIGNED_OUT))) throw error;
       if (antigravityQuotaPids(env)?.size === 0) throw error;
       return rpc(cli, env);
     }
@@ -711,6 +712,8 @@ export function createUsageRefresh(deps: {
   accountVerify?: (instanceId: string, link: string, login: string | undefined) => void;
   /** agy said `login` has no plan (an API key, a Cloud login, signed out): Google is not holding it. */
   accountNoPlan?: (instanceId: string, login: string) => void;
+  /** Runs a Gemini read through the account's own sign-in check, which can refuse it. */
+  accountRun?: <T>(instanceId: string, run: () => Promise<T>) => Promise<T>;
   claude?: typeof readClaudeUsage;
   random?: () => number;
 } = {}) {
@@ -801,7 +804,10 @@ export function createUsageRefresh(deps: {
         } else if (driver === "antigravityAgent") {
           if (options.account) assertSafeAntigravityHome(options.account.home, { config: true });
           applyCredentialAllowlist(env);
-          const quota = await (deps.antigravity ?? readAntigravityQuota)(options.cli || "agy", env);
+          const cli = options.cli || "agy";
+          const run = (read: () => Promise<JsonValue>) => deps.accountRun?.(options.instanceId, read) ?? read();
+          // judged by agy's own command: the local service can still answer after that failed
+          const quota = await (deps.antigravity ? run(() => deps.antigravity!(cli, env)) : readAntigravityQuota(cli, env, { usage: () => run(() => readAntigravityUsageCommand(cli, env)) }));
           const at = clock();
           windows = antigravityRateLimitWindows(quota, at);
           poolWindows = antigravityPools(quota, at);
@@ -848,7 +854,7 @@ export function createUsageRefresh(deps: {
         }
         const auth = error instanceof MuseUsageFailure
           ? error.kind === "auth"
-          : error instanceof Error && error.message === "signin";
+          : error instanceof Error && (error.message === "signin" || error.message === GEMINI_SIGNED_OUT);
         return {
           report: previous,
           ...(driver === "museAgent" ? { status: auth ? "auth_error" as const : "transport_error" as const } : {}),

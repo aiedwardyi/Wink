@@ -58,6 +58,11 @@ describe("routine rings", () => {
     expect(ring.ringingRuns([run({ status: "completed", sourceThreadId: "active-thread" })], "active-thread")).toEqual([]);
   });
 
+  it("rings a hidden wake only while its card waits on you", () => {
+    expect(ring.routineRinging([run({ wake: true })], "old-task")).toBe(false);
+    expect(ring.routineRinging([run({ wake: true, status: "waiting" })], "old-task")).toBe(true);
+  });
+
   it("treats app settings and plugins as covering the chat", () => {
     const onScreen = ring.routineChatOnScreen;
     expect(typeof onScreen).toBe("function");

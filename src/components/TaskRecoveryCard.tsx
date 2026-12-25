@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import { isCompletedTaskRecord, isTaskRecoveryVisible, shouldDismissCompletedReopen } from "@/lib/task-recovery";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
@@ -74,7 +75,7 @@ export function TaskRecoveryStrip({
               type="button"
               disabled={resuming}
               onClick={onResume}
-              className="rounded-full border border-hairline/40 bg-raised px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-60"
+              className={`${CARD_BUTTON} border border-hairline/40 bg-raised px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-60`}
             >
               {resuming ? t("chat.resuming") : t("chat.resume")}
             </button>
@@ -107,7 +108,7 @@ export function TaskRecoveryCard({
   /** Override when the conversation busy flag is not the speaker's 1:1 busy. */
   busy?: boolean;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch } = useStore(["dismissedTaskRecovery"]);
   const preview = useChatPreview();
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);

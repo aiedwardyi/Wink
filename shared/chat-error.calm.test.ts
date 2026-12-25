@@ -29,6 +29,7 @@ const ROWS: [string, string, string, string, string][] = [
   ["Codex signed out", "Codex is not signed in.", "chatNotice.signedOut", "Codex is signed out on this PC. Sign in to keep going.", "이 PC에서 Codex 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요."],
   ["Codex needs ChatGPT Plus", "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.", "chatNotice.codexPlus", "Codex needs a ChatGPT Plus plan or higher. You can upgrade on ChatGPT's site, or pick another AI.", "Codex를 쓰려면 ChatGPT Plus 이상 플랜이 필요해요. ChatGPT 사이트에서 업그레이드하거나 다른 AI를 골라 보세요."],
   ["Agentic Mode pause", "Agentic Mode paused: two tries made no progress", "chat.keepGoingPaused", en("chat.keepGoingPaused"), ko("chat.keepGoingPaused")],
+  ["Agentic Mode needs the person", "Agentic Mode needs your help before it can keep going: Which repo?\nSign in to Drive", "chat.keepGoingWaiting", "Agentic Mode needs your help before it can keep going: Which repo?\nSign in to Drive", "에이전트 모드가 이어서 일하려면 도움이 필요해요: Which repo?\nSign in to Drive"],
 ];
 
 describe("each chat error reason says what happened", () => {

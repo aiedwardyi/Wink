@@ -2,7 +2,7 @@
 // On by default unless features.forumRecall === false. Outcome-logged for SIM; never leaks across rooms/guests.
 import { errorSig, type Board, type BoardPost } from "./board.ts";
 import { solvedMatches, type BoardCalls } from "./board-calls.ts";
-import { isRealErrorText, isTransientErrorText, type ForumOutcomes, type RecallForErrorResult } from "./forum-use.ts";
+import { holdsRealError, isRealErrorText, isTransientErrorText, type ForumOutcomes, type RecallForErrorResult } from "./forum-use.ts";
 import { cursorKey, type MemoryLookup } from "./memory-lookup.ts";
 import { clean } from "./recall-row.ts";
 
@@ -285,9 +285,9 @@ export function createBoardRecall(deps: BoardRecallDeps) {
       }
       if (deps.room(threadId)) return [];
       pruneUnresolved();
-      const queryIsError = isRealErrorText(text) && !EXPLAIN_PROMPT.test(text);
+      const queryIsError = holdsRealError(text) && !EXPLAIN_PROMPT.test(text);
       const project = deps.projectOf(threadId);
-      const allMatches = solvedMatches(deps.board, project, text, true, queryIsError).filter(trusted);
+      const allMatches = queryIsError ? solvedMatches(deps.board, project, text, true, true).filter(trusted) : [];
       const seen = seenSetFor(at, session);
       let query = text;
       let fromCarried = false;

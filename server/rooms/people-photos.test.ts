@@ -62,7 +62,7 @@ async function join(name: string): Promise<{ key: string; id: string }> {
 
 const room = (path: string) => `/room/v1/rooms/${group.hosted.roomId}/${path}`;
 const state = async (key: string) => (await call(room("snapshot"), "GET", key)).body.state;
-const local = (deps: Partial<PhotoDeps> = {}) => ({ joined: { photo: vi.fn(async () => null) }, avatar: () => avatar, hostChanged: vi.fn(), ...deps });
+const local = (deps: Partial<PhotoDeps> = {}) => ({ joined: { photo: vi.fn(async () => null) }, avatar: () => avatar, hostChanged: vi.fn(), bot: (id: string) => store.bot(id), botChanged: vi.fn(), ...deps });
 const localGet = (personId: string, v: string, deps = local()) => roomPhotoRoute("GET", `/api/room-photos/${group.hosted.roomId}/${personId}`, new URLSearchParams({ v }), async () => ({}), deps);
 
 beforeAll(async () => {
@@ -181,4 +181,83 @@ describe("people's Settings photos in a group", () => {
     expect((await call(room("photos/host"), "GET", mina.key)).status).toBe(404);
   });
 
+});
+
+describe("the host's bots' photos in a group", () => {
+  const PHOTO = "/api/attachments/nbs.png";
+  const NEXT = "/api/attachments/nbs-2.png";
+  const post = (id: string, source: string, portrait: string, deps = local()) =>
+    roomPhotoRoute("POST", `/api/room-photos/host/${id}`, new URLSearchParams(), async () => ({ source, portrait }), deps);
+  const listed = async (key: string, id: string) => (await state(key)).bots.find((bot: { id: string }) => bot.id === id);
+
+  it("names a bot's photo by its version in the group state and serves the picture to members only", async () => {
+    const mina = await join("Mina");
+    const nbs = group.memberIds[0]!;
+    store.patchBot(nbs, { avatarUrl: PHOTO, avatarCrop: "circle" });
+    const deps = local();
+    expect(await post(nbs, PHOTO, PORTRAIT, deps)).toEqual({ status: 200, body: { ok: true } });
+    expect(await post(nbs, PHOTO, PORTRAIT, deps)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.botChanged).toHaveBeenCalledTimes(1);
+    expect((await listed(mina.key, nbs)).photo).toBe(portraitVersion(PORTRAIT));
+    const text = JSON.stringify(await state(mina.key));
+    expect(text).not.toContain("UklGR");
+    expect(text).not.toContain("/api/attachments/");
+    expect(await call(room(`photos/${nbs}`), "GET", mina.key)).toEqual({ status: 200, body: { portrait: PORTRAIT } });
+    expect((await call(room(`photos/${nbs}`), "GET", `wkg_${"A".repeat(43)}`)).status).toBe(401);
+  });
+
+  it("follows a changed photo, a switch to an icon and back, and a removed photo", async () => {
+    const mina = await join("Mina");
+    const nbs = group.memberIds[0]!;
+    store.patchBot(nbs, { avatarUrl: PHOTO, avatarCrop: "circle", mascotStyle: "icon-11" });
+    await post(nbs, PHOTO, PORTRAIT);
+    // the window can send the new photo before the bot's own change is saved
+    await post(nbs, NEXT, OTHER);
+    expect((await listed(mina.key, nbs)).photo).toBe(portraitVersion(PORTRAIT));
+    store.patchBot(nbs, { avatarUrl: NEXT });
+    expect((await listed(mina.key, nbs)).photo).toBe(portraitVersion(OTHER));
+    // a late copy of the old photo never replaces the one the bot shows
+    await post(nbs, PHOTO, PORTRAIT);
+    expect((await listed(mina.key, nbs)).photo).toBe(portraitVersion(OTHER));
+    store.patchBot(nbs, { avatarCrop: "mascot" });
+    expect(await listed(mina.key, nbs)).toMatchObject({ mascotStyle: "icon-11" });
+    expect(await listed(mina.key, nbs)).not.toHaveProperty("photo");
+    expect((await call(room(`photos/${nbs}`), "GET", mina.key)).status).toBe(404);
+    store.patchBot(nbs, { avatarCrop: "circle" });
+    expect((await listed(mina.key, nbs)).photo).toBe(portraitVersion(OTHER));
+    store.patchBot(nbs, { avatarUrl: undefined });
+    expect(await listed(mina.key, nbs)).not.toHaveProperty("photo");
+  });
+
+  it("tells the host's window which bots' photos of now it holds a copy of", async () => {
+    const nbs = group.memberIds[0]!;
+    const held = async () => await roomPhotoRoute("GET", "/api/room-photos/host", new URLSearchParams(), async () => ({}), local());
+    const holds = (photos: Record<string, string>) => ({ status: 200, body: { held: photos } });
+    store.patchBot(nbs, { avatarUrl: PHOTO, avatarCrop: "circle" });
+    expect(await held()).toEqual(holds({}));
+    await post(nbs, PHOTO, PORTRAIT);
+    expect(await held()).toEqual(holds({ [nbs]: PHOTO }));
+    store.patchBot(nbs, { avatarUrl: NEXT });
+    expect(await held()).toEqual(holds({}));
+    await post(nbs, NEXT, OTHER);
+    expect(await held()).toEqual(holds({ [nbs]: NEXT }));
+    store.patchBot(nbs, { hidden: true });
+    expect(await held()).toEqual(holds({}));
+    store.patchBot(nbs, { hidden: false, avatarCrop: "mascot" });
+    expect(await held()).toEqual(holds({}));
+  });
+
+  it("serves no photo of a hidden bot, a bot outside the group or a bad picture", async () => {
+    const mina = await join("Mina");
+    const nbs = group.memberIds[0]!;
+    const other = store.patchBot(store.createBot().id, { name: "Private", avatarUrl: PHOTO, avatarCrop: "circle" })!.id;
+    store.patchBot(nbs, { avatarUrl: PHOTO, avatarCrop: "circle" });
+    expect(await post(nbs, PHOTO, "/api/attachments/nbs.png")).toMatchObject({ status: 400 });
+    expect(await post("no-such-bot", PHOTO, PORTRAIT)).toMatchObject({ status: 404 });
+    for (const id of [nbs, other]) expect(await post(id, PHOTO, PORTRAIT)).toMatchObject({ status: 200 });
+    expect((await call(room(`photos/${other}`), "GET", mina.key)).status).toBe(404);
+    expect((await call(room(`photos/${nbs}`), "GET", mina.key)).status).toBe(200);
+    store.patchBot(nbs, { hidden: true });
+    expect((await call(room(`photos/${nbs}`), "GET", mina.key)).status).toBe(404);
+  });
 });

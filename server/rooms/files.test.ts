@@ -4,14 +4,15 @@ import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { attachmentExists, ATTACHMENTS_DIR, readAttachment } from "../attachments.ts";
 import { DATA_DIR } from "../config.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
-import { FILE_PATH, fileRoute } from "./file-routes.ts";
-import { MAX_MESSAGE_FILES, ROOM_DISK_BYTES, sweepRoomFiles } from "./files.ts";
+import { FILE_PATH, fileIdsOf, fileRoute } from "./file-routes.ts";
+import { ownRoomFiles, ROOM_DISK_BYTES, roomFileCheck, saveRoomStream, sweepRoomFiles } from "./files.ts";
 import { moveRoomFiles, roomFilesRoot } from "./files-folder.ts";
 
 const disk = vi.hoisted(() => ({ shortWrites: false, failSync: null as { path: string; code: string } | null }));
@@ -151,18 +152,76 @@ describe("room file types", () => {
       expect(res.status).toBe(200);
       expect(res.json.file).toEqual({ id: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/), name: "photo.png", type, bytes: bytes.length, sha256: sha(bytes) });
     }
-    for (const bytes of [Buffer.from([0xff, 0xe1, ...randomBytes(60)]), ftyp("heic"), ftyp("avif"), Buffer.concat([Buffer.from("MZ"), randomBytes(200)]), Buffer.from([0x68, 0x69, 0x00, 0x21, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a])]) {
-      expect(await upload(room, bytes)).toMatchObject({ status: 415, json: { error: "only pictures, video, audio, PDF, zip, Office and text files can be shared" } });
-    }
     expect(await upload(room, Buffer.alloc(0))).toMatchObject({ status: 400, json: { error: "file is empty" } });
     expect(rows(room)).toHaveLength(cases.length);
   });
 
-  it("take an isom .m4a as audio and never a UTF-16 text file as audio", async () => {
+  const head = (...bytes: number[]) => Buffer.concat([Buffer.from(bytes), Buffer.alloc(8), randomBytes(200)]);
+  const latin = (text: string) => head(...Buffer.from(text, "latin1"));
+  const others: Array<[string, Buffer]> = [
+    ["photos.7z", head(0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c)], ["photos.rar", latin("Rar!\x1a\x07\x01\x00")], ["logs.tar.gz", head(0x1f, 0x8b, 0x08)],
+    ["setup.exe", latin("MZ\x90\x00")], ["poster.psd", latin("8BPS\x00\x01")], ["brand.ttf", head(0, 1, 0, 0)], ["brand.woff2", latin("wOF2\x00\x01")],
+    ["IMG_0001.HEIC", ftyp("heic")], ["photo.avif", ftyp("avif")], ["app.ico", head(0, 0, 1, 0)], ["clip.avi", latin("RIFF\x00\x01\x00\x00AVI LIST")],
+    ["clip.wmv", head(0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11)], ["memo.ogg", latin("OggS\x00\x02")], ["song.flac", latin("fLaC\x00\x00\x00\x22")],
+    ["short.bin", Buffer.from([0x68, 0x69, 0x00])],
+  ];
+  it.each(others)("take %s from a person as a plain download with its own name and bytes", async (name, bytes) => {
+    const room = createRoom("Team").id;
+    const { file } = (await upload(room, bytes, { name }, "p1")).json;
+    expect(file).toMatchObject({ name, type: "application/zip", bytes: bytes.length, sha256: sha(bytes) });
+    const got = await call("GET", `/rooms/${room}/files/${file.id}`);
+    expect(got.body.equals(bytes)).toBe(true);
+    expect(got.headers).toMatchObject({ "content-type": "application/octet-stream", "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${name}"; filename*=UTF-8''${name}` });
+    expect((await call("GET", `/rooms/${room}/files/${file.id}/preview`)).status).toBe(404);
+  });
+
+  it.each(others)("refuse %s that no person picked, keeping nothing", async (name, bytes) => {
+    const room = createRoom("Team").id;
+    await expect(saveRoomStream(Readable.from([bytes]), bytes.length, room, { owner: "host", name, uploadId: newUploadId() }))
+      .rejects.toMatchObject({ status: 415, message: "only pictures, video, audio, PDF, zip, Office and text files can be shared" });
+    expect(rows(room)).toEqual([]);
+    expect(readdirSync(roomDir(room))).toEqual([]);
+  });
+
+  it("take a file that turns binary after megabytes of text, from the first byte to the last", async () => {
+    const room = createRoom("Team").id;
+    const chunks = [...Array.from({ length: 4 }, () => Buffer.alloc(1024 * 1024, "log line\n")), Buffer.from([0, 1, 2, 3]), Buffer.alloc(1024 * 1024, "more\n")];
+    const { file } = (await upload(room, chunks, { name: "trace.log" })).json;
+    expect(file).toMatchObject({ name: "trace.log", type: "application/zip", sha256: sha(Buffer.concat(chunks)) });
+    expect(sha(readFileSync(join(roomDir(room), file.id)))).toBe(file.sha256);
+  });
+
+  it("take an isom .m4a as audio and a UTF-16 text file as text", async () => {
     const room = createRoom("Team").id;
     expect((await upload(room, ftyp("isom"), { name: "voice memo.m4a" })).json.file).toMatchObject({ type: "audio/mp4" });
     expect((await upload(room, ftyp("isom"), { name: "clip.mp4" })).json.file).toMatchObject({ type: "video/mp4" });
-    expect(await upload(room, Buffer.from("﻿meeting notes\r\n", "utf16le"), { name: "notes.txt" })).toMatchObject({ status: 415 });
+    expect(await upload(room, Buffer.from("﻿meeting notes\r\n", "utf16le"), { name: "notes.txt" })).toMatchObject({ status: 200, json: { file: { type: "text/plain" } } });
+  });
+
+  // 이름,금액 and 김민아,3 as Korean Excel saves them
+  const cp949 = Buffer.concat([Buffer.from([0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xb1, 0xdd, 0xbe, 0xd7, 0x0d, 0x0a, 0xb1, 0xe8, 0xb9, 0xce, 0xbe, 0xc6, 0x2c, 0x33, 0x0d, 0x0a]), Buffer.from("plain\r\n")]);
+  const utf16 = Buffer.from("\ufeff이름,금액\r\n김민아,3\r\n", "utf16le");
+  it.each([["a Korean Excel CSV", cp949], ["UTF-16 text", utf16], ["big-endian UTF-16 text", Buffer.from(utf16).swap16()]])("take %s with its bytes unchanged, wherever the chunks end", async (_kind, bytes) => {
+    const room = createRoom("Team").id;
+    for (const cut of [bytes.length, 1, 17]) {
+      const chunks = Array.from({ length: Math.ceil(bytes.length / cut) }, (_, at) => bytes.subarray(at * cut, (at + 1) * cut));
+      const { file } = (await upload(room, chunks, { name: "list.csv" })).json;
+      expect(file).toMatchObject({ name: "list.csv", type: "text/plain", sha256: sha(bytes) });
+      expect((await call("GET", `/rooms/${room}/files/${file.id}`)).body.equals(bytes)).toBe(true);
+      const check = roomFileCheck();
+      chunks.forEach((chunk) => check.add(chunk));
+      expect(check.refusal()).toBeNull();
+    }
+  });
+
+  it("keep broken or binary bytes under a text name as a download, which a bot can't share", async () => {
+    const room = createRoom("Team").id;
+    for (const bytes of [cp949.subarray(0, 1), Buffer.concat([cp949, Buffer.from([0])]), Buffer.concat([cp949, Buffer.from([0xff, 0xff])]), utf16.subarray(0, -1), Buffer.concat([utf16, Buffer.from([1, 0])])]) {
+      expect((await upload(room, bytes, { name: "list.csv" })).json.file).toMatchObject({ name: "list.csv", type: "application/zip", sha256: sha(bytes) });
+      const check = roomFileCheck();
+      check.add(bytes);
+      expect(check.refusal()).not.toBeNull();
+    }
   });
 
   it("serve pictures under their fixed type, inline only as a preview, and everything else as a download", async () => {
@@ -209,11 +268,19 @@ describe("room file limits", () => {
     expect(await upload(createRoom("Other").id, Buffer.alloc(200, "a"))).toMatchObject({ status: 200 });
   });
 
+  it("allow attaching more than 50 files to a single message", async () => {
+    const room = createRoom("Team").id;
+    const ids: string[] = [];
+    for (let i = 0; i < 55; i++) ids.push((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).json.file.id);
+    expect(fileIdsOf(ids)).toEqual(ids);
+    expect(ownRoomFiles(room, "p1", ids)).toHaveLength(55);
+  });
+
   it("allow several full messages of uploads per person per 10 minutes", async () => {
     const room = createRoom("Team").id;
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     try {
-      for (let i = 0; i < MAX_MESSAGE_FILES * 4; i++) expect((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).status).toBe(200);
+      for (let i = 0; i < 200; i++) expect((await upload(room, Buffer.from(`note ${i}`), {}, "p1")).status).toBe(200);
       expect(await upload(room, Buffer.from("one more"), {}, "p1")).toMatchObject({ status: 429, json: { error: "too many files at once, try again in a few minutes" } });
       expect((await upload(room, Buffer.from("someone else"), {}, "p2")).status).toBe(200);
     } finally {
@@ -296,7 +363,7 @@ describe("room file isolation", () => {
     removeTestData(roomDir(room));
     writeFileSync(roomDir(room), "a file where the folder goes");
     await upload(room, png(100));
-    expect(replies.map((reply) => reply.status)).toEqual([200, 415, 400, 404, 500]);
+    expect(replies.map((reply) => reply.status)).toEqual([200, 200, 400, 404, 500]);
     expect(replies[0]!.json.file.name).toBe("cat.png");
     const all = JSON.stringify(replies.map((reply) => [reply.headers, reply.body.toString("utf8")]));
     for (const path of [DATA_DIR, testHome(), DATA_DIR.replaceAll("\\", "\\\\"), "room-files", ".tmp"]) expect(all).not.toContain(path);

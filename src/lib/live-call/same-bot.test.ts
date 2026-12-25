@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store-types";
+import { callTaken } from "./active";
 import { READY_MS, VOICE_OUT, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
 import { route } from "./gemini";
@@ -102,6 +103,25 @@ function answered(s: Awaited<ReturnType<typeof started>>, reply: string) {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("same-bot call", () => {
+  it("ends without a sound or an error once the person talks on another device, and still asks the last question", async () => {
+    const s = await started();
+    const boop = vi.spyOn(s.audio, "boop");
+    s.engine().events.heard("tell me");
+    s.call.takenOver();
+    expect(s.call.state()).toMatchObject({ status: "ended", error: undefined });
+    expect(boop).not.toHaveBeenCalled();
+    expect(s.sent).toEqual(["tell me"]);
+  });
+
+  it("does not go on once taken over before it knew its own id", async () => {
+    const s = setup({ status: 200, data: { callId: "c-0123456789ad", url: "wss://x", token: "t", model: "m" } });
+    const starting = s.call.start();
+    callTaken("c-0123456789ad");
+    await starting;
+    expect(s.call.state()).toMatchObject({ status: "ended", error: undefined });
+    expect(s.engines).toEqual([]);
+  });
+
   it("asks for a voice with no brief: the token says mode bot", async () => {
     const s = await started();
     const token = s.posts.find((post) => post.path === "/api/bots/b1/call/token")!;

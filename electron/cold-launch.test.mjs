@@ -44,7 +44,7 @@ describe("packaged cold launch does not hide the window behind the harness", () 
     const adopted = sourceBetween(startOn, "if (serverProc === proc) {", "slog(`exited code=");
     expect(adopted).toContain("reviveServer()");
     expect(main).toContain('connectingPageHref(undefined, "packaged.restarting")');
-    expect(main).toMatch(/app\.on\("before-quit", \(e\) => \{\s+quitting = true;/);
+    expect(main).toMatch(/app\.on\("before-quit", \(e\) => \{\s+if \(e\.defaultPrevented\) return;\s+quitting = true;/);
   });
 
   it("creates and shows the window before awaiting startServerPackaged", () => {
@@ -63,6 +63,12 @@ describe("packaged cold launch does not hide the window behind the harness", () 
     expect(create).toContain("win.show()");
     expect(main).toContain("function revealPackagedApp(");
     expect(main).toContain("buildConnectingPage(");
+  });
+
+  it("never makes the start wait for the window", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    const settled = sourceBetween(ready, "slog(`harness ", "revealPackagedApp(win);");
+    expect(settled).not.toContain("await ");
   });
 
   it("starts CUA after the first window exists so the daemon does not contend with first paint", () => {

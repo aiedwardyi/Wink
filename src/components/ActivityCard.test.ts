@@ -471,6 +471,8 @@ it.each([
   [[], []],
   [[{ engine: "codex", count: 0 }], []],
   [[{ engine: "claudeAgent", count: 5 }], [["Claude", "100%"]]],
+  [[{ engine: "glimmerAgent", count: 5 }], [["Jennova", "100%"]]],
+  [[{ engine: "openaiVoice", count: 3 }, { engine: "codex", count: 1 }], [["OpenAI", "100%"]]],
   [[{ engine: "codex", count: 1 }, { engine: "claudeAgent", count: 1 }], [["Claude", "50%"], ["OpenAI", "50%"]]],
   [[{ engine: "antigravityAgent", count: 2 }, { engine: "geminiAgent", count: 1 }, { engine: "museAgent", count: 1 }, { engine: "claudeAgent", count: 996 }], [["Claude", "100%"], ["Gemini", "<1%"], ["Muse", "<1%"]]],
   [[{ engine: "claudeAgent", count: 72 }, { engine: "codex", count: 14 }, { engine: "grokAgent", count: 8 }, { engine: "geminiAgent", count: 4 }, { engine: "museAgent", count: 2 }], [["Claude", "72%"], ["OpenAI", "14%"], ["Grok", "8%"], ["Gemini", "4%"], ["Muse", "2%"]]],

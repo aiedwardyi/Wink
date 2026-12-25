@@ -4,10 +4,12 @@
 // re-send the whole system into a session that already holds it.
 import { createHash } from "node:crypto";
 import { dropSessionSystem, readSessionSystem, writeSessionSystem } from "../session-system.ts";
-import { anchoredSystemChanges, systemLinesReordered, withSystemChanges } from "../turn-context.ts";
+import { anchoredSystemChanges, sameSystem, systemLinesReordered, withoutRolledNotes, withRolledNotes, withSystemChanges } from "../turn-context.ts";
 
 export function systemLedger(keepText = false, instanceId?: string, { anchored = false } = {}) {
   const held = new Map<string, { hash: string; text: string }>();
+  // the text a session goes by once it takes the prompt it was just given, with the notes it holds that have rolled out since
+  const next = new Map<string, { system: string; text: string }>();
   const digest = (system: string) => createHash("sha256").update(system).digest("hex");
   const entry = (sessionId: string) => {
     const known = held.get(sessionId);
@@ -19,16 +21,23 @@ export function systemLedger(keepText = false, instanceId?: string, { anchored =
     return loaded;
   };
   return {
-    holds: (sessionId: string, system: string) => entry(sessionId)?.hash === digest(system),
-    prompt: (sessionId: string | null, system: string | undefined) => {
+    holds: (sessionId: string, system: string, savedNotes = "") => {
+      const known = entry(sessionId);
+      return known?.hash === digest(system) || Boolean(known && savedNotes && sameSystem(withoutRolledNotes(known.text, system, savedNotes), system));
+    },
+    prompt: (sessionId: string | null, system: string | undefined, savedNotes = "") => {
       if (!system) return undefined;
       const previous = sessionId ? entry(sessionId) : undefined;
+      if (sessionId) next.delete(sessionId);
       if (!previous) return system;
       if (previous.hash === digest(system)) return undefined;
       if (!keepText) return system;
+      const before = withoutRolledNotes(previous.text, system, savedNotes);
+      if (sameSystem(before, system)) return undefined;
+      next.set(sessionId!, { system, text: withRolledNotes(previous.text, system, savedNotes) });
       const update = anchored
-        ? anchoredSystemChanges(previous.text, system)
-        : systemLinesReordered(previous.text, system) ? null : withSystemChanges("", previous.text, system);
+        ? anchoredSystemChanges(before, system)
+        : systemLinesReordered(before, system) ? null : withSystemChanges("", before, system);
       return update && update.length < system.length ? update : system;
     },
     /** A turn is running: a crash before settle may follow a compaction. */
@@ -39,8 +48,11 @@ export function systemLedger(keepText = false, instanceId?: string, { anchored =
     },
     /** Only after the provider accepted a prompt carrying this text. */
     record: (sessionId: string, system: string) => {
-      held.set(sessionId, { hash: digest(system), text: system });
-      if (instanceId !== undefined) writeSessionSystem(instanceId, sessionId, system);
+      const given = next.get(sessionId);
+      next.delete(sessionId);
+      const text = given?.system === system ? given.text : system;
+      held.set(sessionId, { hash: digest(text), text });
+      if (instanceId !== undefined) writeSessionSystem(instanceId, sessionId, text);
     },
     /** The turn settled without compaction: the session still holds what it held. */
     keep: (sessionId: string) => {

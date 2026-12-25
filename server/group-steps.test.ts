@@ -1,10 +1,10 @@
 import { EventEmitter } from "node:events";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createInternalRoutes } from "./internal-routes.ts";
-import { groupPlans, saveGroupPlan, sharedPlan } from "./group-steps.ts";
+import { groupPlans, putPlan, saveGroupPlan, sharedPlan } from "./group-steps.ts";
 import { Store } from "./store.ts";
 import { taskRecordBlock } from "./turn-context.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
@@ -18,7 +18,7 @@ it("keeps two bots' plans in one group without changing the resume record", asyn
   const path = join(TASK_STATE_DIR, threadId + ".steps.json");
   store.writeTaskPacket(seedTaskResumePacket({ threadId, botId: a.id, text: "Make a film", messageId: "m1", now: 1, turnsAtWrite: 0 }));
   const route = createInternalRoutes({
-    store, readOnlyTurn: () => false, planTurn: () => ({ lineId: "m1" }),
+    store, readOnlyTurn: () => false, planTurn: () => ({ lineId: "m1", askId: "e1" }),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store),
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
   async function save(fromBotId: string, fields: object) {
@@ -43,12 +43,37 @@ it("keeps two bots' plans in one group without changing the resume record", asyn
   expect(taskRecordBlock(after)).toBe(taskRecordBlock(expected));
   expect(Buffer.byteLength(taskRecordBlock(after))).toBe(Buffer.byteLength(taskRecordBlock(expected)));
   const plans = () => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
-  expect(plans()).toMatchObject([{ botId: a.id, goal: "A film", plan: [{ step: "Film", doneAt: before.updatedAt, lineId: "m1" }] }, { botId: b.id, plan }]);
+  expect(plans()).toMatchObject([{ botId: a.id, askId: "e1", goal: "A film", plan: [{ step: "Film", doneAt: before.updatedAt, lineId: "m1" }] }, { botId: b.id, plan }]);
   await save(a.id, { plan: [{ step: "Film", status: "done" }] });
   expect(readFileSync(path, "utf8")).not.toContain("private");
   expect(plans().find((p: { botId: string }) => p.botId === a.id).plan[0].doneAt).toBe(before.updatedAt);
   store.deleteGroup(group.id);
   expect(existsSync(path)).toBe(false);
+});
+
+it("never saves over a plans file that is locked, and puts a damaged one aside", () => {
+  const plan = (botId: string) => ({ botId, updatedAt: 1, plan: [{ step: "Edit", status: "active" as const }] });
+  const stored = (thread: string, text: string) => {
+    mkdirSync(TASK_STATE_DIR, { recursive: true });
+    const file = join(TASK_STATE_DIR, thread + ".steps.json");
+    writeFileSync(file, text);
+    return file;
+  };
+  const file = stored("locked", JSON.stringify([plan("a")]));
+  // a folder in its place fails every read and every write, as a lock does
+  renameSync(file, `${file}.held`);
+  mkdirSync(file);
+  expect(groupPlans("locked")).toEqual([]);
+  expect(() => putPlan("locked", plan("b"))).toThrow();
+  rmdirSync(file);
+  renameSync(`${file}.held`, file);
+  putPlan("locked", plan("b"));
+  expect(groupPlans("locked").map((each) => each.botId)).toEqual(["a", "b"]);
+
+  stored("damaged", "[{");
+  putPlan("damaged", plan("b"));
+  const aside = readdirSync(TASK_STATE_DIR).filter((name) => name.startsWith("damaged.steps.bad-"));
+  expect(aside.map((name) => readFileSync(join(TASK_STATE_DIR, name), "utf8"))).toEqual(["[{"]);
 });
 
 it("projects only room fields and filters secrets and paths from both goal and steps", () => {

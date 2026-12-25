@@ -266,14 +266,14 @@ describe("team manifests", () => {
       description: "",
       color: "green" as const,
     }));
-    expect(() =>
-      createTeamManifest(
-        {
-          name: "Too many",
-          memberIds: bots.map((bot) => bot.id),
-        },
-        bots,
-      ),
-    ).toThrow("at most 200 members");
+    const exported = createTeamManifest(
+      {
+        name: "Large team",
+        memberIds: bots.map((bot) => bot.id),
+      },
+      bots,
+    );
+    expect(exported.team.members).toHaveLength(201);
+    expect(parseTeamManifest(exported).team.members).toHaveLength(201);
   });
 });

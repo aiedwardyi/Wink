@@ -13,6 +13,7 @@ const ENGINES = [
   ["grokAgent", "Grok"],
   ["antigravityAgent", "Antigravity"],
   ["museAgent", "Meta Muse"],
+  ["glimmerAgent", "Jennova"],
 ] as const;
 
 const MODELS = new Map<string, string[]>(Object.entries({
@@ -20,6 +21,7 @@ const MODELS = new Map<string, string[]>(Object.entries({
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-ember-1.1"],
+  glimmerAgent: ["glimmer-1.5"],
 }));
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 

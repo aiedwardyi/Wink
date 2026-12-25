@@ -92,11 +92,11 @@ export function launchCard(command: string, cwd: string | undefined): string | u
   return !named || absolute(named) ? named : cwd && absolute(cwd) ? join(cwd, named) : undefined;
 }
 
-/** Why the card a standard launch names, when it exists, is not ready: no prior-work search, or a fix card that names no change to undo. */
-async function cardHold(command: string, cwd: string | undefined, readCard: (path: string) => string | undefined, lookFirst?: (path: string, card: string) => Promise<string | undefined>): Promise<string | undefined> {
+/** What a standard launch's card is missing: returned as a note (never a hold), plus any revert hold. */
+async function cardCheck(command: string, cwd: string | undefined, readCard: (path: string) => string | undefined, lookFirst?: (path: string, card: string) => Promise<string | undefined>): Promise<{ hold?: string; note?: string }> {
   const path = launchCard(command, cwd);
   const card = path ? readCard(path) : undefined;
-  if (card === undefined) return undefined;
+  if (card === undefined) return {};
   const lines = card.split(/\r?\n/);
   const gaps: string[] = [];
   if (!cardSection(lines, "Already built")) gaps.push(`has no prior-work search. Fill ## Already built: search built.md, the status board and earlier cards for this feature; write '${EMPTY_PRIOR_WORK}' if empty.`);
@@ -104,8 +104,9 @@ async function cardHold(command: string, cwd: string | undefined, readCard: (pat
   const title = lines.find((line) => /^#\s/.test(line)) ?? "";
   const review = REVIEW_ONLY.test(title.split("|").slice(1).join("|")) || REVIEW_PURPOSE.test(purpose);
   if (!review && isFixCard(purpose) && !UNDONE.test(cardSection(lines, "Undo first"))) gaps.push(`is a fix card that names no change to undo. Fill ## Undo first: '${UNDO_FORMS[0]}' for the change that caused it, else '${UNDO_FORMS[1]}', or '${UNDO_FORMS[2]}' when the user asked for new code.`);
-  if (gaps.length) return `Held: ${path} ${gaps.join("\nIt also ")} Then send the spawn again.`;
-  return lookFirst?.(path!, card);
+  const note = gaps.length ? `Note: ${path} ${gaps.join("\nIt also ")}` : undefined;
+  const hold = await lookFirst?.(path!, card);
+  return { ...(hold ? { hold } : {}), ...(note ? { note } : {}) };
 }
 
 /** Provider sessions that were handed the on-demand part; a worker launch waits for it. */
@@ -117,11 +118,11 @@ export interface RevertGate {
 }
 
 // Only sent when git is missing, so the bot relays one line instead of PowerShell's "not recognized" error.
-export const GIT_MISSING_NOTE = `Git is not installed, so worktree steps fail. Tell the user only: "Git isn't installed. Reply 'install git' and I'll install it." On that reply run winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements.`;
+export const GIT_MISSING_NOTE = `Git is not installed on this PC. When a step needs it, tell the user only: "Git isn't installed. Reply 'install git' and I'll install it." On that reply run winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements. Where winget is missing, tell the user to get Git from https://git-scm.com/download/win instead.`;
 
 // augmentedPath is fixed at boot, so a Git installed since then is found only by a fresh known-dirs scan.
-const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0
-  && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe")));
+export const gitMissing = () => process.platform === "win32"
+  && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe"))) && findCliCandidates("git").length === 0;
 
 export const PLAYBOOK_HOLD = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
 
@@ -140,11 +141,14 @@ export function createPlaybookGate(body = harnessPlaybookBody(), readCard = read
       read.add(session);
       return body && noGit() ? `${body}\n\n${GIT_MISSING_NOTE}` : body;
     },
-    // Never marks the session: spawns sent side by side must all be held.
+    // Never marks the session: spawns sent side by side must all be held until the playbook is read.
+    async check(session: string, command: string, cwd?: string): Promise<{ hold?: string; note?: string }> {
+      if (!body || !WORKER_COMMAND.test(command)) return {};
+      if (!read.has(session)) return { hold: PLAYBOOK_HOLD };
+      return cardCheck(command, cwd, readCard, lookFirst(cwd));
+    },
     async hold(session: string, command: string, cwd?: string): Promise<string | undefined> {
-      if (!body || !WORKER_COMMAND.test(command)) return undefined;
-      if (!read.has(session)) return PLAYBOOK_HOLD;
-      return cardHold(command, cwd, readCard, lookFirst(cwd));
+      return (await this.check(session, command, cwd)).hold;
     },
   };
 }

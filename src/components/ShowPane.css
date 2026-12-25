@@ -6,13 +6,13 @@
 .show-pane-row { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
 .show-pane-tab { position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-@media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
+@media (hover: hover) and (pointer: fine) { .show-pane-tab:hover { color: var(--color-ink); } }
 .show-pane-tab[data-selected] { background: var(--color-raised); color: var(--color-ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
 .show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 10px; outline-offset: -2px; cursor: default; }
 .show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
 .show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: var(--tab-close-visible, 0); cursor: default; }
 .show-pane-tab:focus-within { --tab-close-visible: 1; }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .show-pane-tab:hover { --tab-close-visible: 1; }
   .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }
 }
@@ -27,7 +27,7 @@
   :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:focus-visible { background: none; color: var(--color-ink-secondary); }
   :is(.show-pane-head, .pane-rail-add) .verify-watch-icon[aria-expanded="true"] { background: var(--color-raised); color: var(--color-ink); }
 }
-@media (min-width: 768px) and (hover: hover) {
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
   :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:hover { background: var(--color-raised); color: var(--color-ink); }
 }
 .show-pane-tools { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 10px; padding-top: 16vh; }
@@ -84,8 +84,8 @@
   .show-pane-head .verify-watch-icon { height: 36px; }
   .show-pane-head .verify-watch-icon::after { content: ""; position: absolute; inset: -8px 0 0; }
   .show-pane-row { margin: 0 0 -1px; }
-  /* The room past the last tab runs under +, for the open tab's curve; the room above takes a tap meant for the tab below it. */
-  .show-pane-tabs { gap: 4px; margin: -8px -8px 0 0; padding: 8px 8px 1px 0; }
+  /* The room past the last tab runs under +, for the open tab's curve; the room above takes a tap meant for the tab below it. What lies under a soft edge counts as out of view, so the keyboard brings it in whole. */
+  .show-pane-tabs { gap: 4px; margin: -8px -8px 0 0; padding: 8px 8px 1px 0; scroll-padding: 0 24px; }
   .show-pane-tab { max-width: calc(100vw - 140px); height: 36px; font-size: 13px; }
   .show-media-kinds button { height: 32px; }
   .show-pane-tab > [role="tab"] { position: relative; flex: 1; max-width: none; padding: 0 0 0 13px; line-height: 19px; }
@@ -93,13 +93,15 @@
   .show-pane-tab > [role="tab"] > svg { display: none; }
   /* A name longer than the row scrolls inside its tab. The fade lies on the side room, so a name that fits stays solid. */
   .show-pane-tab > [role="tab"] > span { position: relative; z-index: 1; padding-right: 13px; overflow: auto hidden; text-overflow: clip; scrollbar-width: none; -webkit-mask-image: linear-gradient(to left, transparent, black 13px); mask-image: linear-gradient(to left, transparent, black 13px); }
-  /* No hover on touch, so the open tab keeps its x: 32px that start where the word ends. */
+  /* No hover on touch, so the open tab keeps its x. The x's own box is the 20px it lights; the room around it, 32px from the word's end and the tab's full height, takes the finger. */
   .show-pane-tab[data-selected] { --tab-close-visible: 1; }
-  .show-pane-tab > .show-pane-tab-close { position: relative; z-index: 1; width: 32px; height: 36px; margin: 0 0 0 -13px; }
-  .show-pane-tab > .show-pane-tab-close::after { content: ""; position: absolute; inset: -8px 0 0; }
+  .show-pane-tab > .show-pane-tab-close { position: relative; z-index: 1; width: 20px; height: 20px; margin: 0 6px 0 -7px; border-radius: 6px; }
+  .show-pane-tab > .show-pane-tab-close::after { content: ""; position: absolute; inset: -16px -6px -8px; }
   /* A tap focuses its tab first, and focus-within would show the x under the finger: only the open tab's x takes a tap. */
   .show-pane-tab:not([data-selected]) > .show-pane-tab-close { position: absolute; right: 0; opacity: 0; pointer-events: none; }
-  .show-pane-tab:not([data-selected]) > .show-pane-tab-close:focus-visible { opacity: 1; background: var(--color-raised); }
+  /* With the keyboard on it the x shows there too, and its tab grows by the x's room, so the word stays whole. */
+  .show-pane-tab > .show-pane-tab-close:focus-visible { opacity: 1; background: var(--color-control); color: var(--color-ink); outline-offset: 0; pointer-events: auto; }
+  .show-pane-tab:not([data-selected]):has(> .show-pane-tab-close:focus-visible) { box-sizing: content-box; padding-right: 19px; }
   .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }

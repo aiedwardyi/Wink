@@ -9,7 +9,7 @@ import { BotListItem } from "./SidebarConversations";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown>, dispatch: vi.fn() }));
 const joined = vi.hoisted(() => ({ rooms: [] as unknown[] }));
-vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStore: () => store }));
+vi.mock("@/state/store", async (original) => ({ ...await original<typeof import("@/state/store")>(), useStore: () => store, useStoreDispatch: () => store.dispatch, useStoreRead: () => () => store.state, useStoreSelect: (select: (state: unknown) => unknown) => select(store.state) }));
 vi.mock("@/lib/joined-rooms", () => ({ useLoadedJoinedRooms: () => joined.rooms }));
 vi.mock("./Avatar", () => ({ BotAvatar: () => null }));
 

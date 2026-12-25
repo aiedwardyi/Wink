@@ -29,7 +29,7 @@ describe("avatar image generation", () => {
     expect(initial).toEqual({ avatarUrl: "/api/attachments/old.webp", avatarCrop: "circle" });
   });
 
-  it("uses one low-quality square GPT Image 2 request and decodes WebP bytes", async () => {
+  it("uses one low-quality square image request and decodes WebP bytes", async () => {
     const bytes = Buffer.from("generated-webp");
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
       data: [{ b64_json: bytes.toString("base64") }],
@@ -42,7 +42,7 @@ describe("avatar image generation", () => {
     expect(url).toBe("https://api.openai.com/v1/images/generations");
     expect(init?.headers).toMatchObject({ authorization: "Bearer sk-image" });
     expect(JSON.parse(String(init?.body))).toMatchObject({
-      model: "gpt-image-2",
+      model: "gpt-image-2.6-sunburst",
       size: "1024x1024",
       quality: "low",
       output_format: "webp",
