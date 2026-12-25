@@ -229,7 +229,7 @@ it("sends nothing and notes nothing for a bot stopped while its question is made
 function stopping(f: ReturnType<typeof room>) {
   const slots: string[] = [];
   const roomLanes = createRoomLanes();
-  const epochs = built(between("function currentTurnEpoch(", "function markThreadInterrupted(") + between("function onRoomLane(", "function liveDivertedThread("), "bumpTurnEpoch, currentTurnEpoch, onRoomLane", { turnEpochByBot: new Map(), roomLanes, laneKey });
+  const epochs = built(between("function currentTurnEpoch(", "function markThreadInterrupted(") + between("function onRoomLane(", "function liveDivertedThread("), "bumpTurnEpoch, currentTurnEpoch, onRoomLane", { turnEpochByBot: new Map(), startHeldTurn: noop, roomLanes, laneKey });
   let cancelled = false;
   const deps = {
     store: f.store, replies: f.replies, registry: { get: () => ({ adapter: { interruptTurn: async (slot: string) => { slots.push(slot); } } }) }, cancelGroupTurnOperations: () => { cancelled = true; },

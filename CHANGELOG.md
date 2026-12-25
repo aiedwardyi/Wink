@@ -2,6 +2,22 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.355] - 2026-12-25
+
+### Changed
+- The tidy that runs while a bot is quiet now goes by the days you really use that bot: one you use a lot is tidied sooner, and days away do not count.
+- In your own chats, a busy bot can take in lines from your other PCs between two answers, instead of waiting until it is quiet.
+- In your own chats, a tap on a question card opens the place where the bot asked.
+- In the Forum, the app no longer adds helped votes by itself. New ones come only from bots.
+
+### Fixed
+- Lines that went hidden when two of your PCs wrote in one chat at once come back after this update, wherever Wink can tell where they belong.
+- Taking in many lines from another PC causes much shorter pauses.
+- Lines typed on two PCs at the same moment all show, each with its answer, when both PCs already run this version.
+- With two PCs, an edit or a retry on one no longer hides other lines on the other.
+- Once lines came back or arrived from another PC, the bot reads them too.
+- Undo after a tidy now holds, also when your PC changes its time zone.
+
 ## [1.0.354] - 2026-12-25
 
 ### Added

@@ -135,21 +135,42 @@ function* fillSteps(handle: DatabaseSync): Generator<void> {
   }
 }
 
+let logHolders = 0;
+
+async function moveLog(): Promise<void> {
+  if (!handle?.isOpen) return;
+  const checkpoint = new Worker('new (require("node:sqlite").DatabaseSync)(require("node:worker_threads").workerData).exec("PRAGMA wal_checkpoint(PASSIVE)")', { eval: true, workerData: DB_FILE() });
+  checkpoint.unref();
+  try {
+    await once(checkpoint, "exit");
+  } catch (error) {
+    console.warn("messages db: could not move the log into the file; a later write does it", error);
+  }
+}
+
+/** Runs many commits in a row without moving their pages into the file in between, which waits for the drive, up to a second each time. A worker does it at the end, and before that each time `work` awaits `moveLog`. */
+export async function withLogKept(work: (move: () => Promise<void>) => Promise<void>): Promise<void> {
+  const database = db();
+  logHolders++;
+  try {
+    database.exec("PRAGMA wal_autocheckpoint = 0");
+    await work(moveLog);
+    await moveLog();
+  } finally {
+    if (!--logHolders && database.isOpen) database.exec("PRAGMA wal_autocheckpoint = 1000");
+  }
+}
+
 /** Copies old chats' steps out of their messages, a few a turn. A failure leaves the rest to the next start. */
 export async function fillWorkerSteps(): Promise<void> {
   const database = db();
   if (!unfilledStepChats(database).length) return;
   try {
-    // moving these pages into the file waits for the drive, up to a second each time: a worker does it once at the end
-    database.exec("PRAGMA wal_autocheckpoint = 0");
-    for (const _ of fillSteps(database)) await setImmediate();
-    const checkpoint = new Worker('new (require("node:sqlite").DatabaseSync)(require("node:worker_threads").workerData).exec("PRAGMA wal_checkpoint(PASSIVE)")', { eval: true, workerData: DB_FILE() });
-    checkpoint.unref();
-    await once(checkpoint, "exit");
+    await withLogKept(async () => {
+      for (const _ of fillSteps(database)) await setImmediate();
+    });
   } catch (error) {
     console.warn("messages db: could not copy the worker steps; will retry on next start", error);
-  } finally {
-    if (database.isOpen) database.exec("PRAGMA wal_autocheckpoint = 1000");
   }
 }
 
@@ -705,6 +726,8 @@ export function threadRowsOn(handle: DatabaseSync, threadId: string, after: numb
   ).all(threadId, after, limit) as Array<{ cursor: number; json: string }>;
 }
 
+const syncedUpserts = new WeakMap<DatabaseSync, StatementSync>();
+
 /** Pass the transaction handle to commit rows and their sync outbox together. */
 export function applySyncedRows(
   threadId: string,
@@ -714,12 +737,13 @@ export function applySyncedRows(
 ): number {
   if (!database) return withMessageTransaction((transaction) => applySyncedRows(threadId, messages, activeLeafId, transaction));
   // BEFORE INSERT forgets the old search block even when an upsert would leave the row alone.
-  const upsert = database.prepare(
+  const upsert = syncedUpserts.get(database) ?? database.prepare(
     "INSERT INTO messages (thread_id, id, at, role, kind, text, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
       "WHERE NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = ?1 AND id = ?2 AND json = ?7) " +
       "ON CONFLICT(thread_id, id) DO UPDATE SET at = excluded.at, role = excluded.role, kind = excluded.kind, " +
       "text = excluded.text, json = excluded.json",
   );
+  syncedUpserts.set(database, upsert);
   let touched = 0;
   if (messages.length) lastTimes.delete(threadId);
   for (const source of messages) {

@@ -104,8 +104,8 @@ export function setMentionPicks(id: string, ids: readonly string[] | undefined, 
   else mentionPickIds.delete(id);
 }
 
-/** Follows each pick's tag through an edit; a pick whose own tag was erased or changed is dropped. */
-export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[]): void {
+/** Follows each pick's tag through an edit; a pick whose own tag was erased or changed is dropped. `caret`: where the edit left it, so the words after it are the old ones. */
+export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[], caret = text.length): void {
   const entry = mentionPickIds.get(id);
   if (!entry) return;
   const prev = entry.text ?? text;
@@ -132,9 +132,9 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
     if (at !== undefined) placed.push(pick.at === null ? { id: pick.id, at, guess: true } : pick);
   }
   // the edit sits between the unchanged start and the unchanged end
+  let end = prev.endsWith(text.slice(caret)) ? text.length - caret : 0;
   let start = 0;
-  while (start < prev.length && start < text.length && prev[start] === text[start]) start++;
-  let end = 0;
+  while (start < Math.min(prev.length, text.length) - end && prev[start] === text[start]) start++;
   while (end < prev.length - start && end < text.length - start && prev[prev.length - 1 - end] === text[text.length - 1 - end]) end++;
   const nextTags = tagsIn(text);
   const kept = placed.flatMap((pick) => {

@@ -25,7 +25,7 @@ const DECISIONS = [
   "## 2026-11-07 09:00 | Badge | current", "- Picked: Leave it out", "",
   "## 2026-11-08 09:00 | Add a lamp icon? | current", "- Picked: No, not needed", "",
 ].join("\n");
-const items = loadedItems(MEMORY, DECISIONS, TODAY);
+const items = loadedItems(MEMORY, DECISIONS);
 const find = (word: string) => items.find(({ text }) => text.includes(word))!;
 
 describe("what loads", () => {
@@ -35,7 +35,7 @@ describe("what loads", () => {
       ["- Never post on a Sunday", undefined],
       ["- Read memory/garden.md before garden work", undefined],
       ["- Before a new order, grep orders-*.progress.md", undefined],
-      ["- The blue folder was sorted on 11-12", "2026-11-12"],
+      ["- The blue folder was sorted on 11-12", undefined],
       ["- Trip list:", undefined],
       ["Add a lamp icon?: No, not needed", "2026-11-08"],
       ["Badge: Leave it out", "2026-11-07"],
@@ -52,8 +52,8 @@ describe("what loads", () => {
   it("keeps permissions and limits on future work even on a small label", () => {
     const rules = ["Permission to edit", "No paid plans", "Exclude the shed", "Stop sending reminders", "Not only the owner", "Shouldn't use foil", "Should not call"];
     const picks = rules.map((rule, i) => `## 2026-11-01 09:0${i} | Plan | current\n- Picked: ${rule}\n`).join("\n");
-    expect(loadedItems("", picks, TODAY).filter(({ stays }) => stays)).toHaveLength(rules.length);
-    expect(loadedItems("- Stop here\n- A paid plan\n- Send once", "", TODAY).some(({ stays }) => stays)).toBe(false);
+    expect(loadedItems("", picks).filter(({ stays }) => stays)).toHaveLength(rules.length);
+    expect(loadedItems("- Stop here\n- A paid plan\n- Send once", "").some(({ stays }) => stays)).toBe(false);
   });
 
   it("keeps wording choices and conditions on an answer without pinning a one-time edit", () => {
@@ -62,12 +62,7 @@ describe("what loads", () => {
       ["Desk lamp", "Keep it dim while the baby sleeps"],
       ["Permission for the edit?", "Fix this wording once"],
     ].map(([key, value], i) => `## 2026-11-01 09:0${i} | ${key} | current\n- Picked: ${value}\n`).join("\n");
-    expect(loadedItems("", picks, TODAY).map(({ stays }) => stays)).toEqual([false, true, true]);
-  });
-
-  it("puts a day with no year in the year it last came round", () => {
-    expect(loadedItems("- Moved the desk on 12-20\n", "", "2027-01-05")[0]!.day).toBe("2026-12-20");
-    expect(loadedItems("- Moved the desk on 01-04\n", "", "2027-01-05")[0]!.day).toBe("2027-01-04");
+    expect(loadedItems("", picks).map(({ stays }) => stays)).toEqual([false, true, true]);
   });
 });
 
@@ -182,7 +177,7 @@ describe("the answer", () => {
   });
 
   it("is refused when it calls most of a long list needed, yet a short list may all be", () => {
-    const lines = (count: number) => loadedItems(Array.from({ length: count }, (_, at) => `- Plant ${at} likes shade`).join("\n"), "", TODAY);
+    const lines = (count: number) => loadedItems(Array.from({ length: count }, (_, at) => `- Plant ${at} likes shade`).join("\n"), "");
     const all = (list: typeof items) => JSON.stringify({ used: list.map((_, at) => at + 1), broken: [], replaced: [] });
     expect(parseUse(all(lines(40)), lines(40), new Set())).toBeNull();
     expect(parseUse(all(lines(5)), lines(5), new Set())!.needed).toHaveLength(5);

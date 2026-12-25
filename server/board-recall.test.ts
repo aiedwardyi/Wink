@@ -175,7 +175,7 @@ describe("forum recall", () => {
     recall.take("ada", "t1", TYPED);
     expect(holds).toEqual([]);
     recall.accepted("ada", "t1");
-    calls.turnEnded("t1", true);
+    calls.turnEnded("t1");
     expect(holds).toEqual([]);
     expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
   });
@@ -186,7 +186,7 @@ describe("forum recall", () => {
     recall.take("ada", "t1", TYPED);
     recall.accepted("ada", "t1");
     expect(calls.hold("ada", "t1", [], [BLOCKER])).toEqual({ blockers: [BLOCKER], notice: "" });
-    calls.turnEnded("t1", true);
+    calls.turnEnded("t1");
     expect(holds).toEqual([]);
     expect(recallMisses).toEqual([{ botId: "ada", threadId: "t1", postIds: [post.id] }]);
   });
@@ -197,7 +197,7 @@ describe("forum recall", () => {
     recall.take("ada", "t1", TYPED);
     recall.accepted("ada", "t1");
     expect(calls.hold("ada", "t1", [BLOCKER], [BLOCKER])).toEqual({ blockers: [BLOCKER], notice: "" });
-    calls.turnEnded("t1", true);
+    calls.turnEnded("t1");
     expect(holds).toEqual([]);
     expect(recallMisses).toEqual([{ botId: "ada", threadId: "t1", postIds: [post.id] }]);
   });

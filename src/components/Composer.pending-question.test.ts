@@ -1138,11 +1138,13 @@ describe("jumping from the question card", () => {
     expect(focused).toMatchObject({ threadId: "room-thread", messageId: "ada-text" });
   });
 
-  it("does nothing for a question whose turn wrote no text, even with an earlier turn's text above it", async () => {
+  it.each(["tap", "Enter", " "])("lands on the question itself when its turn wrote no text, never on an earlier turn's text (%j)", async (how) => {
     await mount({ bot: bot([reply("earlier"), tool("t1"), question]) });
-    expect(host!.querySelector("[data-question-body]")!.className).not.toContain("cursor-pointer");
-    await tap();
-    expect(focused).toBeNull();
+    const body = host!.querySelector<HTMLElement>("[data-question-body]")!;
+    expect(body.className).toContain("cursor-pointer");
+    if (how === "tap") await tap();
+    else await act(async () => { body.dispatchEvent(new KeyboardEvent("keydown", { key: how, bubbles: true })); });
+    expect(focused).toMatchObject({ threadId: "asker-thread", messageId: question.id });
   });
 
   it("jumps to an older open question's own record, reached with the arrows", async () => {

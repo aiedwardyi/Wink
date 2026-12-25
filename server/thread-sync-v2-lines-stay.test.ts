@@ -40,7 +40,8 @@ const aroundMerge = (answered: string) => `import { parentPort } from "node:work
   };`;
 const turnStarts = (times: number) => aroundMerge(`if (asked <= ${times}) { does("live", { value: true }); does("append", { text: "Queued " + asked }); }`);
 /** As a PC that never joins two lines: it goes on below the end it picks. */
-const NEVER_JOINS = aroundMerge("answer = undefined;");
+const NEVER_JOINS = aroundMerge("answer = undefined;") + `
+  ThreadSyncV2.prototype.leftLines = async () => ({ lines: 0, tools: 0, typed: 0, apart: 0 });`;
 /** Lines written on this PC after the other one's line came in and before it shows. */
 const writesBetween = (...rows: string[]) => aroundMerge("") + `
       const real = setImmediate;
@@ -63,7 +64,7 @@ const puts = (line: string, below: string, end = line) => aroundMerge(`if (asked
 /** What an earlier version leaves behind: only the word that it looked. */
 function forgets(pc: TwoPc): void {
   const db = new DatabaseSync(join(pc.dataDir, "messages.db"));
-  db.exec("DROP TABLE IF EXISTS screens; DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_searched; DELETE FROM sync_v2_hidden; INSERT INTO sync_v2_hidden VALUES ('thread', '')");
+  db.exec("DROP TABLE IF EXISTS screens; DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_looks; DELETE FROM sync_v2_hidden; INSERT INTO sync_v2_hidden VALUES ('thread', '')");
   db.close();
 }
 
@@ -262,7 +263,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
 
   it("comes back without a click when an earlier version had hidden it", async () => {
     const old = twoPc("home", LOW, { preload: NEVER_JOINS });
-    const laptop = twoPc("laptop", HIGH);
+    const laptop = twoPc("laptop", HIGH, { preload: NEVER_JOINS });
     const all = await bothWrite(old, laptop, await started(old, laptop));
     await laptop.call("flush");
     arrives(laptop, old);
@@ -274,7 +275,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     const db = new DatabaseSync(join(old.dataDir, "messages.db"));
     const mine = db.prepare("SELECT id FROM messages WHERE json_extract(json, '$.text') = 'My answer'").get()!.id;
     // the row and the mark an earlier version leaves: the end that went off, and nothing on whether it can join
-    db.exec("DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_searched; DELETE FROM sync_v2_hidden");
+    db.exec("DROP TABLE IF EXISTS sync_v2_held; DROP TABLE IF EXISTS sync_v2_looks; DELETE FROM sync_v2_hidden");
     for (const leaf of ["", String(mine)]) db.prepare("INSERT INTO sync_v2_hidden VALUES ('thread', ?)").run(leaf);
     db.close();
     const home = twoPc("home", LOW, { folder: old.folder, dataDir: old.dataDir });
@@ -369,8 +370,9 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
       expect(texts(snapshot).filter(Boolean)).toEqual(wanted);
       expect(snapshot.leaf).toBe(before.leaf);
       expect(snapshot.outbox).toBe(settled[i]!.outbox);
-      // the summary covers the old lines too, so no turn reads them again
-      expect(snapshot.rows.find((row) => row.kind === "compaction")!.compaction).not.toHaveProperty("uncoveredIds");
+      // the summary was written without the old lines, so the next turn reads them once
+      const old = visible(snapshot).filter((row) => row.text?.startsWith("Mine")).map((row) => row.id);
+      expect(snapshot.rows.find((row) => row.kind === "compaction")!.compaction).toHaveProperty("uncoveredIds", old);
     }
   });
 
@@ -383,7 +385,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     const reply = await typed(old, "A", t + 300);
     await alarm(laptop, "Alarm", t + 50);
     await laptop.call("append", { role: "bot", text: "New question", at: t + 200, patch: card("New?") });
-    await alarm(laptop, "Alarm answer", t + 350);
+    await answers(laptop, "Alarm answer", t + 350);
     await sends(laptop, old);
     await answers(old, "Later", t + 400);
     await meet(old, laptop);
@@ -650,7 +652,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     }
   });
 
-  it.each([[[1, 2]], [[]]])("keep their order by time on two PCs of this version when a line typed on one comes in while a bot writes on the other, after its rows %j", async (first) => {
+  it.each([[[1, 2]], [[]]])("keep their order by time, below the first answer, on two PCs of this version when a line typed on one comes in while a bot writes on the other, after its rows %j", async (first) => {
     const home = twoPc("home", LOW);
     const laptop = twoPc("laptop", HIGH);
     const t = await started(home, laptop);
@@ -666,7 +668,7 @@ describe("a line that was on screen", { timeout: 90_000 }, () => {
     await live(home, laptop);
     await home.call("live", { value: false });
     await meet(home, laptop);
-    const all = ["Start", ...first.map((i) => `Step ${i}`), "Typed", "Answer", "Step 3", "Step 4", "Step 5"];
+    const all = first.length ? ["Start", "Step 1", "Step 2", "Typed", "Answer", "Step 3", "Step 4", "Step 5"] : ["Start", "Step 3", "Typed", "Answer", "Step 4", "Step 5"];
     for (const pc of [home, laptop]) {
       expect(loop(pc)).toBeUndefined();
       expect(await lines(pc)).toEqual(all);

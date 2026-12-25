@@ -368,6 +368,7 @@ import {
   turnSeedCompactionId,
   turnSeedsSession,
   turnStartedByUser,
+  turnStartsByItself,
   withoutRolledNotes,
   withRolledNotes,
   withSystemChanges,
@@ -3377,8 +3378,15 @@ async function syncMemoryOnce(botId: string): Promise<void> {
   if (ran || memoryLedgerUnsaved) saveMemoryLedger();
 }
 
+/** A person acts on this bot: a turn that lets other PCs' lines in first starts now. */
+function startHeldTurn(botId: string): void {
+  const threadId = turnStartClaims.get(botId);
+  if (threadId) threadSyncV2?.startNow(threadId);
+}
+
 // ties favor the PC with the latest chat or hand edit
 function noteTalked(botId: string): void {
+  startHeldTurn(botId);
   const botSyncId = chatSyncBotId(profileSyncSettings, botId);
   if (botSyncId) markTalked(memorySyncLedger, botSyncId);
 }
@@ -4297,7 +4305,8 @@ const memorySleep = createMemorySleep({
   bots: () => store.bots.map((bot) => bot.id),
   live: (botId) => dreamLive.live(botId),
   enabled: (botId) => memoryJobEnabled(botId) && memoryJobsHere(botId),
-  busy: (botId) => botWorking(botId),
+  // the lines that go in before an alarm may use what a rest would put away
+  busy: (botId) => botWorking(botId) || Boolean(routines?.lettingInto(botId)),
   changed: (botId) => {
     broadcast({ kind: "memory.changed", botId });
     void memoryLookup.refresh(botId, true);
@@ -4550,6 +4559,7 @@ function currentTurnEpoch(botId: string): number {
 }
 
 function bumpTurnEpoch(botId: string): number {
+  startHeldTurn(botId);
   const next = currentTurnEpoch(botId) + 1;
   turnEpochByBot.set(botId, next);
   return next;
@@ -6280,7 +6290,7 @@ bus.subscribe((event: RuntimeEvent) => {
             }));
             if (event.ok && !interrupted) fileTurnLeftovers(event.threadId, turnRows);
           }
-          const finishBoardCalls = boardCalls.takeTurnEnd(event.threadId, event.ok && !interrupted);
+          boardCalls.turnEnded(event.threadId);
           const finishForumTurn = forumTurnWatcher.detachTurnCompleted(bot.id, event.threadId, event.ok && !interrupted, undefined, undefined, event.turnId);
           voiceRequests.completed(event, {
             interrupted, waits: movingKeyModel || limitWaits.unsettled(event.threadId, event.turnId), asking: askHold.waiting(event.threadId),
@@ -6297,11 +6307,6 @@ bus.subscribe((event: RuntimeEvent) => {
             clearSendRunning(bot.id);
           }
           setImmediate(() => {
-            try {
-              finishBoardCalls();
-            } catch (cause) {
-              console.warn(`forum hold finish: ${cause}`);
-            }
             try {
               finishForumTurn();
             } catch (cause) {
@@ -7481,6 +7486,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (lane ? threadHasLiveTurn(threadId) : botHasLiveTurn(botId, threadId)) {
     throw busyRejection("the bot is still stopping its last turn — try again in a moment");
   }
+  // the turn keeps other PCs' lines out until it ends, so the ones that wait go in first; a waiting send is a person's
+  if (!lane && turnStartsByItself(opts) && !privateChat.queuedSends(botId)) {
+    await threadSyncV2?.letIn(threadId);
+    leaf = store.activeLeaf(threadId);
+    if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+  }
   const webhook = opts?.automationSource === "webhook" || opts?.webhook === true;
   if (turnStartedByUser(opts) && !webhook) wokenTurns.delete(`${botId} ${threadId}`);
   // a usage reset resumes the owner's message; only that wait names its row
@@ -7667,7 +7678,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (!ownsSend()) {
     if (store.taskByThread(botId, threadId) !== task) return cancelPreparation();
     const rows = store.branchPath(threadId, userMessage.id);
-    const { pendingIds, waitIds } = planPaneDelivery(rows, skipTranscript, task, contextWindowFor(instance.models, model));
+    const { pendingIds, waitIds } = planPaneDelivery(rows, skipTranscript, task, contextWindowFor(instance.models, model), undefined, opts?.paneNoteWake ? profileSyncSettings.deviceId : undefined);
     const pending = new Set(pendingIds);
     if (waitIds && waitIds.size < pending.size) {
       for (let i = rows.length - 1; i >= 0; i--) {
@@ -7723,8 +7734,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const nativePrompt = nativeAt && task.nativePrompt?.cursor === task.resumeCursors[instanceId] ? task.nativePrompt : undefined;
   const nativeCycle = { nativePrompt, nativeCycleBuilt: summaryBuild.nativeCycleBuilt(threadId, nativePrompt, nativeAt) };
   const pendingAtStart = task.paneNotesPendingIds;
+  const wokenOn = opts?.paneNoteWake ? profileSyncSettings.deviceId : undefined;
   const planNotes = (messages: Message[]) => {
-    const plan = planPaneDelivery(messages, skipTranscript, task, modelContextWindow, pendingAtStart ?? []);
+    const plan = planPaneDelivery(messages, skipTranscript, task, modelContextWindow, pendingAtStart ?? [], wokenOn);
     store.holdPaneNotes(bot.id, threadId, plan.pendingIds);
     return plan;
   };
@@ -7799,7 +7811,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   };
   const replayInputs = () => {
     const messages = taskRows(store.activePath(threadId));
-    const notes = planPaneDelivery(messages, skipTranscript, task, modelContextWindow, pendingAtStart ?? []);
+    const notes = planPaneDelivery(messages, skipTranscript, task, modelContextWindow, pendingAtStart ?? [], wokenOn);
     const paneKey = () => JSON.stringify([task.paneNotesDeliveredId, task.paneNotesPendingIds, pendingAtStart, ...skipTranscript]);
     const panes = paneKey();
     const record = () => taskText(closes.shown(taskPacketForWrite(threadId))) || "No durable task record is available.";
@@ -9274,6 +9286,8 @@ routines = new RoutineManager({
   startTurn: (botId, threadId, prompt, runOn, triggerSource, onDispatchError, runId) =>
     startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, webhook: routines?.getRun(runId)?.webhook, asOwner: ownerRun(routines?.getRun(runId)), rootStart: { kind: "scheduled", fireKey: runId }, onDispatchError })
       .then(() => undefined),
+  letIn: async (run) => run.sourceThreadId ? threadSyncV2?.letIn(run.sourceThreadId) : undefined,
+  inRoom: (threadId) => Boolean(store.groupByThread(threadId)),
   // A control-plane turn like a pane wake: the line is never a user row, and
   // the card it answers stays out of this turn's replay so it arrives once.
   startChatTurn: async (run, line, onDispatchError) => {
@@ -13412,7 +13426,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
-      if (bot && !canDeleteWhileWorking(m[2], botChatRoutes.workingTask(bot))) {
+      if (bot && !canDeleteWhileWorking(m[2], botChatRoutes.workingTask(bot), routines?.lettingInto(bot.id))) {
         return json(res, 409, { error: "this task is running — stop it first" });
       }
       const syncTarget = threadSyncTarget(m[2]);

@@ -8,8 +8,9 @@ import { answerPrefix, answersQuestion, askStates, isAskUserCard } from "../shar
 import { readMessage, rowToMessage } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { CONFLICT_NOTICE, CONFLICT_NOTICE_V2, isConflictNotice } from "./thread-sync.ts";
-import { noticesOnPath, pathHolds } from "./thread-sync-path.ts";
+import { noticesOnPath, PATH_ROWS, pathHolds } from "./thread-sync-path.ts";
 import type { createSyncEngine } from "./thread-sync-v2-engine.ts";
+import { loopFinder } from "./thread-sync-v2-loops.ts";
 import type { SyncHiddenEnd, SyncLeftLines, SyncMerge, SyncMergeRow, SyncScope, SyncSplit, SyncUnseen, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
 
 const JOIN_TURNS = 3;
@@ -144,8 +145,8 @@ function history(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, 
   return versions;
 }
 
-/** Reads the place of single rows, each once. */
-function rowReader(db: DatabaseSync, threadId: string) {
+/** Reads the place of single rows, each once: a new one is needed once rows are written. */
+export function rowReader(db: DatabaseSync, threadId: string) {
   const stmt = db.prepare(`SELECT at, ${placed} FROM messages WHERE thread_id = ? AND id = ?`);
   const read = new Map<string, { parent: string | null; at: number; notice: boolean; stored: boolean }>();
   return (id: string) => {
@@ -175,13 +176,29 @@ function wayTo(above: (id: string) => string | null, from: string | null, id: st
 }
 
 /** Whether the way up from `from` leads to `id`, with the rows of `parents` on places that are not stored yet. Past `rows` stored rows it says no. */
-export function leadsTo(db: DatabaseSync, threadId: string, from: string | null, id: string, parents: Record<string, string | null> = {}, rows = Infinity): boolean {
-  const row = rowReader(db, threadId);
+export function leadsTo(db: DatabaseSync, threadId: string, from: string | null, id: string, parents: Record<string, string | null> = {}, rows = Infinity, row = rowReader(db, threadId)): boolean {
   return Boolean(wayTo((at) => Object.hasOwn(parents, at) ? parents[at]! : rows-- > 0 ? row(at).parent : null, from, id));
 }
 
+/** Whether every line below `id` still leads up to `from`, its old parent, with the rows of `parents` on their new places. It reads only near the row, however long the chat is. If it is so for each moved row, none is lost. */
+export function staysAbove(db: DatabaseSync, threadId: string, leaf: string | null, id: string, from: string, parents: Record<string, string | null>, row: ReturnType<typeof rowReader>): boolean {
+  const below = db.prepare("SELECT id FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') = ? LIMIT ?");
+  const passed = new Set<string>();
+  const open = [id];
+  for (let at = open.pop(); at; at = open.pop()) {
+    if (passed.has(at)) continue;
+    passed.add(at);
+    const children = below.all(threadId, at, PATH_ROWS).map((child) => String(child.id));
+    const gone = children.filter((child) => Object.hasOwn(parents, child) && parents[child] !== at);
+    open.push(...gone);
+    if (children.length === PATH_ROWS) return false;
+    if ((at === leaf || gone.length < children.length) && !leadsTo(db, threadId, at, from, parents, PATH_ROWS, row)) return false;
+  }
+  return true;
+}
+
 /** One join, by time, of every line that plain appends left off the path to `leaf`: nobody chose to leave them. It reads the whole chat once, so only the sync worker calls it. */
-export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, leaf: string | null, answered: readonly string[]): SyncLeftLines {
+export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, leaf: string | null): SyncLeftLines {
   const byId = placedRows(db, task.threadId);
   const parentOf = (id: string) => {
     let parent = byId.get(id)?.parent ?? null;
@@ -206,10 +223,11 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   const nextHead = db.prepare(`SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ?
     AND json_extract(json, '$.kind') = 'head' ORDER BY seq LIMIT 1`);
   type Written = { writerId: string; version: SyncVersion; appended: boolean };
-  const creations = new Map<string, Written | undefined>();
-  const written = (id: string): Written | undefined => {
-    if (creations.has(id)) return creations.get(id);
-    creations.set(id, undefined);
+  const firsts = new Map<string, Omit<Written, "appended"> | undefined>();
+  /** The first version of a row, and who wrote it. */
+  const firstOf = (id: string) => {
+    if (firsts.has(id)) return firsts.get(id);
+    firsts.set(id, undefined);
     const item = engine.variants(task, "row", id).find(({ version }) => !version.legacy);
     if (!item) return undefined;
     let { writerId, version } = item;
@@ -219,7 +237,19 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       writerId = parseStamp(version.baseStamp)!.writer;
       version = base;
     }
-    const row = version.legacy ? undefined : nextHead.get(task.threadId, writerId, version.seq);
+    if (version.legacy) return undefined;
+    const first = { writerId, version };
+    firsts.set(id, first);
+    return first;
+  };
+  const creations = new Map<string, Written | undefined>();
+  const written = (id: string): Written | undefined => {
+    if (creations.has(id)) return creations.get(id);
+    creations.set(id, undefined);
+    const first = firstOf(id);
+    if (!first) return undefined;
+    const { writerId, version } = first;
+    const row = nextHead.get(task.threadId, writerId, version.seq);
     const head = row && packetSchema.parse(JSON.parse(String(row.json)));
     const ref = head?.value === id && head.baseStamp ? parseStamp(head.baseStamp) : undefined;
     if (!ref) return undefined;
@@ -275,20 +305,36 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
     return Boolean(asked && byId.has(asked) && !shown.has(asked) && others(asked).some((other) => gaveWay(asked, other)));
   };
 
-  /** Two lines that people typed on two PCs: that split keeps its notice. */
-  const bothTyped = (fork: string, first: string) => {
-    const beside = next.get(fork);
-    if (!beside || !byId.get(first)!.user || !byId.get(beside)!.user || written(beside)?.writerId === written(first)!.writerId) return false;
-    const [a, b] = [readMessage(task.threadId, beside)!, readMessage(task.threadId, first)!];
-    return !isBotInitiated(a) && !isBotInitiated(b) && !(a.answersCard && b.answersCard && a.answersCard !== b.answersCard);
+  const messages = new Map<string, Message>();
+  const messageOf = (id: string) => {
+    let message = messages.get(id);
+    if (!message) messages.set(id, message = readMessage(task.threadId, id)!);
+    return message;
+  };
+  const prompt = (id: string) => byId.get(id)!.user && isPrompt(messageOf(id));
+  /** The rows without the prompts a person replaced, their answers, and what was typed by somebody who had seen them. */
+  const notReplaced = (rows: string[]) => {
+    const left: Array<Written | undefined> = [];
+    let gone = false;
+    return rows.filter((id) => {
+      // SAFETY: Row versions carry validated Message envelopes.
+      const asked = answersLeft(id) ? (written(id)!.version.value as Message).parentId! : others(id).some((other) => gaveWay(id, other)) ? id : undefined;
+      if (asked) {
+        left.push(written(asked));
+        gone = true;
+      } else if (left.length && prompt(id)) {
+        const by = written(id);
+        gone = !by || left.some((row) => !row || versionSaw(by.version, by.writerId, row.writerId, row.version.seq));
+      }
+      return !gone;
+    });
   };
 
   let tools = 0;
-  let typed = 0;
   let apart = 0;
-  let lines: Array<{ end: string; fork: string; rows: string[] }> = [];
+  let lines: Array<{ end: string; fork: string; rows: string[]; all: string[] }> = [];
   for (const [id, row] of byId) {
-    if (row.notice || shown.has(id) || inner.has(id) || answered.includes(id)) continue;
+    if (row.notice || shown.has(id) || inner.has(id)) continue;
     const rows = new Set<string>();
     let at: string | null = id;
     for (; at && byId.has(at) && !shown.has(at) && !rows.has(at); at = parentOf(at)) rows.add(at);
@@ -296,17 +342,18 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       apart++;
       continue;
     }
-    const line = [...rows].reverse();
+    const all = [...rows].reverse();
+    const line = notReplaced(all);
+    if (!line.length) continue;
     // an edit of a lost prompt takes that prompt's place at the split
-    const appended = written(line[0]!)?.appended || others(line[0]!).some((other) => !shown.has(other) && written(other)?.appended && replaces(line[0]!, other));
-    if (!appended || line.some((row) => answersLeft(row) || others(row).some((other) => gaveWay(row, other)))) continue;
+    const edited = others(line[0]!).filter((other) => replaces(line[0]!, other));
+    if (!written(line[0]!) || (edited.length && !edited.some((other) => !shown.has(other) && written(other)?.appended))) continue;
     if (!line.some((row) => byId.get(row)!.reads)) tools++;
-    else if (bothTyped(at, line[0]!)) typed++;
-    else lines.push({ end: id, fork: at, rows: line });
+    else lines.push({ end: id, fork: at, rows: line, all });
   }
   if (lines.length) {
-    lines = lines.filter(({ fork, rows }) => {
-      const line = new Set(rows);
+    lines = lines.filter(({ fork, all }) => {
+      const line = new Set(all);
       const beside = (id: string) => (shown.get(id) ?? -Infinity) > shown.get(fork)!;
       if (picks().some(({ value, before }) => line.has(before) && (value === fork || beside(value)))) return false;
       // left for a version that is itself off the screen by now
@@ -314,7 +361,7 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       return !last || line.has(z.string().parse(last.value));
     });
   }
-  if (!lines.length) return { lines: 0, tools, typed, apart };
+  if (!lines.length) return { lines: 0, tools, apart };
 
   const older = (a: string, b: string) => {
     const [x, y] = [byId.get(a)!.at, byId.get(b)!.at];
@@ -322,15 +369,33 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   };
   lines.sort((a, b) => a.rows[0] === b.rows[0] ? (older(a.end, b.end) ? -1 : 1) : older(a.rows[0]!, b.rows[0]!) ? -1 : 1);
   const back = new Set<string>();
+  const over = new Map<string, string>();
+  function* walk(from: string, step: (id: string) => string | null | undefined) {
+    const seen = new Set<string>();
+    for (let id: string | null | undefined = from; id && byId.has(id) && !seen.has(id); id = step(id)) {
+      seen.add(id);
+      yield id;
+    }
+  }
+  function* said(ids: Iterable<string>) {
+    for (const id of ids) yield messageOf(id);
+  }
+  const by = (row: Message) => firstOf(row.id)?.writerId;
+  const climb = (from: string) => said(walk(from, (id) => over.get(id) ?? parentOf(id)));
   for (const { fork, rows } of lines) {
     let at = fork;
-    for (const id of rows) {
+    for (const [index, id] of rows.entries()) {
       if (!back.has(id)) {
-        for (let after = next.get(at); after && older(after, id); after = next.get(at)) at = after;
+        const comesFirst = (after: string) => !(prompt(after) && turnGoesOn(climb(rows[index - 1] ?? fork), said(rows.slice(index)), by))
+          && (older(after, id) || (prompt(id) && turnGoesOn(climb(at), said(walk(after, (row) => next.get(row))), by)));
+        for (let after = next.get(at); after && comesFirst(after); after = next.get(at)) at = after;
         const below = next.get(at);
         next.set(at, id);
-        if (below) next.set(id, below);
-        else tip = id;
+        over.set(id, at);
+        if (below) {
+          next.set(id, below);
+          over.set(below, id);
+        } else tip = id;
         back.add(id);
       }
       at = id;
@@ -348,12 +413,6 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
     order.push(id);
   }
 
-  const messages = new Map<string, Message>();
-  const messageOf = (id: string) => {
-    let message = messages.get(id);
-    if (!message) messages.set(id, message = readMessage(task.threadId, id)!);
-    return message;
-  };
   const answers = new Map<string, string>();
   const asks = (ids: readonly string[]) => ids.filter((id) => byId.get(id)!.user || byId.get(id)!.card).map(messageOf);
   if ([...back].some((id) => byId.get(id)!.card || byId.get(id)!.user)) {
@@ -388,7 +447,13 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
   const summaries = new Map<string, unknown>();
   // an earlier summary is not read again; the rows a later one covers stay covered
   const last = order.findLast((id) => byId.get(id)!.summary);
-  if (last && [...back].some((id) => byId.get(id)!.summary)) {
+  // a prompt nobody answered stays out: an old "do this" must not start work today
+  const open = (rows: readonly string[]) => {
+    const asked = rows.findLastIndex((id) => byId.get(id)!.user && !isBotInitiated(messageOf(id)));
+    return asked >= 0 && !rows.slice(asked + 1).map(messageOf).some((row) => row.role === "bot" && row.kind === "text");
+  };
+  const unread = last ? lines.filter(({ rows }) => !open(rows) && !rows.some((id) => byId.get(id)!.summary)).flatMap(({ rows }) => rows) : [];
+  if (last && (unread.length || [...back].some((id) => byId.get(id)!.summary))) {
     const sizes = new Map(db.prepare("SELECT id, length(text) AS size FROM messages WHERE thread_id = ? AND text != '' AND kind != 'activity'").all(task.threadId).map((row) => [String(row.id), Number(row.size)]));
     const below: number[] = [];
     for (let at = order.length - 1, sum = 0; at >= 0; sum += sizes.get(order[at--]!) ?? 0) below[at] = sum;
@@ -401,8 +466,8 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       const kept = firstKeptId === null ? undefined : places.get(firstKeptId) ?? -1;
       if (kept !== undefined && (kept <= cut || kept >= at)) return undefined;
       const line = back.has(id) ? lines.find(({ rows }) => rows.includes(id)) : undefined;
-      const missed = [...new Set([...uncoveredIds, ...line ? order.slice(places.get(line.fork)! + 1, cut).filter((row) => !back.has(row)) : []])];
-      return { id, value: missed.length ? { ...read.value, uncoveredIds: missed } : read.value, left: missed.reduce((sum, row) => sum + (sizes.get(row) ?? 0), below[cut]!) };
+      const missed = [...new Set([...uncoveredIds, ...line ? order.slice(places.get(line.fork)! + 1, cut).filter((row) => !back.has(row)) : [], ...unread.filter((row) => places.get(row)! < cut)])];
+      return { id, more: missed.length > uncoveredIds.length, value: missed.length ? { ...read.value, uncoveredIds: missed } : read.value, left: missed.reduce((sum, row) => sum + (sizes.get(row) ?? 0), below[cut]!) };
     };
     // the last one is what the next turn starts from: it carries the summary that leaves the least to read
     let best = up.reduce<ReturnType<typeof covered>>((found, id) => found ?? (byId.get(id)!.summary ? covered(id) : undefined), undefined);
@@ -410,7 +475,7 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
       const own = back.has(id) && byId.get(id)!.summary ? covered(id) : undefined;
       if (own && (!best || own.left < best.left)) best = own;
     }
-    if (best && (best.id !== last || back.has(last))) summaries.set(last, best.value);
+    if (best && (best.id !== last || back.has(last) || best.more)) summaries.set(last, best.value);
   }
 
   const touched = [...order.filter((id) => moves.has(id) || answers.has(id) || summaries.has(id)), ...[...moves.keys()].filter((id) => !places.has(id))];
@@ -420,7 +485,7 @@ export function findLeftLines(db: DatabaseSync, engine: ReturnType<typeof create
     if (summaries.has(id)) message.compaction = summaries.get(id);
     return { message, oldParent: parentOf(id), origin: engine.variants(task, "row", id)[0]?.version.origin };
   });
-  return { merge: { rows, tip: tip!, ends: lines.map(({ end }) => end) }, lines: lines.length, tools, typed, apart };
+  return { merge: { rows, tip: tip!, ends: lines.map(({ end }) => end) }, lines: lines.length, tools, apart };
 }
 
 /** The row a PC put elsewhere by itself in this update. */
@@ -433,7 +498,7 @@ function movedRow(db: DatabaseSync, threadId: string, writer: string, seq: numbe
 }
 
 /** Rows of a page that would close a loop below their new `parents`, because two PCs each put the other's line below their own. They go in one line, the older row first and none before the one it was written below, so every PC finds the same. `moved` are the rows this PC has already, with their old places. */
-export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, parents: Record<string, string | null>, moved: ReadonlyArray<{ id: string; from: string | null }>, leaf: string | null): { moves: Array<{ id: string; from: string | null; parentId: string | null }>; end?: string } {
+export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyncEngine>, task: SyncScope, parents: Record<string, string | null>, moved: ReadonlyArray<{ id: string; from: string | null }>, leaf: string | null, row = rowReader(db, task.threadId)): { moves: Array<{ id: string; from: string | null; parentId: string | null }>; end?: string } {
   const moves: Array<{ id: string; from: string | null; parentId: string | null }> = [];
   const check = new Set(moved.map(({ id }) => id));
   const checked = new Set<string>();
@@ -448,7 +513,8 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
     for (const each of passed) checked.add(each);
   }
   if (!check.size) return { moves };
-  const row = rowReader(db, task.threadId);
+  const loops = loopFinder(db, task.threadId, row, parents);
+  loops.look();
   const up = (at: string, stored = false): string | null => {
     let next: string | null | undefined = !stored && Object.hasOwn(parents, at) ? parents[at] : undefined;
     for (;;) {
@@ -458,39 +524,16 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
       next = undefined;
     }
   };
-  // The old places of the moved rows lead up to one row. No moved row stands above it, so nothing from there on up closes a loop.
-  let top: string | null = null;
-  let toRoot = false;
-  const passed = new Set<string>();
-  for (let open = moved.map(({ from }) => from); open.length;) {
-    if (open.length === 1 && !toRoot) {
-      top = open[0]!;
-      break;
-    }
-    open = open.flatMap((at) => {
-      if (!at) toRoot = true;
-      if (!at || passed.has(at)) return [];
-      passed.add(at);
-      return [row(at).parent];
-    });
-  }
-  const above = new Set<string>();
   const safe = new Set<string>();
-  const climb = () => {
-    if (!top) return;
-    above.add(top);
-    top = row(top).parent;
-  };
   const ringOf = (id: string): string[] | undefined => {
     const line = new Set<string>();
-    for (let at = parents[id] ?? null; at !== id; at = up(at)) {
-      if (!at || above.has(at) || safe.has(at) || (top && line.has(top))) {
+    for (let at = parents[id] ?? null; at !== id; at = loops.up(at)) {
+      if (!at || safe.has(at)) {
         for (const each of line) safe.add(each);
         return undefined;
       }
       if (line.has(at)) return undefined;
       line.add(at);
-      climb();
     }
     return [id, ...line];
   };
@@ -500,12 +543,14 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
     if (!ring) continue;
     const inRing = new Set<string | null>(ring);
     const places: Array<string | null> = [];
+    const others = new Map<string, Array<string | null>>();
     const made = new Map(ring.map((each) => {
       // SAFETY: Row versions carry validated Message envelopes.
       const versions = history(db, engine, task, each).map(({ version }) => version.value as Message);
       const place = versions.find(({ parentId }) => !inRing.has(parentId ?? null));
-      if (row(each).stored) places.push(up(each, true));
-      if (place) places.push(place.parentId ?? null);
+      const own = [...row(each).stored ? [up(each, true)] : [], ...place ? [place.parentId ?? null] : []];
+      places.push(...own);
+      others.set(each, own);
       const first = versions.at(-1) ?? readMessage(task.threadId, each);
       return [each, { id: each, at: first?.at ?? 0, parent: first?.parentId ?? null, user: first?.role === "user" }] as const;
     }));
@@ -531,17 +576,17 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
       left.delete(next);
       order.push(next);
     }
+    loops.look(others);
     const outside = places.filter((place) => {
       const seen = new Set<string>();
       let at = place;
-      while (at && !inRing.has(at) && !above.has(at) && !seen.has(at)) {
+      while (at && !inRing.has(at) && !seen.has(at)) {
         seen.add(at);
-        climb();
-        at = top && seen.has(top) ? null : up(at);
+        at = loops.up(at);
       }
       return !inRing.has(at);
     });
-    let last = lowestPlace(db, task.threadId, id, outside, parents) ?? outside.find((place) => place !== null) ?? null;
+    let last = lowestPlace(db, task.threadId, undefined, outside, parents) ?? outside.find((place) => place !== null) ?? null;
     const put = (each: string, parentId: string | null) => {
       if (up(each) === parentId) return;
       parents[each] = parentId;
@@ -552,11 +597,11 @@ export function breakLoops(db: DatabaseSync, engine: ReturnType<typeof createSyn
       last = each;
     }
     // what is shown below the loop stays below all of its rows
+    if (!pathHolds(db, task.threadId, leaf, new Set(ring), Number.MAX_SAFE_INTEGER)) continue;
     let below: string | undefined;
     let shown = leaf;
-    while (shown && !inRing.has(shown) && !above.has(shown)) {
+    while (shown && !inRing.has(shown)) {
       below = shown;
-      climb();
       shown = up(shown, true);
     }
     if (!shown || !order.includes(shown)) continue;
@@ -746,6 +791,40 @@ function isBotInitiated(row: Message): boolean {
 
 const before = (a: Message, b: Message) => a.at < b.at || (a.at === b.at && a.id < b.id);
 const independent = (row: Message) => !row.turnLineId && !row.replySource && Boolean(row.kind === "note" || row.routineRun || row.comm || row.from || row.origin);
+const isPrompt = (row: Message) => !isBotInitiated(row) && !isVoiceLine(row);
+/** Whether a turn of `above`, read upwards, goes on in `below`, so that no other prompt goes between the two. A prompt is answered on the PC it was typed on (`by`), and after its answer only the same turn goes on: what a note or a routine woke the bot for is its own. */
+function turnGoesOn(above: Iterable<Message>, below: Iterable<Message>, by: (row: Message) => string | undefined): boolean {
+  const beside = (row: Message) => independent(row) || isVoiceLine(row);
+  const replies = (row: Message) => isAskUserCard(row) || (row.kind === "text" && row.replySource !== "commentary");
+  const last = new Map<string | undefined, Message>();
+  const apart = new Set<string | undefined>();
+  for (const row of above) {
+    if (last.has(by(row))) {
+      if (isPrompt(row)) break;
+    } else if (beside(row)) apart.add(by(row));
+    else if (isPrompt(row) || replies(row)) {
+      last.set(by(row), row);
+      if (isPrompt(row)) break;
+    }
+  }
+  const more = new Set<string | undefined>();
+  for (const row of below) {
+    if (isPrompt(row)) break;
+    const writer = by(row);
+    const from = last.get(writer);
+    if (beside(row)) apart.add(writer);
+    else if (!from) continue;
+    else if (isPrompt(from)) return true;
+    else if (!replies(row)) {
+      if (!apart.has(writer)) more.add(writer);
+    } else if (from.replyTurnId && row.replyTurnId === from.replyTurnId) return true;
+    else {
+      last.delete(writer);
+      more.delete(writer);
+    }
+  }
+  return more.size > 0;
+}
 
 function withoutParent(message: Message): Omit<Message, "parentId"> {
   const { parentId: _parentId, ...rest } = message;
@@ -778,12 +857,12 @@ export function hasTwoVersions(engine: ReturnType<typeof createSyncEngine>, task
   return rest.some((other) => !isDeepStrictEqual(other, first));
 }
 
-/** Of places on one line, the lowest: it keeps the others above the row. Every PC finds the same. */
-function lowestPlace(db: DatabaseSync, threadId: string, id: string, all: ReadonlyArray<string | null>, parents: Record<string, string | null> = {}): string | undefined {
+/** Of places on one line, the lowest: it keeps the others above the row. Every PC finds the same. Without `id` the places are known not to stand below the row. */
+function lowestPlace(db: DatabaseSync, threadId: string, id: string | undefined, all: ReadonlyArray<string | null>, parents: Record<string, string | null> = {}): string | undefined {
   const places = [...new Set(all)];
   if (places.length < 2) return;
   const holds = (from: string, wanted: string) => leadsTo(db, threadId, from, wanted, parents);
-  return places.find((place): place is string => place !== null && !holds(place, id) && places.every((other) => other === place || other === null || holds(place, other)));
+  return places.find((place): place is string => place !== null && (!id || !holds(place, id)) && places.every((other) => other === place || other === null || holds(place, other)));
 }
 
 /** The place of a row with two versions that holds both. Neither version is written over. */
@@ -1017,6 +1096,25 @@ export function findConcurrentMerge(
     return head?.value === created.version.rowId ? head : undefined;
   };
 
+  /** Whether a typed line its PC had seen stands beside this one, so it can be an edit of that. */
+  const besideTyped = ({ writer, version }: Creation): boolean => {
+    const parents = new Set([rawParentOf(version.rowId), parentOf(version.rowId)]);
+    // SAFETY: Both statements select the messages.json TEXT column.
+    const beside = [...parents].flatMap((parent) => (parent ? childrenStmt.all(task.threadId, parent) : rootChildrenStmt.all(task.threadId)) as Array<{ json: string }>).map(rowToMessage);
+    return beside.some((row) => {
+      if (row.id === version.rowId || row.role !== "user" || row.kind !== "text") return false;
+      const created = creationOf(row.id);
+      return !created || versionSaw(version, writer, created.writer, created.version.seq);
+    });
+  };
+
+  /** Where a row stood for the PC that wrote `by`. */
+  const parentFor = ({ writer, version }: Creation, id: string, first: Creation): string | null => {
+    const item = history(db, engine, task, id).find((item) => !item.version.legacy && versionSaw(version, writer, item.writerId, item.version.seq));
+    // SAFETY: Row versions carry validated Message envelopes.
+    return (item ? item.version.value as Message : initialRow(first)).parentId ?? null;
+  };
+
   // An edit replaces the prompt on its creation head's old path, even if that prompt has since moved.
   const originalAppend = (row: Message): Creation | undefined => {
     const visited = new Set<string>();
@@ -1027,25 +1125,30 @@ export function findConcurrentMerge(
       if (!head) return;
       const parent = initialRow(created).parentId ?? null;
       let id = based(head.baseStamp);
-      // a line can stand on an end of another PC that its own knew and did not show yet: that is no second try
-      const unseen = parseStamp(head.baseStamp ?? "")?.writer !== created.writer;
-      if (id === parent || (row.role !== "user" && unseen)) return created;
-      if (row.kind !== "text") return;
+      if (id === parent || row.role !== "user" || row.kind !== "text") return created;
       let replaced: Creation | null = null;
       while (id && !visited.has(id)) {
         const previous = creationOf(id);
-        if (!previous || !versionSaw(created.version, created.writer, previous.writer, previous.version.seq)) return;
+        if (!previous || !versionSaw(created.version, created.writer, previous.writer, previous.version.seq)) break;
         const message = initialRow(previous);
-        if ((message.parentId ?? null) === parent) {
-          if (message.role !== "user" || message.kind !== "text") return unseen ? created : undefined;
-          replaced = previous;
+        const above = parentFor(created, id, previous);
+        if (above === parent) {
+          if (message.role === "user" && message.kind === "text") replaced = previous;
           break;
         }
         visited.add(id);
-        id = message.parentId;
+        id = above;
       }
+      // no typed line to edit there: the end had fallen back, and nobody chose that
+      if (!replaced) return besideTyped(created) ? undefined : created;
       created = replaced;
     }
+  };
+
+  /** Whether 1.0.352 or older wrote it below an end that had fallen back: its head then stands on the newest end of its own. */
+  const slipped = (created: Creation): boolean => {
+    const base = creationHead(created)?.baseStamp;
+    return Boolean(base) && parseStamp(base!)?.writer === created.writer && based(base) !== (initialRow(created).parentId ?? null);
   };
 
   const concurrentCreations = (a: { writer: string; version: SyncVersion }, b: { writer: string; version: SyncVersion }): boolean =>
@@ -1180,11 +1283,37 @@ export function findConcurrentMerge(
     };
   };
 
+  /** Two lines below `fork` in one, by time, with each prompt and its answer in one piece. */
+  const byTurns = (a: Message[], b: Message[], fork: string | null): Message[] => {
+    function* above(line: Message[], at: number) {
+      while (at > 0) yield line[--at]!;
+      const seen = new Set<string>();
+      for (let id = fork; id && !seen.has(id); id = parentOf(id) ?? null) {
+        const row = touched.get(id)?.message ?? readEntry(id)?.message;
+        if (!row) return;
+        seen.add(id);
+        yield row;
+      }
+    }
+    function* below(line: Message[], at: number) {
+      while (at < line.length) yield line[at++]!;
+    }
+    const goesOn = (line: Message[], at: number) => turnGoesOn(above(line, at), below(line, at), (row) => creationOf(row.id)?.writer);
+    const merged: Message[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      const [x, y] = [a[i]!, b[j]!];
+      const first = isPrompt(y) && goesOn(a, i) ? true : isPrompt(x) && goesOn(b, j) ? false : before(x, y);
+      merged.push(first ? a[i++]! : b[j++]!);
+    }
+    return [...merged, ...a.slice(i), ...b.slice(j)];
+  };
+
   let currentTip = lift(main);
   if (!currentTip) return undefined;
   let mergedAny = false;
   const ends = [main];
-  const typed: string[] = [];
   const onPath = new Set<string>();
 
   for (const rawOther of candidates) {
@@ -1207,37 +1336,41 @@ export function findConcurrentMerge(
     const appends = createdA.version.rowId === firstA.id && createdB.version.rowId === firstB.id;
     // two lines one PC wrote in turn are no two answers to one question
     const inTurn = appends && createdA.writer === createdB.writer;
-    if (!isBotInitiated(firstA) && !isBotInitiated(firstB) && !separateAnswers && !inTurn) {
-      if (appends && !picked(split.setA, split.setB, split.fork)) typed.push(rawOther);
+    const bothTyped = !isBotInitiated(firstA) && !isBotInitiated(firstB) && !separateAnswers && !inTurn;
+    if (bothTyped && createdA.version.rowId === createdB.version.rowId) {
       // A bot wrote below the original while its author corrected it on another PC.
       const original = createdA.version.rowId;
-      if (original !== createdB.version.rowId || (original !== firstA.id && original !== firstB.id)) continue;
+      if (original !== firstA.id && original !== firstB.id) continue;
       const edited: Message[] = original === firstA.id ? split.branchB : split.branchA;
       const tail = (original === firstA.id ? split.branchA : split.branchB).slice(1);
       const edit = creationOf(edited[0]!.id);
-      // Comparing two parents of a moved answer must not switch it back onto the edit.
-      if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !tail.some(independent)) continue;
-      const added = tail.length && creationOf(tail[0]!.id);
-      if (!edit || !added || !concurrentCreations(edit, added) || !tail.every(isBotInitiated) || picked(split.setA, split.setB, split.fork)) continue;
-      let kept = original;
-      currentTip = edited[0]!.id;
-      let next = 1;
+      // a question whose author had not seen the original was joined below it: it keeps its place in the chat, with its answer
+      const stay: Message[] = [];
+      let own = true;
       for (const row of tail) {
-        if (!independent(row)) {
-          move(row, kept);
-          kept = row.id;
-          continue;
-        }
-        while (next < edited.length && before(edited[next]!, row)) {
-          move(edited[next]!, currentTip);
-          currentTip = edited[next++]!.id;
-        }
+        const asked = isBotInitiated(row) ? undefined : creationOf(row.id);
+        if (!isBotInitiated(row)) own = !asked || versionSaw(asked.version, asked.writer, createdA.writer, createdA.version.seq);
+        if (!own) stay.push(row);
+      }
+      // Comparing two parents of a moved answer must not switch it back onto the edit.
+      if (original === firstA.id && !frontierHeads.some(({ version }) => version.value === main) && !tail.some(independent) && !stay.length) continue;
+      if (!edit || !tail.length || picked(split.setA, split.setB, split.fork)) continue;
+      // the author of the edit can have seen the start of an answer that went on
+      const late = tail.every(isBotInitiated) && tail.some((row) => {
+        const added = creationOf(row.id);
+        return added && concurrentCreations(edit, added);
+      });
+      if (late) stay.push(...tail.filter(independent));
+      if (!late && !stay.length) continue;
+      let kept = original;
+      for (const row of tail) if (!stay.includes(row)) {
+        move(row, kept);
+        kept = row.id;
+      }
+      currentTip = edited[0]!.id;
+      for (const row of byTurns(edited.slice(1), stay, currentTip)) {
         move(row, currentTip);
         currentTip = row.id;
-      }
-      if (next < edited.length) {
-        move(edited[next]!, currentTip);
-        currentTip = edited.at(-1)!.id;
       }
       ends.push(rawOther);
       mergedAny = true;
@@ -1285,28 +1418,14 @@ export function findConcurrentMerge(
     }
 
     const merged: Message[] = [];
-    let i = 0;
-    let j = 0;
     // An earlier version puts its own last line behind one that had seen it, also before it reads this join: any other order closes a loop there.
     const waits = (seen: Creation, line: Message[], by: Creation) => {
-      const end = versionSaw(by.version, by.writer, seen.writer, seen.version.seq) ? lastHead(seen.writer) : undefined;
+      const end = !slipped(by) && versionSaw(by.version, by.writer, seen.writer, seen.version.seq) ? lastHead(seen.writer) : undefined;
       return line.some((row) => row.id === end);
     };
     if (waits(createdA, split.branchA, createdB)) merged.push(...split.branchB.splice(0));
     else if (waits(createdB, split.branchB, createdA)) merged.push(...split.branchA.splice(0));
-    while (i < split.branchA.length && j < split.branchB.length) {
-      const a = split.branchA[i]!;
-      const b = split.branchB[j]!;
-      if (before(a, b)) {
-        merged.push(a);
-        i++;
-      } else {
-        merged.push(b);
-        j++;
-      }
-    }
-    while (i < split.branchA.length) merged.push(split.branchA[i++]!);
-    while (j < split.branchB.length) merged.push(split.branchB[j++]!);
+    merged.push(...byTurns(split.branchA, split.branchB, split.fork));
 
     const positions = new Map(merged.map((row, index) => [row.id, index]));
     const compactionAt = (row: Message, index: number) => row.kind === "compaction"
@@ -1368,7 +1487,7 @@ export function findConcurrentMerge(
     mergedAny = true;
   }
 
-  if (!mergedAny && currentTip === lift(main)) return typed.length ? { rows: [], tip: main, ends: [], typed } : undefined;
+  if (!mergedAny && currentTip === lift(main)) return undefined;
   // From the top down: a PC that has only some of them still shows every line of its own.
   const down: string[] = [];
   let waiting = onPath.size;

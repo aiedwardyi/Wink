@@ -534,6 +534,36 @@ describe("words typed for a question of my own bot", () => {
     expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", "Tuesday"]]);
   });
 
+  it("stay private at the second try when a longer name starts with my bot's", async () => {
+    ask("q1");
+    others();
+    joined.view!.state!.people[1]!.name = "Scout Red";
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    await render("joined");
+    await type("@Scout Red x9");
+    noteMentionPick("joined:r9", "tb1", 0, "@Scout Red x9");
+    await send();
+    expect(box().value).toBe("@Scout Red x9");
+    await send();
+    expect(sent()).toEqual(Array(2).fill(["/api/joined/rooms/r9/owner-asks/q1", "@Scout Red x9"]));
+  });
+
+  it("stay private once I delete the line above, which was for a shorter name", async () => {
+    const own = "@Scout Red x9";
+    const both = `@Scout wait\n${own}`;
+    ask("q1");
+    others();
+    joined.view!.state!.teamBots![0]!.name = "Scout Red";
+    joined.view!.state!.people[1]!.name = "Scout";
+    await render("joined");
+    await type(both);
+    noteMentionPick("joined:r9", "p2", 0, both);
+    noteMentionPick("joined:r9", "tb1", both.lastIndexOf("@"), both);
+    await type(own, 0);
+    await send();
+    expect(sent()).toEqual([["/api/joined/rooms/r9/owner-asks/q1", own]]);
+  });
+
   it("sends a private answer once when Enter is pressed twice in one tick", async () => {
     ask("q1");
     await render("joined");
@@ -610,9 +640,10 @@ async function send() {
   await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })));
 }
 
-async function type(text: string) {
+async function type(text: string, caret = text.length) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+    box().setSelectionRange(caret, caret);
     box().dispatchEvent(new Event("input", { bubbles: true }));
   });
 }

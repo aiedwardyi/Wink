@@ -69,6 +69,6 @@ describe("send POST receipt", () => {
     const beforeAppend = index.slice(index.indexOf("async function startClaimedTurn("), index.indexOf("  let userMessage = opts?.userMessage;"));
     const cancelled = "if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });";
     expect(beforeAppend.split("await recovery;")[1]?.trimStart().startsWith(cancelled)).toBe(true);
-    expect(beforeAppend.split(cancelled).slice(1)).toHaveLength(4);
+    expect(beforeAppend.split(cancelled).slice(1)).toHaveLength(5);
   });
 });

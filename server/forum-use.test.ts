@@ -1,5 +1,5 @@
 // Forum use: default-on cross-bot recall (1-3 fixes, <=1200 chars, <20ms at 500 posts),
-// outcome log (forum-outcomes.ndjson) + 3-turn helped/missed + helped_bot_ids,
+// outcome log (forum-outcomes.ndjson) + 3-turn watch that never votes,
 // outcome ranking (ported from feat/forum-peer-1213), auto-fix-post on error->recovery,
 // and read-only outcome summary script.
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BOARD_DIR, createBoard, errorSig, normalizeProjectId, ROOM_REF, type BoardOptions, type BoardPost, type NewBoardPost } from "./board.ts";
+import { BOARD_DIR, boardPostContentRevision, createBoard, errorSig, normalizeProjectId, ROOM_REF, type BoardOptions, type BoardPost, type NewBoardPost } from "./board.ts";
 import { createBoardCalls } from "./board-calls.ts";
 import { createBoardRecall, RECALL_MAX_CHARS, RECALL_MAX_POSTS } from "./board-recall.ts";
 import { forumRecallEnabled } from "./config.ts";
@@ -194,9 +194,9 @@ describe("2. cross-bot sharing without folder siloing, old posts untouched, owne
   });
 });
 
-describe("3. forum-outcomes.ndjson, 3-turn window (missed vs helped), helped_bot_ids only on helped", () => {
-  it("logs recall to forum-outcomes.ndjson with no private text, marks helped after that turn + next 2 clean turns, and increments helped_bot_ids", async () => {
-    const { root, board } = makeBoard();
+describe("3. forum-outcomes.ndjson, 3-turn window: missed or no proof, never a vote", () => {
+  it("logs recall to forum-outcomes.ndjson with no private text, and three quiet turns after a tried fix write no vote and lift nothing", async () => {
+    const { root, dir, board } = makeBoard();
     const post = addFix(board, { author_bot_id: "scout", project_id: "user", title: TITLE, fix: FIX, source_ref: "tool:t0:eperm" });
     const outcomes = createForumOutcomes({ dir: root, board });
     const calls = createBoardCalls({ board, projectOf: () => "desktop", room: () => false });
@@ -217,25 +217,16 @@ describe("3. forum-outcomes.ndjson, 3-turn window (missed vs helped), helped_bot
     // Evidence the recalled fix was actually tried during the turn.
     outcomes.observeToolWork("ada", "t1", "Bash: close dev server and run pnpm install on node_modules");
 
-    // Turn 0 ends cleanly: still inside the 2-follow-up-turn window -> not helped yet.
-    outcomes.turnEnded("t1", true);
+    for (let turn = 0; turn < 3; turn++) outcomes.turnEnded("t1", true);
     await outcomes.flush();
-    expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
-
-    // Turn 1 ends cleanly: still 1 turn left -> not helped yet.
-    outcomes.turnEnded("t1", true);
-    await outcomes.flush();
-    expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
-
-    // Turn 2 ends cleanly: survived that turn + next 2 -> helped!
-    outcomes.turnEnded("t1", true);
-    await outcomes.flush();
-    expect(board.get(post.id)!.helped_bot_ids).toEqual(["ada"]);
+    // the file itself: the board leaves a vote with no reply out of what it reads back
+    expect(JSON.parse(readFileSync(join(dir, `${post.id}.json`), "utf8")).helped_bot_ids).toEqual([]);
+    expect(outcomes.score(board.get(post.id)!)).toBe(0);
 
     const rows = readForumOutcomeRows(file);
-    expect(rows.map((r) => r.kind)).toEqual(["recall", "helped"]);
+    expect(rows.map((r) => r.kind)).toEqual(["recall", "expired"]);
     expect(rows[0]).toMatchObject({ kind: "recall", botId: "ada", postIds: [post.id], errorSig: errorSig(secretQuery) });
-    expect(rows[1]).toMatchObject({ kind: "helped", id: rows[0]!.id, botId: "ada", postIds: [post.id], errorSig: errorSig(secretQuery) });
+    expect(rows[1]).toMatchObject({ kind: "expired", id: rows[0]!.id, botId: "ada", postIds: [post.id], errorSig: errorSig(secretQuery) });
   });
 
   it("marks missed if the same error comes back in that turn or either of the next two, and never increments helped_bot_ids", async () => {
@@ -375,7 +366,7 @@ describe("4. auto-posting useful fixes after verified error -> retry recovery, d
 });
 
 describe("5. outcome ranking ported from feat/forum-peer-1213", () => {
-  it("ranks helped fixes above missed fixes across bots, persists across reload, resets on edit, and never leaks into room search", async () => {
+  it("ranks missed fixes below the rest across bots, persists across reload, resets on edit, and never leaks into room search", async () => {
     const root = temps.make(join(tmpdir(), "orbit-forum-rank-"));
     const dir = join(root, BOARD_DIR);
     let clock = 1_000;
@@ -384,39 +375,49 @@ describe("5. outcome ranking ported from feat/forum-peer-1213", () => {
     const outcomes = createForumOutcomes({ dir: root, board, now: () => ++clock });
     outcomeScoreFn = outcomes.score;
 
-    const olderHelped = addFix(board, { author_bot_id: "bot-a", project_id: "user", title: TITLE, fix: "Close dev server holding node_modules first.", source_ref: "tool:a:1" });
+    const older = addFix(board, { author_bot_id: "bot-a", project_id: "user", title: TITLE, fix: "Close dev server holding node_modules first.", source_ref: "tool:a:1" });
     const newerMissed = addFix(board, { author_bot_id: "bot-b", project_id: "appdata", title: TITLE, fix: "Delete package-lock and retry install.", source_ref: "tool:b:2" });
 
-    // Record helped on olderHelped (with tried evidence) and missed on newerMissed
     const calls = createBoardCalls({ board, projectOf: () => "desktop", room: () => false });
     const recall = createBoardRecall({ on: () => true, board, projectOf: () => "desktop", room: () => false, calls, outcomes });
-    outcomes.recordRecall({ botId: "ada", threadId: "t-help", postIds: [olderHelped.id], errorSig: olderHelped.error_sig, triedPostIds: [olderHelped.id] });
-    outcomes.turnEnded("t-help", true);
-    outcomes.turnEnded("t-help", true);
-    outcomes.turnEnded("t-help", true);
-
     outcomes.recordRecall({ botId: "ada", threadId: "t-miss", postIds: [newerMissed.id], errorSig: newerMissed.error_sig });
     outcomes.observeError("ada", "t-miss", newerMissed.error_sig, [newerMissed.id]);
     await outcomes.flush();
 
-    // Crediting helped_bot_ids bumped updated_at; olderHelped must rank first in search & recall even after reload!
+    // the newer post would lead an even match; its miss puts it second, also after a reload
     const reloadedOutcomes = createForumOutcomes({ dir: root, board });
     await reloadedOutcomes.ready();
     const reloadedBoard = createBoard({ dir, pcId: () => "home", outcomeScore: reloadedOutcomes.score });
     const hits = reloadedBoard.search({ query: TITLE, solvedOnly: true, withoutRoom: true });
-    expect(hits.map((p) => p.id).slice(0, 2)).toEqual([olderHelped.id, newerMissed.id]);
+    expect(hits.map((p) => p.id).slice(0, 2)).toEqual([older.id, newerMissed.id]);
 
     const recalledText = recall.take("carbon", "t-carbon", ERROR_QUERY).join("\n");
-    expect(recalledText.indexOf(olderHelped.id)).toBeLessThan(recalledText.indexOf(newerMissed.id));
+    expect(recalledText.indexOf(older.id)).toBeLessThan(recalledText.indexOf(newerMissed.id));
 
     // Editing post content resets its outcome score so stale evidence never sticks to a changed fix.
-    board.solve(olderHelped.id, "Completely different rewritten fix text for node_modules.");
-    expect(outcomes.score(board.get(olderHelped.id)!)).toBe(0);
+    expect(outcomes.score(board.get(newerMissed.id)!)).toBe(-1);
+    board.solve(newerMissed.id, "Completely different rewritten fix text for node_modules.");
+    expect(outcomes.score(board.get(newerMissed.id)!)).toBe(0);
 
     // Room searches ignore private outcome scores.
     const r1 = addFix(board, { author_bot_id: "bot-a", project_id: "user", title: "room sync timeout", fix: "Retry sync.", source_ref: `${ROOM_REF}r-room:1` });
     const r2 = addFix(board, { author_bot_id: "bot-b", project_id: "user", title: "room sync timeout", fix: "Reopen channel.", source_ref: `${ROOM_REF}r-room:2` });
     expect(board.search({ query: "room sync timeout", roomThread: "r-room" }).map((p) => p.id)).toEqual([r2.id, r1.id]);
+  });
+
+  it("\"helped\" rows older builds left in the log lift nothing; a miss in it still lowers", async () => {
+    const { root, dir, board } = makeBoard({ now: (() => { let clock = 1_000; return () => ++clock; })() });
+    const praised = addFix(board, { title: TITLE, fix: "Close dev server holding node_modules first.", source_ref: "tool:a:1" });
+    const plain = addFix(board, { title: TITLE, fix: "Stop the antivirus scan on node_modules.", source_ref: "tool:b:2" });
+    const missed = addFix(board, { title: TITLE, fix: "Delete package-lock and retry install.", source_ref: "tool:c:3" });
+    const row = (kind: string, id: string, post: BoardPost) =>
+      `${JSON.stringify({ at: 1, kind, id, botId: "ada", postIds: [post.id], errorSig: post.error_sig, postRevs: { [post.id]: boardPostContentRevision(post) } })}\n`;
+    writeFileSync(join(root, FORUM_OUTCOMES_FILE), row("helped", "r1", praised) + row("helped", "r2", praised) + row("missed", "r3", missed));
+    const outcomes = createForumOutcomes({ dir: root, board });
+    await outcomes.ready();
+    expect([praised, plain, missed].map((post) => outcomes.score(post))).toEqual([0, 0, -1]);
+    const ranked = createBoard({ dir, pcId: () => "home", outcomeScore: outcomes.score }).search({ query: TITLE });
+    expect(ranked.map((post) => post.id)).toEqual([plain.id, praised.id, missed.id]);
   });
 });
 

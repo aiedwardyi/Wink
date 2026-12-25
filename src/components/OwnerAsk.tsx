@@ -98,7 +98,7 @@ export function useRoomQuestions({ questions, bots, entries, answer, onJump }: {
   const dispatch = useStoreDispatch();
   const { given, give } = useGiven(answer);
   const put = (id: string, reply: QuestionReply) => void give(id, reply).catch(() => dispatch({ type: "error", message: t("errors.request") }));
-  return questions.filter(({ id }) => !given.has(id)).map(({ id, botId, at, text, options, details, entryId, own }) => ({
+  return questions.filter(({ id }) => !given.has(id)).map(({ id, botId, at, text, options, details, askId, entryId = entries.findLast(({ author, replyToId }) => askId && author.id === botId && replyToId === askId)?.id ?? askId, own }) => ({
     message: { id, role: "bot", kind: "options", at, from: { botId, name: bots.find((bot) => bot.id === botId)?.name ?? t("chrome.aBot"), color: DEFAULT_MAUS_COLOR }, card: { title: "", subtitle: text, options, details, askUser: true } },
     onPick: (choice) => put(id, { choice }),
     onDismiss: () => put(id, { dismissed: true }),

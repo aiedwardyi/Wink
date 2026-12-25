@@ -872,7 +872,7 @@ const MessagesList = memo(function MessagesList({
                     hasMore={bot.hasMore}
                     transcript={bot.messages.some((row) => row.id === m.id) ? bot.messages : transcript}
                     askerName={bot.name}
-                    pinned={pinned}
+                    pinned={pinned && focus?.messageId !== m.id}
                     onPick={(answer) => dispatch({ type: "answerCard", botId: bot.id, messageId: m.id, answer, view: { threadId: bot.threadId, messages: transcript } })}
                   />
                 );

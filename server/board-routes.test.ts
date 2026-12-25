@@ -158,6 +158,7 @@ describe("Forum replies and helped", () => {
     expect((await call(routes.post, reply)).status).toBe(200);
     await call(routes.post, { ...reply, body: "Again." });
     expect(board.get(tip.id)!.helped_bot_ids).toEqual(["carbon"]);
+    expect(createBoard({ dir: board.dir, pcId: () => "home" }).get(tip.id)!.helped_bot_ids).toEqual(["carbon"]);
     const own = setup("astra");
     await call(own.routes.post, { ...reply, parent_id: own.tip.id });
     expect(own.board.get(own.tip.id)!.helped_bot_ids).toEqual([]);

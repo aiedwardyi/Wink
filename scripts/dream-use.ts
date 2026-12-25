@@ -24,7 +24,7 @@ export type Night = { morning: string; ok: boolean; rest: RestItem[]; back: Rest
 
 /** The files as they stood at the end of a day, as far as their own dates say. */
 export function asOf(memory: string, decisions: string, day: string): { memory: string; decisions: string } {
-  const later = new Set(loadedItems(memory, "", day).filter((item) => (item.day ?? "") > day).map(({ text }) => text));
+  const later = new Set(loadedItems(memory, "").filter((item) => (item.day ?? "") > day).map(({ text }) => text));
   const { head, entries } = parseTimeline(decisions);
   const past = entries.filter(({ id }) => id.slice(0, 10) <= day).map((entry) => {
     const kept = { ...entry, tweaks: entry.tweaks.filter(({ at }) => at.slice(0, 10) <= day) };
@@ -51,7 +51,7 @@ export type Replay = Pick<RestDeps, "rows" | "since" | "generate"> & {
   bot: string;
   memory: string;
   decisions: string;
-  /** when MEMORY.md was last saved: the age of a note that names no day */
+  /** when MEMORY.md was last saved: the age of a note without a stamp */
   changed: number;
   /** a folder of its own for the files of each day and what the look learned */
   work: string;
@@ -79,7 +79,7 @@ export async function replay(run: Replay): Promise<Night[]> {
     writeFileSync(join(folder, "memory", "decisions.md"), files.decisions);
     const started = run.spent();
     // a choice replaced since then no longer loads, whatever the list says
-    const live = new Set(loadedItems(files.memory, files.decisions, dayOf(now)).map(itemKey));
+    const live = new Set(loadedItems(files.memory, files.decisions).map(itemKey));
     resting = resting.filter((item) => live.has(itemKey(item)));
     const plan = await restPlan(run.bot, { ...run, folder: () => folder, dataDir: run.work, resting: () => resting, now: () => now });
     const returned = new Set(plan?.back.map(itemKey));

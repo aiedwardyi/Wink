@@ -8,7 +8,7 @@ const MIDDLE = "5b000000-0000-4000-8000-000000000000";
 
 afterEach(closeTwoPcs);
 
-/** Both PCs show the same chat, and B's ends with the notice that it also changed on another PC. */
+/** Both PCs show the same chat, and B's ends with the notice an earlier version put there, that it also changed on another PC. */
 async function chatEndingWithNotice(writerA: string, writerB: string) {
   const a = twoPc("pc-a", writerA);
   const b = twoPc("pc-b", writerB);
@@ -21,6 +21,7 @@ async function chatEndingWithNotice(writerA: string, writerB: string) {
   await deliver(a, b);
   await deliver(b, a);
   await deliver(a, b);
+  await b.call("migrationNotice", { at: 4_100 });
   return { a, b };
 }
 
@@ -29,7 +30,7 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("a routine
     const { a, b } = await chatEndingWithNotice(writerA, writerB);
     const before = await b.snapshot();
     expect(isNotice(visible(before).at(-1)!)).toBe(true);
-    expect(texts(before)).toEqual(["base", "typed on A", "answer on A"]);
+    expect(texts(before)).toEqual(["base", "typed on B", "typed on A", "answer on A"]);
 
     // B sleeps; the person keeps chatting on A.
     await a.call("append", { text: "later on A", at: 5_000 });
@@ -40,7 +41,7 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("a routine
     expect(posted.parentId).toBe(before.leaf);
     await deliver(a, b);
 
-    const all = ["base", "typed on A", "answer on A", "later on A", "later answer on A", "routine on B"];
+    const all = ["base", "typed on B", "typed on A", "answer on A", "later on A", "later answer on A", "routine on B"];
     const woken = texts(await b.snapshot());
     await deliver(b, a);
     const onA = texts(await a.snapshot());
@@ -62,7 +63,7 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("a routine
     await deliver(a, b);
     await deliver(b, a);
     await deliver(a, b);
-    const all = ["base", "typed on A", "answer on A", "later on A", "later answer on A", ...posted];
+    const all = ["base", "typed on B", "typed on A", "answer on A", "later on A", "later answer on A", ...posted];
     expect({ a: texts(await a.snapshot()), b: texts(await b.snapshot()) }).toEqual({ a: all, b: all });
   });
 
@@ -79,7 +80,7 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("a routine
     await everyone();
     await everyone();
     const start = texts(await c.snapshot());
-    expect(start).toEqual(["base", "typed on A", "answer on A"]);
+    expect(start).toEqual(["base", "typed on B", "typed on A", "answer on A"]);
 
     await a.call("append", { text: "later on A", at: 5_000 });
     await a.call("append", { text: "later answer on A", role: "bot", at: 6_000 });

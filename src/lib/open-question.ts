@@ -96,13 +96,12 @@ export function chatMovedOn(messages: readonly Message[], question: Message): bo
       : isSentByPerson(message) && !message.queueId);
 }
 
-/** Where a tap on the open question lands: its own record once the pin no longer hides it, else the text of the turn that asked it, paged in when older than the loaded tail. */
+/** Where a tap on the open question lands: the text of the turn that asked the pinned one, paged in when older than the loaded tail, else the question's own record. */
 export function questionJumpId(messages: readonly Message[], question: Message, pinned: Message | null, hasMore = false): string | null {
-  if (question.id !== pinned?.id) return messages.some((message) => message.id === question.id) ? question.id : null;
-  const id = question.card?.replyId;
+  const id = question.id === pinned?.id ? question.card?.replyId : undefined;
   const reply = id ? messages.find((message) => message.id === id) : undefined;
-  if (reply) return isShownMessage(reply) ? reply.id : null;
-  return id && hasMore ? id : null;
+  if (id && (reply ? isShownMessage(reply) : hasMore)) return id;
+  return messages.some((message) => message.id === question.id) ? question.id : null;
 }
 
 /** True when a sidebar row for this chat should glow. */

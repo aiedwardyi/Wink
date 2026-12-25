@@ -539,7 +539,7 @@ export const Transcript = memo(function Transcript({
                 message={m}
                 transcript={questionTranscript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
-                pinned={pinnedQuestionId === m.id}
+                pinned={pinnedQuestionId === m.id && focus?.messageId !== m.id}
                 onPick={readOnly ? undefined : (answer) => dispatch({
                   type: "answerGroupCard", groupId: group.id, messageId: m.id, answer,
                   view: { threadId: group.threadId, messages: questionTranscript },

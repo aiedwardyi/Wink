@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { sha8 } from "./memory-clean.ts";
-import { backNow, mergeResting, parseResting, pickMark, renderResting, restingItems, restingPicks, restLost, salvageResting, type RestLine, type RestNight } from "./note-rest.ts";
+import { backNow, mergeResting, parseResting, pickMark, renderResting, restingItems, restingPicks, restLost, salvageResting, standing, type RestLine, type RestNight } from "./note-rest.ts";
 import { applyPicks, currentPicks, picksBlock, PICKS_PROMPT_TOKENS } from "./picks.ts";
 import type { BotRecord } from "./store.ts";
 import { withSystemChanges } from "./turn-context.ts";
@@ -39,6 +39,26 @@ describe("the rest list file", () => {
     expect(text).toContain("| Card corners: Round | soft | small-unused | last used 2026-11-02\n");
     expect(text).toContain("| - Likes tea | green, not black  (noted 2026-10-01) | small-unused | last used never\n");
     expect(text).toContain("(run b2c3d4e5), undone 2026-12-23 03:12:45 UTC\n- loads again: pick ");
+  });
+
+  it("gives a line the newest last use any of its rows names, also a row another PC wrote", () => {
+    const line = rests("Card corners");
+    const never = { ...line };
+    delete never.lastUsed;
+    const both = parseResting(mergeResting(renderResting([night("a1b2c3d4", [line])]), renderResting([night("a1b2c3d4", [never])])))!;
+    expect([...standing(both).values()]).toEqual([line]);
+    const again = night("b2c3d4e5", [{ ...line, lastUsed: "2026-12-20" }], NIGHT + DAY);
+    expect([...standing([...both, again]).values()]).toEqual([{ ...line, lastUsed: "2026-12-20" }]);
+  });
+
+  it("hands on when an undone return was made, and only while it is undone", () => {
+    const line = rests("Card corners");
+    // the day it names can be the day of a later use too, once a flight moved both
+    const back = night("b2c3d4e5", [{ ...line, back: true, lastUsed: "2026-12-20" }], NIGHT + DAY, NIGHT + 2 * DAY);
+    expect([...standing([night("a1b2c3d4", [line]), back]).values()]).toEqual([{ ...line, undone: NIGHT + DAY }]);
+    expect([...standing([night("a1b2c3d4", [line]), { ...back, at: NIGHT + 9 * DAY }]).values()]).toEqual([{ ...line, undone: NIGHT + 2 * DAY }]);
+    delete back.undoneAt;
+    expect([...standing([night("a1b2c3d4", [line]), back]).values()]).toEqual([{ ...line, back: true, lastUsed: "2026-12-20" }]);
   });
 
   it("reads a file cut anywhere, or with a line it does not know, as no list", () => {

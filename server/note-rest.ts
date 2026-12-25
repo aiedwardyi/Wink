@@ -92,13 +92,20 @@ export function mergeResting(a: string, b: string): string {
   return sides.every(({ whole }) => whole) ? text : text.slice(0, -END.length - 1);
 }
 
-/** What the list says of each item now. kept: a person put it back by undoing its night, so no later night takes it. */
+/** What the list says of each item now, with the newest last use any row names, as two PCs may know different ones. undone: a person undid its return, which answers all that was said before that night. kept: a person put it back by undoing its night, so no later night takes it. */
 export function standing(nights: readonly RestNight[]): Map<string, RestLine & { kept?: true }> {
   const map = new Map<string, RestLine & { kept?: true }>();
-  for (const { lines, undoneAt } of nights) for (const line of lines) {
+  const seen = new Map<string, Pick<RestItem, "lastUsed" | "undone">>();
+  for (const { at, lines, undoneAt } of nights) for (const line of lines) {
+    const known = seen.get(keyOf(line)) ?? {};
+    // a clock that ran ahead files a return later than its Undo
+    if (line.back && undoneAt !== undefined) known.undone = Math.min(at, undoneAt);
+    else if (line.lastUsed && line.lastUsed > (known.lastUsed ?? "")) known.lastUsed = line.lastUsed;
+    seen.set(keyOf(line), known);
     if (undoneAt === undefined) map.set(keyOf(line), line.back && map.get(keyOf(line))?.kept ? { ...line, kept: true } : line);
     else if (!line.back && (map.get(keyOf(line))?.back ?? true)) map.set(keyOf(line), { ...line, back: true, kept: true });
   }
+  for (const [key, line] of map) map.set(key, { ...line, ...seen.get(key) });
   return map;
 }
 

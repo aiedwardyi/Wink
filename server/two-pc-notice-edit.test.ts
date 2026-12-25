@@ -9,7 +9,7 @@ const LATER = Date.now() + 86_400_000;
 
 afterEach(closeTwoPcs);
 
-/** Both PCs show the same chat, and B's ends with the notice that it also changed on another PC. */
+/** Both PCs show the same chat, and B's ends with the notice an earlier version put there, that it also changed on another PC. */
 async function chatEndingWithNotice(writerA: string, writerB: string, answer: Partial<Message> = {}) {
   const a = twoPc("pc-a", writerA);
   const b = twoPc("pc-b", writerB);
@@ -21,6 +21,7 @@ async function chatEndingWithNotice(writerA: string, writerB: string, answer: Pa
   await deliver(a, b);
   await deliver(b, a);
   await deliver(a, b);
+  await b.call("migrationNotice", { id: "earlier-notice", at: 4_100 });
   const notice = visible(await b.snapshot()).at(-1)!;
   expect(isNotice(notice)).toBe(true);
   return { a, b, notice, above };
@@ -56,7 +57,7 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("both vers
     await expectTogether([b], asked.id, edited.id);
     await everyone([a, b], 3);
     await expectTogether([a, b], asked.id, edited.id);
-    for (const pc of [a, b]) expect(texts(await pc.snapshot())).toEqual(["base", "typed on A", "answer on A", "routine on A", "edited question"]);
+    for (const pc of [a, b]) expect(texts(await pc.snapshot())).toEqual(["base", "typed on B", "typed on A", "answer on A", "routine on A", "edited question"]);
   });
 
   it("an answer that was tried again", { timeout: 60_000 }, async () => {
@@ -69,8 +70,8 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("both vers
     await deliver(a, b);
     await expectTogether([b], first.id, second.id);
     await everyone([a, b], 3);
-    await expectTogether([a, b], first.id, second.id);
-    for (const pc of [a, b]) expect(texts(await pc.snapshot())).toEqual(["base", "typed on A", "answer on A", "routine on B", "routine on A", "second try"]);
+    // no person chose between the two, so both show
+    for (const pc of [a, b]) expect(texts(await pc.snapshot())).toEqual(["base", "typed on B", "typed on A", "answer on A", "routine on B", "routine on A", "first try", "second try"]);
   });
 
   it("an answer and the summary it replaced", { timeout: 60_000 }, async () => {
@@ -85,13 +86,13 @@ describe.each([["A before B", LOW, HIGH], ["B before A", HIGH, LOW]])("both vers
     await deliver(a, b);
     await expectTogether([b], summary.id, next.id);
     await everyone([a, b], 3);
-    await expectTogether([a, b], summary.id, next.id);
     for (const pc of [a, b]) {
       const { rows } = await pc.snapshot();
+      expect(rows.find((row) => row.id === summary.id)?.parentId).toBe(next.id);
       expect(rows.find((row) => row.id === summary.id)).toMatchObject({ compaction: { uncoveredIds: [early.id] } });
     }
     // A has no such notice, so its copy names the row above it.
-    expect((await a.snapshot()).rows.find((row) => row.id === summary.id)?.parentId).toBe(covered.id);
+    expect((await a.snapshot()).rows.find((row) => row.id === next.id)?.parentId).toBe(covered.id);
   });
 
   it("a question from B that was edited on A", { timeout: 90_000 }, async () => {

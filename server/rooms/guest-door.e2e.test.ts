@@ -1176,7 +1176,7 @@ describe("a shared bot group", () => {
     const line = hostSays(group, "@Wink book the venue");
     const asker = store.messagesFor(group.threadId).find((row) => row.roomEntryId === line.id)!;
     const card = store.appendMessage(group.threadId, { role: "bot", kind: "options", text: "", from, turnLineId: asker.id, card: { title: "A question", subtitle: "Which hall?", options: ["North hall", "South hall"], details: ["Seats forty", "Seats ninety"], askUser: true, staysOpen: true } });
-    const question = { id: card.id, botId: wink.id, at: card.at, text: "Which hall?", options: ["North hall", "South hall"], details: ["Seats forty", "Seats ninety"], askId: line.id };
+    const question = { id: card.id, botId: wink.id, at: card.at, text: "Which hall?", options: ["North hall", "South hall"], details: ["Seats forty", "Seats ninety"], entryId: line.id, askId: line.id };
     await until(() => c.room(roomId)?.questions?.length === 1);
     expect(c.room(roomId)!.questions).toEqual([question]);
     await until(() => early.frames.slice(before).some((frame) => frame.kind === "status" && frame.waiting?.includes(wink.id) === true));

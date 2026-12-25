@@ -614,6 +614,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             const switched = hasQueuedSwitch(currentAtStart, threadId, queuedModel, queueId);
             const steering = Boolean(currentAtStart.busy && !switched && !deps.reportTurnThreads?.has(threadId) && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
             cancelUsageWait?.(bot.id, undefined, steering);
+            // a turn that lets other PCs' lines in first may have claimed the bot since this send arrived
+            noteTalked(bot.id);
             // Claude can accept the message inside its live turn. A turn-start
             // claim also counts as active while prepareModelContext is running:
             // busy flips only after preparation, so without this check rapid

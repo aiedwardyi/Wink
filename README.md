@@ -247,10 +247,10 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
-To build from the same source as your installer, use its release tag. This example uses `v1.0.354`.
+To build from the same source as your installer, use its release tag. This example uses `v1.0.355`.
 
 ```powershell
-git clone --branch v1.0.354 --single-branch https://github.com/aiedwardyi/Wink.git
+git clone --branch v1.0.355 --single-branch https://github.com/aiedwardyi/Wink.git
 cd Wink
 pnpm install --frozen-lockfile
 pnpm dev:desktop    # the desktop app

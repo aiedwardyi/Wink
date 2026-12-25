@@ -1,10 +1,13 @@
 import { estimateContextTokens, fitPaneNotes, nativeReplayBudget, paneNotesForTurn } from "./context-compaction.ts";
 import type { TurnStartResult } from "./contracts.ts";
+import { wakesElsewhere } from "./pane-wake.ts";
 import type { Message, Store, TaskRecord } from "./store.ts";
 
-/** Pending output travels with the request, even for providers with native history. */
-export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, task: Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds">, window: number, carried = task.paneNotesPendingIds ?? []) {
-  const batch = paneNotesForTurn(rows, skip, task.paneNotesDeliveredId ?? undefined, true, true, window, task.paneNotesPendingIds);
+/** Pending output travels with the request, even for providers with native history. `wokenOn`: the PC whose note started the turn. */
+export function planPaneDelivery(rows: Message[], skip: ReadonlySet<string>, task: Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesPendingIds">, window: number, carried = task.paneNotesPendingIds ?? [], wokenOn?: string) {
+  const held = new Set(task.paneNotesPendingIds);
+  const elsewhere = wokenOn ? rows.filter((row) => !held.has(row.id) && wakesElsewhere(row, wokenOn)).map((row) => row.id) : [];
+  const batch = paneNotesForTurn(rows, elsewhere.length ? new Set([...skip, ...elsewhere]) : skip, task.paneNotesDeliveredId ?? undefined, true, true, window, task.paneNotesPendingIds);
   const ids = batch.ids ?? [];
   const pendingIds = batch.pendingIds ?? [];
   const excludeIds = pendingIds.length || ids.length ? new Set([...skip, ...pendingIds, ...ids]) : skip;

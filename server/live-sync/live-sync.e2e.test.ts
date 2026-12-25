@@ -1113,8 +1113,15 @@ describe("live chat sync through the app's wired entry points", () => {
       for (const pc of [a, b]) {
         await vi.waitFor(async () => expect(written(await pc.snapshot())).toHaveLength(401), { timeout: 30_000 });
         expect(written(await pc.snapshot()).map((row) => row.text).sort()).toEqual(all);
-        await clean(pc);
       }
+      // each PC also sends the other the one order it put both in
+      await vi.waitFor(async () => {
+        for (const pc of [a, b]) {
+          await clean(pc);
+          expect([...await texts(pc)].sort()).toEqual(all);
+        }
+        expect(await texts(b)).toEqual(await texts(a));
+      }, { timeout: 30_000 });
     });
 
     it("go on after a second drop in the middle, with no new line to wake them", { timeout: 90_000 }, async () => {
