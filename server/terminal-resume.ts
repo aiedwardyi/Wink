@@ -6,7 +6,7 @@ import type { Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
 type TerminalResumeContext = {
-  store: Pick<Store, "bot" | "activePath" | "appendMessage">;
+  store: Pick<Store, "bot" | "activeLeaf" | "appendMessage">;
   access: TerminalBridgeAccess | null;
   credentials: ReturnType<typeof requestCredentials>;
   cookie?: string;
@@ -38,7 +38,7 @@ export async function terminalResumeResponse(
   const threadId = bot.threadId;
   const note = await commitLaunchNote({
     access: context.access, botId, threadId, submittedAgo, afterMessageId,
-    activePath: id => store.activePath(id),
+    activeLeaf: id => store.activeLeaf(id),
     appendMessage: (id, text, workerActivity, fields) => store.appendMessage(id, { role: "bot", kind: "launch", text, ...fields, workerActivity, origin: context.deviceId }),
     canResume: run => !!run && run.state !== "working" && store.bot(botId)?.threadId === threadId,
   }, sessionId, true, fetchImpl);

@@ -7,6 +7,9 @@ import { dirname, join } from "node:path";
 import { helperLine, helperScript } from "./helper-runner.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 
+// A PC with many PowerShell modules, such as GitHub's, names the index of them here. Without it every start reads them all.
+const system = { SystemRoot: process.env.SystemRoot, PSModuleAnalysisCachePath: process.env.PSModuleAnalysisCachePath };
+
 test("registered helper paths and arguments keep every Windows single quote exactly once", () => {
   for (const mark of ["'", "‘", "’", "‚", "‛"]) {
     const executable = `C:\\Users\\O${mark}Connor\\claude.exe`;
@@ -55,7 +58,7 @@ test("remote helper resolves an npm-only command on the launching PC", { skip: p
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "claude.cmd"), '@node "%~dp0\\cli.js" %*\r\n');
   writeFileSync(join(dir, "cli.js"), 'require("fs").writeFileSync("marker", JSON.stringify(process.argv.slice(2))); process.exit(7)');
-  const env = { SystemRoot: process.env.SystemRoot, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
+  const env = { ...system, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
   const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) }\n"
     + helperScript("a".repeat(36), ["claude", "a & b", "two words"]);
   const powershell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -70,7 +73,7 @@ test("registered npm shim runs once with literal arguments and reports its exit"
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "codex.cmd"), '@node "%~dp0\\cli.js" %*\r\n');
   writeFileSync(join(dir, "cli.js"), 'require("fs").appendFileSync("marker", JSON.stringify(process.argv.slice(2))); process.exit(7)');
-  const env = { SystemRoot: process.env.SystemRoot, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
+  const env = { ...system, Path: dir + ";" + dirname(process.execPath), ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" };
   const line = helperLine("a".repeat(36), "codex 'a & $b' 'don''t' ''", undefined, env);
   const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) [Console]::WriteLine($Body) }\n"
     + Buffer.from(line.split(" ").at(-1), "base64").toString("utf16le");
@@ -89,11 +92,30 @@ test("short helper retries a lost start acknowledgment before delivering exit", 
     helperScript("b".repeat(36), [process.execPath, "-e", "process.exit(0)"]),
   ].join("\n");
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" },
+    env: { ...system, PATH: process.env.PATH, ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" },
     windowsHide: true, encoding: "utf8", timeout: 10000,
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line).event), ["start", "start", "exit"]);
+});
+
+test("a local helper follows the published mailbox port for its receipts", { skip: process.platform !== "win32" }, t => {
+  const profile = mkdtempSync(join(tmpdir(), "helper-port-"));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const original = "http://127.0.0.1:9";
+  const current = "http://127.0.0.1:12345";
+  const remote = "http://fixture.invalid";
+  for (const [url, mailboxUrl, expected] of [[original, current, current], [original, remote, original], [remote, current, remote]]) {
+    writeFileSync(join(profile, "terminal-discovery.json"), JSON.stringify({ mailboxUrl }));
+    const script = "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) [Console]::WriteLine($Uri) }\n"
+      + helperScript("d".repeat(36), [process.execPath, "-e", "process.exit(0)"], profile);
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+      env: { ...system, PATH: process.env.PATH, ORBIT_URL: url, ORBIT_MSG_AUTH: "fixture" },
+      windowsHide: true, encoding: "utf8", timeout: 10000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), Array(2).fill(expected + "/api/mailbox"));
+  }
 });
 
 test("a short offline helper queues its start and exit together", { skip: process.platform !== "win32" }, t => {
@@ -101,7 +123,7 @@ test("a short offline helper queues its start and exit together", { skip: proces
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   const script = "function Invoke-RestMethod { throw 'offline' }\n" + helperScript("c".repeat(36), [process.execPath, "-e", "process.exit(0)"], profile);
   const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
-    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_URL: "http://127.0.0.1:9", ORBIT_MSG_AUTH: "fixture" },
+    env: { ...system, PATH: process.env.PATH, ORBIT_URL: "http://127.0.0.1:9", ORBIT_MSG_AUTH: "fixture" },
     windowsHide: true, encoding: "utf8", timeout: 10000,
   });
   assert.equal(result.status, 0, result.stderr);
@@ -122,7 +144,7 @@ for (const local of [true, false]) {
         "function Invoke-RestMethod { param($Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection) $eventName = ($Body | ConvertFrom-Json).event; [Console]::WriteLine($eventName); if ($eventName -eq 'exit') { throw 'offline' } }",
         helperScript(run, [process.execPath, "-e", "process.exit(7)"], profile),
       ].join("\n");
-      const env = { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_PANE: "p", ORBIT_BOT: "bot", ORBIT_TEACHER: "bot", ORBIT_MSG_AUTH: "fixture", ORBIT_URL: local ? "http://127.0.0.1:8799" : "http://localhost:40123" };
+      const env = { ...system, PATH: process.env.PATH, ORBIT_PANE: "p", ORBIT_BOT: "bot", ORBIT_TEACHER: "bot", ORBIT_MSG_AUTH: "fixture", ORBIT_URL: local ? "http://127.0.0.1:8799" : "http://localhost:40123" };
       const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { env, windowsHide: true, encoding: "utf8", timeout: 4000 });
       assert.equal(result.status, 7, result.stderr);
       assert.deepEqual(result.stdout.trim().split(/\r?\n/).filter(s => s === "start" || s === "exit"), ["start", "exit"]);
@@ -148,7 +170,7 @@ for (const code of [0, 7]) {
     ].join("\n");
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
       windowsHide: true, encoding: "utf8", timeout: 10000,
-      env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" },
+      env: { ...system, PATH: process.env.PATH, ORBIT_URL: "http://fixture.invalid", ORBIT_MSG_AUTH: "fixture" },
     });
     assert.equal(result.status, code, result.stderr);
     const receipts = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));

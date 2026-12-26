@@ -26,6 +26,8 @@ export type AcceptedSend = {
   waitForRoomSpeaker?: boolean;
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
+  /** The PC is out of reach: this line goes out by itself when the link is back. */
+  waiting?: true;
 };
 
 export type AcceptedSends = Record<string, AcceptedSend[]>;
@@ -68,8 +70,15 @@ export function withAcceptedMessages(
 // A typing reply has a turn id but no saved row id yet. Keep the saved tail too, in case it stops.
 export function sendAnchor(messages: Message[], stream: TurnStreamState, threadId: string, after?: boolean) {
   const tail = messages.at(-1)?.id;
+  if (after) return tail ?? null;
+  const turns = (stream.beside?.[threadId] ?? [])
+    .filter((line) => !line.row || !messages.some((row) => row.id === line.row))
+    .sort((a, b) => a.at - b.at)
+    .map((line) => line.turnId);
+  const held = stream.reveal?.[threadId]?.peerAt !== undefined && stream.signal[threadId] !== undefined;
   const turn = stream.replyTurnId?.[threadId];
-  return !after && turn && buffersForTurn(stream, threadId, tail).streaming ? `stream:${turn}:${tail ?? ""}` : tail ?? null;
+  if (!held && turn && buffersForTurn(stream, threadId, tail).streaming) turns.push(turn);
+  return turns.length ? `stream:${turns.join(",")}:${tail ?? ""}` : tail ?? null;
 }
 
 export function streamAnchor(id: Message["sentAfterId"]) {
@@ -84,27 +93,35 @@ export function carriesReply(message: Message) {
 
 export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liveTurn?: string) {
   const messages = inSendOrder(rows, queued);
-  const pending = new Map<string, Message>();
-  const before = new Map<Message, Message>();
+  const pending = new Map<string, { send: Message; index: number }[]>();
+  const before = new Map<Message, Message[]>();
   const moved = new Set<Message>();
   for (const row of messages) {
     const anchor = streamAnchor(row.sentAfterId);
     if (anchor && isOrderedSend(row) && !queued?.has(row.id)) {
-      if (!pending.has(anchor.turn)) pending.set(anchor.turn, row);
+      // Several sends can see the same unfinished lines. Each line belongs above the first send that saw it.
+      const seen = new Map<string, number>();
+      anchor.turn.split(",").forEach((turn, index) => {
+        const count = (seen.get(turn) ?? 0) + 1;
+        seen.set(turn, count);
+        const waiting = pending.get(turn) ?? [];
+        if (waiting.length < count) waiting.push({ send: row, index });
+        pending.set(turn, waiting);
+      });
     } else if (row.replyTurnId) {
-      const send = pending.get(row.replyTurnId);
-      if (!send) continue;
-      pending.delete(row.replyTurnId);
-      before.set(send, row);
+      const place = pending.get(row.replyTurnId)?.shift();
+      if (!place) continue;
+      const replies = before.get(place.send) ?? [];
+      replies[place.index] = row;
+      before.set(place.send, replies);
       moved.add(row);
     }
   }
-  const streamBefore = liveTurn ? pending.get(liveTurn) : undefined;
+  const streamBefore = liveTurn ? pending.get(liveTurn)?.[0]?.send : undefined;
   if (!moved.size) return { messages, streamBefore };
   const ordered: Message[] = [];
   for (const row of messages) {
-    const reply = before.get(row);
-    if (reply) ordered.push(reply);
+    before.get(row)?.forEach((reply) => ordered.push(reply));
     if (!moved.has(row)) ordered.push(row);
   }
   return { messages: ordered, streamBefore };
@@ -269,7 +286,7 @@ export function queuedSendIds(
   return new Set([
     // a plain send the engine could not take that instant stays where it was sent
     ...pending.filter((entry) => !canSteer || entry.waited || entry.reason === "sync").map((entry) => entry.queueId),
-    ...accepted.filter((entry) => entry.kind === "sends-next" && (!canSteer || entry.after)).map((entry) => entry.sendId),
+    ...accepted.filter((entry) => entry.waiting || (entry.kind === "sends-next" && (!canSteer || entry.after))).map((entry) => entry.sendId),
   ]);
 }
 
@@ -318,9 +335,23 @@ export function rememberAcceptedSend(
 ): AcceptedSends {
   if (!threadId || !send.sendId) return accepted;
   const prev = accepted[threadId] ?? [];
-  if (prev.some((entry) => entry.sendId === send.sendId)) return accepted;
-  return { ...accepted, [threadId]: [...prev, send] };
+  const known = prev.find((entry) => entry.sendId === send.sendId);
+  if (known && !known.waiting) return accepted;
+  const copy = { ...accepted };
+  copy[threadId] = known ? prev.map((entry) => (entry === known ? send : entry)) : [...prev, send];
+  return copy;
 }
+
+/** Draws a line that waits for the link, among the other waiting ones in the order they were sent. */
+export function holdAcceptedSend(accepted: AcceptedSends, threadId: string, send: AcceptedSend) {
+  const rest = (accepted[threadId] ?? []).filter((entry) => entry.sendId !== send.sendId);
+  const later = rest.findIndex((entry) => entry.waiting && (entry.sendSeq ?? 0) > (send.sendSeq ?? 0));
+  const copy = { ...accepted };
+  copy[threadId] = rest.toSpliced(later < 0 ? rest.length : later, 0, send);
+  return copy;
+}
+
+export const waitingAccepted = (accepted: readonly AcceptedSend[] = []): AcceptedSend[] => accepted.filter((entry) => entry.waiting);
 
 export function forgetAcceptedSend(
   accepted: AcceptedSends,

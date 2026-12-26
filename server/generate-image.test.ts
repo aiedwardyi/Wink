@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -21,7 +22,7 @@ const pngFetch = (bytes = Buffer.from("png-bytes")) =>
   vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ data: [{ b64_json: bytes.toString("base64") }] }), { status: 200 }));
 
 describe("generate_image", () => {
-  it("defaults to a medium square PNG saved under generated-images", async () => {
+  it("defaults to a high-quality square PNG saved under generated-images", async () => {
     const fetchMock = pngFetch();
     const result = await generateImageFile(KEY, { ...REQUEST, filename: "Hero Banner.png" }, [root], fetchMock);
 
@@ -29,7 +30,7 @@ describe("generate_image", () => {
     expect(result.path).toMatch(/Hero-Banner-[0-9a-f]{8}\.png$/);
     expect(readFileSync(result.path, "utf8")).toBe("png-bytes");
     const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
-    expect(body).toEqual({ model: "gpt-image-2", prompt: "a teal fox logo", size: "1024x1024", quality: "medium", output_format: "png" });
+    expect(body).toEqual({ model: "gpt-image-2.6-sunburst", prompt: "a teal fox logo", size: "1024x1024", quality: "high", output_format: "png" });
   });
 
   it("sends a long prompt to OpenAI whole", async () => {
@@ -37,6 +38,52 @@ describe("generate_image", () => {
     const fetchMock = pngFetch();
     await generateImageFile(KEY, generateImageRequestSchema.parse({ prompt }), [root], fetchMock);
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).prompt).toBe(prompt);
+  });
+
+  it.each(["low", "medium", "high", "xhigh", "max"])("asks OpenAI for %s quality", async (quality) => {
+    const fetchMock = pngFetch();
+    await generateImageFile(KEY, generateImageRequestSchema.parse({ prompt: "x", quality }), [root], fetchMock);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).quality).toBe(quality);
+  });
+
+  it("saves the biggest landscape PNG OpenAI can send", async () => {
+    const uncompressed = randomBytes((1536 * 4 + 1) * 1024);
+    const result = await generateImageFile(KEY, REQUEST, [root], pngFetch(uncompressed));
+    expect(result.bytes.equals(uncompressed)).toBe(true);
+  });
+
+  describe("with a slow picture", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+        return controller.signal;
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    const slowFetch = (seconds?: number) => vi.fn<typeof fetch>((url, init) => new Promise((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      if (seconds) setTimeout(() => resolve(pngFetch()(url, init)), seconds * 1000);
+    }));
+
+    it("keeps one that takes four minutes", async () => {
+      const result = generateImageFile(KEY, REQUEST, [root], slowFetch(240)).catch((e: Error) => e);
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(await result).toMatchObject({ bytes: Buffer.from("png-bytes") });
+    });
+
+    it("tells the bot it timed out before an app cuts the tool at 300 s", async () => {
+      const settled = vi.fn();
+      void generateImageFile(KEY, REQUEST, [root], slowFetch()).catch(settled);
+      await vi.advanceTimersByTimeAsync(290_000);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ message: "Image generation timed out", status: 502 }));
+    });
   });
 
   it("rejects unsupported sizes and qualities", () => {

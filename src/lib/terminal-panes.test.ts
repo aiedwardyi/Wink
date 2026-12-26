@@ -7,8 +7,8 @@ import type { Action } from "@/state/store";
 
 import { PANE_COUNT_REFRESH_MS, panesFromPayload, useTerminalPanes } from "./terminal-panes";
 
-function Probe({ dispatch, terminalOpen = false }: { dispatch: (action: Action) => void; terminalOpen?: boolean }) {
-  useTerminalPanes(dispatch, terminalOpen, true);
+function Probe({ dispatch, terminalOpen = false, terminalHost = true }: { dispatch: (action: Action) => void; terminalOpen?: boolean; terminalHost?: boolean }) {
+  useTerminalPanes(dispatch, terminalOpen, terminalHost);
   return null;
 }
 
@@ -55,6 +55,23 @@ describe("useTerminalPanes", () => {
       host.remove();
     }
     expect(listeners.size).toBe(0);
+  });
+
+  it("asks nothing until a terminal host is there", async () => {
+    const asked = vi.fn(async (_url: string) => jsonResponse({ panes: { "bot-1": ["w1"] } }));
+    vi.stubGlobal("fetch", asked);
+    const dispatch = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(Probe, { dispatch, terminalHost: false })));
+      expect(asked).not.toHaveBeenCalled();
+      await act(async () => root.render(createElement(Probe, { dispatch })));
+      expect(asked.mock.calls.map(([url]) => url)).toEqual(["/api/terminal/pane-counts"]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 
   it("keeps the newest pane count when an older read resolves last", async () => {

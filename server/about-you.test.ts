@@ -264,7 +264,7 @@ describe("every bot reads About You", () => {
     evaluate(`${asked()}\n${js(declared("roomSystem")!.getText(index))}\nreturn roomSystem;`, {
       system: "", projectFolderPrompt: () => "", cwd: ".", detailedRepliesEnabled: () => false, cfg: {},
       DETAILED_REPLY_INSTRUCTIONS: "", ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", aboutYouPrompt, memorySystemPrompt: () => "",
-      memoryNotesEnabled: () => false, bot: { id: "bot", playbooks: [] }, lane: false, renderSkillInstructions: () => "", selectedSkills: [],
+      memoryNotesEnabled: () => false, bot: { id: "bot", playbooks: [] }, group: {}, lane: false, renderSkillInstructions: () => "", selectedSkills: [],
       installedPlaybookInstructions: () => "", text: "", harnessPlaybookPrompt: () => "", integrations: {}, accessRules: () => "",
       instance: { adapter: {} }, access: {}, memberTurnSelection: () => ({}), selection: {}, ...turn,
     }) as string;

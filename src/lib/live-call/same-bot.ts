@@ -4,11 +4,13 @@ import { SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs
 import { activeLocale } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
+import { wasTaken } from "./active";
 import { IN_FLIGHT_MS, MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 import { afterNods, echoOf, readOn, readTo } from "./guard";
 import { takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
+import { micOpens, tokenArrives } from "./start-ends";
 
 const QUOTA = /quota|resource.?exhausted/i;
 const READ = "[READ]\n";
@@ -40,7 +42,7 @@ export class SameBotCall {
   private snapshot: CallState = { status: "starting", muted: false };
   private engine: LiveEngine | null = null;
   private connected = false;
-  private callId?: string;
+  callId?: string;
   private attempts = 0;
   private prefs?: CallPrefs;
   /** What the live session speaks with; a pick that differs swaps it. */
@@ -140,7 +142,7 @@ export class SameBotCall {
   }
 
   private capture() {
-    return this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
+    return micOpens(this.deps.audio.capture((pcm) => this.frame(pcm))).then((played) => {
       if (played === false) {
         this.stalled = true;
         this.set({ noSound: true });
@@ -177,7 +179,7 @@ export class SameBotCall {
     const body = !this.callId ? base : swap ? { ...base, callId: this.callId, swap: true } : { ...base, callId: this.callId, resume: true };
     let posted: Posted;
     try {
-      posted = await this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, body);
+      posted = await tokenArrives(this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/token`, body));
     } catch (error) {
       return lose(error instanceof Error ? error.message : String(error));
     }
@@ -189,6 +191,10 @@ export class SameBotCall {
     if (posted.status === 429) return lose(VOICE_OUT);
     if (posted.status !== 200) return lose(String(posted.data.error ?? `call failed (${posted.status})`));
     this.callId = posted.data.callId;
+    if (wasTaken(posted.data.callId)) {
+      this.takenOver();
+      return null;
+    }
     return {
       session: { url: posted.data.url, token: posted.data.token, model: posted.data.model, voice: posted.data.voice, ...(this.handle ? { handle: this.handle } : {}) },
       language: posted.data.locale === "ko" ? "ko" : "en",
@@ -576,14 +582,16 @@ export class SameBotCall {
     this.set(error ? { status: "failed", error } : { status: "ended" });
   }
 
-  end() {
+  takenOver() { this.end(false); }
+
+  end(boop = true) {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
       const inFlight = this.loudThrough > this.endedThrough || this.quiet || this.speechStart > 0;
       if (this.engine && this.connected && !this.snapshot.muted && !this.speaking && !this.overSound && inFlight && !this.captionFinished) {
         this.draining = this.engine;
       } else if (this.connected && this.captionFinished !== false && !takesBack(this.heard)) this.commit();
-      if (this.connected && !this.snapshot.muted) this.deps.audio.boop();
+      if (boop && this.connected && !this.snapshot.muted) this.deps.audio.boop();
       this.teardown();
     }
     this.set({ status: "ended" });

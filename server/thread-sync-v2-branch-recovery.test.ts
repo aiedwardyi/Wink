@@ -143,7 +143,7 @@ it("keeps the routine after a Drive peer publishes the old resolving head first"
   const { a, b, t } = await pair();
   await send(a, "question", t + 1, "user");
   const reply = await send(a, "reply", t + 3);
-  await send(b, "routine", t + 2, "bot", { kind: "routine.run" });
+  await send(b, "routine", t + 2, "bot", { kind: "routine.run", routineRun: { runId: "run", routineId: "routine", routineName: "Check", status: "running", runOn: "maus", scheduledFor: t + 2 } });
   await a.call("flush");
   await b.call("consumeForkByWriter");
   await b.call("head", { id: reply.id });
@@ -188,7 +188,7 @@ it("keeps the other PC label local when a usage notice merges back to its owner"
   const { usagePc } = await import("./usage-pc.ts");
   for (const peer of [a, b]) {
     const rows = activeRows(await peer.snapshot());
-    expect(rows.map((row) => row.text)).toEqual(["start", "concurrent", "limit"]);
+    expect(rows.map((row) => row.text)).toEqual(["start", "limit", "concurrent"]);
     const row = rows.find((entry) => entry.id === notice.id)!;
     expect(row.tool?.otherPc).toBeUndefined();
     const label = usagePc(row, peer === a ? "a" : "b", () => [{ deviceId: "a", current: peer === a, name: "Desk PC" }], () => true);

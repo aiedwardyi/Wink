@@ -10,6 +10,7 @@ import {
   type PhoneRelayStatus,
   type TeamSnag,
 } from "../shared/relay-protocol.ts";
+import { scrubText, type ScrubContext } from "../shared/scrub-text.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { redactSecretsInText } from "./redact.ts";
 
@@ -39,34 +40,7 @@ const spooledSnagSchema = z.object({
 });
 export type SpooledSnag = z.infer<typeof spooledSnagSchema>;
 
-export interface ScrubContext {
-  home: string;
-  user: string;
-}
-
-const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// oxlint-disable-next-line no-control-regex -- pane tails carry terminal escapes
-const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
-// oxlint-disable-next-line no-control-regex -- keeps tab and newline
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f]/g;
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const URL_RE = /\b([a-z][a-z0-9+.-]*):\/\/([^\s/?#'"<>`)\]]+)([^\s'"<>`)\]]*)/gi;
-const HEX = /\b[0-9a-fA-F]{32,}\b/g;
-const BASE64 = /[A-Za-z0-9+/_-]{32,}={0,2}/g;
-const marker = (chars: number) => `«redacted ${chars} chars»`;
-
-export function scrubSnagText(text: string, ctx: ScrubContext): string {
-  let out = text.replace(ANSI, "").replace(/\r\n?/g, "\n").replace(CONTROLS, "");
-  out = redactSecretsInText(out);
-  const home = ctx.home.split(/[\\/]+/).filter(Boolean).map(escape);
-  if (home.length) out = out.replace(new RegExp(`${/^[\\/]/.test(ctx.home) ? "[\\\\/]" : ""}${home.join("[\\\\/]+")}`, "gi"), "~");
-  if (ctx.user.length >= 2) out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escape(ctx.user)}(?![A-Za-z0-9])`, "gi"), "«user»");
-  // URLs before emails, or user:pw@host reads as an email.
-  out = out.replace(URL_RE, (_m, scheme: string, host: string, rest: string) => `${scheme}://${host.slice(host.lastIndexOf("@") + 1)}${rest ? "/…" : ""}`);
-  out = out.replace(EMAIL, "«email»");
-  out = out.replace(HEX, (m) => marker(m.length));
-  return out.replace(BASE64, (m) => (/\d/.test(m) && /[a-z]/.test(m) && /[A-Z]/.test(m) ? marker(m.length) : m));
-}
+export const scrubSnagText = (text: string, ctx: ScrubContext): string => scrubText(text, ctx, redactSecretsInText);
 
 export function buildTeamSnag(raw: SpooledSnag, ctx: ScrubContext & { build: string; os: string; teacher: string }): TeamSnag {
   const scrub = (value: string | undefined) => scrubSnagText(value ?? "", ctx);

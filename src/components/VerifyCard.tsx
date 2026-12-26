@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Monitor, MousePointerClick, Play, RefreshCw } from "lucide-react";
 import { LIVE_VERIFY_V0, verifyCardStale, type VerifyCardData, type VerifyChecker, type VerifyCounts, type VerifyErrorCode, type VerifyTile } from "../../shared/live-verify";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
 import { VERIFY_ROLE, VERIFY_TAG, verifyProblem } from "@/lib/verify-copy";
 import { useCheckThread } from "@/lib/show-pane";
@@ -144,10 +145,10 @@ function VerifyPageCard({ card, threadId, messageId, fixerRunning = false }: { c
         <span className="verify-card-title">{c.head(card.site)}</span>
         {moving ? <span className="verify-card-side">
           {(replaying ? showing.checks : checks) !== undefined && <span className="verify-card-count">{c.checks(replaying ? showing.checks : checks!)}</span>}
-          {action === "live" && <button type="button" data-verify-watch="live" onClick={watch}>{c.watch}</button>}
+          {action === "live" && <button type="button" className={CARD_BUTTON} data-verify-watch="live" onClick={watch}>{c.watch}</button>}
         </span> : <span className="verify-card-side">
-          {action === "rerun" && <button type="button" className="verify-card-rerun" onClick={rerun} disabled={pending}><RefreshCw size={13} className={pending ? "animate-spin" : undefined} />{c.rerun}</button>}
-          {action === "watch" && <button type="button" data-verify-watch={action} aria-expanded={phone ? inline : undefined} onClick={watch}><Play size={13} />{c.watch}</button>}
+          {action === "rerun" && <button type="button" className={`${CARD_BUTTON} verify-card-rerun`} onClick={rerun} disabled={pending}><RefreshCw size={13} className={pending ? "animate-spin" : undefined} />{c.rerun}</button>}
+          {action === "watch" && <button type="button" className={CARD_BUTTON} data-verify-watch={action} aria-expanded={phone ? inline : undefined} onClick={watch}><Play size={13} />{c.watch}</button>}
         </span>}
       </div>
       <Fold open={moving || waiting} keep instant={byReplay}>

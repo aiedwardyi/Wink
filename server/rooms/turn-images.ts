@@ -7,6 +7,27 @@ import type { Message } from "../store.ts";
 import { roomFile } from "./files.ts";
 import { holdRoomFiles, roomFilesRoot } from "./files-folder.ts";
 
+const copies = new Map<string, Promise<void>>();
+
+/** Bots that start at the same moment share one copy: two at once can fail on Windows, and the picture would be left out. */
+function storeCopy(source: string, target: string, bytes: number): Promise<void> {
+  const running = copies.get(target);
+  if (running) return running;
+  const copy = (async () => {
+    const cached = await stat(target).catch(() => null);
+    if (cached?.size === bytes) return;
+    const temp = join(ATTACHMENTS_DIR, `${randomUUID()}.tmp`);
+    try {
+      await copyFile(source, temp, constants.COPYFILE_EXCL);
+      if ((await stat(temp)).size === bytes) await rename(temp, target);
+    } finally {
+      await rm(temp, { force: true }).catch(() => {});
+    }
+  })().finally(() => copies.delete(target));
+  copies.set(target, copy);
+  return copy;
+}
+
 export async function roomTurnMessages(roomId: string | undefined, messages: Message[]): Promise<Message[]> {
   if (!roomId || !messages.some((message) => message.kind === "text" && message.roomFiles?.some((file) => !file.deleted && file.type.startsWith("image/")))) return messages;
   let release: () => void;
@@ -37,17 +58,7 @@ export async function roomTurnMessages(roomId: string | undefined, messages: Mes
           const target = join(ATTACHMENTS_DIR, `room-${key}${ext}`);
           // Native image blocks accept only files inside the attachment store.
           ensureAttachmentsDir();
-          const cached = await stat(target).catch(() => null);
-          if (cached?.size !== file.bytes) {
-            const temp = join(ATTACHMENTS_DIR, `${randomUUID()}.tmp`);
-            try {
-              await copyFile(source, temp, constants.COPYFILE_EXCL);
-              if ((await stat(temp)).size !== file.bytes) continue;
-              await rename(temp, target);
-            } finally {
-              await rm(temp, { force: true }).catch(() => {});
-            }
-          }
+          await storeCopy(source, target, file.bytes);
           if ((await stat(target)).size !== file.bytes) continue;
           const path = target.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\r", "&#13;").replaceAll("\n", "&#10;");
           tags.push(`<attached-image path="${path}" />`);

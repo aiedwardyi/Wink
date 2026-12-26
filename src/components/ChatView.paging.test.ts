@@ -90,7 +90,7 @@ function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[
     const path = String(url);
     calls.push(path);
     if (path === "/api/bots?messages=200") return Response.json({ ...snapshot, computerControl: {} });
-    const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?$`));
+    const page = path.match(new RegExp(`^/api/threads/${threadId}/messages\\?limit=(\\d+)&before=(\\w+)(?:&pages=(\\d+))?(?:&from=\\w+)?$`));
     if (page) {
       const stop = thread.findIndex((message) => message.id === page[2]);
       const start = Math.max(0, stop - Number(page[1]) * Number(page[3] ?? 1));
@@ -813,6 +813,69 @@ describe("paged transcripts", () => {
     expect(scroller.scrollTop).toBe(500);
   });
 
+  /** A phone chat read back until its newest rows are unmounted, each row 100px high. */
+  async function readBackOnPhone(view: "chat" | "room") {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+    const thread = Array.from({ length: 500 }, (_, i) => chained(i));
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    pagedServer(threadId, thread, view === "chat" ? { bots: [bot(thread, false)], groups: [] } : { bots: [], groups: [room(thread, false)] });
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.textContent).toContain("row 499;"));
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const rowsOf = () => [...scroller.querySelectorAll("[data-mid]")];
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => rowsOf().length * 100 });
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return { top: 0, bottom: 400, height: 400 } as DOMRect;
+      const index = this.parentElement?.hasAttribute("data-mid") ? rowsOf().indexOf(this.parentElement) : -1;
+      if (index < 0) return box.call(this);
+      const top = index * 100 - scroller.scrollTop;
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
+    });
+    const newest = () => scroller.querySelector<HTMLElement>('[data-mid="m499"]');
+    for (let i = 0; i < 12 && newest(); i++) {
+      scroller.scrollTop = 0;
+      await act(async () => scroller.dispatchEvent(new Event("scroll")));
+      await act(async () => button(host, "Show earlier messages")?.click());
+    }
+    expect(newest()).toBeNull();
+    /** Scrolls down to this far above the last mounted row; the row mounted below it before the scroll event was over. */
+    const swipeTo = async (left: number) => {
+      const last = rowsOf().at(-1)!;
+      let next: HTMLElement | null = null;
+      await act(async () => {
+        scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - left - 1;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      await act(async () => {
+        scroller.scrollTop++;
+        scroller.dispatchEvent(new Event("scroll"));
+        next = last.nextElementSibling as HTMLElement | null;
+      });
+      return next as HTMLElement | null;
+    };
+    return { scroller, swipeTo };
+  }
+
+  it.each(["chat", "room"] as const)("mounts newer %s rows screens ahead of a quick swipe down, before the swipe moves on", async (view) => {
+    const { swipeTo } = await readBackOnPhone(view);
+    expect((await swipeTo(2400))?.getAttribute("data-mid")).toMatch(/^m\d+$/);
+  });
+
+  it.each(["chat", "room"] as const)("brings %s rows back at the height they had, without drawing the whole list", async (view) => {
+    const { scroller, swipeTo } = await readBackOnPhone(view);
+    const drawnAtOnce: boolean[] = [];
+    const watch = new MutationObserver(() => drawnAtOnce.push(scroller.hasAttribute("data-compact-transcript")));
+    watch.observe(scroller, { attributes: true, attributeFilter: ["data-compact-transcript"] });
+    const last = [...scroller.querySelectorAll("[data-mid]")].at(-1)!;
+    await swipeTo(0);
+    watch.disconnect();
+    expect(drawnAtOnce).toEqual([]);
+    const back = last.nextElementSibling!.lastElementChild as HTMLElement;
+    expect(back.style.containIntrinsicBlockSize || back.style.getPropertyValue("contain-intrinsic-block-size")).toBe("auto 100px");
+  });
+
   it("pages back to a search hit older than every loaded page", async () => {
     const thread = rows(0, 600);
     pagedServer("thread-a", thread, { bots: [bot(thread.slice(-200), true)], groups: [] });
@@ -876,6 +939,20 @@ describe("paged transcripts", () => {
     expect(calls).not.toContain("/api/bots/a/messages/m2/edit");
   });
 
+  it("regenerates the typed request, not a line said on a call before its answer", async () => {
+    const thread: Message[] = [
+      { id: "m0", at: 1, role: "user", kind: "text", text: "use this one", parentId: null },
+      { id: "m1", at: 2, role: "user", kind: "text", text: "said out loud", parentId: "m0", call: { id: "c-0123456789ab" } },
+      { id: "m2", at: 3, role: "bot", kind: "text", text: "on it;", parentId: "m1" },
+    ];
+    const calls = pagedServer("thread-a", thread, { bots: [{ ...bot(thread, false), activeLeafId: "m2" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Regenerate response"]')).not.toBeNull());
+    await act(async () => (host.querySelector('[aria-label="Regenerate response"]') as HTMLElement).click());
+    expect(calls).toContain("/api/bots/a/messages/m0/edit");
+    expect(calls).not.toContain("/api/bots/a/messages/m1/edit");
+  });
+
   it("pages in the prompt its answer belongs to when a later send with no answer is already loaded", async () => {
     const thread: Message[] = [
       { id: "m0", at: 1, role: "user", kind: "text", text: "the prompt;", parentId: null },
@@ -913,7 +990,7 @@ describe("paged transcripts", () => {
       if (path === "/api/bots?messages=200") {
         return Response.json({ bots: [bot(threads["thread-a"]!.slice(-200), true), b], groups: [], computerControl: {} });
       }
-      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)$/);
+      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)(?:&from=\w+)?$/);
       if (page) {
         const all = threads[page[1]!]!;
         const stop = all.findIndex((message) => message.id === page[3]);
@@ -1436,7 +1513,7 @@ describe("paged transcripts", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const path = String(url);
       if (path === "/api/bots?messages=200") return Response.json({ bots: [a, b], groups: [], computerControl: {} });
-      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)$/);
+      const page = path.match(/^\/api\/threads\/([\w-]+)\/messages\?limit=(\d+)&before=(\w+)(?:&from=\w+)?$/);
       if (page) {
         const all = threads[page[1]!]!;
         const stop = all.findIndex((message) => message.id === page[3]);
@@ -1640,7 +1717,7 @@ describe("open window and jump pill", () => {
     expect(host.querySelector('[data-mid="m300"]')!.textContent).toContain("OLD_REASON_FOR_ASKING;");
   });
 
-  it.each(["chat", "room"] as const)("does nothing on a tap of the %s question asked by a woken turn with no text", async (view) => {
+  it.each(["chat", "room"] as const)("lands a tap on the %s question asked by a woken turn with no text on the question, never on an earlier reply", async (view) => {
     const ada = view === "room" ? { from: { botId: "ada", name: "Ada", color: "blue" as const } } : {};
     const between: Message = view === "room"
       ? { id: "wake", at: 1, role: "bot", kind: "text", text: "MAX_BRINGS_ADA_BACK;", from: { botId: "max", name: "Max", color: "blue" } }
@@ -1657,15 +1734,14 @@ describe("open window and jump pill", () => {
     pagedServer(threadId, thread, { bots: view === "chat" ? [bot(loaded, true)] : [], groups: view === "room" ? [room(loaded, true)] : [] });
     const host = await mount(view);
     await vi.waitFor(() => expect(host.querySelector("[data-question-body]")).not.toBeNull());
-    const body = host.querySelector<HTMLElement>("[data-question-body]")!;
-    expect(body.className).not.toContain("cursor-pointer");
-    await act(async () => body.click());
-    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
-    expect(store.state.focusMessage).toBeNull();
+    expect(host.querySelector("[data-ask-user-record]")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>("[data-question-body]")!.click());
+    await vi.waitFor(() => expect(flashed(host, "ask")).toBe(true));
+    expect(host.querySelector('[data-mid="ask"] [data-ask-user-record="waiting"]')!.textContent).toContain("Revert the deploy?");
     expect(flashed(host, "prev")).toBe(false);
   });
 
-  it.each(["chat", "room"] as const)("does nothing on a tap of the %s question card that came with no text", async (view) => {
+  it.each(["chat", "room"] as const)("lands a tap on the %s question card that came with no text on the question", async (view) => {
     const thread = toolThread(400, { 0: ["user", "start;"] });
     thread[399] = { ...thread[399]!, role: "bot", kind: "options", text: undefined,
       card: { title: "Question", subtitle: "Ship it?", options: ["Yes", "No"], askUser: true } };
@@ -1673,7 +1749,8 @@ describe("open window and jump pill", () => {
     const host = await mount(view);
     await vi.waitFor(() => expect(host.querySelector("[data-question-body]")).not.toBeNull());
     await act(async () => host.querySelector<HTMLElement>("[data-question-body]")!.click());
-    expect(store.state.focusMessage).toBeNull();
+    await vi.waitFor(() => expect(flashed(host, thread[399]!.id)).toBe(true));
+    expect(host.querySelector(`[data-mid="${thread[399]!.id}"]`)!.textContent).toContain("Ship it?");
   });
 
   it.each([

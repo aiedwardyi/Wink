@@ -67,6 +67,18 @@ partial class PickerTest {
         }
     }
 
+    [DllImport("user32")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    // Windows keeps a window near the size of the screen unless the window itself allows more, and so does Form.Bounds.
+    class WideForm : Form {
+        protected override void WndProc(ref Message message) {
+            base.WndProc(ref message);
+            if (message.Msg != 0x24) return;
+            Marshal.WriteInt32(message.LParam, 32, 8192);
+            Marshal.WriteInt32(message.LParam, 36, 8192);
+        }
+    }
+
     static void PictureTests() {
         VerifyDesktop();
         var accent = Color.Blue;
@@ -100,10 +112,11 @@ partial class PickerTest {
             }
         }
 
-        using (var target = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+        using (var target = new WideForm { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
             Bounds = new Rectangle(50, 60, 5120, 320), BackColor = Color.White }) {
             target.Show();
             var window = target.Handle;
+            SetWindowPos(window, IntPtr.Zero, 50, 60, 5120, 320, 0x14);
             var bounds = Bounds(window);
             Check(bounds.Width == 5120, "Test window too small");
             List<byte[]> pictures;

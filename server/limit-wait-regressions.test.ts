@@ -95,7 +95,7 @@ it("M3: a manual wait releases Keep Going and retained worker reports", async ()
   expect(h.waits.held("bot")).toBe(false);
   const kg = new KeepGoing({ file: join(h.dir, "keep-going.json"), now: () => h.state.now, deviceId: () => "pc-a", botThreadId: () => "chat", busy: () => false,
     queuedSends: () => false, wakesPaused: () => h.waits.held("bot"), packet: () => null, usage: async () => h.report(), livePanes: async () => 0,
-    dispatch: vi.fn(), paused: vi.fn(), changed: vi.fn(), log: vi.fn() });
+    dispatch: vi.fn(), paused: vi.fn(), waiting: vi.fn(), changed: vi.fn(), log: vi.fn() });
   kg.enable("bot", "chat", null); h.state.now += KEEP_GOING_INTERVAL_MS;
   expect(await kg.check("bot")).not.toEqual({ skipped: "wakes-paused" });
   const wake = vi.fn();

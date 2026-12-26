@@ -1,5 +1,5 @@
 import { deepStrictEqual } from "node:assert";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { answerPrefix } from "../shared/open-question.ts";
 import { replyTurns } from "./pick-sources.ts";
@@ -23,6 +23,21 @@ it.each([false, true])("bounds reads for 40 waiting lines in a long chat (card p
   });
   expect(replyTurns(messages, ids, "").size).toBe(40);
   expect(reads).toBeLessThanOrEqual(5 * rows.length + 405 * ids.length);
+});
+
+it("files one reply in a long chat without a map of its lines", () => {
+  const rows = Array.from({ length: 3_000 }, (_, i): Message => ({ id: String(i), at: i, parentId: i ? String(i - 1) : null, role: i % 10 === 9 ? "user" : "bot", kind: "text", text: "blue" }));
+  rows[2_990] = { ...rows[2_990]!, kind: "options", card: { title: "", subtitle: "Which?", askUser: true, options: ["blue", "red"] } };
+  const { set } = Map.prototype;
+  let entries = 0;
+  vi.spyOn(Map.prototype, "set").mockImplementation(function (this: Map<unknown, unknown>, key, value) {
+    entries++;
+    return set.call(this, key, value);
+  });
+  const found = replyTurns(rows, ["2999"], "");
+  vi.restoreAllMocks();
+  expect(entries).toBeLessThan(100);
+  deepStrictEqual([...found], [...original(rows, ["2999"], "")]);
 });
 
 it("uses the last branch when the same reply appears twice", () => {

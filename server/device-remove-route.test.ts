@@ -10,6 +10,7 @@ import { z } from "zod";
 import { createDevicePresence } from "./device-presence.ts";
 import { listDevices, writeDeviceRecord } from "./device-sync.ts";
 import { createPcLoadPeerAuth, PC_LOAD_PROOF_HEADER } from "./pc-load.ts";
+import { githubStartKey } from "./routine-github.ts";
 import { seatKey } from "./rooms/seat-key.ts";
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { waitForExit } from "./testing/cleanup.ts";
@@ -152,6 +153,36 @@ it("serves newly connected PCs only to the signed-in desktop and drops them on s
   expect((await call(port, "DELETE", account, headers)).status).toBe(200);
   expect(await list()).toEqual(before);
 }, 60_000);
+
+it("tells the other PCs what it starts on GitHub and waits with what one of them already starts", async () => {
+  const { home, sync } = makeHome();
+  const settings = join(home, "data/profile-sync.json");
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), botMap: { fixture: "shared-bot" } }));
+  const port = await freePort();
+  const setup = join(home, "github.mjs");
+  writeFileSync(setup, `
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    childProcess.execFile = new Proxy(childProcess.execFile, { apply: (run, self, args) => args[0] === "gh"
+      ? setImmediate(args.at(-1), null, "HTTP/2.0 200 OK\\r\\ndate: " + new Date().toUTCString() + "\\r\\n\\r\\n" + JSON.stringify({ login: "me" }))
+      : Reflect.apply(run, self, args) });
+    syncBuiltinESMExports();
+  `);
+  const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }, setup);
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const { fixture } = JSON.parse(readFileSync(settings, "utf8")).botMap;
+  const key = (event: "opened" | "checks") => githubStartKey(fixture, { repo: "org/app", event });
+  writeDeviceRecord(sync, { deviceId: "work", name: "Work", host: "work.tail1234.ts.net", prStarts: { [key("opened")]: 1 } }, Date.now());
+  for (const event of ["opened", "checks"]) {
+    const reply = await call(port, "POST", "/api/routines", headers, { name: event, prompt: "Review it.", botId: "fixture", schedule: { type: "github", repo: "org/app", event } });
+    expect(reply.status).toBe(201);
+  }
+  const own = () => Object.keys(JSON.parse(readFileSync(join(sync, "devices/home.json"), "utf8")).prStarts ?? {}).sort();
+  await expect.poll(own, { timeout: 40_000, interval: 250 }).toEqual([key("opened"), key("checks")].sort());
+  const { routines } = JSON.parse((await call(port, "GET", "/api/routines", headers)).body);
+  expect(Object.fromEntries(routines.map((routine: { name: string; enabled: boolean; githubError?: string }) => [routine.name, [routine.enabled, routine.githubError]])))
+    .toEqual({ opened: [true, "elsewhere"], checks: [true, undefined] });
+}, 90_000);
 
 describe("DELETE /api/devices/:id", () => {
   it("leaves the synced device record untouched during 65 seconds of idle load sampling", async () => {

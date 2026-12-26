@@ -72,6 +72,8 @@ describe("switch and delete while a routine is running", () => {
   it("blocks deleting the working thread and allows deleting an unchecked idle thread", () => {
     expect(canDeleteWhileWorking("exec-thread", "exec-thread")).toBe(false);
     expect(canDeleteWhileWorking("chat-thread", "exec-thread")).toBe(true);
+    expect(canDeleteWhileWorking("alarm-thread", "exec-thread", "alarm-thread")).toBe(false);
+    expect(canDeleteWhileWorking("alarm-thread", null, undefined)).toBe(true);
   });
 });
 

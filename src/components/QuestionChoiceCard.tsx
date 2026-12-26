@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -89,7 +90,8 @@ export function QuestionChoiceCard({
               disabled={locked}
               onClick={() => onPick(option)}
               className={cn(
-                "group/choice relative grid w-full grid-cols-[24px_minmax(0,1fr)_16px] items-start gap-3 rounded-lg border border-transparent px-2.5 py-3 text-left",
+                CARD_BUTTON,
+                "group/choice relative grid w-full grid-cols-[24px_minmax(0,1fr)_16px] items-start gap-3 border border-transparent px-2.5 py-3 text-left",
                 "focus-visible:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
                 !locked && "hover:bg-raised-hover",
                 chosen &&

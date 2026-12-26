@@ -20,7 +20,6 @@ static partial class Trigger {
     struct Msg { public IntPtr window; public int message; public IntPtr w, l; public int time; public XY point; public int reserved; }
     delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
     [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-    [DllImport("user32")] static extern IntPtr SetWindowsHookEx(int id, Hook callback, IntPtr module, int thread);
     [DllImport("user32")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
     [DllImport("kernel32")] static extern IntPtr GetModuleHandle(string name);
@@ -50,6 +49,7 @@ static partial class Trigger {
     static bool RegisterHotKey(IntPtr window, int id, int mods, int key) { return mods == 0x4000 && key == 0x1b && PickerTest.Register(); }
     static bool UnregisterHotKey(IntPtr window, int id) { return PickerTest.Unregister(); }
 #else
+    [DllImport("user32")] static extern IntPtr SetWindowsHookEx(int id, Hook callback, IntPtr module, int thread);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr window, int id, int mods, int key);
     [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr window, int id);
@@ -74,7 +74,7 @@ static partial class Trigger {
     static volatile string settings;
     internal static readonly Stream Output = Console.OpenStandardOutput();
     internal static volatile IntPtr Outline, Card;
-    internal const int Clear = 0x8003;
+    internal const int Clear = 0x8003, Fade = 0x8006, Scroll = 0x8007;
 
     internal static bool Excluded(int x, int y) {
         return IsCard(GetAncestor(WindowFromPoint(new XY { x = x, y = y }), 2));
@@ -172,7 +172,26 @@ static partial class Trigger {
                     return new IntPtr(1);
             }
         }
+        // Looking up the window here would hold up the scroll.
+        if (code >= 0 && (m == 0x20a || m == 0x20e) && Outline != IntPtr.Zero)
+            PostMessage(Outline, Scroll, new IntPtr(Marshal.ReadInt32(data)), new IntPtr(Marshal.ReadInt32(data, 4)));
         return CallNextHookEx(IntPtr.Zero, code, message, data);
+    }
+
+    static volatile uint wheel;
+    static volatile bool wheelFree;
+
+    internal static void FreeWheel() {
+        wheelFree = true;
+        PostThreadMessage(wheel, 0, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    static void HoldWheel() {
+        wheel = GetCurrentThreadId();
+        var hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0);
+        Msg msg;
+        while (!wheelFree && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {}
+        UnhookWindowsHookEx(hook);
     }
 
     static bool area;
@@ -255,6 +274,10 @@ static partial class Trigger {
         while ((line = pipe.ReadLine()) != null) {
             bool restore = line == "{\"type\":\"restore\"}", cover = line == "{\"type\":\"cover\"}";
             if (cover || line == "{\"type\":\"uncover\"}") { Cover(Outline, cover); continue; }
+            if (line == "{\"type\":\"fade\"}") {
+                if (Outline != IntPtr.Zero) PostMessage(Outline, Fade, IntPtr.Zero, IntPtr.Zero);
+                continue;
+            }
             if (restore || line == "{\"type\":\"return\"}") {
                 FreeEscape();
                 Cover(Outline, true);
@@ -319,6 +342,7 @@ static partial class Trigger {
         Thread.CurrentThread.Priority = ThreadPriority.Normal;
         Line("{\"type\":\"click\"}");
         new Thread(HoldEscape) { IsBackground = true }.Start();
+        if (area) new Thread(HoldWheel) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
         drag.Finish(!area);
         if (!area) Open(msg.w.ToInt32(), msg.l.ToInt32());
     }

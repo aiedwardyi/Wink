@@ -156,3 +156,31 @@ it("withholds completion when stopped after the final item", async () => {
   expect(end).toMatchObject({ ok: false, stopReason: "interrupted" });
   expect(end[voiceTurn]).toBeUndefined();
 });
+
+const named = (clientId?: string) => ({ method: "item/started", params: { ...native, item: { type: "userMessage", ...(clientId && { clientId }) } } });
+
+it("tells a joined line as read when Codex names it, not when Codex takes it", async () => {
+  let clientId = "";
+  const { adapter, feed, recorder } = await ask({
+    start: reply => [started, reply, named(), progress],
+    steer: (id, sent) => { clientId = sent; return [{ id, result: { turnId: native.turnId } }]; },
+  });
+  const consumed = vi.fn();
+  expect(await adapter.steer!(threadId, "Follow up", consumed)).toBe(true);
+  expect(consumed).not.toHaveBeenCalled();
+  feed(named(clientId));
+  await vi.waitFor(() => expect(consumed.mock.calls).toEqual([[true]]));
+  feed(final, done);
+  await recorder.until(e => e.type === "turn.completed");
+  recorder.stop();
+});
+
+it("marks a joined line as unproven when Codex names no reads", async () => {
+  const { adapter, feed, recorder } = await ask({ start: reply => [started, reply, progress], steer: id => [{ id, result: { turnId: native.turnId } }] });
+  const consumed = vi.fn();
+  expect(await adapter.steer!(threadId, "Follow up", consumed)).toBe(true);
+  expect(consumed.mock.calls).toEqual([[true, undefined, true]]);
+  feed(final, done);
+  await recorder.until(e => e.type === "turn.completed");
+  recorder.stop();
+});

@@ -25,7 +25,7 @@
 .activity-time > b { display: block; color: var(--color-accent-text); font-weight: 550; }
 .activity-row { display: flex; gap: 8px; width: 100%; padding: 9px 16px 9px 58px; text-align: left; }
 .activity-card { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; width: calc(100% - 74px); margin: 0 16px 12px 58px; padding: 13px 15px 11px; border: 1px solid var(--tray-edge-soft); border-radius: 12px; background: var(--act-card); box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .22)), 0 6px 16px -8px light-dark(rgb(16 24 40 / .1), rgb(0 0 0 / .4)); text-align: left; }
-@media (hover: hover) { button.activity-card:hover { background: color-mix(in oklab, var(--color-raised) 50%, var(--act-card)); } }
+@media (hover: hover) and (pointer: fine) { button.activity-card:hover { background: color-mix(in oklab, var(--color-raised) 50%, var(--act-card)); } }
 .group-activity .activity-card[aria-current] { background: color-mix(in oklab, var(--act-on) 8%, var(--act-card)); border-color: color-mix(in oklab, var(--act-on) 45%, transparent); box-shadow: none; }
 .activity-card .activity-title { font-size: 14.5px; font-weight: 600; letter-spacing: -.005em; text-wrap: pretty; }
 .activity-card .activity-who { margin-top: 0; line-height: 19px; }
@@ -39,10 +39,9 @@
 .activity-words[data-state="done"] { color: var(--act-ok-ink); font-weight: 600; }
 .activity-words[data-state="done"] > svg { fill: var(--act-ok); stroke: var(--act-card); }
 
-/* History: the bot's face stands on the Plan's line, where the Plan has its circle */
+/* History: the bot's face stands where the Plan has its circle */
 .activity-log li { --y: 30px; position: relative; display: flow-root; }
 .activity-log .activity-face { align-self: flex-start; margin: 5px 2px 0 -42px; }
-.activity-log .plan-line { --gap: 20px; bottom: -10px; z-index: 1; }
 .activity-did { color: var(--color-ink-secondary); font-size: 14px; line-height: 20px; }
 .activity-did[data-state="done"] { color: var(--act-ok-ink); }
 .activity-did:is([data-state="working"], [data-state="ask"], [data-state="failed"]), .activity-log .activity-who > svg { color: var(--color-accent-text); }

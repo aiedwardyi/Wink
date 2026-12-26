@@ -1,4 +1,4 @@
-// "Can make bots work" just went on: my bots there still on Ask skip steps that need approval while I'm away, so one tap turns them to Auto. Nothing changes mode without that tap.
+// A bot was just shared with everyone: one still on Ask skips steps that need approval while I'm away, so one tap turns them to Auto. Nothing changes mode without that tap.
 import { Info } from "lucide-react";
 import { useRef, useState } from "react";
 

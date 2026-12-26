@@ -23,6 +23,8 @@
   <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe"><b>Download for Windows</b></a> (10 / 11, x64)
   <br>
   <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink.dmg"><b>Download for Mac</b></a> (Apple silicon, or <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-intel.dmg">Intel</a>)
+  <br>
+  <a href="https://github.com/aiedwardyi/Wink/releases/latest">Release notes, checksums and source</a> · The CI badge tracks <code>review-base</code>.
 </p>
 
 <p align="center">
@@ -88,7 +90,7 @@ Check on any bot, send it work, open its terminal, and get a push when it needs 
 **9. 50+ themes**<br>
 Animated scenes that move while your bot works, classics like Tokyo Night, or a chat that reads like a CLI. All run on your PC for 0 tokens. `Alt+Shift+T` cycles them.
 
-<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Circuit, Neon Grid, Lagoon, Snow, Tokyo Night, Claude and TUI.">
+<img src="./assets/readme/tour-themes.png" width="880" alt="Orion's chat in the Samurai Ink theme next to theme tiles: Night Rain, Warp, Neon Grid, Glass Waves, Snow, Astra Dark, Tokyo Night, Claude and TUI.">
 
 ## How it works
 
@@ -119,15 +121,15 @@ One run on one Windows PC per row. Method, date, machine and source for each are
 
 ## Quickstart
 
-1. Download **[Wink-setup.exe](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)** and run it (Windows 10 / 11, x64).
+1. Download Wink for **[Windows 10 / 11 (x64)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)**, **[Mac (Apple silicon)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink.dmg)** or **[Mac (Intel)](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-intel.dmg)**. On Windows, [check the installer](#troubleshooting) before running it.
 2. In **Connect an AI**, install Claude or Codex in one click and sign in with your account. Wink finds the [engines](#engines) on this PC.
 3. Create a bot, give it a job, and message it like anyone else.
 
-Workers also need [Git for Windows](https://gitforwindows.org). Installing Claude or Codex from Wink adds it if it's missing (click **Yes** if Windows asks). If it's still missing, the bot offers to install it.
+On Windows, workers also need [Git for Windows](https://gitforwindows.org). Installing Claude or Codex from Wink adds it if it's missing (click **Yes** if Windows asks). If it's still missing, the bot offers to install it.
 
-The installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
+The Windows installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
 
-On a work PC, IT policy may block it. Use a personal PC.
+On a work computer, follow your organization's software policy.
 
 ## Engines
 
@@ -160,7 +162,7 @@ Claude's installer may say `.local\bin` is not in your PATH. Wink works without 
 - Usage stats are anonymous and never include chats, files or names. On by default; **Settings > General** turns them off. GlitchTip error reports are off by default.
 - Listens on this PC only, behind a per-launch token.
 - Engine logins stay in each CLI's own store.
-- New bots start in **Auto**: every tool request in a turn you start is approved, destructive ones included. On this PC's own screen, destructive or secret-reading actions still ask. In a turn nobody started (a schedule or a wake), Auto skips destructive commands, deletes outside the project folder and desktop control, and the bot says what it skipped.
+- New bots start in **Auto**: every tool request is approved, destructive ones included, also in a turn nobody started (a schedule or a wake). There Auto skips only control of this PC's own screen and, in a webhook run, requests it can't read in full and deletes it detects outside the project folder. On this PC's own screen, destructive or secret-reading actions still ask. A turn started by a team report from outside your own PCs can only read.
 - Workers run with their CLI's permission prompts off: `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, `muse --yolo`, `grok --always-approve`, `agy --dangerously-skip-permissions`.
 
 <details>
@@ -175,8 +177,8 @@ This is everything Wink listens on, sends and stores, usage stats included.
 
 **Sends with no setup**
 
-- Anonymous usage stats, while they're on (on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Stats also include how each session started, selected button presses in order, seconds since session start, attempt counts and outcomes, window and app closes, and the last step when setup closes. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address but doesn't write it down, and keeps stats for 90 days.
-- Update checks to GitHub Releases (`aiedwardyi/orbit-releases`) 15 s after launch, then every 10 minutes. The stock updater adds a random per-install ID header (`x-user-staging-id`) for staged rollouts. Downloads start only when you press the button and are checked against the release's sha512 hash. The Windows build isn't code-signed yet.
+- Anonymous usage stats, while they're on (on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Stats also include how each session started, selected button presses in order, seconds since session start, attempt counts and outcomes, window and app closes, and the last step when setup closes. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address, keeps the install's country but not the address, and keeps stats for 90 days.
+- Update checks to GitHub Releases (`aiedwardyi/orbit-releases`) 15 s after launch, then every 10 minutes. The stock updater adds a random per-install ID header (`x-user-staging-id`) for staged rollouts. Wink downloads an update by itself, checks it against the release's sha512 hash, and installs it when you press the button or, on a Mac, when you quit. The Windows build isn't code-signed yet.
 - Your engine CLIs, which Wink starts to list models and check sign-in at launch, on refocus and in the model picker. Each talks to its own vendor with your login and keeps its own telemetry settings.
 - `tailscale serve --bg --https=443` at launch when Tailscale is installed and logged in, so your phone can reach Wink over your tailnet. Tailnet only, never Funnel, and the API still needs the phone link's sign-in key. The rule stays after Wink quits. `ORBIT_REMOTE_AUTO=0` turns it off.
 - Wink asks your Claude Code CLI to read Anthropic's usage API with your login every 30 seconds while a usage view is open, when a bot starts a worker or waits out a usage limit, and on Refresh. If that login expired, the CLI renews it and rewrites `~/.claude/.credentials.json`.
@@ -245,8 +247,10 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
+To build from the same source as your installer, use its release tag. This example uses `v1.0.356`.
+
 ```powershell
-git clone https://github.com/aiedwardyi/Wink.git
+git clone --branch v1.0.356 --single-branch https://github.com/aiedwardyi/Wink.git
 cd Wink
 pnpm install --frozen-lockfile
 pnpm dev:desktop    # the desktop app
@@ -257,7 +261,17 @@ pnpm package:win    # installer in release/
 ## Troubleshooting
 
 <details>
-<summary>Download warning, missing engines, worker reports, phone link, updates</summary>
+<summary>Installer checksum, download warning, missing engines, worker reports, phone link, updates</summary>
+
+**Check the Windows installer**
+
+Download the Windows `.sha256` file from the [release](https://github.com/aiedwardyi/Wink/releases/latest) that matches your installer. In PowerShell, run this command from your download folder using the filename you saved.
+
+```powershell
+Get-FileHash .\Wink-setup.exe -Algorithm SHA256
+```
+
+Compare **Hash** with the SHA-256 in the `.sha256` file. If they differ, don't run the installer.
 
 **Edge blocks the download**
 Click **...** on the download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.

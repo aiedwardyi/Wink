@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { handleDeviceLinkedFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
+const { handleDeviceLinkedFile, keepFrames, openElsewhereFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const origin = "https://home.tail1234.ts.net";
 const linked = (name) => `${origin}/api/threads/t1/linked-file?path=${encodeURIComponent(`/out/${name}`)}`;
 
@@ -42,6 +43,23 @@ test("HTML opens without a preload in the authenticated partition and stays in i
     webContents.emit("will-redirect", { preventDefault: () => { prevented = true; } }, href);
     assert.equal(prevented, denied, href);
   }
+});
+
+test("a page's frame stays on its Wink, in this PC's window and another PC's", () => {
+  const { webContents } = host();
+  keepFrames(webContents, () => origin);
+  const leaves = (url, isMainFrame = false) => {
+    let prevented = false;
+    webContents.emit("will-frame-navigate", { url, isMainFrame, preventDefault: () => { prevented = true; } });
+    return !prevented;
+  };
+  for (const url of [linked("page.html"), "about:blank", "about:srcdoc"]) assert.equal(leaves(url), true, url);
+  for (const url of ["https://evil.example/", "http://home.tail1234.ts.net/", "HTTPS://evil.example/"]) assert.equal(leaves(url), false, url);
+  assert.equal(leaves("https://evil.example/", true), true);
+  // The address a tapped link leaves by is for the browser, not one more file.
+  assert.equal(handleDeviceLinkedFile(`${origin}/api/threads/t1/linked-file/%2Fout%2Fpage.html/key.phone.sum/?wink-to=https%3A%2F%2Fexample.com%2F`, origin, {}), false);
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.ok(main.includes("keepFrames(win.webContents, rendererOrigin)") && main.includes("keepFrames(win.webContents, () => url.origin)"));
 });
 
 test("other files download once without opening a native app or a window", () => {
@@ -111,4 +129,13 @@ test("only a PC on this tailnet and a plain chat id are asked", async () => {
   for (const from of ["home.other99.ts.net", "evil.example", "home.tail1234.ts.net/x"]) await assert.rejects(open("a.docx", from), /invalid/);
   await assert.rejects(open("a.docx", "home.tail1234.ts.net", "t1/../bots"), /invalid/);
   assert.deepEqual(calls, []);
+});
+
+test("a document on another PC opens from a copy this PC's server reads there", async () => {
+  const opened = [];
+  const own = { origin: "http://127.0.0.1:8799", openFile: async (...args) => opened.push(args) };
+  await openElsewhereFile("t1", "C:/Users/a/주간 보고서.docx", "studio", own);
+  assert.deepEqual(opened, [[`http://127.0.0.1:8799/api/threads/t1/linked-file?path=${encodeURIComponent("C:/Users/a/주간 보고서.docx")}&elsewhere=studio`, "주간 보고서.docx"]]);
+  await assert.rejects(openElsewhereFile("../bots", "", "studio", own), /invalid/);
+  assert.equal(opened.length, 1);
 });

@@ -272,7 +272,7 @@ describe("skins", () => {
     ]);
     expect(LIGHT_SKIN_IDS.has("precision-arcade")).toBe(false);
     expect(LIGHT_SKIN_IDS.has("precision-arcade-light")).toBe(true);
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
     expect(SKINS.some((s) => s.id === "atelier" && s.name === "Atelier")).toBe(true);
     expect(SKIN_IDS).not.toContain("letelier");
   });
@@ -444,9 +444,17 @@ describe("Terminal composer", () => {
     expect(prompt).toContain("pointer-events: none;");
   });
 
-  it("aligns the prompt with the first textarea line", () => {
+  it("moves the terminal prompt with the input in the short composer grid", () => {
+    const short = css.slice(css.indexOf("@media (max-height: 599.98px)"));
+    const input = short.match(/\[data-orbit-composer-frame\] > \.row-start-2\s*\{\s*grid-row-start: (\d+)/)?.[1];
+    expect(input).toBe("3");
+    expect(short).toContain(`[data-orbit-composer-frame]::after { grid-row: ${input} / 4; }`);
+  });
+
+  it("aligns the prompt with the first textarea line, whatever stands over it in the box", () => {
     const prompt = terminal.match(/\[data-orbit-composer-frame\]::after\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(prompt).toContain("top: 0.5rem;");
+    expect(prompt).toContain("grid-row: 2 / 3;");
+    expect(prompt).toContain("top: 0.25rem;");
     expect(prompt).toContain("font-size: 15px;");
     expect(prompt).toContain("line-height: 1.5rem;");
   });
@@ -906,7 +914,7 @@ describe("Inkwell, Graphite and Merlot", () => {
       expect(LIGHT_SKIN_IDS.has(skin.id)).toBe(false);
     }
     for (const id of ["wink-violet", "wink-black", "pewter"]) expect(SKIN_IDS).toContain(id);
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
   });
 
   it("keeps the picked bot text, user text and bubble contrast", () => {
@@ -1066,7 +1074,7 @@ describe("Wink family", () => {
   it("leads the picker without changing the default", () => {
     expect(SKIN_IDS.slice(0, 5)).toEqual(WINK_SKINS.map((s) => s.id));
     expect(SKINS.slice(0, 5).map((s) => s.name)).toEqual(WINK_SKINS.map((s) => s.name));
-    expect(DEFAULT_SKIN).toBe("precision-arcade");
+    expect(DEFAULT_SKIN).toBe("astra-dark");
   });
 
   it("sets each in its own bundled face with its lead and caret", () => {
@@ -1859,8 +1867,8 @@ describe("skin persistence", () => {
     expect(readSkin()).toBe("precision");
   });
 
-  it("uses Precision Arcade when nothing is saved and the system setting is unknown", () => {
-    expect(readSkin()).toBe("precision-arcade");
+  it("uses Astra Dark when nothing is saved and the system setting is unknown", () => {
+    expect(readSkin()).toBe("astra-dark");
     expect(readSkin()).toBe(DEFAULT_SKIN);
   });
 
@@ -1868,14 +1876,14 @@ describe("skin persistence", () => {
     const scheme = (light: boolean) =>
       vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: light)" && light }) });
 
-    it("gives Precision Arcade Light when nothing is saved and the system is light", () => {
+    it("gives Astra when nothing is saved and the system is light", () => {
       scheme(true);
-      expect(readSkin()).toBe("precision-arcade-light");
+      expect(readSkin()).toBe("astra");
     });
 
-    it("gives Precision Arcade when nothing is saved and the system is dark", () => {
+    it("gives Astra Dark when nothing is saved and the system is dark", () => {
       scheme(false);
-      expect(readSkin()).toBe("precision-arcade");
+      expect(readSkin()).toBe("astra-dark");
     });
 
     it("lets a saved skin win in both", () => {
@@ -1889,9 +1897,9 @@ describe("skin persistence", () => {
       expect(readSkin()).toBe("precision");
     });
 
-    it.each(["precision", "messenger"] as const)("keeps the old first-run pick %s across startup", (id) => {
+    it.each(["precision", "messenger", "precision-arcade", "precision-arcade-light"] as const)("keeps the old first-run pick %s across startup", (id) => {
       store.set("omb-skin", id);
-      scheme(id === "precision");
+      scheme(!LIGHT_SKIN_IDS.has(id));
       applySkin(readSkin());
       expect(store.get("omb-skin")).toBe(id);
       expect(dataset.skin).toBe(id);
@@ -1906,7 +1914,7 @@ describe("skin persistence", () => {
     it("saves the pick, so picking another skin later still saves as before", () => {
       scheme(true);
       applySkin(readSkin());
-      expect(store.get("omb-skin")).toBe("precision-arcade-light");
+      expect(store.get("omb-skin")).toBe("astra");
       applySkin("ledger");
       expect(readSkin()).toBe("ledger");
     });
@@ -1948,6 +1956,13 @@ describe("skin persistence", () => {
   it("migrates a stored Moss to Merlot", () => {
     store.set("omb-skin", "moss");
     expect(readSkin()).toBe("merlot");
+  });
+
+  it("opens a stored Circuit on Astra Dark and saves that", () => {
+    store.set("omb-skin", "circuit");
+    applySkin(readSkin());
+    expect(dataset.skin).toBe("astra-dark");
+    expect(store.get("omb-skin")).toBe("astra-dark");
   });
 
   it("lists the same light skins as the desktop overlay", () => {
@@ -1994,7 +2009,6 @@ describe("Lagoon and Snow scene themes", () => {
     ["samurai-ink", "Samurai Ink", { app: "#0c0c0d", card: "#151516", ink: "#f1efea", accent: "#e8e4dc", focus: "#ffffff", "bubble-user": "#2e2e31" }],
     ["night-rain", "Night Rain", { app: "#0a0b1a", card: "#131429", ink: "#eef0ff", accent: "#ff5277", focus: "#4fe3ff", "bubble-user": "#2a2d5e" }],
     ["warp", "Warp", { app: "#080a18", card: "#0e1126", ink: "#edf2ff", accent: "#7aa8ff", focus: "#9ad7ff", "bubble-user": "#2b3a8f" }],
-    ["circuit", "Circuit", { app: "#08111f", card: "#0b1628", ink: "#eaf4ff", accent: "#2e9bff", focus: "#44e0ff", "bubble-user": "#0f3a73" }],
     ["glass-waves", "Glass Waves", { app: "#070914", card: "#10132a", ink: "#f1f2ff", accent: "#ff4d9d", focus: "#ffd447", "bubble-user": "#2b2754" }],
     ["event-horizon", "Event Horizon", { app: "#080710", card: "#19182a", ink: "#fff6ea", accent: "#ffb55e", focus: "#ccbbff", "bubble-user": "#63371e" }],
   ] as const)("adds %s as a dark theme with its own palette", (id, name, palette) => {
@@ -2050,6 +2064,11 @@ describe("Lagoon and Snow scene themes", () => {
     expect((hue + 360) % 360).toBeGreaterThanOrEqual(230);
     expect((hue + 360) % 360).toBeLessThanOrEqual(260);
     expect(contrast(cssToken("night-rain", "--color-ink")!, bubble)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps the time under a message at full strength on Night Rain, in a group too", () => {
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selector]) => selector.includes('[data-skin="night-rain"] [data-orbit-message] button.cursor-default.tabular-nums'));
+    expect(rule?.[2]).toContain("color: var(--color-ink-secondary);");
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {

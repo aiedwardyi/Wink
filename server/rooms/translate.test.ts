@@ -98,6 +98,17 @@ describe("room translation", () => {
     expect(generateText).toHaveBeenCalledTimes(2);
   });
 
+  it("translates the live rows of two bots answering at once, each once and with its own words", async () => {
+    groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";
+    const row = (id: string, botId: string, text: string, more: Partial<Message> = {}): Message => ({ id, role: "bot", kind: "text", at: Date.now(), text, from: { botId, name: botId, color: "blue" }, ...more });
+    messages.set("held-thread", [row("film", "b1", "영상을 자르고 있어요."), row("cover", "b2", "그림을 그렸어요.", { roomReplyId: "r1" })]);
+    generateText.mockImplementation(async (...args: unknown[]) => String(args[0]).includes("영상") ? "Cutting the film." : "The picture is drawn.");
+    const ask = (id: string) => call(`/api/rooms/${roomId}/entries/m-${id}/translate`);
+    const [film, cover, again] = await Promise.all([ask("film"), ask("cover"), ask("film")]);
+    expect([film!.body, cover!.body, again!.body]).toEqual([{ text: "Cutting the film." }, { text: "The picture is drawn." }, { text: "Cutting the film." }]);
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps local bubble lookup inside the held room", async () => {
     groups.find((group) => group.hosted.roomId === roomId)!.threadId = "held-thread";
     const bot: Message = { id: "private", role: "bot", kind: "text", at: Date.now(), text: "비공개 대화", from: { botId: "b1", name: "Rando", color: "blue" } };

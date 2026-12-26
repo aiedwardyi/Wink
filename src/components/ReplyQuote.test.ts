@@ -44,7 +44,8 @@ describe("ReplyQuote", () => {
       root.render(createElement(ReplyQuote, { message, onJump: () => {}, onClear: () => {} }));
     });
 
-    expect(host.textContent).toContain("Wink에게 답장 중");
+    expect(host.textContent).toContain("Wink에게 답장");
+    expect(host.textContent).not.toContain("답장 중");
     expect(host.textContent).not.toContain("Replying to");
     expect(host.querySelector("button[title]")?.getAttribute("title")).toBe("원본 메시지로 이동");
     expect(host.querySelector("button[aria-label]")?.getAttribute("aria-label")).toBe("답장 취소");

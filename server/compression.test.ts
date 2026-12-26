@@ -66,6 +66,17 @@ describe("sendJson", () => {
     expect(gunzipSync(res.body).equals(Buffer.from(bigJson))).toBe(true);
   });
 
+  it("packs a big body off the server thread", async () => {
+    let packed = true;
+    const port = await serve((res) => {
+      sendJson(res, 200, bigJson);
+      packed = res.writableEnded;
+    });
+    const res = await get(port, { "accept-encoding": "gzip" });
+    expect(packed).toBe(false);
+    expect(gunzipSync(res.body).toString()).toBe(bigJson);
+  });
+
   it("sends identity with no header or with every option at q=0", async () => {
     const port = await serve((res) => sendJson(res, 200, bigJson));
     const cases: Array<Record<string, string>> = [{}, { "accept-encoding": "gzip;q=0, br;q=0" }];

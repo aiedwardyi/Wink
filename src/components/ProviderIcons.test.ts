@@ -9,7 +9,7 @@ import { ProviderBrandMark, ClaudeMark, claudeFit, claudeViewBox, GeminiMark, Mu
 const OWN_COLOR = ["ProviderIcons.tsx", "ModelChart.tsx", "ModelIndexPhone.tsx", "ModelDial.tsx"];
 
 describe("ProviderBrandMark", () => {
-  it.each([["grokAgent", "#8b929c"], ["museAgent", "#0081fb"]])("colors the %s ink mark", (driverKind, color) => {
+  it.each([["grokAgent", "#8b929c"], ["museAgent", "#0081fb"], ["glimmerAgent", "light-dark(#dfa200, #ffd23f)"]])("colors the %s ink mark", (driverKind, color) => {
     expect(renderToStaticMarkup(createElement(ProviderBrandMark, { driverKind, size: 16 }))).toContain(`--color-ink:${color}`);
   });
 
@@ -35,6 +35,11 @@ describe("ProviderMark", () => {
     expect(markup).not.toContain(">G</span>");
   });
 
+  it("draws a call's OpenAI voice with the OpenAI mark", () => {
+    const draw = (driverKind: string) => renderToStaticMarkup(createElement(ProviderMark, { driverKind, size: 16 }));
+    expect(draw("openaiVoice")).toBe(draw("codex"));
+  });
+
   it("renders the three Meta infinity paths in a padded Muse mark", () => {
     const markup = renderToStaticMarkup(createElement(MuseMark, { size: 14 }));
     expect(markup).toContain('viewBox="-16.22 0 320 191"');
@@ -53,6 +58,13 @@ describe("ProviderMark", () => {
     }
   });
 
+  it("draws Glimmer as the Jennova Labs V over its dot, in filled shapes only, so the dial can repaint the whole mark in one color", () => {
+    const markup = renderToStaticMarkup(createElement(ProviderMark, { driverKind: "glimmerAgent", size: 16 }));
+    expect(markup).toContain('viewBox="0 0 107 129.8"');
+    expect(markup.match(/<(?!svg)\w+[^>]*>/g)).toEqual(['<path d="M0 0L37.57 32.7L53.5 94.4L69.43 32.7L107 0L53.5 102.8Z">', '<circle cx="53.5" cy="121.3" r="8.5">']);
+    expect(markup).toContain("fill-current");
+  });
+
   it.each([
     "grok",
     "grokAgent",
@@ -61,6 +73,7 @@ describe("ProviderMark", () => {
     "geminiAgent",
     "antigravityAgent",
     "museAgent",
+    "glimmerAgent",
     "kimiAgent",
     "qwenAgent",
     "boxAgent",

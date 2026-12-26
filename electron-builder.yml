@@ -33,6 +33,7 @@ files:
   - shared/error-report.mjs
   - shared/map-empty-tree.mjs
   - shared/relay-host.mjs
+  - shared/scrub-text.mjs
   - shared/tailscale-commands.mjs
   - shared/update-error.mjs
   - "!electron/**/*.test.*"
@@ -42,6 +43,7 @@ files:
   - "!electron/resources/speech-helper"
   - "!electron/resources/speech-helper.swift"
   - "!electron/resources/point-*.cs"
+  - "!electron/resources/give-way.cs"
   - "!electron/resources/speech-helper-Info.plist"
   - "!electron/resources/OpenMausBot Speech.app/**"
   - "!**/node_modules/**"

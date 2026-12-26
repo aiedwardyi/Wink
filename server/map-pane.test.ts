@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -785,6 +785,18 @@ it("reads one commit's files and diff, and serves a worker's own file to a file 
   expect([raw.status, raw.headers.get("content-type"), raw.headers.get("content-security-policy"), await raw.text()]).toEqual([200, "text/plain; charset=utf-8", "sandbox", "const after = 2;\n"]);
   for (const path of ["../outside.ts", ".git/config", "missing.ts"]) expect((await fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}`)).status).toBe(404);
   expect((await fetch(`${map.url}/raw?worker=pane-z&path=file.ts`)).status).toBe(404);
+});
+
+it("leaves no file open for a file tab that closed before it loaded", async () => {
+  const { root, base } = repo();
+  writeFileSync(join(root, "large.txt"), "x".repeat(8 * 1024 * 1024));
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  map.close();
+  const next = () => { const fd = openSync(join(root, "file.ts"), "r"); closeSync(fd); return fd; };
+  const before = next();
+  for (let i = 0; i < 20; i++) await fetch(`${map.url}/raw?worker=pane-a&path=large.txt`).then(res => res.body!.cancel());
+  await vi.waitFor(() => expect(next() - before).toBeLessThan(10), { timeout: 5000 });
 });
 
 it("serves a file as it was in the picked commit, even one gone from disk since", async () => {

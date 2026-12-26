@@ -11,7 +11,7 @@ if (isMainThread && file) {
   const owners = new WeakMap<StatementSync, DatabaseSync>();
   const planned = new Set<string>();
   let inside = false;
-  const watched = process.env.WINK_SQL_SPY_SYNC ? /\b(?:messages|sync_v2_\w+)\b/ : /\bmessages\b(?!_)/;
+  const watched = process.env.WINK_SQL_SPY_SYNC ? /\b(?:messages|sync_v2_\w+)\b/ : /\bmessages\b(?!_)|\bFROM worker_step_rows\b/;
   // boot-reads.test.ts waits on these ticks: a log that reaches the window's end proves the server lived through it
   setInterval(() => appendFileSync(file, `${JSON.stringify({ t: Date.now(), tick: true })}\n`), 1000).unref();
   // boot ends with the first chat list request the server takes; logged here, it stands in order with the reads

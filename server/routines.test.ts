@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
+import { deferred } from "./testing/fragile.ts";
 
 import {
   nextOccurrence,
@@ -117,6 +118,35 @@ describe("nextOccurrence", () => {
 });
 
 describe("RoutineManager", () => {
+  it("names the routine of each run's own chat, also after a restart", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 5).getTime();
+    const report = h.manager.create({ name: "Report", prompt: "Report", botId: "b", runOn: "cloud", schedule: { type: "daily", time: "08:05", weekdays: [0, 1, 2, 3, 4, 5, 6] } });
+    for (const now of [at, at + 24 * 60 * 60_000]) {
+      h.setNow(now);
+      await h.manager.tick();
+      const { threadId } = h.started.at(-1)!;
+      expect(h.manager.routineOf("b", threadId)).toBe(report.id);
+      h.manager.failThread(threadId, "stopped");
+    }
+    expect(new Set(h.started.map((run) => run.threadId)).size).toBe(2);
+    expect(h.started.map((run) => new RoutineManager(h.options).routineOf("b", run.threadId))).toEqual([report.id, report.id]);
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+  });
+
+  it("names the routine running in a chat, for its own bot and only while it runs", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 5).getTime();
+    const report = h.manager.create({ name: "Report", prompt: "Report", botId: "b", schedule: { type: "once", at } });
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+    h.setNow(at);
+    await h.manager.tick();
+    expect(h.manager.routineOf("b", "bot-chat")).toBe(report.id);
+    expect(h.manager.routineOf("other", "bot-chat")).toBeUndefined();
+    h.manager.handleRuntimeEvent({ eventId: "e", provider: "p", threadId: "bot-chat", createdAt: new Date().toISOString(), type: "turn.completed", ok: true }, "b");
+    expect(h.manager.routineOf("b", "bot-chat")).toBeUndefined();
+  });
+
   it("persists definitions separately from permanent run receipts", async () => {
     const h = harness();
     const routine = h.manager.create({
@@ -155,6 +185,25 @@ describe("RoutineManager", () => {
     // never fired again after the restart
     await reloaded.tick();
     expect(h.started).toHaveLength(1);
+  });
+
+  it("holds its chat before the chat's name can go out to other PCs", async () => {
+    const h = harness();
+    const { Store } = await import("./store.ts");
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const shared: string[] = [];
+    store.setSyncWriter((threadId, _mutations, write) => {
+      if (!h.manager.listRuns().some((run) => run.threadId === threadId)) shared.push(threadId);
+      write();
+    });
+    h.options.createTask = (botId, title, activate, claim) => store.createTask(botId, title, activate, undefined, claim);
+    const routine = h.manager.create({ name: "Morning brief", prompt: "Summarize", botId: bot.id, runOn: "cloud", schedule: { type: "once", at: new Date(2026, 7, 17, 8, 5).getTime() } });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    expect(h.started).toMatchObject([{ botId: bot.id, threadId: h.manager.listRuns()[0]!.threadId }]);
+    expect(store.taskByThread(bot.id, h.started[0]!.threadId)).toMatchObject({ title: "Morning brief" });
+    expect(shared).toEqual([]);
   });
 
   it("persists confirmation receipts with the scheduler mutation and removes them after settlement", () => {
@@ -295,7 +344,7 @@ describe("RoutineManager", () => {
     expect(kept).toHaveLength(1);
     expect(readFileSync(join(dirname(file), kept[0]!), "utf8")).toBe(cut);
     expect(new RoutineManager(h.options).listRoutines().map((routine) => routine.name).sort()).toEqual(["New", "Newer"]);
-    expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "routines.ts"), "utf8")).toContain("writeFileAtomic(this.file,");
+    expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "routines.ts"), "utf8")).toContain("writeFileAtomic(file, text)");
   });
 
   it("reports a chat-confirmed run-now to its invoking thread without rebinding the routine", () => {
@@ -421,6 +470,26 @@ describe("RoutineManager", () => {
     expect(create(600)).toBe(600);
   });
 
+  it("sets no time limit and does not cut off a routine when no duration is picked", async () => {
+    const h = harness(0);
+    const routine = h.manager.create({
+      name: "Long audit",
+      prompt: "Audit the repo",
+      botId: "bot",
+      schedule: { type: "once", at: 1_000 },
+    });
+    expect(routine.durationMinutes).toBeUndefined();
+    h.setNow(1_000);
+    await h.manager.tick();
+    const base = { eventId: "event", provider: "fake", threadId: "bot-chat", turnId: "first", createdAt: new Date(1_000).toISOString() };
+    h.manager.handleRuntimeEvent({ ...base, type: "turn.started" }, "bot");
+    h.setNow(1_000 + 2 * 60 * 60_000);
+    await h.manager.tick();
+    expect(h.options.interruptTurn).not.toHaveBeenCalled();
+    expect(h.manager.listRuns()[0]?.status).toBe("running");
+    expect(h.manager.handleRuntimeEvent({ ...base, type: "turn.completed", ok: true }, "bot")?.status).toBe("completed");
+  });
+
   it("queues behind a busy bot, then fires in its chat", async () => {
     const h = harness();
     h.setBot("busy");
@@ -485,6 +554,28 @@ describe("RoutineManager", () => {
     await h.manager.tick();
     expect(h.options.interruptTurn).toHaveBeenCalledExactlyOnceWith("bot", "thread-1", "cloud", undefined);
     expect(h.manager.listRuns()[0]?.status).toBe("cancelled");
+  });
+
+  it.each(["busy", "ready"] as const)("keeps a stopped room routine cancelled over a restart with its bot %s", async (state) => {
+    const h = harness();
+    h.setBot(state);
+    const routine = h.manager.create({
+      name: "Team report", prompt: "Check the list", botId: "maus-1",
+      schedule: { type: "once", at: new Date(2026, 7, 17, 8, 1).getTime() },
+    }, {
+      requestId: "request", messageId: "message", botId: "maus-1", threadId: "room",
+      action: "create", fingerprintVersion: 1, fingerprint: "e".repeat(64),
+    });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    h.manager.stopChatRuns("other");
+    expect(h.manager.listRuns()[0]?.status).toBe(state === "busy" ? "queued" : "running");
+    h.manager.stopChatRuns("room");
+    const reloaded = new RoutineManager(h.options);
+    h.setBot("ready");
+    await reloaded.tick();
+    expect(reloaded.listRuns()[0]?.status).toBe("cancelled");
+    expect(h.started).toHaveLength(state === "busy" ? 0 : 1);
   });
 
   it("cancels queued work when a routine is paused", async () => {
@@ -913,6 +1004,144 @@ describe("RoutineManager", () => {
     expect(routineBotState({ exists: true, activeTurn: true, queuedSends: false })).toBe("busy");
   });
 
+  it("lets lines into the alarm's chat while it is queued, so a restart rings it and other alarms go on", async () => {
+    const h = harness();
+    const gap = deferred<void>();
+    h.options.letIn = vi.fn((run) => run.botId === "slow" ? gap.promise : Promise.resolve());
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    for (const botId of ["slow", "other"]) h.manager.create({ name: botId, prompt: "Ring", botId, schedule: { type: "once", at } });
+    h.setNow(at);
+    await h.manager.tick();
+    await vi.waitFor(() => expect(h.started.map((run) => run.botId)).toEqual(["other"]));
+    expect(h.manager.listRuns().find((run) => run.botId === "slow")?.status).toBe("queued");
+    const reopened = new RoutineManager({ ...h.options, letIn: undefined });
+    await reopened.tick();
+    expect(h.started.map((run) => run.botId)).toEqual(["other", "slow"]);
+    gap.resolve();
+    await vi.waitFor(() => expect(h.started.map((run) => run.botId)).toEqual(["other", "slow", "slow"]));
+    await h.manager.tick();
+    expect(h.started).toHaveLength(3);
+    expect(h.options.letIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a bot's later runs behind the one that lets lines in, but not Run now or a room", async () => {
+    const h = harness();
+    const gap = deferred<void>();
+    const order: string[] = [];
+    let busy = false;
+    h.options.letIn = () => gap.promise;
+    h.options.inRoom = (threadId) => threadId === "room";
+    h.options.botState = (_botId, threadId) => busy && threadId !== "room" ? "busy" : "ready";
+    h.options.startChatTurn = async (run) => {
+      order.push(run.routineName);
+      busy ||= run.sourceThreadId !== "room";
+    };
+    h.options.startTurn = async (_botId, _threadId, prompt) => {
+      order.push(prompt);
+      busy = true;
+    };
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    const once = (name: string, offset: number, runOn: "maus" | "cloud" = "maus", wake?: { threadId: string }) =>
+      h.manager.create({ name, prompt: name, botId: "maus-1", runOn, schedule: { type: "once", at: at + offset } }, undefined, wake);
+    once("First", 0);
+    once("Detached", 1, "cloud");
+    once("Room", 2, "maus", { threadId: "room" });
+    const now = once("Now", 3_600_000);
+    h.setNow(at + 2);
+    await h.manager.tick();
+    expect(order).toEqual(["Room"]);
+    h.manager.runNow(now.id);
+    await vi.waitFor(() => expect(order).toEqual(["Room", "Now"]));
+    busy = false;
+    gap.resolve();
+    await vi.waitFor(() => expect(order).toEqual(["Room", "Now", "First"]));
+    busy = false;
+    await h.manager.tick();
+    expect(order).toEqual(["Room", "Now", "First", "Detached"]);
+  });
+
+  it("names the chat that lets lines in, until its run starts or is cancelled", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    let gap = deferred<void>();
+    const start = vi.fn(async () => {});
+    h.options.letIn = () => gap.promise;
+    h.options.startChatTurn = start;
+    const ring = async (offset: number) => {
+      h.manager.create({ name: "Check", prompt: "Check", botId: "maus-1", schedule: { type: "once", at: at + offset } }, undefined, { threadId: "chat" });
+      h.setNow(at + offset);
+      await h.manager.tick();
+    };
+    await ring(0);
+    expect(start).not.toHaveBeenCalled();
+    expect([h.manager.lettingInto("maus-1"), h.manager.lettingInto("maus-2")]).toEqual(["chat", undefined]);
+    gap.resolve();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(h.manager.lettingInto("maus-1")).toBeUndefined();
+    gap = deferred<void>();
+    await ring(60_000);
+    expect(h.manager.lettingInto("maus-1")).toBe("chat");
+    await h.manager.cancelRun(h.manager.listRuns().find((run) => run.status === "queued")!.id);
+    expect(h.manager.lettingInto("maus-1")).toBeUndefined();
+  });
+
+  it("starts an alarm as soon as its lines are in, also when another bot's start holds the sweep", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    const [gap, starting] = [deferred<void>(), deferred<void>()];
+    const order: string[] = [];
+    h.options.letIn = () => gap.promise;
+    h.options.startChatTurn = async (run) => void order.push(run.routineName);
+    h.options.startTurn = async (_botId, _threadId, prompt) => {
+      order.push(prompt);
+      await starting.promise;
+    };
+    h.manager.create({ name: "waits", prompt: "waits", botId: "waits", schedule: { type: "once", at } });
+    h.manager.create({ name: "holds", prompt: "holds", botId: "holds", runOn: "cloud", schedule: { type: "once", at: at + 1 } });
+    h.setNow(at + 1);
+    const sweep = h.manager.tick();
+    await vi.waitFor(() => expect(order).toEqual(["holds"]));
+    gap.resolve();
+    await new Promise(setImmediate);
+    expect(order).toEqual(["holds"]);
+    expect(h.manager.lettingInto("waits")).toBe("bot-chat");
+    starting.resolve();
+    await sweep;
+    await vi.waitFor(() => expect(order).toEqual(["holds", "waits"]));
+    expect(h.manager.lettingInto("waits")).toBeUndefined();
+  });
+
+  it("starts nothing once stopped: what waits stays queued in the file and rings at the next start", async () => {
+    const h = harness();
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    const [gap, starting] = [deferred<void>(), deferred<void>()];
+    const order: string[] = [];
+    h.options.letIn = () => gap.promise;
+    h.options.startChatTurn = async (run) => void order.push(run.routineName);
+    h.options.startTurn = async (_botId, _threadId, prompt) => {
+      order.push(prompt);
+      await starting.promise;
+    };
+    for (const [offset, botId] of ["waits", "holds", "behind"].entries()) {
+      h.manager.create({ name: botId, prompt: botId, botId, runOn: offset ? "cloud" : "maus", schedule: { type: "once", at: at + offset } });
+    }
+    h.setNow(at + 2);
+    const sweep = h.manager.tick();
+    await vi.waitFor(() => expect(order).toEqual(["holds"]));
+    h.manager.stop();
+    gap.resolve();
+    await new Promise(setImmediate);
+    starting.resolve();
+    await sweep;
+    await new Promise(setImmediate);
+    expect(order).toEqual(["holds"]);
+    const saved: Array<{ botId: string; status: string }> = JSON.parse(readFileSync(h.options.file!, "utf8")).runs;
+    expect(saved.map((run) => `${run.botId} ${run.status}`).sort()).toEqual(["behind queued", "holds running", "waits queued"]);
+    h.manager.start();
+    await vi.waitFor(() => expect(order).toEqual(["holds", "waits", "behind"]));
+    h.manager.stop();
+  });
+
   it("dispatches the oldest queued run first", async () => {
     const h = harness();
     const order: string[] = [];
@@ -1249,6 +1478,7 @@ describe("routine server wiring", () => {
 
   it("fires a room run without queueing it in the room, awaiting its turn, or replaying its card", () => {
     expect(index).toContain("botState: (botId, threadId) => routineBotState");
+    expect(index).toContain("store.createTask(botId, title, activate, undefined, claim)");
     const busy = startChatTurn.indexOf("throw busyRejection(");
     expect(busy).toBeGreaterThan(-1);
     expect(busy).toBeLessThan(startChatTurn.indexOf("runGroupMemberTurn("));

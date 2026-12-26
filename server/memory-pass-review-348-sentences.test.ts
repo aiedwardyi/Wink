@@ -58,7 +58,7 @@ it.fails.each([sentence, table, noOuter, table.replace("DB pass", "DBPASS")])(
   },
 );
 
-it.fails.each([table, noOuter, table.replace("DB pass", "DBPASS")])(
+it.each([table, noOuter, table.replace("DB pass", "DBPASS")])(
   "screens a pasted table before calling the helper and accepting its quote (%s)", async paste => {
     const store = new Store(() => ({ instanceId: "claude", model: "claude-opus-5-5" }));
     const bot = store.createBot({}, { seedMessages: false });

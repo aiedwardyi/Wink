@@ -2,11 +2,13 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
 import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
-import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
+import { elsewhereOf, linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
+import { joinedRoomIdOf } from "./team-rooms";
 import { trackScreen } from "./usage-stats";
+import { isVoiceLine } from "../../shared/live-call";
 
-export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
+export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
 
 export type PaneKind = ShowKind | "text" | "folder";
 
@@ -14,7 +16,7 @@ export interface ShowItem {
   threadId: string;
   path: string;
   kind: PaneKind;
-  /** a room file's own URL; a bot's file goes through linked-file */
+  /** a room file's own URL, or a bot's file read from another PC; one on this PC goes through linked-file */
   src?: string;
 }
 
@@ -28,20 +30,20 @@ export type FolderListing = z.infer<typeof folderSchema>;
 const listed = new Map<string, FolderListing>();
 const folderViews = new Map<string, (listing: FolderListing) => void>();
 
-/** A linked folder's files from this PC's server, or null when it won't list them. */
-export async function linkedFolder(threadId: string, path: string): Promise<FolderListing | null> {
-  const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}/linked-folder?path=${encodeURIComponent(path)}`).catch(() => null);
+/** A linked folder's files from this PC's server, or null when it won't list them; `deviceId` asks that PC instead. */
+export async function linkedFolder(threadId: string, path: string, deviceId?: string | null): Promise<FolderListing | null> {
+  const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}/linked-folder?path=${encodeURIComponent(path)}${deviceId ? `&elsewhere=${encodeURIComponent(deviceId)}` : ""}`).catch(() => null);
   const body = res?.ok ? folderSchema.safeParse(await res.json().catch(() => null)) : null;
   return body?.success ? body.data : null;
 }
 
 /** Shows a folder its link just listed, so the pane draws that listing without asking again. */
-export function showFolder(threadId: string, path: string, listing: FolderListing) {
+export function showFolder(threadId: string, path: string, listing: FolderListing, src?: string) {
   const key = `${threadId}\n${path}`;
   const view = folderViews.get(key);
   if (view) view(listing);
   else listed.set(key, listing);
-  showItem({ threadId, path, kind: "folder" });
+  showItem(src ? { threadId, path, kind: "folder", src } : { threadId, path, kind: "folder" });
 }
 
 /** An open folder takes each listing its link hands over, since showItem keeps the same item as it is. */
@@ -94,6 +96,9 @@ export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:
 const opened = new Map<string, PaneEntry[]>();
 const NO_TABS: PaneEntry[] = [];
 
+// A file on another PC opens by a tap alone: its tab is not saved, and no pane comes back on it.
+const farTab = (tab: PaneEntry) => typeof tab !== "string" && elsewhereOf(tab.src) !== null;
+
 function storedTabs(): Record<string, PaneEntry[]> {
   try {
     return z.record(z.string(), z.array(openedTab)).catch({}).parse(JSON.parse(globalThis.localStorage?.getItem(PANE_TABS_KEY) ?? "{}"));
@@ -119,7 +124,7 @@ function keepTabs(threadId: string, tabs: PaneEntry[]) {
   opened.set(threadId, tabs);
   try {
     // Terminal and Folders are never saved: an older build drops every chat's saved tabs on a name it does not know.
-    globalThis.localStorage?.setItem(PANE_TABS_KEY, JSON.stringify({ ...storedTabs(), [threadId]: tabs.filter((tab) => tab !== "terminal" && tab !== "folders") }));
+    globalThis.localStorage?.setItem(PANE_TABS_KEY, JSON.stringify({ ...storedTabs(), [threadId]: tabs.filter((tab) => tab !== "terminal" && tab !== "folders" && !farTab(tab)) }));
   } catch {
     // Storage blocked: the tabs last until the app closes.
   }
@@ -211,7 +216,7 @@ function picks(): Record<string, PaneTab> {
 function pick(threadId: string, tab: PaneTab | "folders") {
   picked.set(threadId, tab);
   // Like its tab, a Folders pick is never saved.
-  if (tab === "folders") return;
+  if (tab === "folders" || farTab(tab)) return;
   try {
     globalThis.localStorage?.setItem(PANE_TAB_KEY, JSON.stringify({ ...picks(), [threadId]: tab }));
   } catch {
@@ -295,22 +300,22 @@ function openItem(next: ShowItem): boolean {
   return true;
 }
 
-const textViews = new Map<string, () => void>();
-const textKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
+const fileViews = new Map<string, () => void>();
+const viewKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
 
 /** A mounted preview can be reopened from Code or chat even while another tab is in front. */
-export function watchText(item: ShowItem, refresh: () => void) {
-  const key = textKey(item);
-  textViews.set(key, refresh);
+export function watchFile(item: ShowItem, refresh: () => void) {
+  const key = viewKey(item);
+  fileViews.set(key, refresh);
   return () => {
-    if (textViews.get(key) === refresh) textViews.delete(key);
+    if (fileViews.get(key) === refresh) fileViews.delete(key);
   };
 }
 
 /** A file click refreshes its preview and pulses it if already showing. Tab selection does neither. */
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
-  if (explicit && next.kind === "text") textViews.get(textKey(next))?.();
+  if (explicit) fileViews.get(viewKey(next))?.();
   if (openItem(next) || !explicit || prefersReducedMotion()) return;
   pulses++;
   emit();
@@ -478,13 +483,21 @@ export function paneLeadsToMedia(threadId: string, map?: "idle" | "live", worker
 function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers, check = false): PaneEntry | "tools" {
   if (workers === "listed" || activityPicks.has(threadId)) return "workers";
   // Terminal opens only when asked: a pane coming back on it would start a shell and take the cursor.
-  const usable = (entry: PaneEntry) => typeof entry !== "string" || entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
+  const usable = (entry: PaneEntry) => typeof entry !== "string" ? !farTab(entry) : entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
   const tab = picked.get(threadId) ?? picks()[threadId];
-  return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
+  const next = (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable);
+  if (next || !joinedRoomIdOf(threadId)) return next ?? "tools";
+  activityPicks.add(threadId);
+  return "workers";
 }
 
 function openTools(threadId: string) {
+  // a joined group has no tool list of its own: its pane rests on Activity
+  if (joinedRoomIdOf(threadId)) {
+    activityPicks.add(threadId);
+    return openWorkers(threadId, true);
+  }
   const lifted = clearGroupTab(threadId);
   if (tools === threadId) { if (lifted) emit(); return; }
   tools = threadId;
@@ -682,7 +695,7 @@ export interface AutoShowStep {
   item: ShowItem | null;
 }
 
-const turnOf = (messages: readonly Message[]) => messages.findLast(message => message.role === "user")?.id ?? "";
+const turnOf = (messages: readonly Message[]) => messages.findLast(message => message.role === "user" && !isVoiceLine(message))?.id ?? "";
 
 /** Which file opens on its own: the newest PDF a bot hands over in this chat while it is open, unless closed this turn. Pages and pictures open on a click. */
 export function autoShowStep(state: AutoShow, threadId: string, messages: readonly Message[], closed: boolean): AutoShowStep {

@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 
-import { useStore, type Bot } from "@/state/store";
+import { useStore, useStoreSelect, type Bot } from "@/state/store";
 import { useChatPreview } from "@/lib/chat-preview";
 import { useI18n } from "@/lib/i18n";
 import { callsSupported, placeCall, showCallChat, useActiveCall, useCallNote, type ActiveCall } from "@/lib/live-call/active";
@@ -20,7 +20,7 @@ export const roomCallBot = (bots: readonly Bot[]): Bot | undefined => bots.find(
 
 /** The one way a screen mounts a call: a room call is the bot's own call with the room attached. */
 export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: ActiveCall["room"]) {
-  const { state } = useStore();
+  const { state } = useStore(["config"]);
   const { t } = useI18n();
   const voiceCalls = state.config?.features?.voiceCalls === true;
   const preview = useChatPreview();
@@ -39,7 +39,7 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   useEffect(() => {
     if (!active || on || hidden) setSwitching(false);
   }, [active, hidden, on]);
-  const currentBot = active ? (state.bots.find((candidate) => candidate.id === active.botId) ?? active.bot) : null;
+  const currentBot = useStoreSelect((store) => active ? (store.bots.find((candidate) => candidate.id === active.botId) ?? active.bot) : null);
   const switchConfirm = usePresence(
     switching && active && !on && bot
       ? { current: active.room?.name || currentBot?.name || "", next: roomName || bot.name }

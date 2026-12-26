@@ -1,7 +1,7 @@
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected" | "chat.keepGoingPaused" | ChatNoticeKey; vars?: Record<string, string | number>; raw?: string; card?: ChatCard; driverKind?: string; link?: string }
+  | { kind: "known"; key: "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | ChatNoticeKey; vars?: Record<string, string | number>; raw?: string; card?: ChatCard; driverKind?: string; link?: string }
   | { kind: "unknown"; raw: string };
 
 type ChatNoticeKey = "chatNotice.planBilling" | "chatNotice.syncConflict" | "chatNotice.claudeBusy" | "chatNotice.historyGap" | "chatNotice.geminiUnreadable" | "chatNotice.cutOff"
@@ -15,6 +15,8 @@ function chatNotice(reason: string): ChatError | null {
   if (reason.startsWith("This chat also changed on another PC.")) return { kind: "known", key: "chatNotice.syncConflict", card: "notice" };
   if (reason.startsWith("Canonical event history is incomplete:")) return { kind: "known", key: "chatNotice.historyGap", raw: reason, card: "notice" };
   if (/^(?:Agentic Mode paused: two tries made no progress|Keep going paused: two tries in a row made no progress on the approved steps)$/.test(reason)) return { kind: "known", key: "chat.keepGoingPaused", card: "line" };
+  const need = /^Agentic Mode needs your help before it can keep going: ([\s\S]+)$/.exec(reason)?.[1];
+  if (need) return { kind: "known", key: "chat.keepGoingWaiting", vars: { need }, card: "line" };
   if (reason.startsWith("Claude Code can't use your Claude subscription")) {
     return { kind: "known", key: "chatNotice.planBilling", raw: reason, card: "final", link: /https:\/\/[^\s)]+?(?=[.,;]?(?:\s|\)|$))/.exec(reason)?.[0] };
   }
@@ -64,6 +66,7 @@ export function classifyChatError(line: string): ChatError {
   const stopped = /^no activity for (\d+) minutes\s*[-\u2014]\s*the turn was stopped$/.exec(reason);
   if (stopped) return { kind: "known", key: "errors.stopped", vars: { minutes: stopped[1] } };
   if (/^(?:provider|model) instance .*unavailable|model is unavailable|no working engine supports/.test(reason)) return { kind: "known", key: "errors.model" };
+  if (reason === "Jennova is not running on this PC") return { kind: "known", key: "errors.model", raw: reason };
   if (/^connected apps are unavailable/.test(reason)) return { kind: "known", key: "errors.apps" };
   if (reason === "This account is signed out. Sign in again, then send your message.") return { kind: "known", key: "errors.signedOut" };
   if (reason === "Google did not accept the saved Gemini API key.") return { kind: "known", key: "errors.geminiKeyRejected" };

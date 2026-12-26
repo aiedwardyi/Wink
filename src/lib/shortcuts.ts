@@ -1,3 +1,5 @@
+import { TEXT_FIELD } from "./stale-build";
+
 export const POINT_ASK = { keys: ["Alt"], mouse: "shortcuts.rightClick" } as const;
 export const POINT_DRAG = { keys: ["Alt"], mouse: "shortcuts.rightDrag" } as const;
 
@@ -25,12 +27,21 @@ export const SHORTCUTS = {
 
 export type ShortcutId = keyof typeof SHORTCUTS;
 
+/** What Option types on each shortcut key of a US Mac keyboard, then with Caps Lock on where that differs. "Dead" is an accent waiting for its letter. */
+export const US_OPTION = new Map(Object.entries({
+  T: ["†"], "Shift+T": ["ˇ"], U: ["Dead", "¨"], R: ["®"], I: ["Dead", "ˆ"], "Shift+I": ["ˆ"], M: ["µ", "Â"], W: ["∑"], P: ["π", "∏"],
+  K: ["˚"], C: ["ç", "Ç"], F: ["ƒ", "Ï"], L: ["¬", "Ò"],
+  1: ["¡"], 2: ["™"], 3: ["£"], 4: ["¢"], 5: ["∞"], 6: ["§"], 7: ["¶"], 8: ["•"], 9: ["ª"],
+}));
+
 /** The gray key chip the Ctrl+K list and the sidebar search share. */
 export const KEY_CHIP = "shrink-0 rounded-md border border-hairline/40 px-1.5 py-0.5 text-[11px] text-ink-secondary";
 
+const onMac = () => /Mac/i.test(globalThis.navigator?.platform ?? "");
+
 /** The keys as this computer names them: Option, Cmd and Control on a Mac; `n` fills in a 1–9 key. */
 export function shortcutKeys(id: ShortcutId, n?: number): string[] {
-  const mac = /Mac/i.test(globalThis.navigator?.platform ?? "");
+  const mac = onMac();
   return SHORTCUTS[id].map((key) => key === "Alt" && mac ? "Option" : key === "Ctrl" && mac ? "Control" : key === "Mod" ? (mac ? "Cmd" : "Ctrl") : key === "1–9" && n ? String(n) : key);
 }
 
@@ -40,6 +51,15 @@ export const shortcutLabel = (id: ShortcutId, n?: number) => shortcutKeys(id, n)
 export function shortcutCode(id: ShortcutId): string {
   const key = SHORTCUTS[id].at(-1)!;
   return key === "`" ? "Backquote" : `Key${key}`;
+}
+
+/** A Mac's Option key typing a character a US keyboard does not have on that key (@, [, an accent) into the focused text box or terminal: no shortcut may take it. */
+export function optionTypes(event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "code" | "key">): boolean {
+  if (!event.altKey || event.ctrlKey || event.metaKey || (event.key.length !== 1 && event.key !== "Dead") || !onMac()) return false;
+  const key = `${event.shiftKey ? "Shift+" : ""}${event.code.replace(/^(Key|Digit)/, "")}`;
+  if (/^[a-z0-9\s]$/i.test(event.key) || US_OPTION.get(key)?.includes(event.key)) return false;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && ((active.matches(TEXT_FIELD) && !active.matches("select")) || active.isContentEditable);
 }
 
 /** Bot rows in sidebar order: Ctrl+1 opens the first. */

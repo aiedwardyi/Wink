@@ -2,7 +2,7 @@
 // raised but never settled keeps matching the client's "unanswered" filter,
 // and the composer stays disabled behind it — so a gate that works
 // perfectly can still make a thread unusable. These tests pin the settle.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
@@ -44,6 +44,15 @@ describe("peer approval card lifecycle", () => {
   afterEach(() => {
     closeMessageDb();
     removeTestData(DATA_DIR);
+  });
+
+  it("names the asking bot on a card in a group, where another bot may be at work", () => {
+    const group = store.createGroup("Room", [from.id, target.id]);
+    void requestPeerApproval(bus, from, target, "ping", "ask_bot", group.threadId);
+    void requestPeerApproval(bus, from, target, "ping", "ask_bot");
+    expect(store.messagesFor(group.threadId).at(-1)?.card?.askerId).toBe(from.id);
+    expect(pendingCard(store, from)?.card).not.toHaveProperty("askerId");
+    cancelPeerApprovalsFor(from.id);
   });
 
   it("settles the card when the user allows, so the composer unblocks", async () => {
@@ -203,5 +212,22 @@ describe("peer approval card lifecycle", () => {
       });
     }
     expect(dismissStalePeerCards(bus, bootRowsNow().peerCards)).toBe(0);
+  });
+
+  it("keeps a peer approval card open past 15 minutes until the user answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const verdict = requestPeerApproval(bus, from, target, "ping", "ask_bot");
+      const card = pendingCard(store, from);
+      expect(card).toBeTruthy();
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(pendingCard(store, from)?.id).toBe(card!.id);
+
+      expect(resolvePeerComms(bus, card!.card!.requestId!, "allow")).toBe(true);
+      await expect(verdict).resolves.toBe("allow");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

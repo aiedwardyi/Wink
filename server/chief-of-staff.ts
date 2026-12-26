@@ -70,7 +70,7 @@ export function peerAgentsSystemPrompt(inRoom = false): string {
 export function peerTurnPrompt(turnLimit: "ask" | "delegation" | "room"): string {
   if (turnLimit === "ask") return "This turn answers another bot's request, so you can't start another bot from it. Your reply goes back as the answer.";
   if (turnLimit === "delegation") return "This turn is a delegated task, so you can't start another bot from it. Your reply goes back to the sender.";
-  return "This turn answers another bot in this room, so you can't start another bot from it. Reply here.";
+  return "This turn answers another bot in this room, so your tools can't start another bot from it. Reply here.";
 }
 
 /** Dynamic system context for a section's Chief of Staff.

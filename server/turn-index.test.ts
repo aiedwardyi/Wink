@@ -40,6 +40,22 @@ describe("turn index", () => {
     expect(index.first).toBe(hello.id);
   });
 
+  it("makes the words of a turn once, however often the timeline opens", () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    for (let n = 0; n < 200; n++) store.appendMessage(threadId, user(`Paint crane ${n}`));
+    let reads = 0;
+    for (const row of store.messagesFor(threadId)) {
+      const { text } = row;
+      Object.defineProperty(row, "text", { enumerable: true, get: () => { reads++; return text; } });
+    }
+    turnIndex(store.activePath(threadId));
+    reads = 0;
+    store.appendMessage(threadId, user("Now the pier"));
+    expect(turnIndex(store.activePath(threadId)).words.slice(-2)).toEqual(["Paint crane 199", "Now the pier"]);
+    expect(reads).toBe(0);
+  });
+
   it("sends times as whole seconds, then the gap since the turn before", () => {
     const store = new Store(selection);
     const { threadId } = store.createBot({}, { seedMessages: false });

@@ -68,10 +68,32 @@ function fixture(useDefault = true) {
     instanceOffersModel: (instanceId: string, model: string) => boolean;
     instanceOffersSyncedModel: (instanceId: string, model: string) => boolean;
   };
-  return { ...context, bot, instances, availability, rates, signedOut, patch, append, cfg, setMain: (id: string) => { main = id; } };
+  return { ...context, bot, botAccounts, instances, availability, rates, signedOut, patch, append, cfg, setMain: (id: string) => { main = id; } };
 }
 
 describe("server account selection paths", () => {
+  it("keeps an unread line on the built-in account when Main moves to an added one", () => {
+    const f = fixture(false);
+    const original = f.botAccounts.resolve(f.bot);
+    f.setMain("added");
+    const account = { id: original.instanceId, generation: 0 };
+    expect(f.botAccounts.forRetry(f.bot.modelSelection, account)).toEqual(original);
+  });
+
+  it("retries only with the same login even after Main moves", () => {
+    const f = fixture();
+    const original = f.botAccounts.resolve(f.bot);
+    const account = { id: original.instanceId, generation: 7 };
+    const login = f.instances.find((instance) => instance.instanceId === account.id)!.account!;
+    Object.assign(login, account);
+    f.setMain("other");
+    const retry = () => f.botAccounts.forRetry(f.bot.modelSelection, account);
+    expect(retry()).toEqual(original);
+    expect(f.botAccounts.resolve(f.bot).instanceId).toBe("other");
+    Object.assign(login, { generation: 8 });
+    expect(retry).toThrow();
+  });
+
   it("honors a sign-out switch on the recovered task without changing another task's continuity", async () => {
     const f = fixture(false);
     const task = { threadId: "here", lastInstanceId: "claude", lastModel: "picked" };

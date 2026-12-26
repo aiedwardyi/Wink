@@ -52,12 +52,12 @@ describe("Wink tools on a read-only turn", () => {
     const h = harness(true);
     const result = await h.post(route, body);
     expect(result.status).toBe(403);
-    expect(result.error).toContain("Can make bots work");
+    expect(result.error).toContain("your owner has to share you with everyone here first, or, if you are shared, switch you from Ask to Auto.");
     expect(h.askBotAndWait).not.toHaveBeenCalled();
   });
 
   it.each(CALLS)("%s passes the read-only check on a working turn", async (route, body) => {
     const result = await harness(false).post(route, body);
-    expect(result.error).not.toContain("Can make bots work");
+    expect(result.error).not.toContain("has to share you");
   });
 });

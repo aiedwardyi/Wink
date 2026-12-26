@@ -27,8 +27,8 @@ export function composerBusySendAction(input: {
   return "dispatch";
 }
 
-/** A line for the working member alone; an @ to anyone else keeps the room's routing. */
-export function roomLineSteers<T extends { id: string; name: string; hidden?: boolean }>(
+/** The working member a line is for alone; an @ to anyone else keeps the room's routing. */
+export function roomLineTaker<T extends { id: string; name: string; hidden?: boolean }>(
   text: string,
   members: T[],
   busyBotId: string | null | undefined,
@@ -37,11 +37,15 @@ export function roomLineSteers<T extends { id: string; name: string; hidden?: bo
   people?: readonly RoomPersonTag[],
   teamBots?: readonly TeamBot[],
   askerId?: string,
-): boolean {
-  if (!busyBotId) return false;
+  beside: readonly { id: string }[] = [],
+): T | undefined {
+  if (!busyBotId) return undefined;
   const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: askerId ?? busyBotId } }, replyTo, picked, people, teamBots);
-  return responders.length === 1 && responders[0]!.id === busyBotId;
+  const [only, ...others] = responders;
+  return only && !others.length && [busyBotId, ...beside.map((work) => work.id)].includes(only.id) ? members.find((member) => member.id === only.id) : undefined;
 }
+
+export const roomLineSteers = <T extends { id: string; name: string; hidden?: boolean }>(...line: Parameters<typeof roomLineTaker<T>>): boolean => Boolean(roomLineTaker(...line));
 
 /** The model a 1:1 send runs on: a send that queues for the next turn runs on the held pick. */
 export function modelForNextSend<T>(

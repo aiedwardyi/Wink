@@ -3,7 +3,7 @@
 // cannot reach the PC at all gets offline.html. Bot and profile pictures the page names are kept
 // for the next open (src/lib/avatar-keep.ts).
 // A new name makes an installed worker update and fetch the current offline page.
-const OFFLINE_CACHE = "wink-offline-v4";
+const OFFLINE_CACHE = "wink-offline-v5";
 const OFFLINE_URL = "/offline.html";
 const SHELL_CACHE = "wink-shell-v1";
 const SHELL_URL = "/";

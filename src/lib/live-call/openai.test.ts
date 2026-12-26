@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { completedVoiceAnswer } from "../../../server/testing/voice-answer";
+import { OneCall } from "../../../server/one-call";
 import { VoiceSessions } from "../../../server/openai-live";
-import { CALL_ID } from "../../../shared/live-call";
+import { VoiceRequests } from "../../../server/voice-outcome";
+import { CALL_ID, type VoiceAnswer, type VoiceOutcome } from "../../../shared/live-call";
 import { walkVisible } from "@/lib/open-question";
 import type { Message } from "@/state/store-types";
 import type { Posted } from "./controller";
@@ -18,7 +21,7 @@ const settle = () => vi.advanceTimersByTimeAsync(800);
 /** What the voice was given to say about an answer, without the short line that a request went out or got lost. */
 const spoken = (sent: Record<string, string>[]) => sent.filter(e => e.type === "session.commentary.append" && !/^(?:The request was passed on|Delivery not confirmed)/.test(e.content!));
 
-function rig(fallBack?: (muted: boolean) => boolean, measured = false, korean = false) {
+function rig(fallBack?: (muted: boolean, why: string) => boolean, measured = false, korean = false) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", ...(measured ? ["setInterval", "clearInterval", "Date"] as const : [])] });
   const mic = { loud: false, until: -Infinity };
   const sent: Record<string, string>[] = [];
@@ -71,8 +74,9 @@ function rig(fallBack?: (muted: boolean) => boolean, measured = false, korean = 
     : { status: 202, data: { ok: true, threadId: "original", queued: true } });
   const delivery = vi.fn();
   const hangUp = vi.fn();
+  const record = vi.fn();
   const rows = vi.fn(async (): Promise<Message[] | undefined> => undefined);
-  const call = new OpenAICall({ rows, hangUp, botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery, fallBack, korean });
+  const call = new OpenAICall({ rows, hangUp, record, botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery, fallBack, korean });
   const event = (type: string, data = {}) => channel.onmessage?.({ data: JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }) });
   const fragment = (delta: string, start_ms = 10, end_ms = 420) => event("session.input_transcript.delta", { delta, start_ms, end_ms });
   const output = (delta: string, start_ms: number, end_ms: number) => event("session.output_transcript.delta", { delta, start_ms, end_ms });
@@ -83,7 +87,7 @@ function rig(fallBack?: (muted: boolean) => boolean, measured = false, korean = 
     rtc.ontrack({ streams: [source], track: source.track });
     return source;
   };
-  return { call, channel, sent, post, hangUp, rows, delivery, rtc, getUserMedia, track, voice, ctx, remote, event, fragment, output, delegate, start, clip, mic };
+  return { call, channel, sent, post, hangUp, record, rows, delivery, rtc, getUserMedia, track, voice, ctx, remote, event, fragment, output, delegate, start, clip, mic };
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -97,6 +101,53 @@ async function end(r: ReturnType<typeof rig>) {
   await vi.runAllTimersAsync();
   return r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines.map(line => line.text) : []);
 }
+
+describe("the record of a start", () => {
+  const start = (r: ReturnType<typeof rig>) => r.record.mock.calls.map(([, stats]) => stats.start);
+  const after = <T>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+
+  it("says when each step happened, once, as the call ends", async () => {
+    const r = rig();
+    r.getUserMedia.mockImplementation(() => after(200, { getTracks: () => [r.track], getAudioTracks: () => [r.track] }));
+    r.rtc.createOffer.mockImplementation(() => after(30, { type: "offer", sdp: "offer" }));
+    r.post.mockImplementationOnce(() => after(700, { status: 200, data: { sdp: "answer" } }));
+    void r.call.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    r.event("session.started");
+    await vi.advanceTimersByTimeAsync(50);
+    r.remote();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.record).not.toHaveBeenCalled();
+    await end(r);
+    r.call.revoke();
+    expect(r.record).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(CALL_ID), { ms: expect.any(Number), start: { micMs: 200, offerMs: 230, answerMs: 930, eventMs: 1_000, soundMs: 1_050 } });
+  });
+
+  it.each([
+    ["tap", (r: ReturnType<typeof rig>) => r.getUserMedia.mockReturnValue(new Promise(() => {}))],
+    ["mic", (r: ReturnType<typeof rig>) => r.rtc.createOffer.mockReturnValue(new Promise(() => {}))],
+    ["offer", (r: ReturnType<typeof rig>) => r.post.mockReturnValue(new Promise(() => {}))],
+    ["answer", () => {}],
+  ] as const)("names the last step of a start the person gave up (%s)", async (reached, stick) => {
+    const r = rig();
+    stick(r);
+    void r.call.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    r.call.end();
+    expect(start(r)).toEqual([expect.objectContaining({ reached })]);
+  });
+
+  it("is kept when Gemini takes the call over, and when the page closes", async () => {
+    const moved = rig(() => true);
+    moved.post.mockResolvedValue({ status: 502, data: { error: "Voice session unavailable", why: "key" } });
+    await moved.call.start();
+    expect(start(moved)).toEqual([expect.objectContaining({ reached: "offer" })]);
+    const closed = rig();
+    await closed.start();
+    closed.call.end(false);
+    expect(start(closed)).toEqual([expect.objectContaining({ reached: "event" })]);
+  });
+});
 
 describe("OpenAI voice chat", () => {
   it.each([false, true])("withholds a request split by mute on End (delegation %s)", async delegate => {
@@ -553,7 +604,7 @@ describe("OpenAI voice chat", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(r.clip).not.toHaveBeenCalled();
     expect(r.post.mock.calls[1]).toEqual(["/api/bots/bot-1/messages", {
-      threadId: "original", text: "Don't publish it", sendId: expect.any(String), deliver: "after",
+      threadId: "original", text: "Don't publish it", sendId: expect.any(String),
       call: { id: expect.stringMatching(CALL_ID), order: true },
     }]);
     r.event("session.started");
@@ -608,7 +659,7 @@ describe("OpenAI voice chat", () => {
     r.call.end();
     expect(r.post.mock.calls.slice(1)).toEqual([["/api/bots/bot-1/call/lines", expect.objectContaining({
       threadId: "original", callId: expect.stringMatching(CALL_ID),
-      lines: [{ who: "user", text: "안녕", at: expect.any(Number) }, { who: "voice", text: "안녕하세요!", at: expect.any(Number) }],
+      lines: [{ id: expect.any(String), who: "user", text: "안녕", at: expect.any(Number) }, { id: expect.any(String), who: "voice", text: "안녕하세요!", at: expect.any(Number) }],
     })]]);
     expect(r.track.stop).toHaveBeenCalledOnce();
   });
@@ -818,7 +869,7 @@ describe("OpenAI End", () => {
     await vi.waitFor(() => expect(r.post).toHaveBeenCalledTimes(3));
     const text = "Review the draft";
     expect(r.post.mock.calls.slice(1)).toEqual([
-      ["/api/bots/bot-1/call/lines", { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [{ who: "user", text, at: expect.any(Number) }], ms: expect.any(Number) }],
+      ["/api/bots/bot-1/call/lines", { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [{ id: expect.any(String), who: "user", text, at: expect.any(Number) }], ms: expect.any(Number) }],
       ["/api/bots/bot-1/messages", { threadId: "original", text, sendId: expect.any(String) }],
     ]);
     expect(r.sent.map(e => e.type)).toEqual(transcribing ? ["session.thinking.append", "session.close"] : ["session.close"]);
@@ -877,7 +928,7 @@ describe("OpenAI End", () => {
     r.call.end();
     await vi.runAllTimersAsync();
     expect(r.post.mock.calls.slice(1)).toEqual([
-      ["/api/bots/bot-1/messages", expect.objectContaining({ text: "Publish the draft", deliver: "after" })],
+      ["/api/bots/bot-1/messages", expect.objectContaining({ text: "Publish the draft" })],
       ["/api/bots/bot-1/call/lines", expect.objectContaining({ lines: [
         expect.objectContaining({ text: "Publish the draft" }), expect.objectContaining({ text: "Check the spelling" }),
       ] })],
@@ -967,7 +1018,7 @@ describe("OpenAI team voice trial", () => {
     expect(r.post).toHaveBeenCalledOnce();
     await settle();
     expect(r.post.mock.calls[1]).toEqual(["/api/bots/bot-1/messages", {
-      text: "비교해 줘 May", threadId: "original", sendId: expect.any(String), deliver: "after", call: { id: expect.stringMatching(CALL_ID), order: true },
+      text: "비교해 줘 May", threadId: "original", sendId: expect.any(String), call: { id: expect.stringMatching(CALL_ID), order: true },
     }]);
     expect(r.sent.at(-1)).toMatchObject({ type: "session.commentary.append", delegation_id: "d1", content: expect.stringMatching(/passed on/i) });
     r.delegate();
@@ -1435,16 +1486,16 @@ describe("OpenAI team voice trial", () => {
   });
 
   it.each(["refused", "offline", "error", "started"])("hands a call that never got going to the other voice, sound and all (%s)", async why => {
-    const fallBack = vi.fn(() => true);
+    const fallBack = vi.fn((_muted: boolean, _why: string) => true);
     const r = rig(fallBack);
-    if (why === "refused") r.post.mockResolvedValueOnce({ status: 502, data: {} });
+    if (why === "refused") r.post.mockResolvedValueOnce({ status: 502, data: { why: "key" } });
     if (why === "offline") r.post.mockRejectedValueOnce(new Error("offline"));
     r.call.mute(true);
     await r.call.start();
     if (why === "started") r.event("session.started");
     if (why === "error" || why === "started") r.event("session.error");
     r.event("session.error");
-    expect(fallBack.mock.calls).toEqual([[true]]);
+    expect(fallBack.mock.calls).toEqual([[true, why === "refused" ? "key" : "other"]]);
     expect(r.track.stop).toHaveBeenCalledOnce();
     expect(r.rtc.close).toHaveBeenCalledOnce();
     expect(r.ctx.close).not.toHaveBeenCalled();
@@ -1499,6 +1550,105 @@ describe("Voice questions and chat replies", () => {
     return { ...r, ask, final, neutral, proof };
   }
 
+  describe("a request that joined the bot's running turn", () => {
+    const SHORT = "Two checks are left.";
+    async function joined(korean = false) {
+      const r = await sentQuestion(korean);
+      const ask = { ...r.ask, steered: true } as const;
+      const callId = r.proof.callId;
+      const line = { id: "short", role: "bot", kind: "text", at: 2, text: SHORT, replySource: "commentary", replyTurnId: "turn" } as const;
+      const proof: VoiceAnswer = { botId: "bot-1", threadId: "original", callId, sendId: ask.sendId, questionId: ask.id, turnId: "turn",
+        answerIds: [line.id], answerHash: createHash("sha256").update(JSON.stringify([ask.sendId, SHORT])).digest("hex"), joined: true };
+      const over = (outcome: VoiceOutcome["outcome"] = "chat", more: Partial<VoiceOutcome> = {}) =>
+        r.call.outcome({ botId: "bot-1", threadId: "original", callId, sendId: ask.sendId, outcome, ...more });
+      return { ...r, ask, line, proof, over, said: () => spoken(r.sent).map(e => e.content) };
+    }
+    const DONE = expect.stringMatching(/^There is a reply in the selected chat/);
+
+    it("hears the short line while the bot still works, then once that the work is over", async () => {
+      const { call, ask, line, proof, over, said } = await joined();
+      await call.observe([ask, line], true, proof);
+      expect(said()).toEqual([JSON.stringify({ answer: SHORT })]);
+      // A window that lost its stream gets both again.
+      await call.observe([ask, line], true, proof);
+      over();
+      over();
+      await call.observe([ask, line], false, proof);
+      expect(said()).toEqual([JSON.stringify({ answer: SHORT }), DONE]);
+    });
+
+    it.each(["stopped", "failed", "question"] as const)("hears that the work ended as %s after the short line", async outcome => {
+      const { call, ask, line, proof, over, said } = await joined();
+      await call.observe([ask, line], true, proof);
+      over(outcome);
+      expect(said()).toHaveLength(2);
+    });
+
+    it("hears one line for two requests", async () => {
+      const { call, ask, line, proof, over, said } = await joined();
+      const later = { ...ask, id: "later", sendId: "openai-later-1234567890" };
+      await call.observe([ask, later, line], true, { ...proof, sendId: later.sendId, questionId: later.id, also: [ask.sendId],
+        answerHash: createHash("sha256").update(JSON.stringify([later.sendId, SHORT])).digest("hex") });
+      over();
+      expect(said()).toEqual([JSON.stringify({ answer: SHORT })]);
+      over("chat", { sendId: later.sendId });
+      expect(said()).toEqual([JSON.stringify({ answer: SHORT }), DONE]);
+    });
+
+    it("reads out what was asked in the call this one took over", async () => {
+      const { call, ask, line, proof, said } = await joined();
+      const before = { ...ask, sendId: "openai-before-1234567890", call: { id: "c-ba987654321f", order: true } } as const;
+      await call.observe([before, line], true, { ...proof, sendId: before.sendId,
+        answerHash: createHash("sha256").update(JSON.stringify([before.sendId, SHORT])).digest("hex") });
+      expect(said()).toEqual([JSON.stringify({ answer: SHORT })]);
+    });
+
+    it.each([["the person hung up, though the voice has not said goodbye", true], ["the person only went on in another call", false]])("sends a late answer to the right call when %s", async (_name, hungUp) => {
+      const { call, record, ask, line, proof } = await joined();
+      const next = "c-ba987654321f";
+      const told: unknown[] = [];
+      const requests = new VoiceRequests(frame => told.push("callId" in frame && frame.callId));
+      const calls = new OneCall(() => {}, (from, to) => requests.movedOn(from, to));
+      record.mockImplementation((id: string) => calls.ended(id));
+      calls.place()(proof.callId);
+      requests.landed("bot-1", "original", ask as Parameters<VoiceRequests["landed"]>[2]);
+      requests.joined("original", ask.sendId, true);
+      if (hungUp) call.end();
+      calls.place()(next);
+      requests.stamp({ provider: "claude", eventId: "e1", createdAt: "", threadId: "original", turnId: "turn", type: "item.completed", itemType: "assistant_text", text: SHORT } as unknown as Parameters<VoiceRequests["stamp"]>[0], () => false);
+      requests.landed("bot-1", "original", line as Parameters<VoiceRequests["landed"]>[2]);
+      expect(told).toEqual([hungUp ? proof.callId : next]);
+    });
+
+    it("reads nothing out once the call is over", async () => {
+      const { call, ask, line, proof, over, said } = await joined();
+      call.end();
+      await call.observe([ask, line], true, proof);
+      over();
+      expect(said()).toEqual([]);
+    });
+
+    it("reads nothing out whose text or place is not the proven one", async () => {
+      const { call, ask, line, proof, said } = await joined();
+      for (const row of [{ ...line, text: "Other" }, { ...line, replyTurnId: "other" }, { ...line, stopped: true }, { ...line, summarized: true }] as const) {
+        await call.observe([ask, row], true, { ...proof, callId: "c-ba987654321f" });
+      }
+      await call.observe([ask, { ...line, text: "Other" }], true, proof);
+      expect(said()).toEqual([DONE]);
+    });
+
+    it("says that a question waits when the turn it joined asked one", async () => {
+      const r = rig();
+      r.post.mockImplementation(async (path) => path.endsWith("/messages") ? { status: 202, data: { ok: true, steered: true, threadId: "original" } } : { status: 200, data: { sdp: "answer" } });
+      await r.start();
+      await r.call.observe([{ id: "card", role: "bot", kind: "options", at: 1, card: { title: "Send it?", subtitle: "", options: ["Allow", "Deny"], requestId: "req" } }], true);
+      r.fragment("How is it going?");
+      r.delegate();
+      await settle();
+      expect(spoken(r.sent).map(e => e.content)).toEqual(["I have a question for you on the screen."]);
+    });
+  });
+
   const MINUTE = 60_000;
   /** The tab's own clock, and timers at most once a minute as in a hidden one. */
   function hide() {
@@ -1544,11 +1694,30 @@ describe("Voice questions and chat replies", () => {
     expect(r.call.state()).toMatchObject({ status: "ended", error: undefined });
     expect(r.sent.at(-1)?.type).toBe("session.close");
     expect(r.post.mock.calls.map(([, body]) => body)).toContainEqual(expect.objectContaining({
-      recordOnly: true, lines: [{ who: "notice", text, at: expect.any(Number), quiet: true }],
+      recordOnly: true, lines: [{ id: expect.any(String), who: "notice", text, at: expect.any(Number), quiet: true }],
     }));
     const posts = r.post.mock.calls.length;
     await vi.advanceTimersByTimeAsync(30 * MINUTE);
     expect(r.post.mock.calls.slice(posts).filter(([, body]) => "lines" in body && body.lines.some(line => line.quiet))).toEqual([]);
+  });
+
+  it("saves the next words and the last ones at once while an earlier save hangs", async () => {
+    const r = rig();
+    const { post } = r;
+    const saves = () => post.mock.calls.flatMap(([, body]) => "lines" in body ? [body.lines.map(line => line.text)] : []);
+    post.mockImplementation(async path => path.endsWith("/call/openai") ? { status: 200, data: { sdp: "answer" } } : saves().length === 1 ? new Promise<Posted>(() => {}) : { status: 200, data: {} });
+    await r.start();
+    r.fragment("My notebook is blue.", 10, 420);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(saves()).toEqual([["My notebook is blue."]]);
+    r.fragment("My pencil is green.", 6_000, 6_400);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(saves().slice(1)).toEqual([["My notebook is blue.", "My pencil is green."]]);
+    const ids = post.mock.calls.flatMap(([, body]) => "lines" in body ? [body.lines.map(line => line.id)] : []);
+    expect(ids[1]).toEqual([ids[0]![0], expect.any(String)]);
+    r.fragment("Today is Friday.", 12_000, 12_400);
+    await end(r);
+    expect(saves().slice(2)).toEqual([["Today is Friday."]]);
   });
 
   it("has the server hang up a call that ends before its line is open", async () => {
@@ -1807,7 +1976,7 @@ describe("Voice questions and chat replies", () => {
     r.call.end();
     r.event("session.closed");
     expect(r.post.mock.calls.filter(([path]) => path.endsWith("/messages"))).toEqual(questions.map(text => ["/api/bots/bot-1/messages", {
-      threadId: "original", text, sendId: expect.any(String), deliver: "after", call: { id: expect.stringMatching(CALL_ID), order: true },
+      threadId: "original", text, sendId: expect.any(String), call: { id: expect.stringMatching(CALL_ID), order: true },
     }]));
     expect(r.sent).toEqual([
       ...questions.flatMap((_, index) => ["", expect.stringMatching(/^The request was passed on/)].map(content => ({
@@ -3098,6 +3267,18 @@ describe("A request while a card waits for the caller's tap", () => {
     await r.wait(QUIET_MS + 60_000);
     expect(r.call.state().status).toBe("ended");
     expect(r.saved()).toContain("Ended after 10 quiet minutes.");
+  });
+
+  it("stays open after the short line, for as long as the bot works on", async () => {
+    const r = await sent();
+    const row: Message = { id: "short", role: "bot", kind: "text", at: 6, text: "Two checks are left.", replySource: "answer", replyTurnId: "turn" };
+    const rows = [{ ...r.ask, steered: true as const }, row];
+    await r.call.observe(rows, true, { botId: "bot-1", threadId: "original", callId: r.ask.call!.id, sendId: r.ask.sendId!, questionId: r.ask.id, turnId: "turn",
+      answerIds: [row.id], answerHash: createHash("sha256").update(JSON.stringify([r.ask.sendId, row.text])).digest("hex"), joined: true });
+    expect(r.told().at(-1)).toBe(JSON.stringify({ answer: row.text }));
+    await r.wait(QUIET_MS + 60_000);
+    expect(r.call.state().status).not.toBe("ended");
+    r.call.revoke();
   });
 
   it.each([["answered", { answered: "Allow" }], ["of a turn that is over", {}]])("counts the bot as busy again once the card is %s", async (state, extra) => {

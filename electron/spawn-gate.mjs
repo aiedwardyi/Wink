@@ -20,6 +20,7 @@ function enter(gate, take) {
 export function startTerminal(gate, run) {
   const entered = gate && enter(gate, (count) => count === 0 && !Atomics.load(gate, LAUNCHES) && Atomics.compareExchange(gate, TERMINALS, count, count + 1) === count);
   try {
+    if (gate && !entered) throw new Error("Terminal launch is busy");
     return run();
   } finally {
     if (entered) {
@@ -34,6 +35,7 @@ export function startProcess(gate, run) {
   if (gate) Atomics.add(gate, LAUNCHES, 1);
   const entered = gate && enter(gate, (count) => count === 0 && Atomics.compareExchange(gate, TERMINALS, 0, LAUNCHING) === 0);
   try {
+    if (gate && !entered) throw new Error("Terminal launch is busy");
     return run();
   } finally {
     if (gate) {

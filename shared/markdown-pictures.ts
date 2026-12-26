@@ -19,9 +19,24 @@ export function savedPictureName(pictures: Record<string, string> | undefined, h
   return typeof name === "string" && PICTURE_NAME.test(name) ? name : undefined;
 }
 
+const CODE_OR_TARGET = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\(((?:[^()<>\n]|\([^()<>\n]*\))+)(?=\))/g;
+const ABSOLUTE = /^(?:file:\/\/|[a-z]:[\\/]|\/)/i;
+const TITLED = /^\S+\s+(?:"[^"]*"|'[^']*'|\([^()]*\))$/;
+const RELATIVE_FILE = /^(?![a-z][\w+.-]*:)[^"]*\.(?=\w*[a-z])\w{1,10}(?:#[^\s#]*)?$/i;
+
+/** Markdown ends a link's target at its first space, which left a bot's own path on screen as plain text; a local target with spaces gets the `<>` it needs. */
+export function spacedLinks(text: string): string {
+  return text.replace(CODE_OR_TARGET, (whole, target?: string) => {
+    const path = target?.trim() ?? "";
+    if (!/\s/.test(path) || TITLED.test(path) || !(ABSOLUTE.test(path) || RELATIVE_FILE.test(path))) return whole;
+    // A backslash before the bracket would escape it.
+    return `](<${path.replace(/(?<!\\)\\+$/, "")}>`;
+  });
+}
+
 /** Uses the same Markdown extensions and URL normalization as the transcript. */
 export function markdownPictureTargets(text: string): Array<{ href: string; image: boolean; alt?: string }> {
-  const tree = fromMarkdown(unwrapUserTags(text), { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown(), windowsPathLinks] });
+  const tree = fromMarkdown(spacedLinks(unwrapUserTags(text)), { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown(), windowsPathLinks] });
   const definitions = new Map<string, string>();
   const targets: ReturnType<typeof markdownPictureTargets> = [];
   type Node = typeof tree | (typeof tree.children)[number];
